@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Documentation
+- The full-site archive route: a crawl cannot recover theme PHP (measured: a
+  crawler-only salvage produced 0 PHP files), while an All-in-One WP Migration
+  `.wpress` or an UpdraftPlus set obtained with WordPress **admin login only**
+  carries the database, the theme and the plugins. Documents the two wp-admin
+  routes, the smaller UpdraftPlus set when a host blocks a full export, and why an
+  archive restores a site *as it was, including as broken as it was*
+  (`docs/ARCHIVE-ROUTE-2026-12-17.md`). Documentation only: no code, test, lane or
+  release input changed.
+
 <!-- cmru: release history -->
 
 ## [0.1.0] - 2026-12-12

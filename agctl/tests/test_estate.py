@@ -40,8 +40,9 @@ class FakeRuntime:
 
 
 class Args:
-    def __init__(self, header: bool = False) -> None:
+    def __init__(self, header: bool = False, digest: bool = False) -> None:
         self.header = header
+        self.digest = digest
 
 
 def _config(tmp_path, **overrides) -> ag_config.Config:
@@ -71,11 +72,13 @@ def _git(tmp_path, branches: tuple[str, ...], merged: frozenset[str] = frozenset
 
 
 def _record(run_id: str, *, source: str, files: tuple[str, ...] = ("done",), outcome: str = "SUCCESS",
-            tokens: int | None = None, last_state: str = "", gauge: str = "", worktree: str = "") -> ag_runs.RunRecord:
+            tokens: int | None = None, last_state: str = "", gauge: str = "", worktree: str = "",
+            paths: dict[str, pathlib.Path] | None = None) -> ag_runs.RunRecord:
     return ag_runs.RunRecord(
         id=run_id, source=source, files=files, exit_code=0, outcome=outcome, review="",
         route="luna", thread="", worktree=worktree, tokens=tokens, live_mtime=None,
         last_state=last_state, last_run="", gauge=gauge, boundary="", mark="",
+        paths=dict(paths or {}),
     )
 
 
@@ -152,7 +155,9 @@ def _held(paths: tuple[pathlib.Path, ...]) -> ag_sources.LockTable:
 
 def _view(git: gitstate.GitView, run_set: ag_runs.RunSet, *, slots=(), results=(), peers=(), handover: float | None = 1000.0,
           now: float = 4000.0, locks: ag_sources.LockTable | None = None, merge_queue: str = "",
-          slots_detail: str = "", results_detail: str = "", peers_detail: tuple[str, ...] = ()) -> agg.View:
+          slots_detail: str = "", results_detail: str = "", peers_detail: tuple[str, ...] = (),
+          phase: str = "", phase_next: str = "", phase_detail: str = "",
+          monitors: tuple[str, ...] = (), monitors_detail: str = "") -> agg.View:
     return agg.View(
         git=git, run_set=run_set, slots=tuple(slots), results=tuple(results), peers=tuple(peers),
         handover_path="/repo/.controller-state/HANDOFF.md", handover_mtime=handover,
@@ -160,6 +165,8 @@ def _view(git: gitstate.GitView, run_set: ag_runs.RunSet, *, slots=(), results=(
         locks=locks if locks is not None else ag_sources.LockTable((), True, ""),
         slots_detail=slots_detail, results_detail=results_detail, peers_detail=peers_detail,
         merge_queue=merge_queue, merge_queue_detail="" if merge_queue else "no MERGE QUEUE line in the handover",
+        phase=phase, phase_next=phase_next, phase_detail=phase_detail,
+        monitors=monitors, monitors_detail=monitors_detail,
     )
 
 
@@ -365,6 +372,25 @@ def test_a_run_record_with_a_chain_and_a_live_token_renders_both(tmp_path):
     assert "plat-22c-pi-y2 active 90k" in row.fields["runs"].detail
 
 
+def test_estate_run_detail_labels_review_path_classifications(tmp_path):
+    runs = tmp_path / "runs"
+    legacy_material = runs / "p-pi.review"
+    legacy_material.mkdir(parents=True)
+    (legacy_material / "before-state.txt").write_text("head=abc\n", encoding="utf-8")
+    material = runs / "p-pi.review-d"
+    material.mkdir()
+    (material / "before-state.txt").write_text("head=abc\n", encoding="utf-8")
+    (runs / "p-pi.done").write_text("EXIT=0 OUTCOME=SUCCESS\n", encoding="utf-8")
+    record = ag_runs.read(_config(tmp_path)).by_id("p-pi")
+    assert record is not None
+    run_set = _run_set(tmp_path, (record,))
+
+    (row,) = agg.rows_from_inputs(_view(_git(tmp_path, ()), run_set))
+
+    assert "p-pi undecided (no readable lock file) [.review=legacy-material .review-d=material]" in row.fields["runs"].detail
+    assert "0 ended" in row.fields["runs"].value
+
+
 def test_no_readable_runs_directory_makes_the_runs_cell_unknown(tmp_path):
     git = _git(tmp_path, ("p-x",))
     run_set = ag_runs.RunSet(records=(), dirs=(str(tmp_path / "runs"),), readable=())
@@ -551,6 +577,11 @@ def test_the_header_lists_merge_candidates_leases_live_runs_and_ages(tmp_path):
     text = agg.render_header(agg.rows_from_inputs(view), view)
 
     assert text.splitlines() == [
+        # AGC-25: the caller's own claim leads the block, and `none` is a real answer for a
+        # session that never emitted — never a default phase, which would claim work is happening.
+        "PHASE none",
+        # AGC-52: the watch registry is a real row now; DESIGN.md:24's "see prose" is gone.
+        "MONITORS 0: none",
         "MERGE 1: plat-19m-acceptkit-20261125_020339 " + "2" * 9,
         "LEASES 1: v1001 v1001.slot1 pid 7",
         "LIVE 1: plat-19m-pi-y1 luna <50k",
@@ -677,10 +708,13 @@ def test_each_header_line_is_bounded_so_the_later_sections_survive_a_large_estat
 
     assert len(text.encode("utf-8")) <= agg.HEADER_LIMIT
     assert agg.HEADER_MARKER not in text
-    assert [line.split()[0] for line in lines] == ["MERGE", "LEASES", "LIVE", "PEERS", "HANDOVER"]
-    assert "+192 more" in lines[0]
-    assert "+92 more" in lines[2]
-    assert "+42 more" in lines[3]
+    # PHASE leads (AGC-25) and is ONE bounded line whatever the estate, so it neither
+    # crowds the block nor gets crowded out by it.
+    assert [line.split()[0] for line in lines] == ["PHASE", "MONITORS", "MERGE", "LEASES", "LIVE", "PEERS", "HANDOVER"]
+    assert lines[0] == "PHASE none"
+    assert "+192 more" in lines[2]
+    assert "+92 more" in lines[4]
+    assert "+42 more" in lines[5]
 
 
 def test_the_merge_queue_line_is_read_from_the_handover_when_it_exists(tmp_path):
@@ -688,7 +722,7 @@ def test_the_merge_queue_line_is_read_from_the_handover_when_it_exists(tmp_path)
 
     text = agg.render_header(agg.rows_from_inputs(view), view)
 
-    assert text.splitlines()[0] == "MERGE QUEUE 1: q293 plat-19m, q294 core-ciu [the current handover's MERGE QUEUE line (prose), unverified]"
+    assert text.splitlines()[2] == "MERGE QUEUE 1: q293 plat-19m, q294 core-ciu [the current handover's MERGE QUEUE line (prose), unverified]"
 
 
 def test_the_merge_line_falls_back_to_unmerged_branches_only_when_the_queue_is_absent(tmp_path):
@@ -698,7 +732,7 @@ def test_the_merge_line_falls_back_to_unmerged_branches_only_when_the_queue_is_a
 
     # The label itself says which source this is: `MERGE` is the DESIGN 8 item 1d fallback,
     # `MERGE QUEUE` is the handover line.
-    assert text.splitlines()[0] == "MERGE 1: plat-19m-acceptkit " + "2" * 9
+    assert text.splitlines()[2] == "MERGE 1: plat-19m-acceptkit " + "2" * 9
     assert "MERGE QUEUE" not in text
     assert view.merge_queue_detail == "no MERGE QUEUE line in the handover"
 
@@ -864,7 +898,14 @@ def test_the_header_flag_prints_the_header_text(monkeypatch, tmp_path):
 
     assert agg.run(Args(header=True), runtime, config=_config(tmp_path)) == 0
 
-    assert str(runtime.output.last).startswith("MERGE 1: plat-19m-acceptkit")
+    # The PHASE line's BRANCH depends on the ambient environment: this shell exports
+    # CLAUDE_CODE_SESSION_ID and the gate container exports neither, so a test that
+    # hard-codes "none" passes locally and FAILS in the lane (measured). Assert the shape
+    # here and pin both branches explicitly in the PHASE tests below.
+    lines = str(runtime.output.last).splitlines()
+    assert lines[0].startswith("PHASE ")
+    assert lines[1].startswith("MONITORS ")
+    assert lines[2].startswith("MERGE 1: plat-19m-acceptkit")
 
 
 def test_the_header_refuses_a_json_request_with_the_documented_exit_code(monkeypatch, tmp_path):
@@ -876,7 +917,7 @@ def test_the_header_refuses_a_json_request_with_the_documented_exit_code(monkeyp
     # README and DESIGN both document 2 for a usage refusal, and cli-extended reads
     # `getattr(exc, "exit_code", 1)`: without `exit_code` the answer would silently be 1.
     assert raised.value.exit_code == 2
-    assert raised.value.hint == "drop one of --header / --json"
+    assert raised.value.hint == "drop one of --header / --digest / --json"
 
 
 def test_the_estate_cli_reports_the_refusal_with_exit_two_end_to_end(capsys):
@@ -1000,3 +1041,647 @@ def test_a_merge_list_that_is_present_but_does_not_name_the_branch_is_no(tmp_pat
 
     assert row.unmerged == ("plat-19m-acceptkit",)
     assert "merge candidate" in row.fields["merged"].detail
+
+
+def test_the_header_renders_a_claim_as_one_phase_line(tmp_path):
+    # The rendering half: what `_own_phase` returns is what the header shows.
+    view = _view(_git(tmp_path, ()), _run_set(tmp_path, ()), phase="READY-FOR-COMPACT",
+                 phase_next="handover written")
+    text = agg.render_header(agg.rows_from_inputs(view), view)
+    assert text.splitlines()[0] == 'PHASE READY-FOR-COMPACT next="handover written"'
+
+
+def test_a_long_next_step_is_bounded_in_the_phase_line(tmp_path):
+    view = _view(_git(tmp_path, ()), _run_set(tmp_path, ()), phase="IMPLEMENTING",
+                 phase_next="x" * 200)
+    line = agg._phase_line(view)
+    assert len(line.encode("utf-8")) < 120
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        ({"phase": "", "phase_detail": ""}, "PHASE none"),
+        ({"phase": "", "phase_detail": "no CTL_SESSION_ID in this shell"}, "PHASE no CTL_SESSION_ID in this shell"),
+        ({"phase": "BLOCKED", "phase_next": ""}, "PHASE BLOCKED"),
+    ],
+)
+def test_the_phase_line_distinguishes_never_said_from_could_not_read(kwargs, expected, tmp_path):
+    view = _view(_git(tmp_path, ()), _run_set(tmp_path, ()), **kwargs)
+    assert agg._phase_line(view) == expected
+
+
+def test_own_phase_reads_the_callers_emitted_claim(tmp_path, monkeypatch):
+    # The reading half: the SAME resolution `agctl state` uses, so a session sees its own
+    # claim — and `none` when it has never spoken.
+    from agctl import state_cli
+    from agctl import state as ag_state
+
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    monkeypatch.setenv("CTL_SESSION_ID", "own-session")
+    state_cli.append(
+        state_cli.state_path("own-session"),
+        ag_state.SessionState(session="own-session", phase="READY-FOR-COMPACT", next="handover written"),
+    )
+
+    assert agg._own_phase() == ("READY-FOR-COMPACT", "handover written", "")
+
+
+def test_own_phase_reports_a_session_id_that_cannot_be_a_filename(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    monkeypatch.setenv("CTL_SESSION_ID", "../escape")
+    phase, next_text, detail = agg._own_phase()
+    assert phase == "" and next_text == ""
+    assert "not a path" in detail
+
+
+def test_own_phase_says_so_when_the_shell_carries_no_session_id(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    monkeypatch.delenv("CTL_SESSION_ID", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    phase, _next, detail = agg._own_phase()
+    assert phase == "" and "no CTL_SESSION_ID" in detail
+
+
+def test_own_phase_reports_an_unreadable_state_file_instead_of_none(tmp_path, monkeypatch):
+    # A permission error is not "never said": the detail must say so, because a blank
+    # would read as "no phase applies", which is itself a claim.
+    from agctl import state_cli
+
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    monkeypatch.setenv("CTL_SESSION_ID", "locked")
+    path = state_cli.state_path("locked")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("", encoding="utf-8")
+    path.chmod(0o000)
+    try:
+        phase, _next, detail = agg._own_phase()
+    finally:
+        path.chmod(0o644)
+    assert phase == ""
+    assert "cannot read" in detail
+
+
+def test_own_phase_is_none_for_a_session_that_never_emitted(tmp_path, monkeypatch):
+    # The "file absent" branch: never having spoken is `none`, never an error and never a
+    # default phase. Both ambient ids are cleared so this holds on any machine.
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    monkeypatch.setenv("CTL_SESSION_ID", "quiet-session")
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    assert agg._own_phase() == ("", "", "")
+
+
+# --- the digest section (AGC-52) ----------------------------------------------------------------
+
+
+def _thresholds(monkeypatch, tmp_path, stall="600", hung="1800"):
+    monkeypatch.setenv(agg.STALL_SETTING, stall)
+    monkeypatch.setenv(agg.HUNG_SETTING, hung)
+    # A configured state directory with no hook log keeps BLOCKED-UNKNOWN out of these
+    # estate-only witnesses; the recorder's own witnesses set their own directory.
+    monkeypatch.setenv("CTX_STATE_DIR", str(tmp_path / "hook-state"))
+
+
+def _digest(config, view, monkeypatch, **kwargs):
+    _patched(monkeypatch, view)
+    runtime = FakeRuntime()
+    assert agg.run(Args(digest=True, **kwargs), runtime, config=config) == 0
+    return str(runtime.output.last)
+
+
+def _rows(config, view, now=None):
+    return agg.digest_items(config, view, now)
+
+
+def test_the_digest_prints_render_header_unchanged_then_one_row_per_trigger(tmp_path, monkeypatch):
+    _thresholds(monkeypatch, tmp_path)
+    git = _git(tmp_path, ("plat-19m",))
+    result = _result(tmp_path, name="rgw-fail-1", lane="tests", verdict="FAIL")
+    view = _view(git, _run_set(tmp_path, ()), results=(result,))
+    config = _config(tmp_path)
+
+    text = _digest(config, view, monkeypatch)
+
+    # The header is read by the SAME handler, so its own PHASE reads the caller's claim; comparing
+    # against a hand-built view would compare two different environments.
+    runtime = FakeRuntime()
+    assert agg.run(Args(header=True), runtime, config=config) == 0
+    header = str(runtime.output.last)
+    assert text.startswith(header)
+    assert "DIGEST 1: need a look" in text
+    assert f"GATE tests FAIL v1001 {'2' * 9} [{tmp_path / 'gates' / 'rgw-fail-1' / 'lane.log'}]" in text
+
+
+def test_two_digests_of_an_unchanged_estate_are_byte_identical(tmp_path, monkeypatch):
+    _thresholds(monkeypatch, tmp_path)
+    git = _git(tmp_path, ("plat-19m",))
+    view = _view(git, _run_set(tmp_path, ()), results=(_result(tmp_path, verdict="FAIL"),))
+
+    first = _digest(_config(tmp_path), view, monkeypatch)
+    second = _digest(_config(tmp_path), view, monkeypatch)
+
+    # THE ORACLE the whole design rests on (decision section 6 step 2): no moving timestamp,
+    # no re-stated verdict, nothing that changes while the estate does not.
+    assert first == second
+    assert "2026-" not in first
+
+
+def test_an_empty_estate_still_prints_that_the_digest_is_empty(tmp_path, monkeypatch):
+    _thresholds(monkeypatch, tmp_path)
+    # A state directory with no hook log: the recorder is configured and simply has nothing.
+    monkeypatch.setenv("CTX_STATE_DIR", str(tmp_path / "state"))
+    view = _view(_git(tmp_path, ()), _run_set(tmp_path, ()))
+
+    rows = _rows(_config(tmp_path), view, now=4000.0)
+
+    assert rows == []
+    assert agg.render_digest(rows) == "DIGEST 0: " + agg.DIGEST_EMPTY + "\n"
+
+
+def test_the_digest_refuses_json_before_reading_any_source(monkeypatch, tmp_path):
+    calls: list[str] = []
+
+    def refuse(config):
+        calls.append("read")
+        return _run_set(tmp_path, ())
+
+    monkeypatch.setattr(ag_runs, "read", refuse)
+
+    with pytest.raises(CliFailure, match="cannot be combined with --json") as raised:
+        agg.run(Args(digest=True), FakeRuntime(json_mode=True), config=_config(tmp_path))
+
+    assert raised.value.exit_code == 2
+    assert raised.value.hint == "drop one of --header / --digest / --json"
+    assert calls == []
+
+
+def test_the_estate_cli_reports_the_digest_refusal_with_exit_two(capsys):
+    from agctl import cli as agcli
+
+    code = agcli.build_cli(agcli.CliIdentity("AGCTL", "1.0.0", "n", "agctl")).run(
+        argv=["estate", "--digest", "--json"]
+    )
+
+    assert code == 2
+    assert "cannot be combined" in capsys.readouterr().err
+
+
+def test_a_mutation_lane_over_budget_with_zero_survived_and_zero_fail_is_unproven(tmp_path, monkeypatch):
+    _thresholds(monkeypatch, tmp_path)
+    lane_log = tmp_path / "gates" / "rgw-budget-1" / "lane.log"
+    lane_log.parent.mkdir(parents=True)
+    lane_log.write_text("KILLED: a\nKILLED: b\nstatus: running\n", encoding="utf-8")
+    result = _result(tmp_path, name="rgw-budget-1", verdict="BUDGET_EXCEEDED")
+    view = _view(_git(tmp_path, ()), _run_set(tmp_path, ()), results=(result,))
+
+    rows = _rows(_config(tmp_path), view, now=4000.0)
+
+    assert rows == [(
+        "GATE",
+        "tests BUDGET_EXCEEDED v1001 " + "2" * 9,
+        str(lane_log),
+        "2 KILLED 0 SURVIVED 0 FAIL -- UNPROVEN (AGC-51)",
+    )]
+    assert agg._mutation_counts(lane_log) == (2, 0, 0)
+
+
+def test_a_mutation_lane_with_evidence_is_not_unproven_and_a_missing_log_says_so(tmp_path, monkeypatch):
+    _thresholds(monkeypatch, tmp_path)
+    lane_log = tmp_path / "gates" / "rgw-budget-2" / "lane.log"
+    lane_log.parent.mkdir(parents=True)
+    lane_log.write_text("KILLED: a\nSURVIVED: b\nFAIL: c\n", encoding="utf-8")
+    evidenced = _result(tmp_path, name="rgw-budget-2", verdict="BUDGET_EXCEEDED")
+    missing = _result(tmp_path, name="rgw-budget-3", verdict="BUDGET_EXCEEDED", sha="3" * 40)
+
+    rows = _rows(_config(tmp_path), _view(_git(tmp_path, ()), _run_set(tmp_path, ()), results=(evidenced, missing), now=4000.0), now=4000.0)
+
+    notes = {row[2]: row[3] for row in rows}
+    assert notes[str(lane_log)] == "1 KILLED 1 SURVIVED 1 FAIL"
+    assert "progress unknown: no readable lane.log counts" in notes[
+        str(tmp_path / "gates" / "rgw-budget-3" / "lane.log")
+    ]
+    assert agg._mutation_counts(tmp_path / "nope" / "lane.log") is None
+
+
+def test_a_passing_gate_is_not_a_trigger_and_an_unknown_verdict_still_is(tmp_path, monkeypatch):
+    _thresholds(monkeypatch, tmp_path)
+    passed = _result(tmp_path, name="rgw-pass", verdict="PASS")
+    unknown = _result(tmp_path, name="rgw-unknown", verdict="UNKNOWN")
+    view = _view(_git(tmp_path, ()), _run_set(tmp_path, ()), results=(passed, unknown), now=4000.0)
+
+    rows = _rows(_config(tmp_path), view, now=4000.0)
+
+    assert [(row[0], row[1]) for row in rows] == [("GATE", "tests UNKNOWN v1001 " + "2" * 9)]
+
+
+def test_an_ended_run_that_nobody_acted_on_names_its_evidence_file(tmp_path, monkeypatch):
+    _thresholds(monkeypatch, tmp_path)
+    done = tmp_path / "runs" / "r-uncommitted.done"
+    done.parent.mkdir(parents=True)
+    done.write_text("EXIT=0 OUTCOME=UNCOMMITTED\n", encoding="utf-8")
+    uncommitted = _record("r-uncommitted", source=str(tmp_path / "runs"), outcome="UNCOMMITTED", paths={"done": done})
+    # A YIELD position is a run that stopped, whether or not its outcome class says so.
+    last = tmp_path / "runs" / "r-yield.last.txt"
+    last.write_text("YIELD run=r-yield gauge=212k\n", encoding="utf-8")
+    yielded = _record("r-yield", source=str(tmp_path / "runs"), outcome="", last_state="YIELD", paths={"last.txt": last})
+    # Neither a trigger nor evidence: the row is not invented for an ordinary fallback.
+    plain = _record("r-plain", source=str(tmp_path / "runs"), outcome="FAILED", paths={})
+    view = _view(_git(tmp_path, ()), _run_set(tmp_path, (uncommitted, yielded, plain)), now=4000.0)
+
+    rows = _rows(_config(tmp_path), view, now=4000.0)
+
+    assert rows == [
+        ("RUN-ENDED", "r-uncommitted UNCOMMITTED", str(done), ""),
+        ("RUN-ENDED", "r-yield YIELD", str(last), ""),
+    ]
+
+
+def test_an_ended_run_with_no_record_path_names_the_runs_directory_as_evidence(tmp_path, monkeypatch):
+    _thresholds(monkeypatch, tmp_path)
+    record = _record("r-success", source=str(tmp_path / "runs"), outcome="SUCCESS", paths={})
+    view = _view(_git(tmp_path, ()), _run_set(tmp_path, (record,)), now=4000.0)
+
+    rows = _rows(_config(tmp_path), view, now=4000.0)
+
+    assert rows == [("RUN-ENDED", "r-success SUCCESS", str(tmp_path / "runs"), "")]
+
+
+def _active_with_live(tmp_path, run_id, payload_text):
+    (tmp_path / "runs").mkdir(parents=True, exist_ok=True)
+    live = tmp_path / "runs" / f"{run_id}.live"
+    lock = tmp_path / "runs" / f"{run_id}.lock"
+    live.write_text(payload_text, encoding="utf-8")
+    lock.touch()
+    record = _record(run_id, source=str(tmp_path / "runs"), files=("live", "lock"), outcome="",
+                     paths={"live": live, "lock": lock})
+    return record, lock
+
+
+def test_a_stalled_or_hung_live_run_is_a_trigger_and_a_working_tool_is_not(tmp_path, monkeypatch):
+    _thresholds(monkeypatch, tmp_path)
+    stalled, stalled_lock = _active_with_live(tmp_path, "r-stalled", '{"last_event_epoch": 1000}')
+    hung, hung_lock = _active_with_live(
+        tmp_path, "r-hung",
+        '{"last_event_epoch": 3999, "tool_in_flight": "Bash", "progress_measured": false,'
+        ' "tool_in_flight_started_epoch": 2000}',
+    )
+    working, working_lock = _active_with_live(
+        tmp_path, "r-working",
+        '{"last_event_epoch": 3990, "tool_in_flight": "Bash", "progress_measured": true,'
+        ' "tool_in_flight_started_epoch": 3990, "progress_epoch": 3995}',
+    )
+    view = _view(
+        _git(tmp_path, ()),
+        _run_set(tmp_path, (stalled, hung, working)),
+        locks=_held((stalled_lock, hung_lock, working_lock)),
+        now=4000.0,
+    )
+
+    rows = _rows(_config(tmp_path), view, now=4000.0)
+
+    labels = [(row[0], row[1]) for row in rows]
+    assert labels == [
+        ("RUN-STALLED", "r-stalled <1h"),
+        ("RUN-HUNG-TOOL", "r-hung <1h"),
+    ]
+
+
+def test_a_hung_tool_with_measured_progress_still_needs_the_progress_age_to_be_old(tmp_path, monkeypatch):
+    _thresholds(monkeypatch, tmp_path)
+    old_progress, old_lock = _active_with_live(
+        tmp_path, "r-old-progress",
+        '{"last_event_epoch": 3999, "tool_in_flight": "Bash", "progress_measured": true,'
+        ' "tool_in_flight_started_epoch": 2000, "progress_epoch": 1000}',
+    )
+    unmeasured, unmeasured_lock = _active_with_live(
+        tmp_path, "r-unmeasured",
+        '{"last_event_epoch": 3999, "tool_in_flight": "Bash",'
+        ' "tool_in_flight_started_epoch": 2000}',
+    )
+    view = _view(
+        _git(tmp_path, ()),
+        _run_set(tmp_path, (old_progress, unmeasured)),
+        locks=_held((old_lock, unmeasured_lock)),
+        now=4000.0,
+    )
+
+    rows = _rows(_config(tmp_path), view, now=4000.0)
+
+    assert [row[1] for row in rows] == ["r-old-progress <1h", "r-unmeasured <1h"]
+
+
+def test_a_live_sidecar_that_cannot_be_read_is_reported_rather_than_skipped(tmp_path, monkeypatch):
+    _thresholds(monkeypatch, tmp_path)
+    broken, lock = _active_with_live(tmp_path, "r-broken", "{not json")
+    # A JSON ARRAY is readable but not an object: still an unknown payload.
+    array, array_lock = _active_with_live(tmp_path, "r-array", "[]")
+    # A held lock with no live sidecar is undecidable progress, not an invented stall.
+    no_live_lock = tmp_path / "runs" / "r-no-live.lock"
+    no_live_lock.touch()
+    no_live = _record("r-no-live", source=str(tmp_path / "runs"), files=("lock",), outcome="",
+                      paths={"lock": no_live_lock})
+    view = _view(
+        _git(tmp_path, ()),
+        _run_set(tmp_path, (broken, array, no_live)),
+        locks=_held((lock, array_lock, no_live_lock)),
+        now=4000.0,
+    )
+
+    rows = _rows(_config(tmp_path), view, now=4000.0)
+
+    assert [(row[0], row[1]) for row in rows] == [
+        ("RUN-UNKNOWN", "r-broken live sidecar is not readable JSON"),
+        ("RUN-UNKNOWN", "r-array live sidecar is not readable JSON"),
+    ]
+    assert agg._live_payload(None) is None
+    assert agg._live_payload(tmp_path / "runs" / "missing.live") is None
+
+
+@pytest.mark.parametrize("epoch", [None, True, "1000", 5000])
+def test_an_age_needs_a_number_that_is_not_in_the_future(epoch):
+    assert agg._age(4000.0, epoch) is None
+
+
+def test_a_print_transport_is_an_unsteerable_launch_and_rpc_or_absent_is_not(tmp_path, monkeypatch):
+    _thresholds(monkeypatch, tmp_path)
+    print_run = _record("r-print", source=str(tmp_path / "runs"), outcome="", paths={})
+    rpc_run = _record("r-rpc", source=str(tmp_path / "runs"), outcome="", paths={})
+    absent_run = _record("r-absent", source=str(tmp_path / "runs"), outcome="", paths={})
+    (tmp_path / "runs").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "runs" / "r-print.transport").write_text("print\n", encoding="utf-8")
+    (tmp_path / "runs" / "r-rpc.transport").write_text("rpc\n", encoding="utf-8")
+    (tmp_path / "runs" / "r-absent.transport").write_text("\n", encoding="utf-8")
+    view = _view(
+        _git(tmp_path, ()),
+        _run_set(tmp_path, (print_run, rpc_run, absent_run)),
+        locks=ag_sources.LockTable((), True, ""),
+        now=4000.0,
+    )
+
+    rows = _rows(_config(tmp_path), view, now=4000.0)
+
+    assert [(row[0], row[1]) for row in rows] == [
+        ("LAUNCH", "r-print transport=print -- not steerable by design (AGC-50)")
+    ]
+    assert agg._transport(tmp_path / "runs" / "r-absent.transport") == ""
+    assert agg._transport(tmp_path / "runs" / "does-not-exist.transport") == ""
+
+
+def test_a_blocked_call_is_one_content_free_row_naming_the_hook_log(tmp_path, monkeypatch):
+    _thresholds(monkeypatch, tmp_path)
+    state = tmp_path / "state"
+    (state / "hooks").mkdir(parents=True)
+    log = state / "hooks" / "hook-log.jsonl"
+    log.write_text(
+        '{"ev": "PostToolUse", "keys": ["session_id"]}\n'
+        '{not json\n'
+        '{"ev": "blocked-call", "tool": "Bash", "reason": "tmux guard: host server call refused"}\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CTX_STATE_DIR", str(state))
+    view = _view(_git(tmp_path, ()), _run_set(tmp_path, ()))
+
+    rows = _rows(_config(tmp_path), view, now=4000.0)
+
+    assert rows == [(
+        "BLOCKED-CALL",
+        "Bash tmux guard: host server call refused",
+        str(log),
+        "",
+    )]
+
+
+def test_no_state_directory_is_reported_instead_of_silence_and_tail_reads_survive_junk(tmp_path, monkeypatch):
+    _thresholds(monkeypatch, tmp_path)
+    monkeypatch.delenv("CTX_STATE_DIR", raising=False)
+    # No repo beside the config and no repo state: the recorder's location is genuinely unknown.
+    view = _view(gitstate.GitView("", (), frozenset(), "unknown", "no git work tree"), _run_set(tmp_path, ()))
+
+    rows = _rows(_config(tmp_path, repo_state_dir=None), view, now=4000.0)
+
+    assert [row[0] for row in rows] == ["BLOCKED-UNKNOWN"]
+    assert "no hook state directory" in rows[0][1]
+
+    # An unreadable log is empty, not an exception; a very old blocked line outside the tail
+    # window is not re-reported forever.
+    assert agg._blocked_calls(tmp_path / "missing.jsonl") == []
+    assert agg._blocked_calls(tmp_path) == []
+
+
+def test_the_hook_log_path_prefers_the_environment_then_the_controller_home_then_the_repo(tmp_path, monkeypatch):
+    monkeypatch.setenv("CTX_STATE_DIR", str(tmp_path / "explicit"))
+    assert agg._hook_log_path(_config(tmp_path, repo_state_dir=tmp_path / "rs"), "")[0] == (
+        tmp_path / "explicit" / "hooks" / "hook-log.jsonl"
+    )
+
+    monkeypatch.delenv("CTX_STATE_DIR")
+    assert agg._hook_log_path(_config(tmp_path, repo_state_dir=tmp_path / "rs"), "")[0] == (
+        tmp_path / "rs" / "hooks" / "hook-log.jsonl"
+    )
+    assert agg._hook_log_path(_config(tmp_path, repo_state_dir=None), "") == (
+        None, "no hook state directory: set CTX_STATE_DIR or keep a .controller-state beside the repo"
+    )
+
+    repo = tmp_path / "repo"
+    (repo / ".controller-state").mkdir(parents=True)
+    assert agg._hook_log_path(_config(tmp_path, repo_state_dir=None), str(repo))[0] == (
+        repo / ".controller-state" / "hooks" / "hook-log.jsonl"
+    )
+
+
+def test_a_setting_has_no_literal_default_and_its_precedence_is_env_then_host_then_shipped(tmp_path, monkeypatch):
+    config = _config(tmp_path)
+    repo = tmp_path / "repo"
+    (repo / "scripts" / "controller").mkdir(parents=True)
+
+    monkeypatch.setenv(agg.STALL_SETTING, "30")
+    assert agg._setting(agg.STALL_SETTING, config, str(repo)) == (30, "")
+
+    monkeypatch.setenv(agg.STALL_SETTING, "thirty")
+    value, detail = agg._setting(agg.STALL_SETTING, config, str(repo))
+    assert value is None and "is not integer seconds" in detail
+
+    monkeypatch.setenv(agg.STALL_SETTING, "0")
+    value, detail = agg._setting(agg.STALL_SETTING, config, str(repo))
+    assert value is None and "is not a positive integer" in detail
+
+    monkeypatch.delenv(agg.STALL_SETTING)
+    value, detail = agg._setting(agg.STALL_SETTING, config, str(repo))
+    assert value is None and "is not set" in detail and ".env.controller.local" in detail
+
+    shipped = repo / "scripts" / "controller" / ".env.controller"
+    shipped.write_text("# comment\n\nSOMETHING=1\n" + agg.STALL_SETTING + "=120\n", encoding="utf-8")
+    assert agg._setting(agg.STALL_SETTING, config, str(repo)) == (120, "")
+
+    host = config.home / ".env.controller.local"
+    host.parent.mkdir(parents=True, exist_ok=True)
+    host.write_text(agg.STALL_SETTING + "=90\n", encoding="utf-8")
+    assert agg._setting(agg.STALL_SETTING, config, str(repo)) == (90, "")
+
+    host.write_text(agg.STALL_SETTING + "=ninety\n", encoding="utf-8")
+    value, detail = agg._setting(agg.STALL_SETTING, config, str(repo))
+    assert value is None and "is not integer seconds" in detail
+
+    host.write_text(agg.STALL_SETTING + "=-1\n", encoding="utf-8")
+    value, detail = agg._setting(agg.STALL_SETTING, config, str(repo))
+    assert value is None and "is not a positive integer" in detail
+
+
+def test_the_digest_says_when_a_stall_threshold_could_not_be_resolved(tmp_path, monkeypatch):
+    monkeypatch.delenv(agg.STALL_SETTING, raising=False)
+    monkeypatch.delenv(agg.HUNG_SETTING, raising=False)
+    monkeypatch.setenv("CTX_STATE_DIR", str(tmp_path / "hook-state"))
+    view = _view(_git(tmp_path, ()), _run_set(tmp_path, ()), now=4000.0)
+
+    rows = _rows(_config(tmp_path), view, now=4000.0)
+
+    assert [row[0] for row in rows] == ["STALL-CONFIG"]
+    assert agg.STALL_SETTING in rows[0][1] and agg.HUNG_SETTING in rows[0][1]
+    assert rows[0][2] == str(tmp_path / "home" / ".env.controller.local")
+
+
+def test_only_the_resolved_thresholds_are_applied(tmp_path, monkeypatch):
+    # A stall threshold with no hung threshold still decides STALLED, and vice versa: an
+    # unresolved setting costs only its own check.
+    monkeypatch.setenv(agg.STALL_SETTING, "600")
+    monkeypatch.delenv(agg.HUNG_SETTING, raising=False)
+    monkeypatch.setenv("CTX_STATE_DIR", str(tmp_path / "hook-state"))
+    stalled, lock = _active_with_live(tmp_path, "r-stall-only", '{"tool_in_flight": "Bash", "tool_in_flight_started_epoch": 1000, "last_event_epoch": 1000}')
+    view = _view(_git(tmp_path, ()), _run_set(tmp_path, (stalled,)), locks=_held((lock,)), now=4000.0)
+    rows = _rows(_config(tmp_path), view, now=4000.0)
+    assert [row[0] for row in rows] == ["STALL-CONFIG", "RUN-STALLED"]
+    assert rows[1][1] == "r-stall-only <1h"
+
+    monkeypatch.delenv(agg.STALL_SETTING)
+    monkeypatch.setenv(agg.HUNG_SETTING, "1800")
+    hung, hung_lock = _active_with_live(tmp_path, "r-hung-only", '{"last_event_epoch": 3999, "tool_in_flight": "Bash", "progress_measured": false, "tool_in_flight_started_epoch": 1000}')
+    view = _view(_git(tmp_path, ()), _run_set(tmp_path, (hung,)), locks=_held((hung_lock,)), now=4000.0)
+    rows = _rows(_config(tmp_path), view, now=4000.0)
+    assert [row[0] for row in rows] == ["STALL-CONFIG", "RUN-HUNG-TOOL"]
+    assert rows[1][1] == "r-hung-only <1h"
+
+
+def test_the_digest_row_body_is_bounded_where_it_is_composed():
+    long_tool = "Bash " + "x" * 400
+    text = agg.render_digest([("BLOCKED-CALL", long_tool, "/some/evidence.jsonl", "")])
+
+    line = text.splitlines()[1]
+    assert "~" in line
+    body = line[len("BLOCKED-CALL "):].split(" [")[0]
+    assert len(body.encode("utf-8")) <= agg.DIGEST_BODY_LIMIT
+
+    # A note travels in parentheses, bounded the same way; a row with no evidence still
+    # renders (BLOCKED-UNKNOWN has none) rather than being dropped.
+    with_note = agg.render_digest([("BLOCKED-UNKNOWN", "no state", "", "x" * 400)])
+    note_line = with_note.splitlines()[1]
+    assert note_line.startswith("BLOCKED-UNKNOWN no state")
+    assert "(x" in note_line and note_line.endswith("~)")
+
+
+def test_the_digest_section_is_capped_by_whole_lines_with_its_own_marker():
+    items = [("BLOCKED-CALL", f"Bash reason-{index} " + "y" * 100, f"/very/long/evidence/path/{index}.jsonl", "")
+             for index in range(200)]
+
+    text = agg.render_digest(items)
+
+    assert len(text.encode("utf-8")) <= agg.DIGEST_LIMIT
+    assert text.splitlines()[0].startswith("DIGEST 200:")
+    assert text.rstrip("\n").splitlines()[-1] == agg.DIGEST_MARKER
+
+
+def test_the_header_prints_the_watch_registry_as_one_monitors_row(tmp_path):
+    view = _view(
+        _git(tmp_path, ()),
+        _run_set(tmp_path, ()),
+        monitors=("sess-1 gate:agctl-tests", "sess-1 run:agc52"),
+        handover=None,
+    )
+
+    text = agg.render_header(agg.rows_from_inputs(view), view)
+
+    assert "MONITORS 2: sess-1 gate:agctl-tests; sess-1 run:agc52" in text
+
+    # A corrupt record is named as unreadable and never hides the rest.
+    broken = _view(
+        _git(tmp_path, ()),
+        _run_set(tmp_path, ()),
+        monitors_detail="bad at /watches/bad.json",
+        handover=None,
+    )
+    assert "MONITORS 0: none [unreadable: bad at /watches/bad.json]" in agg.render_header(
+        agg.rows_from_inputs(broken), broken
+    )
+    assert agg._monitors_items([
+        {"session": "s1", "subscriptions": [{"id": "gate:x"}]},
+        {"session": "bad", "state": "unreadable", "path": "/p"},
+    ]) == (("s1 gate:x",), "bad at /p")
+
+
+def test_read_view_reads_the_watch_registry_from_the_resolved_home(tmp_path, monkeypatch):
+    from agctl import watch
+
+    config = _config(tmp_path)
+    watch.add(config.home, session="s1", kind="gate", selector="x")
+    (config.home / "watches" / "bad.json").write_text("{not json", encoding="utf-8")
+    monkeypatch.setattr(gitstate, "discover_root", lambda repo, cwd: (str(tmp_path / "repo"), ""))
+    monkeypatch.setattr(gitstate, "read_view", lambda root: _git(tmp_path, ()))
+    monkeypatch.setattr(ag_sources, "read_proc_locks", lambda: ag_sources.LockTable((), True, ""))
+    monkeypatch.setattr(ag_sources, "scan_gate_slots", lambda config, locks: ag_sources.SlotScan(()))
+    monkeypatch.setattr(ag_sources, "scan_results", lambda config: ag_sources.GateScan(()))
+    monkeypatch.setattr(ag_sources, "scan_peers", lambda config: ag_sources.PeerScan(()))
+    monkeypatch.setattr(ag_sources, "read_own_handover", lambda config: ("/h", 10.0, ""))
+    monkeypatch.setattr(ag_runs, "read", lambda config: _run_set(tmp_path, ()))
+
+    view = agg.read_view(config, now=4000.0)
+
+    assert view.monitors == ("s1 gate:x",)
+    assert "bad at" in view.monitors_detail
+
+
+def test_a_setting_with_no_repo_root_reads_only_the_host_file_and_says_what_it_tried(tmp_path, monkeypatch):
+    monkeypatch.delenv(agg.STALL_SETTING, raising=False)
+    config = _config(tmp_path)
+
+    value, detail = agg._setting(agg.STALL_SETTING, config, "")
+
+    assert value is None
+    assert detail == f"{agg.STALL_SETTING} is not set (tried {config.home / '.env.controller.local'})"
+
+    # A shipped file whose lines are all comments or not this key is exhaustion, not a value.
+    repo = tmp_path / "repo"
+    (repo / "scripts" / "controller").mkdir(parents=True)
+    (repo / "scripts" / "controller" / ".env.controller").write_text(
+        "# only comments\n\nOTHER=1\n", encoding="utf-8"
+    )
+    value, detail = agg._setting(agg.STALL_SETTING, config, str(repo))
+
+    assert value is None
+    assert "is not set" in detail
+
+
+def test_a_hung_tool_with_fresh_progress_is_long_not_hung_and_a_young_tool_is_no_trigger():
+    now = 4000.0
+    measured_and_fresh = {
+        "tool_in_flight": "Bash",
+        "tool_in_flight_started_epoch": 2000,
+        "progress_measured": True,
+        "progress_epoch": 3999,
+        "last_event_epoch": 3999,
+    }
+    # Old tool, MEASURED progress that is fresh: LONG-TOOL, not HUNG-TOOL, and no stall.
+    assert agg._run_health(measured_and_fresh, now, 600, 1800) is None
+    young = {"tool_in_flight": "Bash", "tool_in_flight_started_epoch": 3990, "last_event_epoch": 3990}
+    # No stall threshold resolved: a young tool is not a trigger and the None stall branch is
+    # taken, which is what keeps an unresolved setting from inventing one.
+    assert agg._run_health(young, now, None, 1800) is None
+
+
+def test_a_repo_root_without_a_controller_state_is_reported_not_guessed(tmp_path, monkeypatch):
+    monkeypatch.delenv("CTX_STATE_DIR", raising=False)
+    repo = tmp_path / "repo-no-state"
+    repo.mkdir()
+
+    log_path, detail = agg._hook_log_path(_config(tmp_path, repo_state_dir=None), str(repo))
+
+    assert log_path is None
+    assert "no hook state directory" in detail

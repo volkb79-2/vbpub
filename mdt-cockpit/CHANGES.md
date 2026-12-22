@@ -4,6 +4,25 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
+### Changed
+- **`claude-od`: the model is pinned by `ANTHROPIC_MODEL` and the Anthropic tier aliases are
+  retired (CTL-122).** The shipped settings mapped `sonnet`/`opus`/`haiku` through
+  `ANTHROPIC_DEFAULT_SONNET_MODEL`/`_OPUS_`/`_HAIKU_MODEL`, so a session PRINTED `sonnet[1m]`
+  while it ran `deepseek-v4.1-flash-eco`; the printed tier then disagreed with
+  `modelSettings`/`autoCompactWindow`, which the harness keys by the real id. Lab-measured
+  (4 cases): `ANTHROPIC_MODEL=<real id>` IS honoured on the route — including when the user
+  settings file says `model: sonnet` — while deletion ALONE makes the CLI invent
+  `claude-sonnet-5-5` and fail on the gateway. So the launcher now refuses a tier word on
+  `--model` by name, and refuses an unpinned session at launch, instead of letting either
+  surface three seconds later as an auth-shaped error. The shipped `autoCompactWindow` moves
+  200000 → **300000**, one number shared with `docs/AI-HARNESSES.md`: Claude Code assumes a 1M
+  window for an id it does not know, the route's budget is 328000, and a trigger AT that
+  ceiling would let the summarising request be the one that overflows. `[1m]` in the footer
+  will NOT disappear — the guess is in the harness's model table (measured: it
+  logs `unrecognized_model` and assumes 1000000), so the window is set explicitly instead.
+  Guards in `scripts/test_docs_in_sync.py` fail on the pre-change file: a pinned real id, no
+  tier alias, and the window strictly below the budget AND equal to the documented number.
+
 ### Added
 - **`scripts/rollout-cockpit-tools.sh` — carry a newer published first-party tool into a running
   cockpit without an image rebuild.** The image is rebuilt on its own cadence, so `/opt/mdt/venv`

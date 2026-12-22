@@ -9,6 +9,7 @@ import select
 import signal
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 from collections import Counter
@@ -140,7 +141,18 @@ def test_cli_extended_floor_carries_the_shared_renderer_and_procio():
     pyproject = tomllib.loads((project / "pyproject.toml").read_text(encoding="utf-8"))
 
     dependencies = pyproject["project"]["dependencies"]
-    assert "cli-extended>=0.8.0" in dependencies
+    # The floor VALUE is pyproject's policy (CLI-EXT-51 raised it to 0.8.1);
+    # this oracle judges the property — the declared floor is at least the
+    # release that carries the shared renderer and procio. A literal here
+    # went stale the moment the floor moved and turned the whole lane red on a
+    # correct tree.
+    floors = [
+        dep for dep in dependencies
+        if dep.split(">=")[0].split("[")[0] == "cli-extended"
+    ]
+    assert floors, "cli-extended is a real wheel dependency (CX-D1), never vendored"
+    minimum = tuple(int(part) for part in floors[0].split(">=")[1].split("."))
+    assert minimum >= (0, 8, 0), floors[0]
     assert LineStreamRenderer is not None
     assert callable(run_capture) and callable(run_streaming)
     assert engine.COMPOSE_UP_NO_PROGRESS_SECONDS == 1800
@@ -315,6 +327,267 @@ def test_run_cmd_timeout_reaps_the_child_group_and_lingering_grandchild(
     with pytest.raises(ProcessLookupError):
         os.killpg(leader_pid, 0)
 
+
+_TERMINATION_HANDLER_TIMEOUT_SECONDS = 10
+
+
+class _InterruptedByTheChildsSignal(Exception):
+    """A caller's own SIGTERM handler that raises instead of merely recording it."""
+
+
+# The child every interrupt arm shares. It publishes the leader's pid and the pid of a
+# backgroundised grandchild -- the grandchild is what still holds BOTH pipes after the
+# leader exits -- and then signals the Python process that supervises it: the leader
+# itself unless LEADER_EXITS makes a helper do it, and nobody when SELF_SIGNAL is 0 (the
+# arm where the TEST signals that process).
+_INTERRUPTING_CHILD = (
+    'printf "%s\\n" "$$" > "$PID_FILE"\n'
+    '/bin/sleep 600 &\n'
+    'grandchild=$!\n'
+    'printf "%s\\n" "$grandchild" >> "$PID_FILE"\n'
+    'if [ "$LEADER_EXITS" = "1" ]; then\n'
+    '    TARGET=$PPID; export TARGET\n'
+    '    /bin/sh -c \'sleep "$INTERRUPT_SETTLE_SECONDS"; '
+    'kill -s "$INTERRUPT_SIGNAL" "$TARGET"\' &\n'
+    '    printf "%s\\n" "$!" >> "$PID_FILE"\n'
+    '    exit 0\n'
+    'fi\n'
+    'if [ "$SELF_SIGNAL" != "0" ]; then\n'
+    '    sleep "$INTERRUPT_SETTLE_SECONDS"\n'
+    '    kill -s "$INTERRUPT_SIGNAL" "$PPID"\n'
+    'fi\n'
+    'wait'
+)
+
+_CHILD_START_SECONDS = 30.0
+
+# The real ciu process arm 2 signals: it captures a child exactly as a CIU verb does.
+_CIU_CHILD_CAPTURE = (
+    "import os, sys\n"
+    "from ciu.procutil import run_cmd\n"
+    "run_cmd([sys.argv[1]], timeout=60, env=dict(os.environ))\n"
+    "raise SystemExit(0)\n"
+)
+
+
+def _interrupting_child(
+    tmp_path: Path, *, signum: int, leader_exits: bool, self_signal: bool = True,
+) -> tuple[Path, dict[str, str], Path]:
+    """The signalling child, the environment it reads, and the pid file it publishes."""
+    pid_file = tmp_path / "pids"
+    executable = _write_executable(tmp_path / "interrupted-child", _INTERRUPTING_CHILD)
+    env = dict(os.environ)
+    env["PID_FILE"] = str(pid_file)
+    env["INTERRUPT_SETTLE_SECONDS"] = "0.5"
+    env["INTERRUPT_SIGNAL"] = signal.Signals(signum).name.removeprefix("SIG")
+    env["LEADER_EXITS"] = "1" if leader_exits else "0"
+    env["SELF_SIGNAL"] = "1" if self_signal else "0"
+    return executable, env, pid_file
+
+
+def _published_pids(pid_file: Path, count: int) -> list[int]:
+    """Wait, bounded, for *count* published pids: a child that never publishes is a failure."""
+    deadline = time.monotonic() + _CHILD_START_SECONDS
+    published: list[int] = []
+    while time.monotonic() < deadline:
+        if pid_file.exists():
+            published = [int(value) for value in pid_file.read_text(encoding="utf-8").split()]
+            if len(published) >= count:
+                return published
+        time.sleep(0.02)
+    raise AssertionError(
+        f"the child published {len(published)} pids, not {count}, "
+        f"within {_CHILD_START_SECONDS}s"
+    )
+
+
+def _assert_the_group_died_without_force(pid_file: Path) -> None:
+    """Every pid the child published must exit ON ITS OWN: a forced kill is a survived interrupt.
+
+    ``_reap_pid`` polls a pidfd, so this is a bounded wait for the death, never a fixed
+    sleep, and it also collects the signalling helper and any zombie the container's PID 1
+    has not taken. A killed grandchild stays a group MEMBER as a zombie until then, which
+    is exactly what "gone" means here (it has exited and can run nothing).
+    """
+    written = _published_pids(pid_file, 2)
+    assert _reap_pid(written[1], signal_first=False) is False, (
+        "the interrupt left the group's grandchild running"
+    )
+    assert _reap_pid(written[0], signal_first=False) is False
+    for pid in written[2:]:
+        _reap_pid(pid, signal_first=False)
+
+
+def test_run_cmd_captures_on_the_main_thread(monkeypatch):
+    """The capture MUST be the main thread's: it is the only thread procio installs from.
+
+    cli-extended 0.8.1's ``_SignalScope`` installs handlers from the main thread only, so
+    the property this package relies on is not "a workaround exists" but "the call goes to
+    the one thread that can honour a caller's handler" (CLI-EXT-51).
+
+    A caller handler IS installed here on purpose: it is the shape CIU-234's branch keyed
+    on, so restoring that branch makes this assertion the one that fails (the recorded
+    thread is then a worker). Without it, a restored branch would simply not fire and this
+    arm could never go red — a witness that cannot fail is not a witness.
+    """
+    seen: list[object] = []
+    real = procutil.procio.run_capture
+
+    def record(argv, **kwargs):
+        seen.append(threading.current_thread())
+        return real(argv, **kwargs)
+
+    monkeypatch.setattr(procutil.procio, "run_capture", record)
+    previous = signal.signal(signal.SIGTERM, lambda _signum, _frame: None)
+    try:
+        assert run_cmd(["sh", "-c", "printf ok"]).stdout == "ok"
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert seen == [threading.main_thread()]
+
+
+@pytest.mark.requires_contained_cgroup
+@pytest.mark.estate_allow(
+    "short-timeout",
+    reason="the command timeout is a deadlock failsafe; the child's own signal decides the assertion",
+    backlog="CIU-234",
+)
+@pytest.mark.parametrize("leader_exits", [False, True])
+def test_a_callers_raising_sigterm_handler_survives_and_the_child_dies(
+    tmp_path, leader_exits,
+):
+    """Arm 1 (CIU-232): a caller's own RAISING SIGTERM handler survives, and the child dies.
+
+    ``leader_exits`` is the descendant shape CIU-220 is about: the leader tears down the
+    moment it has signalled, and only a backgroundised grandchild -- still holding both
+    pipes -- is left in the group, so a reap that re-derived the group after the fact would
+    signal nothing. The call runs on the MAIN thread, so procio leaves the caller's handler
+    alone (CLI-EXT-51) and reaps the group in its own exception arm (CIU-234). ``received``
+    is the proof the caller's handler ran; the pidfd oracle is the proof nothing outlived it.
+    """
+    executable, env, pid_file = _interrupting_child(
+        tmp_path, signum=signal.SIGTERM, leader_exits=leader_exits,
+    )
+    received: list[int] = []
+
+    def interrupt(signum, _frame):
+        received.append(signum)
+        raise _InterruptedByTheChildsSignal("the caller's own SIGTERM handler raised")
+
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        with pytest.raises(_InterruptedByTheChildsSignal):
+            run_cmd(
+                [str(executable)], timeout=_TERMINATION_HANDLER_TIMEOUT_SECONDS, env=env
+            )
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+    assert received == [signal.SIGTERM]
+    _assert_the_group_died_without_force(pid_file)
+
+
+@pytest.mark.requires_contained_cgroup
+@pytest.mark.estate_allow(
+    "short-timeout",
+    reason="the command timeout is a deadlock failsafe; the child's own signal decides the assertion",
+    backlog="CIU-234",
+)
+@pytest.mark.parametrize("leader_exits", [False, True])
+def test_a_keyboard_interrupt_mid_capture_leaves_no_child(tmp_path, leader_exits):
+    """Arm 3 (CIU-234's exact symptom): a ``KeyboardInterrupt`` mid-capture leaves no child.
+
+    No caller handler is installed, so SIGINT's DEFAULT disposition is procio's to take
+    over: the scope raises the ``KeyboardInterrupt`` itself and reaps the group before it
+    propagates. CIU-234's symptom needed a helper thread to exist at all; the capture is the
+    main thread's now, and the pidfd oracle is what says the group still died.
+    """
+    executable, env, pid_file = _interrupting_child(
+        tmp_path, signum=signal.SIGINT, leader_exits=leader_exits,
+    )
+    # Pinned explicitly: this arm is about the DEFAULT disposition, so a plugin that
+    # installed its own SIGINT handler must not silently turn it into a different arm.
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            run_cmd(
+                [str(executable)], timeout=_TERMINATION_HANDLER_TIMEOUT_SECONDS, env=env
+            )
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+    _assert_the_group_died_without_force(pid_file)
+
+
+@pytest.mark.requires_contained_cgroup
+@pytest.mark.estate_allow(
+    "short-timeout",
+    reason="the command timeout is a deadlock failsafe; the child's own signal decides the assertion",
+    backlog="CIU-234",
+)
+def test_a_no_handler_capture_still_reaps_on_the_default_disposition(tmp_path):
+    """Arm 4: the common case -- no caller handler -- keeps procio's own disposition.
+
+    A plain no-handler capture returning normally is witnessed by
+    ``test_run_cmd_keeps_text_input_and_replacement_decoding``; this arm is the other half
+    of "still works": with the DEFAULT disposition the scope takes SIGTERM over, the child
+    group dies, and ciu ends like a step (143) exactly as it did before the workaround.
+    """
+    executable, env, pid_file = _interrupting_child(
+        tmp_path, signum=signal.SIGTERM, leader_exits=False,
+    )
+    previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        with pytest.raises(SystemExit) as exited:
+            run_cmd(
+                [str(executable)], timeout=_TERMINATION_HANDLER_TIMEOUT_SECONDS, env=env
+            )
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+    assert exited.value.code == 128 + signal.SIGTERM
+    _assert_the_group_died_without_force(pid_file)
+
+
+@pytest.mark.requires_contained_cgroup
+@pytest.mark.estate_allow(
+    "short-timeout",
+    reason="the 60s capture bound and the 30s wait are deadlock failsafes; the child's exit status decides the assertion",
+    backlog="CIU-234",
+)
+def test_a_sigterm_to_ciu_during_a_capture_ends_ciu_like_a_step(tmp_path):
+    """Arm 2: SIGTERM delivered TO ciu ends it like a step, and no child group outlives it.
+
+    This is the CIU/CLI-EXT contract S8.1b pins, measured on a real ciu process rather
+    than on the test's own thread: the default disposition becomes ``SystemExit(143)``
+    inside ``run_capture``, the group is reaped, and the process exits 143 -- not 0, and
+    not 143 with a surviving grandchild.
+    """
+    executable, env, pid_file = _interrupting_child(
+        tmp_path, signum=signal.SIGTERM, leader_exits=False, self_signal=False,
+    )
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(
+            None,
+            [str(Path(engine.__file__).resolve().parent.parent), env.get("PYTHONPATH")],
+        )
+    )
+    captured = subprocess.Popen(
+        [sys.executable, "-c", _CIU_CHILD_CAPTURE, str(executable)], env=env,
+    )
+    try:
+        _published_pids(pid_file, 2)
+        captured.send_signal(signal.SIGTERM)
+        returncode = captured.wait(timeout=_CHILD_START_SECONDS)
+    finally:
+        if captured.poll() is None:  # a witnesses-only cleanup, never the happy path
+            captured.kill()
+            captured.wait()
+
+    assert returncode == 128 + signal.SIGTERM
+    _assert_the_group_died_without_force(pid_file)
+
+
 def test_malformed_utf8_in_streamed_output_is_replacement_text_and_success(
     tmp_path, monkeypatch
 ):
@@ -345,6 +618,20 @@ def test_run_cmd_keeps_text_input_and_replacement_decoding():
     assert run_cmd(["sh", "-c", "printf '\\377'"]).stdout == "\ufffd"
     assert run_cmd(["sh", "-c", "printf 'a\\r\\nb\\rc\\n'"]).stdout == "a\nb\nc\n"
     assert procutil._decode_output(None) is None
+
+
+def test_run_cmd_binary_returns_the_childs_exact_bytes():
+    """`binary=True` is the arm a caller that judges BYTES must take.
+
+    The text arm is what the committed-root marker grammar refuses to be
+    subject to: a NUL byte survives a decode but invalid UTF-8 becomes U+FFFD,
+    which would turn that grammar's hard refusal into acceptance.
+    """
+    result = run_cmd(["sh", "-c", "printf 'a\\000b\\377'"], binary=True)
+
+    assert result.stdout == b"a\x00b\xff"
+    assert isinstance(result.stderr, bytes)
+    assert run_cmd(["sh", "-c", "printf 'a\\000b\\377'"]).stdout == "a\x00b\ufffd"
 
 
 @pytest.mark.requires_contained_cgroup
@@ -408,32 +695,15 @@ def test_compose_watchdog_maps_to_error_and_prints_the_pre_signal_process_tree(
     assert f"  {report.tree_lines[0]}\n" in console
 
 _UNBOUNDED_EXCEPTIONS = {
-    ("cli.py", "_bake", "subprocess.run", 0): "Buildx --print preview is an unbounded captured query; bounded-drain migration is owned by CIU-233.",
     ("cli.py", "_bake", "subprocess.call", 0): "Buildx's real build inherits terminal stdio, so there is no output pipe to drain.",
     ("dev.py", "run_dev", "subprocess.call", 0): "The HMR loop inherits terminal stdio so interactive input and output stay attached.",
-    ("diagnose.py", "_run", "subprocess.run", 0): "Diagnose is an unbounded captured Docker query; bounded-drain migration is owned by CIU-233.",
-    ("host_enroll.py", "_run", "subprocess.run", 0): "Host enrollment has unbounded captured probes; bounded-drain migration is owned by CIU-233.",
     ("transport_ssh.py", "_ssh_exec_subprocess", "subprocess.run", 0): "SSH execution inherits terminal stdio so prompts and Ctrl-C stay attached.",
     ("transport_ssh.py", "_ssh_probe_subprocess", "subprocess.Popen", 0): "Popen has no timeout argument; this SSH probe streams empty stdin under an absolute deadline and enforces a combined output cap.",
     ("transport_ssh.py", "ssh_sync", "subprocess.run", 0): "rsync inherits terminal stdio for progress and terminal signal delivery.",
     ("transport_ssh.py", "scp_file", "subprocess.run", 0): "scp inherits terminal stdio for progress and terminal signal delivery.",
-    ("workspace.py", "discover_committed_roots", "subprocess.run", 0): "Git-tree inventory is an unbounded captured query; bounded-drain migration is owned by CIU-233.",
-    ("workspace.py", "_tracked_blob", "subprocess.run", 0): "Git object-type lookup is an unbounded captured query; bounded-drain migration is owned by CIU-233.",
-    ("workspace.py", "_validate_committed_marker", "subprocess.run", 0): "Git blob lookup is an unbounded captured query; bounded-drain migration is owned by CIU-233.",
-    ("worktree.py", "_git", "subprocess.run", 0): "The worktree Git adapter is an unbounded captured query; bounded-drain migration is owned by CIU-233.",
     ("worktree.py", "_generate_env_in", "subprocess.run", 0): "Env generation inherits terminal stdio to preserve the child verb's I/O contract.",
     ("worktree.py", "_run_cleanup_child", "subprocess.run", 0): "Non-JSON cleanup inherits terminal stdio so the child owns its visible output.",
-    ("worktree.py", "_run_cleanup_child", "subprocess.run", 1): "JSON cleanup has an unbounded capture; bounded-drain migration is owned by CIU-233.",
     ("worktree.py", "_run_child", "subprocess.run", 0): "Worktree start inherits terminal stdio to preserve the child's signal and output contract.",
-    ("workspace_env.py", "_detect_physical_repo_root", "subprocess.run", 0): "Physical-root detection is an unbounded Docker capture; bounded-drain migration is owned by CIU-233.",
-    ("workspace_env.py", "_detect_host_mdt_tmp", "subprocess.run", 0): "Host temp-path detection is an unbounded Docker capture; bounded-drain migration is owned by CIU-233.",
-    ("workspace_env.py", "_docker_available", "subprocess.run", 0): "Docker availability is an unbounded captured probe; bounded-drain migration is owned by CIU-233.",
-    ("workspace_env.py", "_ensure_network_exists", "subprocess.run", 0): "Network inspection is an unbounded Docker capture; bounded-drain migration is owned by CIU-233.",
-    ("workspace_env.py", "_ensure_network_exists", "subprocess.run", 1): "Network creation is an unbounded Docker capture; bounded-drain migration is owned by CIU-233.",
-    ("workspace_env.py", "_resolve_own_container_name", "subprocess.run", 0): "Own-container inspection is an unbounded Docker capture; bounded-drain migration is owned by CIU-233.",
-    ("workspace_env.py", "_connect_devcontainer_to_network", "subprocess.run", 0): "Network membership inspection is an unbounded Docker capture; bounded-drain migration is owned by CIU-233.",
-    ("workspace_env.py", "_connect_devcontainer_to_network", "subprocess.run", 1): "Network connection is an unbounded Docker capture; bounded-drain migration is owned by CIU-233.",
-    ("workspace_env.py", "_check_tls_access", "subprocess.run", 0): "TLS access checks are unbounded Docker captures; bounded-drain migration is owned by CIU-233.",
     ("workspace_env.py", "update_cert_permissions", "subprocess.run", 0): "Certificate updates inherit terminal stdio so the privileged child reports directly.",
     ("procutil.py", "popen", "subprocess.Popen", 0): "The long-lived run primitive exposes its streams to the caller; only procutil.run_cmd captures.",
 }

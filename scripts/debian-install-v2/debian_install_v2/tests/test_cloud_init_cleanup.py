@@ -117,12 +117,15 @@ def test_install_refuses_replay_before_bootstrap_security_changes(tmp_path, monk
 
 
 def test_retain_mode_does_not_plan_cache_changes():
+    """Retain is recorded as a completed cleanup step so legacy completion can distinguish it."""
     installer = _installer("retain")
 
     installer._cleanup_cloud_init_cache()
 
     assert installer.actions.planned == []
-    installer._mark_step.assert_not_called()
+    installer._mark_step.assert_called_once_with(
+        "cloud_init_cache_cleanup", "skipped", "policy retain",
+    )
 
 
 def test_cleanup_failure_is_not_recorded_as_success():
@@ -172,6 +175,7 @@ def _stage2_harness(*, fail_before_cleanup: bool = False):
     installer._configure_zswap = configure_zswap
     installer._configure_iocost = lambda: events.append("iocost")
     installer._configure_cgroup2_flags = lambda: events.append("cgroup2")
+    installer._configure_tmp_size = lambda: events.append("tmp-size")
     installer._activate_swap_partitions = lambda: events.append("activate-swap")
     installer._health_gate_swap_devices = lambda: events.append("swap-health")
     installer._run_cpu_benchmark = lambda: events.append("cpu-benchmark")

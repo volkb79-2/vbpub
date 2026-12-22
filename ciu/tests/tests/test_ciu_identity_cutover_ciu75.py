@@ -303,9 +303,18 @@ def test_generate_still_writes_ciu_env_with_the_same_key_set(monkeypatch, tmp_pa
         if line.startswith("export ")
     }
     for required in workspace_env.REQUIRED_KEYS_CORE:
+        if required == "DOCKER_GID":
+            # CIU-160 removed this key from the writer with NO alias: it is a
+            # property of the Docker ENDPOINT, derived on demand, and a number
+            # persisted in a gitignored file is a machine fact wrong on every
+            # other host. It still arrives in a child/template environment from
+            # the generated machine-facts record (asserted below).
+            assert required not in keys, "the DOCKER_GID export must be gone"
+            continue
         assert required in keys
     for identity in workspace_env.GENERATED_IDENTITY_KEYS:
         assert identity in keys
+    assert workspace_env.read_generated_machine_facts(tmp_path)["docker_gid"] == "999"
 
 
 def test_generate_warns_once_that_ciu_env_is_now_write_only(

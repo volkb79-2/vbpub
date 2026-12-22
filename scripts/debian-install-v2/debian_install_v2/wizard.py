@@ -95,6 +95,11 @@ WIZARD_SECTIONS = (
             WizardField("swap_partition_count", "Number of swap partitions", "integer"),
             WizardField("swap_priority", "Linux swap priority", "integer"),
             WizardField("swap_discard", "Enable discard on swap?", "boolean"),
+            WizardField(
+                "tmp_size_gib",
+                "Size of the /tmp tmpfs ceiling in GiB (blank or auto = half the swap total; 2 GiB when swap is off)",
+                "optional-integer",
+            ),
             WizardField("preserve_root_size_gb", "Root filesystem space to preserve (GiB)", "integer"),
             WizardField("zswap_compressor", "zswap compressor", "choice", ("zstd", "lz4", "lzo-rle")),
             WizardField("zswap_pool_percent", "Maximum zswap pool (% of RAM)", "integer"),
@@ -343,6 +348,8 @@ def _summary(config: Config) -> str:
                 shown = "yes" if value else "no"
             elif field.name == "swap_disk_total_gb" and value is None:
                 shown = "auto (disk and RAM)"
+            elif field.name == "tmp_size_gib" and value is None:
+                shown = "auto (half the swap total; 2 GiB when swap is off)"
             else:
                 shown = str(value)
             lines.append(f"    {field.name}: {shown}")

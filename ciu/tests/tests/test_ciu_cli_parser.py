@@ -130,9 +130,13 @@ class TestParseArgumentsFlags:
 
 class TestParseArgumentsEdgeCases:
     def test_relative_directory(self):
+        # S1.1 (CIU-228): a relative `--dir` resolves against the invocation's
+        # cwd ONCE, at parse time — never left relative for a later reader that
+        # would measure it against a chdir'd cwd.
         args = parse_arguments(["-d", "./services/postgres"])
 
-        assert args.dir == Path("./services/postgres")
+        assert args.dir == (Path.cwd() / "services" / "postgres").resolve()
+        assert args.dir.is_absolute()
 
     def test_duplicate_flag_last_wins(self):
         args = parse_arguments(["-d", "/tmp", "-d", "/opt"])
@@ -365,15 +369,18 @@ class TestLocalCliDispatch:
 
         seen = {}
 
-        def fake_generate(define_root, cwd):
-            seen["args"] = (define_root, cwd)
+        def fake_generate(define_root, cwd, **kwargs):
+            # CIU-248 added the per-invocation `online` keyword to this seam; a
+            # two-argument stub rejected it, so the stub follows the seam and
+            # records the keyword it has to forward.
+            seen["args"] = (define_root, cwd, kwargs)
             return 7
 
         monkeypatch.setattr(deploy, "action_generate_env", fake_generate)
         monkeypatch.chdir(tmp_path)
 
         assert self._run(monkeypatch, ["env", "generate", "--root-folder", "/repo"]) == 7
-        assert seen["args"] == (Path("/repo"), tmp_path)
+        assert seen["args"] == (Path("/repo"), tmp_path, {"online": False})
 
     def test_iops_runtime_rejects_negative_values(self, monkeypatch, capsys):
         assert self._run(monkeypatch, ["governance", "iops-baseline", "--runtime", "-1"]) == 2

@@ -25,14 +25,36 @@ agctl context advise --config examples/context/advice.json \
   --events examples/context/events.jsonl --session impl-live --json
 agctl context advise --config examples/context/advice-pi.json \
   --pi-session tests/context/fixtures/pi-session-v3.jsonl --role implementer --json
+agctl context advise --config examples/context/advice-pi.json \
+  --claude-session tests/context/fixtures/claude-session-clean.jsonl --role implementer \
+  --start-point 4 --json
+agctl context lifetime --claude-session \
+  tests/context/fixtures/claude-session-lifetimes.jsonl --role controller --json
 agctl context replay --config examples/context/replay.json --json
 ```
 
+Claude Code writes one line per content block of one response and repeats that response's
+usage on each line, so the adapter emits one request per `message.id`. A transcript that begins
+**warm** — its first real request carries a nonzero `cache_read_input_tokens`, the reused cached
+prefix — is refused whole and told to pass `--start-point LINE|UUID`; a transcript that begins
+**cold** (cache_read 0 on that first real line) reads end-to-end with no start point. Measured
+2026-12-17: 29 of 65 real transcripts begin warm and 22 begin cold, so "a whole transcript is
+refused" was too general. Placeholder `<synthetic>` entries are not model switches.
+
 `analyze` accepts one scenario or a `{"scenarios": [...]}` batch and emits
 `compaction-batch/1` with nested `compaction-simulation/1` results. `advise` reads normalized
-event JSONL or a version-3 Pi session plus its required `--role`, and explicit economic
-assumptions; each request row states its fresh, cache-read,
+event JSONL, a version-3 Pi session, or a Claude Code session; transcript inputs require `--role`
+and explicit economic assumptions. Each request row states its fresh, cache-read,
 cache-write (including an explicit zero) and output counts. It emits `compaction-advice/1`.
+`lifetime` reads the same three inputs with no configuration and emits `context-lifetime/1`: a
+**lifetime** is the decision record's resume-to-yield interval (decision §4g) -- one chain's
+requests between two `(session_id, is_sidechain)` grouping boundaries, ending at
+`handoff_complete`, `in_place_compaction` or `session_end`. Each interval reports its four token
+classes, its tool-call count, whether it is closed and by which marker, and the grouping key
+`(role, model, effort, blocks, task class)`; a component the canonical events do not carry is
+the literal `unknown` with its reason in the report's `derivation`, never a substituted guess.
+A subagent's interval is reported separately from its parent's, because the chain is keyed by
+`is_sidechain` as well as `session_id`.
 `replay` compares finite boundary policies and emits `compaction-boundary-replay/1`. An
 infeasible forecast has `feasible: false`, `cost_usd: null` and a reason; an unavailable input
 has `null` plus a status reason or an `urgency: "unavailable"` explanation. Missing price,
@@ -48,16 +70,24 @@ effort, context window, output reserve, prices and `history_miss_fraction`; sele
 See the paste-ready [`CONSUMERS.md`](docs/CONSUMERS.md) example, the formulas and assumptions in
 [`CONTEXT-ECONOMICS.md`](docs/CONTEXT-ECONOMICS.md), and the reasons for these boundaries in
 [`DESIGN-GUIDE.md`](docs/DESIGN-GUIDE.md), including the
-[`Pi session adapter`](docs/DESIGN-GUIDE.md#pi-session-adapter) design.
+[`Pi session adapter`](docs/DESIGN-GUIDE.md#pi-session-adapter) and
+[`Claude session adapter`](docs/DESIGN-GUIDE.md#claude-session-adapter) designs.
 
 Harness adapters may emit the documented `AGCTL_STATE v1` markers `orientation_read`, `ready`,
 `subtask_start id=...`, `semantic_boundary id=... next=...`, `preparing_handoff`, and
-`handoff_complete`. The Pi session adapter accepts those exact marker lines in user messages;
-malformed lines beginning `AGCTL_STATE` are refused with their transcript line number. It
-requires `--role`, refuses versions other than 3, sessions without a model change before the
-first assistant request, and later model switches. A `cost.total`
-with `totalFromProvider: false` is absent, never free. The example command above uses only a
-synthetic fixture.
+`handoff_complete`. Pi accepts exact marker lines in user messages; malformed lines beginning
+`AGCTL_STATE` are refused with their transcript line number. It requires `--role`, refuses
+versions other than 3, sessions without a model change before the first assistant request, and
+later model switches. Claude also requires `--role`, maps its four usage classes to the same
+canonical events, emits one request per `message.id` group, skips `<synthetic>` placeholders,
+checks one `sessionId` and one model within the segment selected by `--start-point`, and reports
+`compactMetadata` measurements separately while emitting the existing `in_place_compaction`
+marker. Every canonical event carries `is_sidechain`: Claude's own entry flag, read as `false`
+when an entry states none; Pi records no sidechain boundary at all, so its reader states
+`false` and says so. Every request also carries `tool_calls` (Claude's `tool_use` blocks over
+the response group; Pi's `toolCall` blocks on the finalized message). A Pi `cost.total` with
+`totalFromProvider: false` is absent, never free. The example commands above use only synthetic
+fixtures.
 
 ## Install
 
@@ -75,6 +105,9 @@ python3 -m pip install --no-index --find-links . agctl-*.whl cli_extended-*.whl
 agctl estate             # human rows, one per package, with field provenance
 agctl estate --json      # the same rows as agctl-estate/1 JSON
 agctl estate --header    # the compact injected block (merge queue, leases, live runs, ages)
+agctl estate --digest    # the same header, then the four "needs a look" triggers
+agctl watch add --kind gate --selector tests   # subscribe this session to a thing it cares about
+agctl watch list         # every session's subscriptions (a successor reads its predecessor's)
 agctl providers          # the loaded provider registry: service facts and credential readiness
 agctl routes             # the loaded route registry: each route's own model, effort, harnesses
 ```
@@ -108,10 +141,12 @@ Both files are `schema_version = 2`, an **array of tables**. Every entry names i
   configuration error naming the file, the version found and the arrays to write instead. It
   is never auto-migrated: a silent rewrite would turn a deliberate operator decision into an
   invisible edit.
-- **Capability is checked per `(harness, api_dialect)` pair.** Only the pairs an adapter really
-  exercises are enabled — `pi` with `openai-codex` and `pi` with `openai-compatible` in this
-  milestone. Claude Code and Codex have no enabled pair yet, so a route listing them is
-  refused with the accepted pairs named. Protocol compatibility alone proves nothing.
+- **Capability is checked per `(harness, api_dialect)` pair.** Pi is enabled with
+  `openai-codex` and `openai-compatible`; Claude Code is enabled with `anthropic` and
+  `openai-compatible`; Codex has no enabled pair yet. Refusals name the rejected pair and all
+  accepted pairs. The [harness matrix](docs/HARNESSES.md#1-launch-and-drive-a-session) lists the
+  closed vocabulary; the [design guide](docs/DESIGN-GUIDE.md#the-capability-table-refuses-instead-of-trusting-configuration-design-52)
+  explains why compatibility is not inferred from protocol names.
 - **No id needs quoting, ever.** Entries are array elements, and an `id` is a value rather
   than a dotted table key, so TOML has nothing to split — the retired rule that a dotted id
   had to be quoted (`[provider."gpt-6.2-sol"]`, because `[provider.gpt-6.2-sol]` splits into
@@ -160,9 +195,20 @@ effort = "xhigh"
 harnesses = ["pi"]
 ```
 
-The two committed `providers.sample.toml` and `routes.sample.toml` beside the modules are a
-**starting point, never a default**: nothing falls back to them, and a missing live file is a
-refusal naming its path. Adoption steps and pasteable examples:
+The three `providers.defaults.toml`, `routes.defaults.toml` and `accounts.defaults.toml` files
+beside the modules are the **shipped product defaults**, not examples to copy: they travel with
+the wheel, are replaced on every release, and are what a fresh install runs on. Override any of
+them per file in **`~/.config/agctl/`** (`providers.toml`, `routes.toml`, `accounts.toml`, and
+`agctl.toml` for prices, roles and selection). One resolver reads every named file, in this order:
+
+1. the caller's own `--registry` / `AGCTL_TOML` value — it beats everything;
+2. `~/.config/agctl/<name>` — the live-config home, and it **wins**;
+3. `$CONTROLLER_HOME/<name>` (`~/controller`) — the **legacy** location: read, and a `[WARN]`
+   line on stderr names the file, so a host that has not migrated can see it;
+4. the shipped `<name>.defaults.toml` — read, and the `[WARN]` line names the default used.
+
+A value in `~/.config/agctl/` is therefore never silently ignored, and a shipped default is never
+silently believed either. Adoption steps and pasteable examples:
 [`docs/CONSUMERS.md`](docs/CONSUMERS.md); why it works this way: [`docs/DESIGN-GUIDE.md`](docs/DESIGN-GUIDE.md).
 
 ### Rows: what the key is, and what a row is not
@@ -197,6 +243,26 @@ plus `+N more`), so the block fits; the 4096-byte cap is a backstop and `[trunca
 reached on a real estate. `--header` and `--json` are refused together with exit 2: one
 question, one shape of answer.
 
+### A session's monitors are a subscription, and the digest delivers them
+
+`agctl estate --digest` prints the header text UNCHANGED and then one digest section of the four
+triggers a controller must act on: a gate verdict that is not PASS (with `BUDGET_EXCEEDED`
+marked `UNPROVEN` when the lane log shows `0 SURVIVED`/`0 FAIL`), a run that ENDED and nobody
+acted on, a run that STALLED or a tool that HUNG past its threshold, and a launch that is
+unsteerable (`.transport` = `print`) or a tool call that a permission check BLOCKED. Every row
+NAMES the evidence file to open; none restates a verdict as its own authority. Two calls on an
+unchanged estate print byte-identical text, which is the whole point: the controller hook
+(`scripts/controller/hooks/ctx-hooks.py`) runs the collector at most once per
+`estate_batch_seconds` bucket, compares it with its state-dir copy and injects it only when it
+CHANGED — so silence means "nothing changed", and a collector that could not deliver says
+`ESTATE FAILED` instead of being silent.
+
+Monitors are declared ONCE against the session id (`agctl watch add --kind gate|run|lease|launch
+--selector TEXT [--batch-seconds N]`), so a successor reads its predecessor's watches out of
+`MONITORS` in the header instead of inheriting prose. `watch list` is read-only; `add` and
+`remove` write only the caller's own record. The reasoning and the alternatives are in
+[`DESIGN-GUIDE.md`](docs/DESIGN-GUIDE.md#the-digest-is-a-subscription-of-the-session-not-a-watcher).
+
 ## Sources, and what is unverified
 
 | Input | Where it comes from | State |
@@ -204,7 +270,7 @@ question, one shape of answer.
 | worktrees, branches, heads | `git worktree list --porcelain` (`--no-optional-locks`) | read |
 | merged into `origin/main` | `git branch --merged origin/main --format=%(refname)` | read |
 | repository root | `$CONTROLLER_REPO` when set, else the caller's cwd | read; `CONTROLLER_REPO` that names no checkout is a stated error, and the **controller home is never asked** |
-| run records | `$CONTROLLER_RUNS_DIR`, `$CONTROLLER_HOME/runs`, `~/c5-runs`, `[runs].legacy_dirs` in `agctl.toml` | read: `.done` outcome, `.live` context, `.wt`/`.route`/`.thread`, `.last.txt` READY/YIELD position, `<run>-y<N>` chains, `.lock` |
+| run records | `$CONTROLLER_RUNS_DIR`, `$CONTROLLER_HOME/runs`, `~/c5-runs`, `[runs].legacy_dirs` in `agctl.toml` | read: `.done` outcome, `.live` context, `.wt`/`.route`/`.thread`, `.last.txt` READY/YIELD position, `<run>-y<N>` chains, `.lock`, and review paths (`.review` receipt/legacy-material; `.review-d` material; symlinks/unsupported shapes anomalous). Review classifications appear in estate run details; legacy material and anomalies cannot be shown as an ordinary ended run. See [`DESIGN-GUIDE.md`](docs/DESIGN-GUIDE.md#review-paths-are-classified-before-they-can-hide-a-run). |
 | provider and route registries | `$CONTROLLER_HOME/providers.toml` and `routes.toml`, or `--registry PATH` | read, strictly: a missing, malformed, mismatched or partly invalid file is a refusal (exit 2), never a partial registry |
 | account credential readiness | the account's `auth_home`/`auth.json`, else its `key_var` from the inherited environment or its `env_file` | read as a yes/no readiness fact; never a value, never a model-availability claim |
 | registry records | `<runs>/<id>/run.json` | read when present, parseable, schema `agctl-run/1` and id == its directory; ignored otherwise |

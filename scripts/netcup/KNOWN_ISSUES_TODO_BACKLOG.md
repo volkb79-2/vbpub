@@ -73,11 +73,15 @@ docs landed together.
 | NC-65 | `provision-gates-limits.sh` writes the `dev-gates.slice` memory policy and `OOMPolicy=kill` unconditionally and lists ssh in the -900 set; it should skip the slice and scope halves when host-setup's `dev-gates.slice` fragment exists and drop ssh (sessions inherit it) | Should-fix | OPEN 2026-11-24 (from DESIGN-DEDICATED-DEV-MEMORY.md section 10; before host-setup lands on any runner host); addendum OPEN 2026-11-24: no re-render of `20-memory-policy.conf` at all on `HOST_ROLE=dedicated-dev` |
 | NC-66 | remote-gate shipped the controller's local `main`; nothing created `origin/main` on the host | Should-fix | FIXED 2026-11-24 (P-plat-24; follow-ups NC-70) |
 | NC-67 | The runner records no container `State.OOMKilled` in result.json | Should-fix | OPEN 2026-11-24 |
-| NC-68 | HAZARD: `verdict_of()` in remote-gate.py is unanchored and takes the last match | Must-fix | OPEN 2026-11-24 |
+| NC-68 | HAZARD: `verdict_of()` in remote-gate.py is unanchored and takes the last match | Must-fix | FIXED 2026-12-22 for the CROSS-LANE part (F6: the verdict must belong to the lane asked for); the column-one anchoring remains OPEN as NC-83 |
 | NC-69 | Concurrent remote-gate runs from one controller checkout share the temporary ref `refs/remote-gate/base`, so one run can ship another run's base and fail rc 72 | Should-fix | OPEN 2026-11-24 |
 | NC-70 | `--base main~1` / `main^` (and a declared `judge.base = "main~1"`) still resolve against the stale local `main`; carries the plat-24 nits N2-N4 | Minor | OPEN 2026-11-24 |
 | NC-71 | `remote-gate.py` status/logs/collect/cancel read the host table only from the default hosts file, so a gate launched through `scripts/controller/remote-gate.sh` cannot be cancelled without `--hosts-file` | Should-fix | OPEN 2026-11-24 |
 | NC-72 | A host reboot leaves the runner cockpit down until someone notices: its preflight refusal names no remedy, and nothing verifies the container's restart policy | Must-fix | OPEN 2026-12-10 (measured on v1001) |
+| NC-83 | `verdict_of()` is lane-qualified since F6 but still unanchored: a lane's own free output (test stderr quoting `lane '<its own lane>' verdict PASS`) anywhere in `lane.log` still becomes its recorded verdict | Should-fix | OPEN 2026-12-22 (the remainder carved out of NC-68) |
+| NC-84 | The queue's exit-code refusal is one-sided: `verdict: FAIL` with `exit_code: 0` is still recorded as a clean FAIL, so a contradicted FAIL is not flagged the way a contradicted PASS now is | Minor | OPEN 2026-12-22 (F6 decided the PASS case first; the FAIL case needs its own reading of what a lane exit code is) |
+| NC-85 | `tests/test_remote_gate.py`'s auto-selection tests are stale against the current memory admission: they seed memory PSI `some avg10` while `choose_host` refuses on `full avg60`, so the netcup `suite` lane is RED at `origin/main` `94e483a01` (3 failures) independent of any change in this branch | Must-fix | OPEN 2026-12-22 (found by F6; the tests never ran against the new admission policy) |
+| NC-86 | A `lane.log` that carries verdicts from MORE THAN ONE shard of the same lane is read last-wins, so the final line can certify a shard that PASSED while another shard of that run FAILED | Must-fix | OPEN 2026-12-22 (found by F6, precondition UNVERIFIED: the queue launches one `--shard K/N` per run) |
 
 ---
 
@@ -216,7 +220,7 @@ with `PYTHONDONTWRITEBYTECODE=1` (or from a throw-away copy), or `provision`-tim
 ## NC-11 — `scp-api.py` on a `.env` with the legacy `NETCUP_SCP_API_PROTECTED_*` keys exits 2 before any command; token lookup depends on the working directory
 
 **Status:** OPEN (observed 2026-11-04). The cockpit's `.env` carried the old protected-server key names; every verb stopped with `invalid protected-server denylist: legacy ... setting(s) are no longer read`.
-The two keys were renamed in place (values unchanged: the single protected server stays protected). Separately, running the same absolute command from another repository checkout's `scripts/truenas` cwd
+The two keys were renamed in place (values unchanged: the single protected server stays protected). Separately, running the same absolute command from another repository checkout's `truenas/unchained` cwd
 answered `missing NETCUP_SCP_API_REFRESH_TOKEN`, so `.env` is found relative to the cwd rather than to the script. **Fix.** Load `.env` from the script directory (documented), and print the rename recipe in the legacy-key error.
 
 ## NC-13 — the runner previously created the cow partition after install
@@ -2000,11 +2004,73 @@ seed's own `main` and `origin/main`; the job overwrites them, and deletes both w
 
 ## NC-68 — HAZARD: `verdict_of()` in remote-gate.py is unanchored and takes the last match
 
-**Status:** OPEN (filed 2026-11-24); Must-fix (a lane can fake its own verdict).
+**Status:** PARTIAL (filed 2026-11-24; the cross-lane half FIXED 2026-12-22 by F6, the anchoring half is OPEN as NC-83). Must-fix.
 
 `verdict_of()` (`runner/remote-gate.py`, `VERDICT_RE`) matches `lane '?X'? verdict Y` anywhere in the text and takes the last match, so a
 lane's free output (test stderr quoting "lane X verdict Y") can fake the `result.json` verdict. Proposal: anchor it as
 `scripts/controller/remote-gate.sh` does since P-plat-23 (q246): line start, exact lane.
+
+**FIXED 2026-12-22 (F6), the cross-lane half.** `collect()` calls `verdict_of(lane_log, meta["lane"])`, and the function
+accepted a `lane` argument that it never read: it returned the LAST verdict line in the file whatever lane it named, so a
+lane log carrying another lane's line (a seeded store, a spliced lane, a shared log, a sub-lane) certified THAT lane's
+verdict as this one's. It now answers only for the lane asked about -- a line for that lane, or for its own shard
+`<lane>.shard<K>of<N>` (the controller wrapper accepts exactly those) -- and returns UNKNOWN when the log holds no line for
+it, never another lane's verdict. Last-wins among lines for the SAME lane is kept deliberately (a sharded run prints its
+shard pair and then the aggregate line, so the last line for this lane is the run's final word). Tests:
+`tests/test_remote_gate.py::test_verdict_parser_never_answers_with_another_lane_s_verdict` and
+`::test_verdict_parser_accepts_this_lane_s_own_shard_names`.
+
+**Remaining, NC-83.** The line is still matched ANYWHERE in the log, so a lane's own output can fake a verdict about
+ITSELF. Anchoring is the same fix `scripts/controller/remote-gate.sh` already applies surface-side (`awk` requires the whole
+`run-gate: lane '<lane>' verdict ` prefix at column one, `:928-951`); `runner/remote-gate.py` should adopt the same shape
+instead of a second copy of the rule.
+
+## NC-83 — `verdict_of()` is lane-qualified but still unanchored, so a lane can fake its OWN verdict
+
+**Status:** OPEN 2026-12-22 (carved out of NC-68 by F6); Should-fix. Product call needed: `runner/remote-gate.py` should
+reuse the controller wrapper's anchored parse (`scripts/controller/remote-gate.sh:928-951`: the `run-gate: lane '<lane>'
+verdict ` prefix at column one, plus the `<lane>.shard<K>of<N>` names) rather than keep a second, weaker copy of the rule.
+`tests/test_remote_gate.py:test_follow_collects_artifacts_and_prints_the_exact_verdict_line` pins the unanchored shape (it
+feeds `run-gate: lane 'suite' verdict FAIL` inside a multi-line log), so the anchoring change must re-derive that fixture
+too. Not fixed by F6 because the brief's invariant was cross-lane leakage, and because the two implementations would then
+be one shared rule, which is its own change.
+
+## NC-84 — the queue flags a contradicted PASS but not a contradicted FAIL
+
+**Status:** OPEN 2026-12-22 (F6); Minor. `runner/host-sat-queue.sh` `result_verdict()` records `INFRA:PASS_EXIT_MISMATCH`
+when a `result.json` claims `verdict: PASS` with an exit code that is not 0 (or is absent). The mirror state -- `verdict:
+FAIL` with `exit_code: 0` -- is still recorded as a clean `FAIL`. That was left alone deliberately in F6: the brief's
+invariant was the false PASS, and claiming a lane FAILED the runner exited 0 from is not yet clear -- a lane may hand a
+scope verdict back with 0 from a wrapper, and turning that into INFRA would hide a real failing lane. Closing it needs a
+reading of what a lane exit code means per lane kind, not another `!= 0` test.
+
+## NC-86 — a multi-shard `lane.log` is read last-wins, so a PASSing shard can hide a FAILing one
+
+**Status:** OPEN 2026-12-22 (found by F6); Must-fix IF the precondition holds, which is NOT yet verified.
+`verdict_of()` (`runner/remote-gate.py:1424-1442`, with `names_lane` at `:1416-1421`) now accepts a line naming `<lane>.shard<K>of<N>` as belonging
+to `lane` (parity with the controller wrapper), and keeps the last-wins rule among all lines it accepts. If ONE
+`lane.log` can hold verdict lines from two shards of the same run, the last line printed wins: a run whose shard 1
+FAILED and whose shard 2 PASSED reads `PASS` as long as shard 2 printed last. That is a false PASS of exactly the
+class F6 was raised for, one level down (same lane, different shard).
+**Precondition, unverified (that is what makes this a row rather than a fix):** `scripts/netcup/runner/remote-gate.py`
+delivers `--shard K/N` as ONE lane flag to ONE `run-gate` invocation, and run-gate prints ONE `run-gate: lane
+'<name>' verdict ...` line per process (`run-gate-project/run_gate.py:474-529` -- `finish()` prints the line at `:503`, `:517` or `:527`, the name being the shard name when
+the process is a shard instance), so the normal case is one shard line per log. Whether two shards ever write into
+one `lane.log` (a fan-out inside one container, a spliced log, an audit's seeded store) is what needs measuring
+before a fix. Closing it needs a decision, not a patch: worst-among-accepted-lines, or refusing a lane log that
+holds more than one shard, or pinning "the aggregate line must be present". The controller wrapper
+(`scripts/controller/remote-gate.sh:928-951`) carries the SAME last-wins rule and must change with it.
+
+## NC-85 — the netcup suite is RED at `origin/main` `94e483a01`: 3 stale auto-selection tests
+
+**Status:** OPEN 2026-12-22 (found by F6, not caused by it); Must-fix, because a red suite hides the next real failure.
+`tests/test_remote_gate.py::test_auto_prefers_the_host_with_less_cpu_stall_among_acceptable_ones` and the two parametrized
+`test_auto_refuses_when_both_hosts_are_above_25_on_memory_or_io[1.0-30.0-0.0]` / `[1.0-1.0-30.0]` fail on the pristine file
+from `HEAD` (measured 2026-12-22 with `CONTROLLER_HOSTS_FILE`/`CONTROLLER_REMOTE_GATE_HOSTS` unset, so not an ambient-env
+artefact). Cause: the tests seed memory PSI `some avg10` and assert the old wording `memory PSI some avg10 or io PSI full
+avg10`, while `choose_host` now refuses on `memory PSI full avg60 >= 10` and `io PSI full avg10 >= 25`
+(`refusing: every test host is at or above memory PSI full avg60 10, ...`). The refusal is CORRECT and its message is
+right; the tests and their `psi()` fixture were never updated to the new admission. Fix the fixtures, not the refuser.
 
 ## NC-69 — concurrent remote-gate runs from one controller checkout share the temporary ref `refs/remote-gate/base`
 
@@ -2233,3 +2299,196 @@ wrote the prose.
 Fix: the two host names are scrubbed to "one of the two gate hosts" / `<that host>`, keeping the measurement, its date and
 its remedy (the paragraph teaches the same lesson without an identity). The lane is green again at NC-75's two.
 Close when the scrub is on `main` with a `suite` lane proving the floor.
+
+## NC-80 — a gate host can be missing the pinned postgres image the SQL phase needs
+
+**Status:** FIXED 2026-12-13 (host provisioning; the code path is correct by design). Source: the assay v21 V5 lanes.
+
+`tester-unified`'s SQL qualification phase runs with the network disabled and needs
+`postgres:18-alpine@sha256:d3e1620b…` already in the host's image store. Both gate hosts were missing it,
+so the phase reported **INCONCLUSIVE** (`image absent: docker pull …`) and the whole lane returned
+`ERROR … rerun` — including on `origin/main` `8ffb6a759`, which is how it was known not to be a branch
+defect. The inconclusive path was correct (a missing image is not a tree failure); what was missing was
+the host fact.
+
+Fix: `scripts/netcup/runner/README.md` now names the image, its pinned digest and the two commands
+(`docker pull <ref>` then `docker tag <ref> postgres:18-alpine` — a digest-only pull is not found by an
+`image ls` check for the tag), recorded because the containing image store is per host and a reinstall
+loses it. Both hosts carry it as of 2026-12-13. Close when the lane's SQL phase reaches
+`sql-qualification-passed` on a host rebuilt from `provision-runner.sh`, or fold the tag into that
+provisioner so a fresh host cannot miss it.
+
+## NC-81 — the netcup `suite` lane is red and out of budget on `origin/main`: 7 failures where NC-75 recorded 2
+
+**Status:** **CLOSED / GREEN 2026-12-17 08:35Z**, merged to `origin/main` as `ddfe7099f`
+(`merge(netcup): NC-81`). Filed 2026-12-17 by vbpub-agctl while gating AGC-54; Should-fix.
+**Measured, not inherited.**
+
+**How it closed, because the sequence is the point:** the lane failed at 88 % of budget EVERY run, so
+it could never name its failure — and a killed lane cannot prove its untested tail clean. The budget
+was raised **TO DIAGNOSE, not to declare green**; that single completed run named the cause (`PHASE_FILE`
+was undefined under `set -u` in the spliced lane-wait block — the JOB defines it, so the writer died and
+the arms waited out the 120 s timeout); the test was fixed; and the budget was then **re-derived from a
+GREEN run**, not from the diagnostic one. Corrected twice: 675 s from the diagnostic was inflated by the
+very hang it was diagnosing (517 s green -> **14 m** for 840 s, a 63 % margin). Verified on three runs
+(514.39 s, 517.22 s unmerged, **561.70 s on the merged head**, the last carrying one MORE test because
+`origin/main`'s own change added it).
+
+Two runs, same results, and neither is the branch under test:
+
+- base `abe68d952` (`rgw-20261217T050123-p4014602-suite-v1001`): **7 failed, 1939 passed in 657.26 s**,
+  verdict `BUDGET_EXCEEDED`.
+- AGC-54's head `597ac2633` (`rgw-20261217T044803-p3964404-suite-v1001`): the SAME seven F positions
+  (25 %, 59 %, 70 %, 85 % ×3); the one extra F is that branch's own new test at 85 %, which shifts the
+  progress column rather than failing. Killed at 96 % of the budget.
+
+NC-75 (filed 2026-12-09 on `f6c231b3`) recorded **2** and named both. They still fail, verbatim:
+`test_debian_install_layout_examples.py::test_r1002_and_v1001_install_examples_resolve_to_the_netcup_layout`
+(`('data', 4, 338044928, 702140416) != (..., 685363200)`, right has an extra `('swap', 9, ...)`) and
+`test_pre_reinstall_preflight.py::test_preflight_validates_config_bundle_offline_plan_and_sha256`
+(`[3, 4, 5, 6, 7, 8] == [3, 4, 5, 6, 7, 8, 9]`).
+
+**FIVE are new since NC-75, in two causes:**
+
+1. **A code change whose tests were never updated — four tests (CTL-118, `0cb7fd6bd` 2026-12-14).**
+   `collect()` began writing `binding`, `project_dir` and `sha` into `result.json` (the commit message
+   is literally "collect() checked the sha binding and then wrote a record without it"). The four tests
+   still assert an **exact** three-key dict — `tests/test_remote_gate.py:306` is
+   `assert json.loads(...) == {"lane": "suite", "verdict": "FAIL", "exit_code": 1}` — so they fail with
+   `Left contains 3 more items: {'binding': 'requested', 'project_dir': 'scripts/netcup', 'sha': ...}`.
+   The production change is correct; the assertions must pin the keys they care about (or the whole
+   record deliberately updated) in `test_remote_gate.py` and `test_remote_gate_store.py`.
+2. **A test that HANGS instead of expiring — one test, and it alone is 18 % of the budget.**
+   `test_remote_gate_store.py::test_an_interrupted_lane_wait_is_bounded_while_its_real_child_stays_active`
+   drives a carved shell block through a stubbed `sleep() { SECONDS=$((SECONDS + 500)); }` meant to
+   advance a `STORE_CANCEL_STOP_CAP_S=1000` cap to expiry. It ends `subprocess.TimeoutExpired ... timed
+   out after 120 seconds`, so the poll loop never reaches its deadline. Either the stub no longer matches
+   the block's `sleep 0.2` call form, or `jobs -p` keeps reporting the child so the loop spins. Fix the
+   seam, not the timeout: **raise the `timeout=120` only after proving the block really expires.**
+
+**The budget is now wrong, not merely tight.** `run-gate.toml` sizes `budget = "11m"` from
+`288.95 s × 1.6` (its own comment) and says a run needing more is "a real regression in the suite's cost;
+investigate it, do not absorb it here". The suite now needs **657 s** — 2.3× that basis — and so
+finishes at 96 % of the budget and is killed while summarizing. That is exactly the AGC-51 pattern
+(a branch that adds tests cannot fit). Fix in this order: (a) the hang and the four assertions, then
+(b) re-measure a clean run and re-size the budget from the measurement, updating the comment with the
+new basis. Do not raise the budget first — it would hide the hang.
+
+**Also to reconcile:** NC-75's own close condition ("close when the netcup `suite` lane passes on
+`origin/main`") has never been met, and its body now understates the count. Fold NC-75 into this entry
+(or mark NC-75 superseded) so the next reader does not fix two failures and believe the lane is green.
+
+**Evidence a LATER reader can re-run:** base `abe68d952` -> `rgw-20261217T050123-p4014602-suite-v1001`
+(`7 failed, 1939 passed in 657.26s`); AGC-54 head `597ac2633` -> `rgw-20261217T044803-p3964404-suite-v1001`
+(`BUDGET_EXCEEDED`, killed at 96 %). Both lane logs are under
+`artifacts/release-program-20261027/logs/`.
+
+## NC-83 — BL-31's `completion_marker` keyword broke four pre-existing `_wizard_argv()` test call sites, and the `suite` lane caught it while the `gate` lane did not
+
+status: fixed-in `div2-bl31-r2` (BL-31 round 4), not yet merged
+2026-12-22 (vbpub-rollback controller, measured on the v1001 suite lane)
+
+**THE OBSERVED.** The netcup `suite` lane on `a85f916a3` returned `12 failed, 1940 passed`. Eight of the
+twelve were the BL-31 change's own doing, from a single line: `pre-reinstall.py:317-322` made
+`completion_marker` a REQUIRED keyword-only parameter of `_wizard_argv()`. Both production call sites
+were updated (`:739`, `:763`) and the new tests passed it — but four PRE-EXISTING test call sites were
+never touched and each raised
+`TypeError: _wizard_argv() missing 1 required keyword-only argument: 'completion_marker'`:
+
+```
+tests/test_pre_reinstall_attacks.py:272
+tests/test_pre_reinstall_attacks.py:538
+tests/test_pre_reinstall_attacks.py:558
+tests/test_pre_reinstall_real_wizard.py:24
+```
+
+That took down `test_wizard_argv_pins_identity_ssh_target_server_image_and_key_retention`,
+`test_wizard_config_inside_the_worktree_is_refused_end_to_end`,
+`test_wizard_config_outside_the_worktree_is_still_accepted` and all five
+`test_pre_reinstall_real_wizard` tests.
+
+**WHY IT IS A TICKET AND NOT JUST A FIX.** The SAME commit `a85f916a3` PASSED the div2 `gate` lane and
+FAILED the netcup `suite` lane. A green lane is not coverage of an unrun lane, and the reviewer-and-
+gate-clean-vs-gate-PASS rule does not tell you which LANE noticed. The change was authored by an
+implementer whose own test module was green; the regression lived only in sibling test files it never
+ran. `grep -rn '_wizard_argv(' tests/` before the change would have listed all six call sites, and
+`grep` AFTER the change is the cheap guard.
+
+**Wanted.** Now fixed in BL-31 round 4 (PART A) by making the argument optional with a default that
+comes from the SAME `templates.STAGE1_COMPLETE_MARKER` constant and the same default `state_dir` source
+the bundle uses, so it cannot drift from the advertised path — a hard-coded `/var/lib/vbpub/...` literal
+here would reintroduce exactly the defect round 2 fixed. Durable rule worth keeping: **a signature change
+to a shared helper must be grepped across every test module that calls it, not only the module being
+edited**, because a project lane runs them all and the diff does not.
+
+## NC-82 — the `reason` a caller sees for a `BUDGET_EXCEEDED` run is a KSM memory line, because the last non-`run-gate:` line is telemetry printed AFTER the budget line
+
+status: open
+2026-12-18 (vbpub-agctl controller, measured on live runs)
+
+**THE OBSERVED.** Every `BUDGET_EXCEEDED` `result.json` this controller produced carries a `reason`
+that says nothing about the budget:
+
+```
+"reason": "ksm: merging_pages=1219 (4.76 MiB) source=host pages_sharing delta, host-wide best effort"
+```
+
+Read again with the verdict stripped away, that sentence describes **memory sharing on the host**. It
+does not name a budget, a duration, a lanes' cost, or the fact that the run was KILLED at a deadline.
+A reader who did not capture the lane log is told the wrong thing about why the run stopped, and the
+one reader who most needs the explanation — the controller deciding whether to re-lane — is exactly
+the one reading `result.json`.
+
+**THE CAUSE (one function, one line).** `scripts/netcup/runner/remote-gate.py` `reason_of:1447-1467`.
+Its `diag` arm takes the **last** stripped line of `lane.log` that does not start with `run-gate:` or
+`+ `:
+
+```python
+diag = [x.strip() for x in lane_log.splitlines()
+        if x.strip() and not x.startswith("run-gate:") and not x.startswith("+ ")]
+if diag and (not parts or diag[-1] not in parts[0]):
+    parts.append(diag[-1])
+```
+
+`run-gate` prints the KSM telemetry at **cleanup**, which happens **after** it announces the budget
+exhaustion. On the wire the tail is:
+
+```
+ksm: merging_pages=1219 (4.76 MiB) source=host pages_sharing delta, host-wide best effort
+run-gate: lane budget exceeded; assay state is resumable
+run-gate: lane 'suite' verdict BUDGET_EXCEEDED; exit_code 137; log /tmp/run-gate/lanes/suite/…
+```
+
+Two facts follow, and the second is the structural one:
+1. The only `run-gate:` lines about the budget are **skipped** by the `not x.startswith("run-gate:")`
+   filter, so the useful sentence is excluded by construction.
+2. `REASON_RE` (`:1423`) matches `verdict [A-Z_]+;( exit_code \d+;)? reason ([^;\n]+)` — a `reason`
+   field the `BUDGET_EXCEEDED` verdict line **does not carry**, so `parts` starts empty and the
+   telemetry line becomes the whole answer.
+
+**IT IS NOT SILENT ABOUT TELEMETRY — IT IS SILENT ABOUT THE VERDICT.** `reason_of`'s own docstring
+promises "the lane script's own last diagnostic line". A cleanup telemetry line is not a diagnostic,
+and `reason_of` has no way to tell them apart: it knows the PREFIX, not the ROLE of each line.
+
+**REPRODUCTION (no host needed):** feed `reason_of` a lane log whose tail is the three lines above and
+assert the result is the KSM sentence. It is today. A live witness already exists twice over:
+`rgw-20261216T072917-p3533257-suite-v1001/result.json` and
+`rgw-20261218T124209-p497176-suite-v1001/result.json` (the one that cost this controller a re-lane).
+
+**THE FIX TO CONSIDER (not decided here):** teach `reason_of` the ROLE of a line rather than only its
+prefix — a small ordered list of "this line explains the verdict" predicates, tried BEFORE the
+free-text `diag` fallback, with the KSM/telemetry shapes explicitly in the "never the reason" set.
+The closed-set-of-known-shapes approach is right here precisely because `run-gate` OWNS the emitter;
+this is not parsing a third party's prose. Whatever the shape, a test must pin the exact three-line
+tail above as its fixture, because that tail is what a real lane produces.
+
+**WHY THIS IS THE RUNNER'S TICKET, NOT `run-gate`'s.** `run-gate` (the released cockpit tool)
+**prints** the right facts — "lane budget exceeded; assay state is resumable" is on the wire and is
+correct. The information is destroyed by the **collector** that chooses one line from the log, and
+that collector is `scripts/netcup/runner/remote-gate.py` in this repo. Filed here after checking
+`/opt/mdt/venv` does not contain `reason_of` at all. If `run-gate` is fixed instead, the fix is to
+stop printing telemetry after the verdict — but the runner would still pick the wrong line from any
+other lane that prints a trailer, so the collector is the defect.
+
+**Related:** RG-342 (a FAIL verdict names the count, not the failing tests — same family: the record
+is less informative than the log it summarises). Not NC-80/NC-81.

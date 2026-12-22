@@ -26,6 +26,11 @@ mkdir -p "$ROOT/bin"
 cat > "$ROOT/bin/tmux" <<'SH'
 #!/usr/bin/env bash
 s=$STUB_DIR
+# A6: resume-lib.sh passes an explicit `-S <socket>` when CONTROLLER_TMUX_SOCKET is set, and the real
+# tmux accepts it BEFORE the verb. Every assertion below reads $1/$3/$4 positionally, so the stub strips
+# the option here (recording it) instead of shifting every case: the positions stay the tmux ones.
+socket=''
+if [[ $1 == -S ]]; then socket=$2; echo "socket $2" >>"$s/socket.log"; shift 2; fi
 case $1 in
   display) printf '%s\n' "$4" ;;   # display -p -t <target> '#{pane_id}': the targets here are pane ids already
   has-session) echo "has-session $3" >>"$s/calls.log"; [[ ! -e $s/nosession ]]; exit ;;
@@ -106,6 +111,20 @@ run() {
     COMPACT_RESUME_FINAL_WAIT=0.01 COMPACT_RESUME_SETTLE=0.01 bash "$SCRIPT" "$@" </dev/null 2>"$D/stderr"; RC=$?
 }
 calls() { cat -- "$D/calls.log" 2>/dev/null; }
+
+# A6: a socket named by CONTROLLER_TMUX_SOCKET must reach tmux as `-S <path>`, and an unset seam must pass
+# NOTHING extra. Both directions are needed: without the second, a wrapper that always added an empty
+# `-S ''` would also pass, and that is a different bug (tmux would refuse every call).
+scenario socket-set "I" "K K I I I"
+CONTROLLER_TMUX_SOCKET=/tmp/a6-absent.sock run '%9' "$D/guidance.txt" "$D/prompt.txt" "$D/log"
+[[ $RC -eq 0 ]] || fail "socket-set exit $RC"
+[[ $(cat -- "$D/socket.log" 2>/dev/null | sort -u) == "socket /tmp/a6-absent.sock" ]] \
+  || fail "the helper did not pass -S through to tmux: $(sort -u "$D/socket.log" 2>/dev/null | tr '\n' '|')"
+scenario socket-unset "I" "K K I I I"
+rm -f -- "$D/socket.log"
+run '%9' "$D/guidance.txt" "$D/prompt.txt" "$D/log"
+[[ $RC -eq 0 ]] || fail "socket-unset exit $RC"
+[[ ! -e $D/socket.log ]] || fail "an UNSET seam still passed -S to tmux (an empty -S refuses every call)" 
 rep() { local n=$1; shift; local i; for ((i = 0; i < n; i++)); do printf '%s\n' "$@"; done; }
 
 # 1. Busy then idle (3 idle checks in a row), /compact <guidance> typed exactly (newlines to spaces)
@@ -126,6 +145,34 @@ contains "$D/log" "pane idle, input empty; footer before: ctx 442k" "idle logged
 contains "$D/log" "compaction receipt observed:" "compaction receipt logged"
 contains "$D/log" "compaction done; footer:" "compaction end logged"
 contains "$D/log" "resume prompt sent; footer:" "final footer logged"
+
+# A BARE `/compact` (AGC-39): an EMPTY guidance argument types the command and NOTHING after it.
+# The send sequence must be `/compact ` then Enter -- with no second text chunk between them. This
+# is the default path now, so it gets the same exact-sequence judgement the typed form has: a
+# regression that quietly re-joined an empty guidance would send two chunks and be caught here.
+scenario bare-guidance "I" "I K K I I I"
+run '%9' "" "$D/prompt.txt" "$D/log"
+[[ $RC -eq 0 ]] || fail "bare guidance exit $RC"
+# `sent.N` is a GLOBAL counter over all sends, so the RESUME PROMPT must be sent.2 in a bare run:
+# if a guidance chunk had been typed it would have taken that slot and pushed the prompt to 3.
+want=$( { echo "has-session %9"; rep 4 "capture start"; echo "send-keys %9 -l <text 1>"; echo "send-keys %9 Enter"
+          rep 10 "capture compact"; echo "send-keys %9 -l <text 2>"; echo "send-keys %9 Enter"; echo "capture compact"; } )
+[[ $(calls) == "$want" ]] || { calls >&2; fail "bare /compact call sequence (an empty guidance must send NO second chunk)"; }
+cmp -s "$D/sent.1" <(printf '/compact ') || fail "bare /compact: the command prefix was not the only first send"
+[[ ! -e $D/sent.3 ]] || fail "bare /compact: THREE sends -- something was typed between the command and the prompt"
+cmp -s "$D/sent.2" "$D/expected-resume.txt" || fail "bare /compact: the resume prompt did not land in slot 2"
+# A path that EXISTS but cannot be read is still an ERROR, not an omission: absence is honoured,
+# a failure is not.
+mkdir -p "$ROOT/unreadable-guidance"; printf 'x\n' > "$ROOT/unreadable-guidance/g.txt"
+chmod 000 "$ROOT/unreadable-guidance/g.txt" 2>/dev/null || :
+run '%9' "$ROOT/unreadable-guidance/g.txt" "$D/prompt.txt" "$D/log"
+if [[ $(id -u) != 0 ]]; then
+  [[ $RC -eq 2 ]] || fail "an unreadable guidance file exited $RC, expected 2 (a failure is not an omission)"
+  # `say` writes to the LOG, not stderr: reading stderr here found nothing and made the check
+  # look like a missing message when the message was in the right place all along.
+  contains "$D/log" 'guidance file unreadable' 'an unreadable guidance file is named'
+fi
+chmod 644 "$ROOT/unreadable-guidance/g.txt" 2>/dev/null || :
 
 # A receipt appearing at the first otherwise-idle frame confirms an instant compaction.
 scenario instant-receipt "I" "I I I I"
@@ -422,8 +469,11 @@ scenario args "I" "I"
 run; [[ $RC -eq 2 ]] || fail "no arguments exit $RC"
 contains "$D/stderr" "usage:" "usage line"
 run '%9' "$D/guidance.txt" "$D/prompt.txt"; [[ $RC -eq 2 ]] || fail "three arguments exit $RC"
-run '%9' "$D/missing.txt" "$D/prompt.txt" "$D/log"; [[ $RC -eq 2 ]] || fail "missing guidance exit $RC"
-contains "$D/log" "ERROR guidance file unreadable" "missing guidance logged"
+# A MISSING guidance path is NOT an error any more: it IS the bare `/compact` (AGC-39). This
+# assertion used to require exit 2 and a "unreadable" message -- the behaviour the ticket exists
+# to reverse. It is kept, INVERTED, so the old contract cannot quietly come back. It runs in its
+# own scenario AFTER this block: `scenario` rebinds $D and writes a calls.log, which the
+# precondition assertions below require to be absent.
 run '%9' "$D/guidance.txt" "$D/missing.txt" "$D/log"; [[ $RC -eq 2 ]] || fail "missing prompt exit $RC"
 contains "$D/log" "ERROR prompt file unreadable" "missing prompt logged"
 run '%9' "$D/guidance.txt" "$D/prompt.txt" "$ROOT/no-such-dir/log"; [[ $RC -eq 2 ]] || fail "unwritable log exit $RC"
@@ -433,5 +483,12 @@ touch "$D/nosession"
 run '%9' "$D/guidance.txt" "$D/prompt.txt" "$D/log2"; [[ $RC -eq 2 ]] || fail "missing pane exit $RC"
 contains "$D/log2" "ERROR no pane %9" "missing pane logged"
 [[ $(calls) == "has-session %9" ]] || fail "missing pane: only has-session expected"
+
+# A MISSING guidance path IS the bare `/compact` (AGC-39) -- inverted from the old contract, and
+# kept so that old behaviour cannot return. Own scenario, so the precondition block above is done.
+scenario missing-guidance "I" "I I I I"
+run '%9' "$D/missing.txt" "$D/prompt.txt" "$D/log"
+[[ $RC -eq 0 ]] || fail "missing guidance exit $RC, expected 0 (absence is the bare /compact)"
+contains "$D/log" "bare /compact" "a missing guidance path is reported as the bare command"
 
 echo 'PASS compact-resume'

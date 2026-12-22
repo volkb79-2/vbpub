@@ -13,6 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from ciu import workspace_env  # noqa: E402
 
+# CIU-160: ordinary tests pin the DERIVATION to a value; a test that exercises the
+# real derivation puts it back — captured here, before any fixture runs.
+_REAL_DETECT_DOCKER_GID = workspace_env._detect_docker_gid
+
 
 def test_malformed_env_entry_is_a_workspace_env_error(tmp_path: Path) -> None:
     """Malformed shell syntax must not leak the parser's raw ValueError."""
@@ -50,6 +54,7 @@ def test_missing_docker_socket_and_group_raise_typed_error(
 ) -> None:
     """Docker GID discovery must fail visibly instead of fabricating a GID."""
     monkeypatch.delenv("DOCKER_GID", raising=False)
+    monkeypatch.setattr(workspace_env, "_detect_docker_gid", _REAL_DETECT_DOCKER_GID)
 
     class MissingSocket:
         def __init__(self, path: str) -> None:

@@ -474,13 +474,13 @@ def test_benchmark_off_does_not_wipe_or_run_a_span(tmp_path):
 @pytest.mark.parametrize(
     ("options", "expected"),
     [
-        ("sw,pri=10", "sw,pri=10,nofail,x-systemd.device-timeout=5s"),
-        ("sw,nofail,pri=10", "sw,nofail,pri=10,x-systemd.device-timeout=5s"),
-        ("sw,x-systemd.device-timeout=5s,pri=10", "sw,x-systemd.device-timeout=5s,pri=10,nofail"),
-        ("sw,nofail,x-systemd.device-timeout=5s,pri=10", "sw,nofail,x-systemd.device-timeout=5s,pri=10"),
+        ("sw,pri=10", "sw,pri=10,nofail,noauto"),
+        ("sw,nofail,pri=10", "sw,nofail,pri=10,noauto"),
+        ("sw,x-systemd.device-timeout=5s,pri=10", "sw,pri=10,nofail,noauto"),
+        ("sw,nofail,x-systemd.device-timeout=5s,pri=10", "sw,nofail,pri=10,noauto"),
     ],
 )
-def test_swap_fstab_rows_always_include_both_boot_guards_once(options, expected):
+def test_swap_fstab_rows_opt_out_of_generated_activation_once(options, expected):
     line = f"PARTUUID={PARTUUID} none swap {options} 0 0"
 
     assert Installer._swap_fstab_entry(line) == f"PARTUUID={PARTUUID} none swap {expected} 0 0"
@@ -503,7 +503,7 @@ def test_persist_fstab_writes_guarded_swap_rows(tmp_path, monkeypatch):
 
     assert disk.fstab_content.splitlines() == [
         "UUID=root / ext4 defaults 0 1",
-        f"PARTUUID={PARTUUID} none swap sw,pri=10,nofail,x-systemd.device-timeout=5s 0 0",
+        f"PARTUUID={PARTUUID} none swap sw,pri=10,nofail,noauto 0 0",
     ]
 
 
@@ -1384,6 +1384,7 @@ def test_stage_two_benchmark_result_is_consumed_by_iocost_after_the_table_write(
     monkeypatch.setattr(installer, "_configure_ksm", lambda: None)
     monkeypatch.setattr(installer, "_configure_oomd", lambda: None)
     monkeypatch.setattr(installer, "_configure_fstrim", lambda: None)
+    monkeypatch.setattr(installer, "_configure_tmp_size", lambda: None)
     monkeypatch.setattr(installer, "_configure_auto_reboot", lambda: None)
     run_benchmark = installer._run_io_benchmark
     def prepare_span_cycle():

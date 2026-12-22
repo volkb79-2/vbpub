@@ -710,12 +710,17 @@ def _fallback_markers(records: list[dict]) -> list[str]:
     legacy_index = 0
     markers: list[str] = []
     for position, rec in enumerate(records):
+        markers.append(_fallback_marker(rec, position, legacy_index))
         if rec.get("type") in _LEGACY_MARKER_TYPES:
-            markers.append(str(legacy_index))
             legacy_index += 1
-        else:
-            markers.append(f"response_item-{position}")
     return markers
+
+
+def _fallback_marker(rec: dict, position: int, legacy_index: int) -> str:
+    """Return the stable fallback used by the full and streaming readers."""
+    if rec.get("type") in _LEGACY_MARKER_TYPES:
+        return str(legacy_index)
+    return f"response_item-{position}"
 
 
 def parse_record(
@@ -835,18 +840,17 @@ def parse_record(
 
 
 def parse(path: Path, session_id: str, config: ExtractConfig) -> list[NormalizedEvent]:
-    raw: list[dict] = []
-    with path.open("r", errors="ignore") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(obj, dict) and is_top_level_record(obj):
-                raw.append(obj)
+    # Keep the adapter and the shared usage projection on one JSONL source
+    # universe, exactly as claude_code._load_records does. A different
+    # malformed-UTF-8 recovery rule would drop different lines before the
+    # fallback marker positions below are assigned, shifting every later
+    # ordinal-less marker relative to stats.py's own raw scan.
+    from ..usage_records import iter_jsonl_records
+
+    raw = [
+        record for _line_index, record in iter_jsonl_records(path)
+        if is_top_level_record(record)
+    ]
 
     # Keep stable pre-slice marker fallbacks. Older marker values for
     # event_msg/compacted records remain their index in that original

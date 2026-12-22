@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import importlib
 import re
 import runpy
@@ -15,7 +16,13 @@ from types import SimpleNamespace
 import pytest
 from cli_extended import CliFailure
 
-from nyxloom.cli_registry import _extract_guard, _opt, harness_cli, operator_cli, primary_cli
+from nyxloom.cli_registry import (
+    _extract_guard,
+    _opt,
+    harness_cli,
+    operator_cli,
+    primary_cli,
+)
 
 
 def _stub_handlers(registered, calls, prefix=()):
@@ -90,6 +97,24 @@ def _github_anchor(text: str) -> str:
     text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
     text = re.sub(r"[^\w\s-]", "", text)
     return re.sub(r"\s", "-", text)
+
+
+def _converts_to_integer(converter) -> bool:
+    if converter is None:
+        return False
+    try:
+        return type(converter("1")) is int
+    except (argparse.ArgumentTypeError, TypeError, ValueError):
+        return False
+
+
+def _converts_to_decimal(converter) -> bool:
+    if converter is None:
+        return False
+    try:
+        return type(converter("1")) is float
+    except (argparse.ArgumentTypeError, TypeError, ValueError):
+        return False
 
 
 @pytest.mark.parametrize(
@@ -456,14 +481,31 @@ def test_option_matrix_covers_each_local_option_with_placement_and_effect():
 
                     if action.nargs == 0:
                         assert "boolean flag" in declaration and "0 values" in declaration, key
-                    elif action.type is int:
+                    elif _converts_to_integer(action.type):
                         assert "integer" in declaration, key
-                    elif action.type is float:
+                    elif action.type is not None and getattr(action.type, "__name__", "") == "_usage_share":
+                        assert "string percentage" in declaration, key
+                        assert action.type("25%") == 0.25, key
+                        with pytest.raises(argparse.ArgumentTypeError):
+                            action.type("not-a-percentage")
+                    elif action.type is not None and getattr(action.type, "__name__", "") == "_nonempty_path":
+                        assert "non-empty string path" in declaration, key
+                        assert action.type("report.json") == "report.json", key
+                        with pytest.raises(argparse.ArgumentTypeError):
+                            action.type("")
+                    elif _converts_to_decimal(action.type):
                         assert "decimal" in declaration, key
                     elif action.type is not None and getattr(action.type, "__name__", "") == "_finding_field":
                         assert "string" in declaration and "key=value" in declaration, key
-                    else:
+                        assert action.type("kind=bug") == "kind=bug", key
+                        with pytest.raises(argparse.ArgumentTypeError):
+                            action.type("missing-separator")
+                    elif action.type is None or action.type is str:
                         assert "string" in declaration, key
+                    else:
+                        raise AssertionError(
+                            f"unclassified option converter {action.type!r} for {key}"
+                        )
 
                     if action.choices:
                         choices = ", ".join(map(str, action.choices)).lower()

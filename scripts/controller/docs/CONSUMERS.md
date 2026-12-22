@@ -29,6 +29,152 @@ with its file and line rather than continuing on defaults. See
 [configuration details](CONFIGURATION.md) and the
 [queue validation design](DESIGN-GUIDE.md#queue-lane-validation).
 
+## Start a project controller
+
+From the repository root, create a project role from the packaged STATE
+skeleton, then read the slices the new role will receive after a restart:
+
+```bash
+scripts/controller/ctl new wp-aio --account anthropic:subscription
+scripts/controller/resume-read.sh wp-aio
+```
+
+`ctl new` refuses an existing role and the distinguished `main` name. It
+reports each Claude-compatible label's current login status and prints a launch
+line only when the selected account is confirmed logged in. Anthropic accounts
+are checked with `claude auth status --json` against the registered config home;
+if that command reports `loggedIn: false` (or cannot answer), creation is
+refused. Open Design gateway labels show `login: unknown` and are refused: the
+local account/key readers do not prove the gateway accepts a session now. Use
+an Anthropic label only when the status output says `login: logged in`. Copy the
+final launch line to start the Claude pane. It carries the state root into both
+the reader and SessionStart hook, and the role (`CTX_ROLE=<project>`) into the
+pane, so the hook permits this role's own `<state>/<project>/plan.yaml` instead
+of main's. If you pass `--state-dir`, use the printed launch environment when
+reading from another working directory.
+
+See the [design rationale](DESIGN-GUIDE.md#derive-project-controller-roles-from-state)
+for why a readable on-disk `STATE.md`, rather than a maintained name list,
+registers a role.
+
+## Keep a configured prompt cache warm
+
+From the repository root, start the shared watcher detached; it serves the named interactive controller panes and
+uses their newest assistant record to select the route policy:
+
+```bash
+setsid nohup scripts/controller/ctl-keepalive.sh >/dev/null 2>&1 &
+```
+
+The watcher only pings inside the observed safe-age window in `scripts/controller/context-policy.json` and still
+requires the pane to be idle with an empty input box. `promptCacheRequested` is a requested lower bound, not a
+lifetime. A real assistant record carries no `provider` field, so the route is matched by `requestedModel` and arms
+only when exactly one provider claims that model; an explicit provider is looked up exactly, and two claimants are
+`unknown`. An unmeasured or ambiguous model is deliberately not armed: the log says
+`ttl unknown; keepalive not armed for this route`. To add a route, measure its safe ping age, then add its exact
+provider/model observation, response-anchor margin and window to the committed policy and run the controller suite;
+never derive the observed age from `promptCacheRequested`. See the
+[cache-age design](DESIGN-GUIDE.md#keepalive-age-uses-the-observed-route-policy).
+
+## Prune STATE sections
+
+From the repository root, preview caller-selected whole sections, inspect the receipt, then copy its
+`plan:` id into the apply call. The plan id refuses if the file, cap, decision
+snapshot, selectors, or replacement pointers changed between calls:
+
+```bash
+state_dir="$PWD/.controller-state/wp-aio"
+selectors=(heading-ts:2026-12-14T09:12Z superseded-by:CTL-143)
+plan=$(scripts/controller/ctl state prune --state-dir "$state_dir" --plan "${selectors[@]}") || exit
+printf '%s\n' "$plan"  # inspect before/after, removed bytes, and any remaining overage
+plan_id=$(awk '/^plan: sha256:/ { sub(/^plan: /, ""); id=$0 } END { print id }' <<<"$plan")
+[[ $plan_id =~ ^sha256:[0-9a-f]{64}$ ]] || exit 2
+read -r -p 'Apply this exact receipt? [y/N] ' answer
+[[ $answer == y ]] || exit 0
+scripts/controller/ctl state prune --state-dir "$state_dir" --apply "$plan_id" "${selectors[@]}"
+```
+
+Other selector forms are `marker-prefix:<literal line prefix>` and
+`exact-file:<path-to-a-quoted-whole-section>`. If a selected section carries
+the newest state or an unrecorded binding decision, name the replacement
+explicitly with `--replace-pointer <selector> <one-line-pointer>` on both calls.
+For the rotation marker, quote its exact line with `exact-file:` and supply a
+replacement line beginning `# Sections above this line were rotated to `.
+The verb never drops a rotation pointer without replacing it, never chooses a
+section because of the cap, and can leave the file over cap. See the
+[design guide](DESIGN-GUIDE.md#planned-multipart-state-pruning).
+
+## Run one lane on a remote gate worker
+
+From the repository root, replace the host alias, project directory and lane
+with values from your local host table and the project's `run-gate.toml`; the
+commit below pins the current checkout:
+
+```bash
+host_alias='configured-host-alias'
+project_dir='project-directory'
+lane='declared-lane'
+commit=$(git rev-parse HEAD)
+if scripts/controller/remote-gate.sh "$host_alias" "$project_dir" "$lane" "$commit"; then
+  echo 'remote gate passed'
+else
+  rc=$?
+  printf 'remote gate failed (exit %s)\n' "$rc" >&2
+fi
+```
+
+A created run record is successful only when the wrapper pinned a PASS for this
+lane (or exact shard) and verified the host checkout at the requested commit.
+Missing or unrecognized verdict evidence is non-zero; an unbound PASS is exit
+3, and an unknown-lane refusal is exit 2. See the [remote-gate feature and
+exit-code map](../README.md#run-one-lane-on-a-remote-gate-worker) and its
+[design rationale](DESIGN-GUIDE.md#why-remote-gate-requires-a-pinned-bound-pass).
+
+Exit 79 means a LIVE run of this lane already exists in this project directory,
+and a second launch would have followed it instead of starting its own:
+
+```bash
+scripts/controller/remote-gate.sh "$host_alias" "$project_dir" "$lane" "$commit" || {
+  rc=$?
+  [[ $rc != 79 ]] || echo 'this lane is already running: wait, or pass --adopt to share that run'
+}
+```
+
+While it runs, the same directory carries the run's liveness record, so "still
+working" is a fact you can read instead of a guess:
+
+```bash
+out=${CONTROLLER_REMOTE_OUT:-$CONTROLLER_HOME/remote-gates}
+cat "$out/<run>/heartbeat"     # state=working|stalled|absent|unreachable, phase, reads, unchanged
+```
+
+`state=unreachable` is not `state=stalled`: the first says this client could not
+read the host, the second says the worker's own heartbeat stopped advancing.
+Admission weighs measured CPU demand, so an unmeasured lane prints
+`cpu unmeasured (...)` and tells you to record it with `run-gate footprint
+<lane> --write`. See the [design
+rationale](DESIGN-GUIDE.md#why-admission-weighs-measured-cpu-and-why-a-duplicate-is-refused).
+## Check whether a gate host has room, before launching
+
+```bash
+scripts/controller/remote-gate.sh status --occupancy configured-host-alias
+```
+
+Read-only and safe to run while lanes are live: it takes no slot. The slot lines
+say `HELD` (with the holder's `pid`, `run`, `weight`, `started_utc` and
+`controller_home`) or `FREE`; `FREE STALE-RECORD` means a holder record survived
+a free flock (a writer that was killed before its release) and the slot is
+actually free. Use this verb -- or `ctl gate-slots` -- and never an mtime or
+`/proc/locks`. See the [feature](../README.md#who-holds-a-gate-host-right-now) and
+the [design rationale](DESIGN-GUIDE.md#admission-occupancy-is-a-record-not-an-inference-from-an-mtime).
+
+```bash
+# a scripted gate of "is there room for one ordinary lane?"
+if scripts/controller/remote-gate.sh status --occupancy configured-host-alias | grep -q '^configured-host-alias slot[0-9]*: FREE'; then
+  echo 'at least one slot is free'
+fi
+```
+
 ## Run and check an implementation job
 
 Use an absolute prompt and report path, then check the completed run against
@@ -262,9 +408,18 @@ refused. The
 session record is locked and monotonic, so it cannot be changed back to
 `implementer`. The reverse direction is allowed: an implementer name or session
 may be resumed as a review, and its records then become `review`. An unreadable
-or invalid record is refused rather than guessed, and a name that carries
-`<run>.review/before-state.txt` but no mode record is resumed as a review. A
-pre-existing implementer session without review evidence resumes unchanged.
+or invalid record is refused rather than guessed, and a name that carries a
+legacy `<run>.review/` directory or current `<run>.review-d/` material directory
+but no mode record is resumed as a review. A regular `<run>.review` file is the
+receipt, not material evidence; a symlink at either spelling is an anomaly and
+is never trusted. For a run's receipt state, use the shell reader rather than
+inferring from `.done`:
+
+```bash
+scripts/controller/job-status.sh pi-review-run
+```
+
+A pre-existing implementer session without review evidence resumes unchanged.
 
 In `review` mode a caller's `PI_EXTRA_ARGS` is refused (exit 2) instead of
 merged: any element at all, and every spelling pi accepts for tools
@@ -587,6 +742,23 @@ default 2, changes the slot count; see the README). Once all slots are busy the
 wrapper polls all of them every 5 seconds and prints progress every 300 seconds, so a
 gate uses the first freed slot instead of waiting only for the first path. The
 suite is a validation lane, not a release lane.
+
+## Use a deployed controller against a checkout
+
+The deployed flat `bin/` is separate from the checkout whose state or skill
+sources it needs. From the checkout root, pass that root only to the deployed
+commands:
+
+```bash
+CHECKOUT=$PWD
+CTL_SESSION_REPO=$CHECKOUT /opt/mdt/controller/current/bin/ctl-session-dir.sh core --id main
+SKILLS_SYNC_REPO_ROOT=$CHECKOUT /opt/mdt/controller/current/bin/skills-sync.sh check
+```
+
+These overrides are accepted only when the script is in a release `bin/` whose
+parent contains `VERSION` and `MANIFEST.sha256`. Running either checkout copy
+with an inherited `CTL_SESSION_REPO` or `SKILLS_SYNC_REPO_ROOT` is refused and
+prints both roots; unset the variable to use the checkout containing the script.
 
 ## Install the tool skills an agent will read
 

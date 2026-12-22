@@ -58,6 +58,11 @@ frame() {
   local f; f=$(printf '%s/frames/%s.%03d' "$1" "$2" "$3")
   case $4 in
     I) box '❯\xc2\xa0' >"$f" ;;                                           # idle, empty (NBSP after the marker)
+    # C: idle AND the footer carries `ctx ?`, the marker `/clear` leaves behind. `I` alone is idle
+    # WITHOUT it, and since 8795613ac an unconfirmed clear makes clear-resume.sh exit 8 instead of
+    # warning and typing the prompt -- so a case that means to exercise what happens AFTER a
+    # confirmed clear must show the confirmation.
+    C) box '❯\xc2\xa0' '  ctx ?' >"$f" ;;
     G) box '❯\xc2\xa0\e[2mrun the tests\e[0m' >"$f" ;;                    # idle, dim prompt suggestion = empty
     T) box '❯ half typed' >"$f" ;;                                        # the operator is typing
     O) { printf '❯ older prompt\nreply\n'; box '❯\xc2\xa0'; } >"$f" ;;    # older non-empty row in the scrollback, live row empty
@@ -89,7 +94,16 @@ frame() {
   esac
 }
 iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%S.000Z; }
-a_rec() { printf '{"type":"assistant","timestamp":"%s","message":{"usage":{"input_tokens":5,"cache_read_input_tokens":%s,"cache_creation_input_tokens":0}}}\n' "$(iso "$1")" "${2:-100000}" >>"$J"; }
+# a_rec <epoch> [cache_read] [model] [requested TTL] [provider]: the PRODUCTION shape. A real assistant record
+# carries no `provider` field (measured: 65 transcripts, 24,117 assistant records; requestedModel on 24,081,
+# promptCacheRequested on 24,073, provider on NONE), so this fixture emits one only when an arm passes it explicitly.
+# A fabricated `"provider":"anthropic"` here made a fix that armed NOTHING in production look green.
+a_rec() {
+  local provider=
+  [[ -n ${5:-} ]] && provider=$(printf ',"provider":"%s"' "$5")
+  printf '{"type":"assistant","timestamp":"%s"%s,"requestedModel":"%s","promptCacheRequested":"%s","message":{"usage":{"input_tokens":5,"cache_read_input_tokens":%s,"cache_creation_input_tokens":0}}}\n' \
+    "$(iso "$1")" "$provider" "${3:-claude-sonnet-5-5}" "${4:-1h}" "${2:-100000}" >>"$J"
+}
 u_rec() { printf '{"type":"user","timestamp":"%s","message":{"role":"user","content":"%s"}}\n' "$(iso "$1")" "$2" >>"$J"; }
 t_rec() { printf '{"type":"user","timestamp":"%s","message":{"role":"user","content":[{"type":"tool_result","content":"x"}]}}\n' "$(iso "$1")" >>"$J"; }
 s_rec() { printf '{"type":"assistant","isApiErrorMessage":true,"timestamp":"%s","message":{"model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}\n' "$(iso "$1")" >>"$J"; }   # Claude Code's own API-error record
@@ -109,7 +123,7 @@ scenario() {
   D=$ROOT/$1; mkdir -p "$D/frames" "$D/sessions" "$D/projects" "$D/proc" "$D/home"; echo pre >"$D/phase"
   echo "%1 main 120" >"$D/panes.txt"
   mk_session 1001 vbpub-platform "$SID" 'main:@1.%1'
-  u_rec $((T0 - $2 - 60)) 'real prompt'; a_rec $((T0 - $2))
+  u_rec $((T0 - $2 - 60)) 'real prompt'; a_rec $((T0 - $2)) 100000 "${5:-claude-sonnet-5-5}" "${6:-1h}" "${7:-}"   # $7 empty = the production shape (no provider field)
   local i=0 k a; read -ra a <<<"$3"; for k in "${a[@]}"; do frame "$D" pre $((++i)) "$k"; done
   i=0; read -ra a <<<"$4"; for k in "${a[@]}"; do frame "$D" typed $((++i)) "$k"; done
   touch -d "@$T0" "$J"
@@ -138,6 +152,48 @@ capture_functions() { # $1 = sanitized real capture; prints "<pane_state rc> <bo
     printf "%s %s %s\n" "$pane" "$box" "$dialog"
   ' _ "$KA" "$1"
 }
+# 0. analyze's output contract: SEVEN fields, in order anchor n ctx after requested model provider.
+# WHY THIS ARM IS FIRST, before every scenario that can hard-fail: `fail` ends the whole file on the spot, and a
+# mutant that drops the requested-TTL field shifts the positional read for EVERY later arm (requested=model,
+# model=provider, provider=empty), so `scenario happy` would abort the file with an unrelated "happy path call
+# sequence" before any later assertion could name the missing field. This arm needs no watcher run, so it can be
+# the very first one. Do not move it back next to its ACTION arms: as a diagnostic it must not be pre-emptable.
+oracle_failures=0
+scenario analyze-fields 3400 'I' 'ROK'
+analyze_out=$(KEEPALIVE_SOURCE_ONLY=1 bash -c 'set -uo pipefail; source "$1"; analyze "$2"' _ "$KA" "$J") \
+  || fail "analyze failed on the fixture record"
+read -r -a analyze_fields <<<"$analyze_out"
+analyze_failures=0
+if [[ ${#analyze_fields[@]} -ne 7 ]]; then
+  echo "FAIL: AGC65_ANALYZE_CONTRACT: analyze must print 7 fields (anchor n ctx after requested model provider), got ${#analyze_fields[@]}: $analyze_out"
+  analyze_failures=1
+fi
+if [[ ${analyze_fields[4]:-} != 1h ]]; then
+  echo "FAIL: AGC65_ANALYZE_CONTRACT: field 5 must be the requested cache TTL from promptCacheRequested, got '${analyze_fields[4]:-}'"
+  analyze_failures=1
+fi
+if [[ ${analyze_fields[5]:-} != claude-sonnet-5-5 ]]; then
+  echo "FAIL: AGC65_ANALYZE_CONTRACT: field 6 must be requestedModel, got '${analyze_fields[5]:-}'"
+  analyze_failures=1
+fi
+if [[ ${analyze_fields[6]:-} != unknown ]]; then
+  echo "FAIL: AGC65_ANALYZE_CONTRACT: field 7 must be the record's provider (unknown when it carries none), got '${analyze_fields[6]:-}'"
+  analyze_failures=1
+fi
+if (( analyze_failures )); then
+  echo 'FAIL: AGC65_ANALYZE_CONTRACT: the output contract is broken, and every later arm reads these positions, so this file stops here rather than failing on a shifted read'
+  exit 1
+fi
+echo 'PASS AGC65_ANALYZE_CONTRACT'
+# ... and the same shape carries a provider when the record does.
+scenario analyze-fields-provider 3400 'I' 'ROK' claude-sonnet-5-5 1h opendesign
+analyze_out=$(KEEPALIVE_SOURCE_ONLY=1 bash -c 'set -uo pipefail; source "$1"; analyze "$2"' _ "$KA" "$J") \
+  || fail "analyze failed on the explicit-provider fixture record"
+read -r -a analyze_fields <<<"$analyze_out"
+if [[ ${#analyze_fields[@]} -eq 7 && ${analyze_fields[6]} == opendesign ]]; then echo 'PASS AGC65_ANALYZE_PROVIDER'; else
+  echo "FAIL: AGC65_ANALYZE_PROVIDER: field 7 must carry the record's provider (7 fields, opendesign expected), got ${#analyze_fields[@]} field(s): $analyze_out"
+  oracle_failures=$((oracle_failures + 1))
+fi
 # 1. the happy path; the text has no digit; the log line; the pid file is gone; Enter only after the read-back
 scenario happy 3400 "I" "ROK"
 run; [[ $RC -eq 0 ]] || fail "happy path exit $RC"
@@ -323,7 +379,12 @@ scenario lockhelp2 3400 "I I I I I I I I I I I I" "I"; echo "prompt" >"$D/prompt
 hold "$D/home/locks/%1.lock" 2
 helper "$SCRIPT_DIR/../compact-resume.sh" main "$D/guide.txt" "$D/prompt.txt" "$D/log"; wait "$HOLD"
 [[ $RC -eq 7 ]] || fail "R2-3: compact-resume on the session-name target must exit 7 while %1 is locked, got $RC"
-scenario helpok 3400 "I I I I I I I I I I I I" "I"; echo "prompt" >"$D/prompt.txt"; mkdir -p "$D/home/locks"
+# The LAST pre frame is the post-`/clear` state: clear_tries is 1 in this helper fixture, so the
+# helper reads one frame after typing /clear, while the stub is still in the `pre` phase (the phase
+# only flips to `typed` when the stub sees a `send-keys -l`, which is the RESUME PROMPT, not /clear).
+# Without the marker here the helper correctly refuses (exit 8) and never reaches the pane-resolution
+# assertion this case exists for.
+scenario helpok 3400 "C C C C C C C C C C C C" "C"; echo "prompt" >"$D/prompt.txt"; mkdir -p "$D/home/locks"
 helper "$SCRIPT_DIR/../clear-resume.sh" main "$D/prompt.txt" "$D/log"
 [[ $RC -eq 0 ]] || { cat "$D/log" >&2; fail "clear-resume with a free lock exit $RC"; }
 called 'send-keys %1 /clear Enter' || { calls >&2; fail "the helper must send to the resolved pane id %1, not the session name"; }
@@ -358,10 +419,95 @@ helper "$SCRIPT_DIR/../clear-resume.sh" no-such-target "$D/prompt.txt" "$D/log"
 [[ $RC -eq 2 ]] || fail "L5: unresolvable target exit $RC (want 2)"; [[ $(sent_keys) -eq 0 ]] || fail "L5: keys were sent"
 contains "$D/log" "ERROR cannot resolve no-such-target" "L5: refusal logged"
 
-# 8. constants: the cap default (3) and the DeepSeek / Open Design numbers are named in the script header
+# 8. the cap stays a script constant; the retained DeepSeek source values must agree with the policy window.
 grep -q '^KEEPALIVE_MAX=3 ' "$KA" || fail "KEEPALIVE_MAX is 3, one named constant"
 [[ $(grep -c '^KEEPALIVE_MAX=' "$KA") -eq 1 ]] || fail "KEEPALIVE_MAX is defined once"
-grep -q '^DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN=110$' "$KA" || fail "DeepSeek / Open Design cache TTL constant"
-grep -q '^DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN=100$' "$KA" || fail "DeepSeek / Open Design keep-alive constant"
+grep -q '^DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN=110$' "$KA" || fail "DeepSeek / Open Design cache TTL provenance"
+grep -q '^DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN=100$' "$KA" || fail "DeepSeek / Open Design keep-alive provenance"
+policy_values=$(KEEPALIVE_SOURCE_ONLY=1 bash -c 'set -uo pipefail; source "$1"; printf "%s %s " "$DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN" "$DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN"; controller_policy_keepalive_window opendesign deepseek-v4.1-flash-eco' _ "$KA") \
+  || fail "DeepSeek / Open Design policy reader failed"
+read -r keepalive_at_ttl_min cache_ttl_min policy_start policy_end <<<"$policy_values"
+[[ $policy_start == $((keepalive_at_ttl_min * 60)) && $policy_end == $((cache_ttl_min * 60)) ]] || fail "DeepSeek policy window $policy_start-$policy_end disagrees with source values $keepalive_at_ttl_min/$cache_ttl_min min"
+
+# 9. AGC-65: requested cache TTL is a floor; the measured provider/model age owns the ping window, and every
+# arm below runs the PRODUCTION shape (a_rec with no provider) unless it passes one explicitly. `oracle_failures`
+# was initialized by the analyze-contract arm at the top of this file, which runs before any `fail`-able scenario.
+known_window_failures=0
+scenario deepseek-too-early 3400 'I' 'ROK' deepseek-v4.1-flash-eco 5m
+run
+if called 'send-keys %1 -l'; then
+  echo '  observed window must not ping at 3400 s just because the 1h route would'
+  known_window_failures=1
+fi
+scenario deepseek-measured-window 6500 'I' 'ROK' deepseek-v4.1-flash-eco 5m
+run
+if ! called 'send-keys %1 Enter'; then
+  echo '  observed window must ping at 6500 s although 5m alone would call it expired'
+  known_window_failures=1
+fi
+if (( known_window_failures )); then echo 'FAIL: AGC65_KNOWN_MODEL_WINDOW'; oracle_failures=$((oracle_failures + 1)); else echo 'PASS AGC65_KNOWN_MODEL_WINDOW'; fi
+# 9a. THE PRODUCTION SHAPE: the record carries NO provider, and the route must still arm and ping. Measured on
+# 65 real transcripts, this is every session; a fix that refuses a providerless record arms NOTHING.
+scenario production-shape-deepseek 6500 'I' 'ROK' deepseek-v4.1-flash-eco 5m
+run
+if called 'send-keys %1 Enter'; then echo 'PASS AGC65_PRODUCTION_SHAPE'; else
+  echo 'FAIL: AGC65_PRODUCTION_SHAPE: a record with NO provider field must arm by its unique requestedModel'
+  oracle_failures=$((oracle_failures + 1))
+fi
+# 9b. zero claimants: an unmeasured model stays unknown, logs its own reason and sends nothing.
+scenario unknown-route 3400 'I' 'ROK' unmeasured-model 5m
+run
+if called 'send-keys %1 -l' || ! logged 'skip ttl unknown; keepalive not armed for this route'; then
+  echo 'FAIL: AGC65_UNKNOWN_ROUTE: unknown age must be logged distinctly and send nothing'
+  oracle_failures=$((oracle_failures + 1))
+else echo 'PASS AGC65_UNKNOWN_ROUTE'; fi
+# 9c. the refinement path: a record that DOES carry a genuine provider uses its exact observed entry ...
+scenario explicit-provider 6500 'I' 'ROK' deepseek-v4.1-flash-eco 5m opendesign
+run
+if called 'send-keys %1 Enter'; then echo 'PASS AGC65_EXPLICIT_PROVIDER'; else
+  echo 'FAIL: AGC65_EXPLICIT_PROVIDER: a genuine provider must resolve observed[provider][model]'
+  oracle_failures=$((oracle_failures + 1))
+fi
+# ... and a KNOWN provider with no exact entry stays unknown: it must never fall back to the model-only rule.
+scenario provider-exact-miss 3400 'I' 'ROK' claude-sonnet-5-5 1h opendesign
+run
+if called 'send-keys %1 -l' || ! logged 'skip ttl unknown; keepalive not armed for this route'; then
+  echo 'FAIL: AGC65_PROVIDER_EXACT_MISS: a known provider without its own entry must stay unknown'
+  oracle_failures=$((oracle_failures + 1))
+else echo 'PASS AGC65_PROVIDER_EXACT_MISS'; fi
+# 9d. ambiguity: TWO providers claiming one model must resolve unknown and ping nothing. The committed policy is
+# deployment-owned and claims each real model once, so this arm runs the watcher from a COPY of its script
+# directory plus a policy that adds a second claimant for one real model.
+scenario ambiguous-model 3400 'I' 'ROK'
+amb=$D/amb
+mkdir -p -- "$amb"
+cp -- "$SCRIPT_DIR/../ctl-keepalive.sh" "$SCRIPT_DIR/../resume-lib.sh" "$SCRIPT_DIR/../lib.sh" "$amb/"
+awk '/"observed": {/ { print; print "      \"duplicate-provider\": { \"claude-sonnet-5-5\": { \"observed_safe_ping_age_seconds\": 3600, \"response_anchor_margin_seconds\": 60, \"window_seconds\": 240 } },"; next } { print }' \
+  "$SCRIPT_DIR/../context-policy.json" >"$amb/context-policy.json"
+amb_single=$(KEEPALIVE_SOURCE_ONLY=1 bash -c 'set -uo pipefail; source "$1"; controller_policy_keepalive_window anthropic claude-sonnet-5-5' _ "$amb/lib.sh") \
+  || fail "the ambiguity arm cannot read its copied policy"
+[[ $amb_single == '3300 3540' ]] || fail "the ambiguity arm's copied policy is unusable: got '$amb_single' (want '3300 3540')"
+amb_ambiguous=$(KEEPALIVE_SOURCE_ONLY=1 bash -c 'set -uo pipefail; source "$1"; controller_policy_keepalive_window unknown claude-sonnet-5-5' _ "$amb/lib.sh") \
+  || fail "the ambiguity arm cannot resolve the duplicated model"
+if [[ $amb_ambiguous != unknown ]]; then
+  echo "FAIL: AGC65_AMBIGUOUS_MODEL: two providers claiming one model must resolve as unknown, got '$amb_ambiguous'"
+  oracle_failures=$((oracle_failures + 1))
+else
+  saved_ka=$KA; KA=$amb/ctl-keepalive.sh; run; KA=$saved_ka
+  if called 'send-keys %1 -l' || ! logged 'skip ttl unknown; keepalive not armed for this route'; then
+    echo 'FAIL: AGC65_AMBIGUOUS_MODEL: an ambiguous route must send nothing and log the unknown route'
+    oracle_failures=$((oracle_failures + 1))
+  else echo 'PASS AGC65_AMBIGUOUS_MODEL'; fi
+fi
+# 9f. the Claude control stays: a providerless 1h record pings inside its configured range.
+scenario claude-control 3400 'I' 'ROK' claude-sonnet-5-5 1h
+run
+if called 'send-keys %1 Enter'; then
+  echo 'PASS AGC65_CLAUDE_CONTROL'
+else
+  echo 'FAIL: AGC65_CLAUDE_CONTROL: 1h route regressed'
+  oracle_failures=$((oracle_failures + 1))
+fi
+(( oracle_failures == 0 )) || exit 1
 
 echo 'PASS ctl-keepalive'

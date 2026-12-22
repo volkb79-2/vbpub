@@ -50,10 +50,10 @@ UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 def _golden_source_ssh_flags() -> str:
     """The golden-source SSH flags of the example commands (run from this directory).
 
-    The golden-source VM is owned by ``scripts/truenas``; where its ``vm-lab`` folder is (plain or CoW) is the repo path
+    The golden-source VM is owned by ``truenas/unchained``; where its ``vm-lab`` folder is (plain or CoW) is the repo path
     resolver's answer, so the examples ask it in the shell and never name a literal folder.
     """
-    folder = "$(../../libraries/cowtree/repo-path vm-lab --project scripts/truenas)/golden-source-27-20GiB"
+    folder = "$(../../libraries/cowtree/repo-path vm-lab --project truenas/unchained)/golden-source-27-20GiB"
     return f'--ssh-identity-file "{folder}/root_ed25519" --ssh-known-hosts "{folder}/restore-known_hosts"'
 
 
@@ -92,7 +92,7 @@ def _state_path(server_id: int, workflow: str = "restore") -> Path:
 _CAPTURE_ID_IN_NAME = re.compile(r"-([0-9a-f]{8})(?:\.[A-Za-z0-9.]+)?\Z")
 POST_RESTORE_POINTER = (
     "The restored host still carries the golden image's baked-in secrets: rotate them "
-    "before exposing it. Checklist: scripts/truenas/golden-iso/README.md, section "
+    "before exposing it. Checklist: truenas/unchained/golden-iso/README.md, section "
     "'Secrets baked into a golden ISO / what to change after a restore'."
 )
 
@@ -988,7 +988,7 @@ def build_cli():
         prog="install-restore-iso.py",
         description="Run generic Netcup ISO installs or the TrueNAS golden-disk restore workflow.",
         getting_started=(
-            "./install-restore-iso.py start 804027 --iso ../truenas/golden-iso/artifacts/restore.iso",
+            "./install-restore-iso.py start 804027 --iso ../../truenas/unchained/golden-iso/artifacts/restore.iso",
             f"./install-restore-iso.py finish 804027 --yes --ssh-host v1001.vxxu.de {_golden_source_ssh_flags()}",
         ),
         logging_logger="netcup.install_restore_iso",
@@ -1018,7 +1018,7 @@ def build_cli():
                 _option(("--task-timeout-seconds",), "Maximum wait for an SCP task; omit to wait until it ends.", group="STOP CONDITIONS", metavar="SECONDS", type=_positive_finite, default=None),
             ),
             examples=(
-                "./install-restore-iso.py start 804027 --iso ../truenas/golden-iso/artifacts/truenas-27-unattended-restore.iso",
+                "./install-restore-iso.py start 804027 --iso ../../truenas/unchained/golden-iso/artifacts/truenas-27-unattended-restore.iso",
                 "./install-restore-iso.py start 804027 --iso ./restore.iso --dry-run",
             ),
             handler=_start,

@@ -48,13 +48,13 @@ not know the file. The table shows the plain locations it declares.
 - Placeholder rule: a conventional directory that holds only ignored content is a committed placeholder: a `README.md` (what it holds, owner, regenerable) plus a `.gitignore` (`*`, `!.gitignore`, `!README.md`), added with `git add -f` where a root rule such as `**/artifacts/` ignores it. `<project>/vm-lab/` has no root ignore rule (the top-level `vm-lab/` directory is the VM tool's source and must stay tracked), so its placeholder `.gitignore` is the only thing that keeps VM disks out of `git status`: commit the placeholder before the first VM is created there.
 - Repo conventions, no per-user settings: each project keeps its VM files in `<project dir>/vm-lab/` (per-VM `<vm-name>/` directories, with `runs/<run>/` and `ssh/` beside them), and large shared inputs in `<repo root>/downloads/`: ISOs (with their `.sha256`) in `downloads/iso/`, qemu base images in `downloads/vm-images/`. All are gitignored contents inside committed placeholder directories, so the folders exist after a fresh clone.
 - VM disks: prefer **raw** images on btrfs. A VM's disk is a reflink copy of a base image from `downloads/vm-images/` (`cp --reflink=always`, instant and space-shared when the resolved `vm-images` and `vm-lab` paths are on the same btrfs filesystem, which they are in cow mode), so one base serves every project. A VM without a base image installs into its own raw disk in `<project>/vm-lab/<vm>/`; promote it to `downloads/vm-images/` only when other VMs should start from it. Without a shared btrfs `cp --reflink=always` fails; the tool must then say so and fall back to a full copy only when the caller asks. `qcow2` stays for images fetched as qcow2 and for portability.
-- Scripts and tests take every shared path from the resolver (entry names declared in `cowtree.toml`; `libraries/cowtree/repo-path NAME [--project DIR]` from shell, `cowtree.repo_paths` from Python) and never hardcode `downloads/` or `vm-lab/`. The host owns the only environment inputs, `MDT_COW_ROOT` (the CoW area) and `COWTREE_MODE` (`auto` or `off`); with `MDT_COW_ROOT` unset or empty, or when the CoW folder does not exist, the resolver falls back to the plain repo path (a set `MDT_COW_ROOT` that is not an existing directory or not on btrfs is an error, exit 3, not a fallback). The checkout stays on ext4; selected folders are btrfs subvolumes under `$MDT_COW_ROOT/<repo-name>/` (`<repo-name>` is the `repo` key of the file; one set per user and per repo), and `repo-path NAME --provision` creates one. An explicit path argument is fine; a wrapper that forwards or bind-mounts these folders must honour or refuse it, never silently ignore it.
+- Scripts and tests take every shared path from the resolver (entry names declared in `cowtree.toml`; `libraries/cowtree/repo-path NAME [--project DIR]` from shell, `cowtree.repo_paths` from Python) and never hardcode `downloads/` or `vm-lab/`. The host owns the only environment inputs, `MDT_COW_ROOT` (the CoW area) and `COWTREE_MODE` (`auto` or `off`); with `MDT_COW_ROOT` unset or empty, or when the CoW folder does not exist, the resolver falls back to the plain repo path (a set `MDT_COW_ROOT` that is not an existing directory or not on btrfs is an error, exit 3, not a fallback). The checkout stays on ext4; selected folders are btrfs subvolumes under `$MDT_COW_ROOT/<repo-name>/` (`<repo-name>` is the `repo` key of the file; one set per user and per repo), and `repo-path NAME --provision` creates one. An explicit path argument is fine; a wrapper that forwards or bind-mounts these folders must honour or refuse it, never silently ignore it. A declared CoW location that exists as a plain directory is an error; run `cowtree survey --repo-paths --project DIR --json` to see hazards before provisioning.
 - Worktrees: `ciu worktree` will clone the declared gitignored paths from main on CoW hosts (a separate declaration in the shared `libraries/cowtree` schema, COW-BL-01; planned, not yet built; it does not use `cowtree.toml`). On plain hosts a worktree gets empty folders and scripts print one INFO line. Anything a worktree should keep must be copied to main. A worktree shares the main checkout's CoW folders (the `repo` key of `cowtree.toml` names them, not the directory), while its plain fallback stays inside the worktree.
 - Each VM has exactly one owning project. Another project may reference that VM by explicit path but must not keep a copy or its own state for it.
 - Warning: `git clean -x` (or `-xdf`) deletes every ignored `artifacts/` directory and every `vm-lab/` directory, including all VM disks, and `downloads/`. Never run it in a checkout that holds VM files.
 - Relaxed fsync is the default for disposable VM run disks (`cache=unsafe`); durable only where a test judges storage durability, and for installed-base images while they are being built (cowtree COW-BL-05). A host crash may corrupt an unsafe run disk; killing QEMU does not, because the host page cache survives it.
 - Compression: `<project>/vm-lab/` is compressed (`zstd`) because storage is scarce; `downloads/iso/` is not. The concerns about random guest writes into compressed extents stay recorded in `mdt-cockpit/docs/BTRFS-COW-OPTIONS.md` 4.6 until a benchmark settles them.
-- Path standard status (COW-BL-11 in `libraries/cowtree/BACKLOG.md` holds the table): the resolver, the `vm-lab/` project, truenas/tnt, the debian-install-v2 harness and the other consumers are on it (RP-01, RP-01b, RP-02, RP-03, RP-04, RP-06 merged; RP-05 was folded into RP-04). RP-02's release registration, the vmscreen floor and the wheels are done (vm-lab VML-BL-01..03; vbpub@beea8b8a2, vbpub@caf11e2c6, vbpub@8aa68be60). Still open: the QEMU image has never been built (VML-BL-06), vm-lab has no first release yet (VML-BL-03), and RP-07 (design only; its image-distribution part is VML-BL-10).
+- Path standard status (COW-BL-11 in `libraries/cowtree/BACKLOG.md` holds the table): the resolver, the `vm-lab/` project, truenas/tnt, truenas/unchained, the debian-install-v2 harness and the other consumers are on it (RP-01, RP-01b, RP-02, RP-03, RP-04, RP-06 merged; RP-05 was folded into RP-04). RP-02's release registration, the vmscreen floor and the wheels are done (vm-lab VML-BL-01..03; vbpub@beea8b8a2, vbpub@caf11e2c6, vbpub@8aa68be60). Still open: the QEMU image has never been built (VML-BL-06), vm-lab has no first release yet (VML-BL-03), and RP-07 (design only; its image-distribution part is VML-BL-10).
 
 ## Writing a handoff / dispatch prompt — honor AUTHORING.md
 When you are asked to **start an agent for a task**, or to **write a prompt or a
@@ -167,6 +167,23 @@ git status --short
 ```
 
 ## Reviews: who reviews, how, and what a review must contain (operator, 2026-10-31)
+
+- **Self-review comes FIRST, for every code change, by whoever makes it (operator, 2026-12-14).**
+  Before anything is called done — by an implementer job, by a controller, by an interactive session
+  a human drove, in any harness (pi, codex, claude, opencode, or a bare `CLAUDE_OD_ACCOUNT=… claude-od`
+  started by hand) — read `git diff <base>..HEAD` AS A WHOLE and answer, per hunk: does it do what the
+  task asked and nothing else; can the new code be reached at all; does each new test fail when its
+  behaviour is reverted (if you cannot see how, the test is not a witness); does the message or doc
+  string say exactly what the code does; did you leave a name, path or symbol a test or doc mentions
+  that does not exist; what did you touch that you did not intend to. Fix what that turns up, commit
+  it, and run the lane again on the fixed head. This is NOT the independent review below and does not
+  replace it: a DONE that skipped it is not DONE.
+  **Where it lives mechanically:** `scripts/controller/implementer-prompt-rules.md` carries the text
+  and the three JOB wrappers append it at launch (`h-pi-job.sh`, `h-codex-job.sh`, `h-claude-job.sh`).
+  Interactive sessions and the `ctl compact` resume prompt get NO appended paragraph, so for those
+  this policy section IS the instruction — the human driving one asks for it, and a resumed
+  controller applies it to whatever it commits. A launcher that cannot carry the paragraph is
+  AGC-14's open remainder; the policy does not depend on it.
 
 - **Reviewer routing.** Reviews of merged work go to the responsible Opus
   session for the tool (one session per topic/tool, reused with
@@ -769,8 +786,10 @@ verdict tables, and do not restate any behaviour they do not record.
 ### Interactive controller session (a person sits in it)
 
 Nobody outside compacts or restarts this session, so it never waits for an outside
-compaction: it **restarts itself** through `compact-resume.sh` on its own tmux pane
-(operator 2026-11-24), from the ladder below. Auto-compaction by the harness remains the
+compaction: it **restarts itself** through the ONE call `ctl compact --spec` on its own tmux
+pane (operator 2026-11-24), from the ladder below; the verb writes the handover, the STATE
+section, the guidance and the resume prompt and launches `compact-resume.sh` DETACHED itself
+(AGC-46: the four separate writes were the defect). Auto-compaction by the harness remains the
 other route, and the recovery setup is what both rely on: `plan.yaml`, `.controller-state/`,
 its readbacks in the repo, plus the hooks that print the read order after a compaction (and
 drop the forced-yield grace count: `PreCompact` and `SessionStart` both do, and the fill
@@ -779,11 +798,12 @@ scan stops at the `compact_boundary`).
 It does not stand still in anticipation of a compaction — neither an automatic one nor the
 operator's `/compact`. Below 200k a pressure note is a "persist at the next semantic boundary
 and CONTINUE" note. From 200k the ladder below asks it to reach a voluntary stop for
-compaction at a good compaction point and to launch `compact-resume.sh` itself: 200k INFORM,
-250k URGE. From 300k the yield is FORCED: 5 more tool calls pass, then `pre-tool-use` DENIES
-every call except the handover (writes under the state directory, `plan.yaml`, the hook's
+compaction at a good compaction point and to hand it to `ctl compact --spec` as ONE call: 200k
+INFORM, 250k URGE. From 300k the yield is FORCED: 5 more tool calls pass, then `pre-tool-use`
+DENIES every call except the handover (writes under the state directory, `plan.yaml`, the hook's
 `scratchpad_dir`; reads of the state dir, `plan.yaml` and `scripts/controller/`; the
-`controller-handover` skill) and one bare launch of the checkout's own `compact-resume.sh`.
+`controller-handover` skill), that ONE `ctl compact` call, and one bare launch of the checkout's
+own `compact-resume.sh` (the FALLBACK, where the verb cannot run).
 The deny reason carries a copy-paste template; the guidance and prompt files go under the
 state directory. (This rule exists because a controller read "stop at a semantic boundary" as
 an instruction to stand still until the operator compacted, and lost hours in which work was
@@ -845,8 +865,18 @@ pane can confirm it. Before EVERY typed send both
 helpers wait until the pane is idle AND the input row (the last line starting
 with `❯`) is empty, so nothing is typed over text someone has in the input line.
 
-- **Default: `/compact` via `scripts/controller/compact-resume.sh <pane-id> <guidance-file>
-  <prompt-file> <log>`.** Sends `/compact <guidance>`, waits for the compaction to finish, then
+- **Default is the ONE-call verb** `scripts/controller/ctl compact --pane <pane> --state-dir <dir>
+  --guidance <name> --prompt <name> --spec -` (skill §3a): it preflights the pane, writes every
+  element, checks it and launches this helper DETACHED, so an auto-compaction between two tool
+  calls cannot leave it half-written. **The helper's own contract, for the FALLBACK where the verb
+  cannot run:** `/compact` via `scripts/controller/compact-resume.sh <pane-id> <guidance-file>
+  <prompt-file> <log>`. Guidance is OPTIONAL and a BARE `/compact` is the normal path (AGC-39):
+  pass an empty guidance argument and the helper sends `/compact` with nothing after it. Only
+  pass a guidance file when you genuinely need to compress context INTO the compaction, keep it
+  to pointers (the handover path and the in-flight list), and remember it is a SECOND payload —
+  the handover file is what carries the content. A nonempty guidance path that does not exist is
+  refused (exit 2); an empty one is honoured. The resume prompt is still REQUIRED. The helper
+  waits for the compaction to finish, then
   types the resume prompt after a changed receipt from the session's `SessionStart(compact)` hook.
   The pane's session must run this checkout's hook; if it is missing or points at another
   checkout, the compaction may complete but no receipt arrives and the helper exits 8 without
@@ -864,13 +894,16 @@ with `❯`) is empty, so nothing is typed over text someone has in the input lin
   "ready for compact" and ends its turn; (d) the controller launches `compact-resume.sh` for its
   pane DETACHED (`setsid nohup ... >log 2>&1 &`, never a foreground or `run_in_background` Bash
   call: the tool timeout is 2-10 min, the helper may wait up to 90 min, possibly between
-  `/compact` and the resume prompt) with a guidance file (keep only the handover pointer and the in-flight list: subagents
+  `/compact` and the resume prompt) with an EMPTY guidance argument by default (bare `/compact`;
+  add a guidance file only if you need to compress pointers into the summary, and then keep only
+  the handover pointer and the in-flight list: subagents
   and runs with their report paths, open hand-overs) and a resume prompt (read the handover's
   newest block, check each in-flight run's report, continue, report back). A sub-controller
   reporting "at boundary, ready for successor" for a `/clear` restart is handled the same way.
 - **Self-compaction:** the same, except the session launches the helper itself on its own pane,
-  DETACHED (`setsid nohup scripts/controller/compact-resume.sh "$TMUX_PANE" <guidance>
-  <prompt-file> <log> >/dev/null 2>&1 &`, never Bash `run_in_background`, which dies with the
+  DETACHED (`setsid nohup scripts/controller/compact-resume.sh "$TMUX_PANE" ""
+  <prompt-file> <log> >/dev/null 2>&1 &` for the normal bare compaction -- the second argument
+  empty, never Bash `run_in_background`, which dies with the
   session), then ends its turn; the helper acts once it has ended.
 - **Limits:** the footer markers (`esc to interrupt`, `Compacting`, `ctx ?`, the input-row `❯`; one copy in
   `scripts/controller/resume-lib.sh`) are tied to Claude Code 2.1.331 and must be re-measured
@@ -900,8 +933,11 @@ from which the note tells it to stop, not a target to reach.
 
 **Pi implementers are the exception: the wrapper states their yield rule.** A
 `deepseek-pi` implementer launched through `scripts/controller/pi-impl.sh` follows the
-E-021 yield block that wrapper appends to every implementer prompt (soft 120000 tokens,
-hard 250000, set with `E021_SOFT`/`E021_HARD`), not the 200k sentence above: it yields at
+E-021 yield block that wrapper appends to every implementer prompt (the shipped
+thresholds are in `scripts/controller/context-policy.json` — `soft_tokens` 220000 and
+`hard_tokens` 252000, overridden per launch with `E021_SOFT`/`E021_HARD`; a launcher's
+own rendering wins, so read the block it appended rather than these numbers), not the
+200k sentence above: it yields at
 a subtask boundary from the soft threshold, and writes the priming brief the block
 defines. Review mode carries no block and keeps its own rules. How a controller briefs
 the run, reads the YIELD line and starts a successor is in
@@ -928,14 +964,15 @@ detection for a spawned top-level session). The thresholds are named values, no 
 agent `CTX_SOFT_AGENT` 200k:
 
 - **Controller / interactive session**: at 200k INFORM: reach a voluntary stop for compaction at
-  the next semantic boundary (a good compaction point): write the handover (controller-handover
-  skill), sync the plan, launch `scripts/controller/compact-resume.sh` DETACHED on your own pane
-  (see "Successor restart" above) and end the turn. At 250k the same reminder, with a stronger
+  the next semantic boundary (a good compaction point): draft the handover (controller-handover
+  skill), sync the plan, hand all four elements to `ctl compact --spec` in ONE call (see
+  "Successor restart" above) and end the turn. At 250k the same reminder, with a stronger
   urge. At 300k the yield is FORCED: after a grace of `CTX_FORCE_GRACE` (5) more tool calls a
   PreToolUse hook DENIES every tool call except the handover itself (Write/Edit of a file under
-  `.controller-state/`, `plan.yaml`, and a Bash call that is only the launch of
-  `compact-resume.sh`/`clear-resume.sh`), until the context is below 300k again. The deny
-  message tells the session to write the handover, launch compact-resume and end the turn. The
+  `.controller-state/`, `plan.yaml`, Read under the state dir and `scripts/controller/`, the
+  `controller-handover` skill, ONE `ctl compact` call, and a Bash call that is only the launch of
+  `compact-resume.sh`/`clear-resume.sh` as the FALLBACK), until the context is below 300k again.
+  The deny message prints that ONE-call template. The
   controller decides how its agents are guided.
 - **Agent session**: marker only below its soft threshold. From it, follow the dispatch brief's
   context rule if it has one; otherwise decide at the next semantic boundary: a small remainder is
@@ -1015,8 +1052,9 @@ programme `PRIME-main-controller.md`, the newest `RESUME HERE #N` block of the r
 `HANDOFF.md` (`.controller-state/sessions/index.tsv`) with
 its `(#N ...)` update lines, the last 40 lines of `PROGRAM.md` section 8, the last 3 sections
 of `operator-decisions.md`, `git log --oneline -8 origin/main` and the worktree count; for a
-topic its `STATE.md` (platform and assay also the newest RESUME block of their `HANDOFF.md`),
-its successor handover only when newer than `STATE.md`, `PRIME-<topic>.md`, and the
+topic its `STATE.md` and — **decided by the FILE, not a list** — the newest RESUME block of its
+`HANDOFF.md` whenever that file has one (platform and assay do today),
+plus its topic `DECISIONS.md` when present; its successor handover only when newer than `STATE.md`, `PRIME-<topic>.md`, and the
 `PROGRAM.md` section 1-3 headings plus the section 8 tail. It is read-only and offline; a
 missing file is a `MISSING` header, not a failure. The hook then prints the handover's
 `FIRST ACTION` and `READ FIRST` lines (main controller only) and the session's own readback

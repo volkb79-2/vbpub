@@ -59,20 +59,26 @@ silently become `api.anthropic.com`. The other route facts — the model aliases
 run and `--resume` works across both routes in either direction.
 
 ```bash
-claude-od                              # Github2, deepseek-v4.1-flash-eco, effort high
-claude-od --model opus --effort max     # deepseek-v4-pro
-CLAUDE_OD_ACCOUNT=volker claude-od      # the Volker account, same models
-claude-od --resume <session-id>         # any session, whichever route wrote it
+claude-od                                       # Github2, deepseek-v4.1-flash-eco, effort high
+claude-od --model deepseek-v4-pro --effort max  # the pro sibling
+CLAUDE_OD_ACCOUNT=volker claude-od              # the Volker account, same models
+claude-od --resume <session-id>                 # any session, whichever route wrote it
 ```
 
-The model aliases in the settings file map Claude Code's own names onto OpenDesign models:
-`sonnet` → `deepseek-v4.1-flash-eco` (`ANTHROPIC_DEFAULT_SONNET_MODEL`), `opus` →
-`deepseek-v4-pro` (`ANTHROPIC_DEFAULT_OPUS_MODEL`), `haiku` → `deepseek-v4-flash`
-(`ANTHROPIC_DEFAULT_HAIKU_MODEL`). Effort travels as `--effort` (or `--effort low|high|max|xhigh`
-per invocation) and reaches the gateway as Anthropic's thinking/effort fields. The settings
-file sets `autoCompactWindow` to 200000 on purpose: Claude Code assumes a 1M-token window for a
-model it does not know, while the gateway's budget for these models is 328000, so the default
-would let a session grow past what the route accepts.
+The model is the route's own id, pinned by `ANTHROPIC_MODEL` in the settings file. The ids the
+route serves are `deepseek-v4.1-flash-eco` (the shipped default), `deepseek-v4.1-flash`,
+`deepseek-v4-pro` and `deepseek-v4-flash`. It used to
+be an Anthropic tier word mapped through `ANTHROPIC_DEFAULT_SONNET_MODEL`/`_OPUS_`/`_HAIKU_MODEL`;
+those aliases are **retired**. They made a session print `sonnet[1m]` while running
+`deepseek-v4.1-flash-eco`, and the printed tier then disagreed with `modelSettings` and
+`autoCompactWindow`, which the harness keys by the REAL id. A tier word on `--model` is refused
+by name now, because with no alias it would reach the gateway as an Anthropic id the route does
+not serve. Effort travels as `--effort` (or `--effort low|high|max|xhigh` per invocation) and
+reaches the gateway as Anthropic's thinking/effort fields. The settings file sets
+`autoCompactWindow` to 300000: Claude Code assumes a 1M-token window for a model it does not
+know, while the gateway's budget for these models is 328000 — so the trigger must sit BELOW the
+budget, or the summarising request itself is over it. A session with no pin anywhere is refused
+at launch rather than left to invent `claude-sonnet-5-5` and fail on the route.
 
 Overrides that must survive a route change are refused rather than ignored: `ANTHROPIC_API_KEY`
 would be sent as `x-api-key` and shadow the bearer token, and `CLAUDE_CODE_OAUTH_TOKEN` or

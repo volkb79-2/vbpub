@@ -35,6 +35,30 @@ git_tag = true
 build_step = "build"
 artifact_dirs = ["dist"]
 
+# KI-241/248 — the cockpit venv is where consumers actually RUN ciu, so a released
+# ciu must reach it without a human remembering a pip line. Opt-in PER PROJECT
+# (operator: "never globally"), which is why this lives here and not in a default.
+#
+# `after_build` is DELIBERATELY EMPTY: a local `cmru handler wheel-build` in a
+# worktree must never drift the SHARED venv while another worktree's gate is
+# reading it. Only a completed RELEASE transaction may touch /opt/mdt/venv.
+#
+# Both destinations DEGRADE rather than fail when their tooling is absent
+# (`rollout.py` records status=DEGRADED and never converts the transaction into a
+# retryable failure), so this table is safe before the one-time host install below
+# has happened — it reports itself as not-yet-armed instead of breaking a release:
+#   install -m 0755 mdt-cockpit/scripts/rollout-cockpit-tools.sh /home/vscode/controller/bin/
+#   export CMRU_ROLLOUT_INSTALLER=/home/vscode/controller/bin/rollout-cockpit-tools.sh
+# The dc-rollout hook (r1002/v1001 cockpits) likewise needs its three files at
+# /home/vscode/controller/bin/ before it stops reporting DEGRADED.
+[project.auto_install]
+after_build = []
+after_release = ["venv:/opt/mdt/venv"]
+
+[project.remote_rollout]
+after_build = []
+after_release = ["dc-rollout:/home/vscode/controller/bin/hook-install-artifact.sh"]
+
 # S14.7a / CIU-93 — inputs for `cmru installer render ciu`, whose rendered
 # output is committed at `ciu/get.py` and published as a release asset (see
 # [steps.push]'s --extra-asset below). `ciu host enroll` prints
@@ -72,14 +96,33 @@ distribution = "ciu"
 [steps.run-tests]
 quiet = true
 commands = [
-  # Both containers validate their own installed Run-Gate wheel against this
-  # checkout because tester-unified:local is a mutable tag shared by worktrees.
+  # CIU-225: the coverage gate runs the project's OWN registered lane (run-gate.toml
+  # `[lanes.ciu-gate]`), not a retired cmru verb. `run-gate` starts the lane's
+  # declared environment itself (tester-unified), so this step needs no cmru
+  # wrapper: the installed Run-Gate wheel IS the executor, and its verdict records
+  # that wheel's SemVer identity. The lane is the R0+R1+R3 release gate at the
+  # global `--cov-fail-under=100` (assay.toml `[lanes.ciu-gate]`).
+  # scripts/check_run_gate_wheel.py moved out of this step with it, because it
+  # compared the wheel installed INSIDE tester-unified against this checkout, and
+  # that wheel no longer executes anything here. The lane refuses a dirty tree.
+  # The lane DELEGATES its comparison base: run-gate will not derive one, so this
+  # step must name it. It names the REF `origin/main`, because CMRU's isolated
+  # release candidate is a durable branch with NO upstream to infer a base from,
+  # and the candidate's own fetch leaves `origin/main` at the commit it was cut
+  # from (measured: 90e446b59 on the 20261218_094204 candidate, whose HEAD was the
+  # prepare commit a565231f9). The ref follows every later release; a SHA written
+  # here would be stale as soon as the next candidate is cut.
   { label = "CIU: tester-unified coverage gate", argv = [
-    "cmru", "tester-gate", "--cwd", ".", "--", "bash", "-c",
-    "/opt/tester-venv/bin/python scripts/check_run_gate_wheel.py && exec /opt/tester-venv/bin/python run-ciu-tests.py",
+    "run-gate", "ciu-gate", "--base", "origin/main",
   ], cwd = "." },
   # CIU-131: run the registered lane inside tester-unified with CMRU's isolated
   # nested daemon. No host Docker socket or cockpit pytest process is involved.
+  # KNOWN, NAMED GAP (CIU-225, half open): this command still runs through
+  # `cmru tester-gate`, the verb cmru is retiring (cmru KI-191). The `enroll` lane
+  # needs an isolated Docker daemon, and whether that is a run-gate DinD sidecar or
+  # a host-mode lane on a remote worker is the P-core-11 design note's decision. It
+  # stays declared exactly as measured until that decision exists; the enroll
+  # half of CIU-225 stays OPEN and no daemon is improvised here.
   { label = "CIU: isolated enrollment gate", argv = [
     "cmru", "tester-gate", "--cwd", ".", "--enable-docker", "--", "bash", "-c",
     "/opt/tester-venv/bin/python scripts/check_run_gate_wheel.py && exec /opt/tester-venv/bin/run-gate enroll",

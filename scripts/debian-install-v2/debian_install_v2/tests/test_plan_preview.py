@@ -232,7 +232,7 @@ def test_cli_resume_reports_a_completed_stage_two_noop(monkeypatch):
 
     assert bootstrap._resume(SimpleNamespace(), runtime) == 0
     assert runtime.output.messages == [
-        "Stage two already complete (stage2_done); nothing to do."
+        "Stage two already complete; nothing to do."
     ]
 
 

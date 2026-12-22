@@ -96,6 +96,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from .contracts import Client, FamilyStatus, IssueCode, IssueDisposition
+
 
 class LocateError(Exception):
     """A bare ref was absent, ambiguous, or could not be resolved."""
@@ -118,11 +120,11 @@ class SessionRef:
 class FamilyIssue:
     """One named gap in the evidence collected for a session family."""
 
-    code: str
+    code: IssueCode
     path: Path
     detail: str
-    disposition: Literal["partial", "indeterminate"]
-    client: str | None = None
+    disposition: IssueDisposition
+    client: Client | None = None
 
 
 @dataclass(frozen=True)
@@ -155,10 +157,10 @@ class SessionFamily:
     issues: tuple[FamilyIssue, ...] = ()
 
     @property
-    def status(self) -> Literal["complete", "partial", "indeterminate"]:
-        if any(issue.disposition == "indeterminate" for issue in self.issues):
-            return "indeterminate"
-        return "partial" if self.issues else "complete"
+    def status(self) -> FamilyStatus:
+        if any(issue.disposition == IssueDisposition.INDETERMINATE for issue in self.issues):
+            return FamilyStatus.INDETERMINATE
+        return FamilyStatus.PARTIAL if self.issues else FamilyStatus.COMPLETE
 
 
 @dataclass(frozen=True)
@@ -175,12 +177,12 @@ class ProjectScope:
     issues: tuple[FamilyIssue, ...] = ()
 
     @property
-    def status(self) -> Literal["complete", "partial", "indeterminate"]:
+    def status(self) -> FamilyStatus:
         dispositions = [issue.disposition for issue in self.issues]
         dispositions.extend(issue.disposition for family in self.families for issue in family.issues)
-        if "indeterminate" in dispositions:
-            return "indeterminate"
-        return "partial" if dispositions else "complete"
+        if IssueDisposition.INDETERMINATE in dispositions:
+            return FamilyStatus.INDETERMINATE
+        return FamilyStatus.PARTIAL if dispositions else FamilyStatus.COMPLETE
 
 
 def _family_issue_client(issue: FamilyIssue) -> str:
@@ -940,9 +942,9 @@ def _project_families_from_nodes(
             if current in chain:
                 roots[session_id] = session_id
                 issues_by_root.setdefault(session_id, []).append(FamilyIssue(
-                    "parent_cycle", requested_path,
+                    IssueCode.PARENT_CYCLE, requested_path,
                     f"{client} parent links contain a cycle at {current!r}",
-                    "indeterminate", client,
+                    IssueDisposition.INDETERMINATE, client,
                 ))
                 break
             chain.add(current)
@@ -953,9 +955,9 @@ def _project_families_from_nodes(
             if parent_id not in by_id:
                 roots[session_id] = current
                 issues_by_root.setdefault(current, []).append(FamilyIssue(
-                    "missing_parent", Path(getattr(by_id[current], "path", requested_path)),
+                    IssueCode.MISSING_PARENT, Path(getattr(by_id[current], "path", requested_path)),
                     f"parent session {parent_id!r} is not present in the discovered store",
-                    "partial", client,
+                    IssueDisposition.PARTIAL, client,
                 ))
                 break
             current = parent_id
@@ -1002,10 +1004,10 @@ def _select_project_families(
         missing = [member for member in family.members if not member.cwd]
         if missing:
             extra = tuple(FamilyIssue(
-                "missing_member_cwd", member.path,
+                IssueCode.MISSING_MEMBER_CWD, member.path,
                 f"{member.client} session {member.session_id!r} has no source-declared cwd; "
                 "project membership for this family member is unresolved",
-                "partial", member.client,
+                IssueDisposition.PARTIAL, member.client,
             ) for member in missing)
             family = SessionFamily(
                 family.client, family.root_session_id, family.requested_path,
@@ -1025,7 +1027,7 @@ def _project_claude_families(
     try:
         project_dirs = _scan_directory(root, missing_ok=True)
     except LocateError as exc:
-        issues.append(FamilyIssue("unreadable_claude_store", root, str(exc), "indeterminate"))
+        issues.append(FamilyIssue(IssueCode.UNREADABLE_CLAUDE_STORE, root, str(exc), IssueDisposition.INDETERMINATE))
         return
     escaped_target = escape_cwd(project)
     for project_store in project_dirs:
@@ -1033,7 +1035,7 @@ def _project_claude_families(
             mode = _entry_mode_if_present(project_store)
         except LocateError as exc:
             issues.append(FamilyIssue(
-                "unreadable_claude_store_entry", project_store, str(exc), "indeterminate",
+                IssueCode.UNREADABLE_CLAUDE_STORE_ENTRY, project_store, str(exc), IssueDisposition.INDETERMINATE,
             ))
             continue
         if mode is None or not stat.S_ISDIR(mode):
@@ -1042,7 +1044,7 @@ def _project_claude_families(
             entries = _scan_directory(project_store, missing_ok=True)
         except LocateError as exc:
             issues.append(FamilyIssue(
-                "unreadable_claude_project_store", project_store, str(exc), "indeterminate",
+                IssueCode.UNREADABLE_CLAUDE_PROJECT_STORE, project_store, str(exc), IssueDisposition.INDETERMINATE,
             ))
             continue
         for candidate in entries:
@@ -1058,25 +1060,25 @@ def _project_claude_families(
                 )
             except (OSError, LocateError) as exc:
                 issues.append(FamilyIssue(
-                    "unreadable_claude_transcript", candidate,
+                    IssueCode.UNREADABLE_CLAUDE_TRANSCRIPT, candidate,
                     f"could not inspect source metadata: {type(exc).__name__}: {exc}",
-                    "indeterminate",
+                    IssueDisposition.INDETERMINATE,
                 ))
                 continue
             if metadata is None:
                 if project_store.name == escaped_target and has_conversation:
                     issues.append(FamilyIssue(
-                        "missing_project_metadata", candidate,
+                        IssueCode.MISSING_PROJECT_METADATA, candidate,
                         "Claude transcript has no source-declared cwd; escaped directory "
                         "name alone is not enough to assign it to this project",
-                        "partial", "claude",
+                        IssueDisposition.PARTIAL, Client.CLAUDE,
                     ))
                 continue
             try:
                 family = _claude_session_family(candidate)
             except LocateError as exc:
                 issues.append(FamilyIssue(
-                    "incomplete_claude_family", candidate, str(exc), "indeterminate",
+                    IssueCode.INCOMPLETE_CLAUDE_FAMILY, candidate, str(exc), IssueDisposition.INDETERMINATE,
                 ))
                 continue
             _select_project_families(project, [family], families, issues)
@@ -1126,9 +1128,9 @@ def _project_codex_families(
             metadata = _codex_source_metadata(path)
         except OSError as exc:
             issues.append(FamilyIssue(
-                "unreadable_codex_transcript", path,
+                IssueCode.UNREADABLE_CODEX_TRANSCRIPT, path,
                 f"could not read source metadata: {type(exc).__name__}: {exc}",
-                "indeterminate",
+                IssueDisposition.INDETERMINATE,
             ))
             continue
         if metadata is None:
@@ -1136,8 +1138,8 @@ def _project_codex_families(
         session_id = metadata.get("id")
         if not isinstance(session_id, str) or not session_id:
             issues.append(FamilyIssue(
-                "missing_session_id", path,
-                "Codex session_meta has no stable session id", "partial", "codex",
+                IssueCode.MISSING_SESSION_ID, path,
+                "Codex session_meta has no stable session id", IssueDisposition.PARTIAL, Client.CODEX,
             ))
             continue
         try:
@@ -1146,9 +1148,9 @@ def _project_codex_families(
             continue
         except OSError as exc:
             issues.append(FamilyIssue(
-                "unreadable_codex_transcript", path,
+                IssueCode.UNREADABLE_CODEX_TRANSCRIPT, path,
                 f"could not inspect transcript identity: {type(exc).__name__}: {exc}",
-                "indeterminate",
+                IssueDisposition.INDETERMINATE,
             ))
             continue
         identity = (identity_stat.st_dev, identity_stat.st_ino)
@@ -1192,9 +1194,9 @@ def _project_opencode_families(
                 probe_error = _sqlite_read_probe_error(store)
                 if probe_error is not None:
                     issues.append(FamilyIssue(
-                        "unreadable_opencode_store", store,
+                        IssueCode.UNREADABLE_OPENCODE_STORE, store,
                         f"could not inspect database schema: {probe_error}",
-                        "indeterminate", "opencode",
+                        IssueDisposition.INDETERMINATE, Client.OPENCODE,
                     ))
                 continue
             resolved = store.resolve(strict=True)
@@ -1203,9 +1205,9 @@ def _project_opencode_families(
             continue
         except OSError as exc:
             issues.append(FamilyIssue(
-                "unreadable_opencode_store", store,
+                IssueCode.UNREADABLE_OPENCODE_STORE, store,
                 f"could not inspect database: {type(exc).__name__}: {exc}",
-                "indeterminate", "opencode",
+                IssueDisposition.INDETERMINATE, Client.OPENCODE,
             ))
             continue
         identity = (metadata.st_dev, metadata.st_ino)
@@ -1216,9 +1218,9 @@ def _project_opencode_families(
             nodes = opencode.list_agents(resolved)
         except (OSError, ValueError, sqlite3.Error) as exc:
             issues.append(FamilyIssue(
-                "unreadable_opencode_store", resolved,
+                IssueCode.UNREADABLE_OPENCODE_STORE, resolved,
                 f"could not list session metadata: {type(exc).__name__}: {exc}",
-                "indeterminate", "opencode",
+                IssueDisposition.INDETERMINATE, Client.OPENCODE,
             ))
             continue
         discovered = _project_families_from_nodes("opencode", nodes, resolved)
@@ -1235,9 +1237,9 @@ def _project_pi_families(
         headers = list_pi_session_headers_from_roots(roots)
     except (OSError, ValueError) as exc:
         issues.append(FamilyIssue(
-            "unreadable_pi_store", roots[0] if roots else project,
+            IssueCode.UNREADABLE_PI_STORE, roots[0] if roots else project,
             f"could not list Pi session headers: {type(exc).__name__}: {exc}",
-            "indeterminate",
+            IssueDisposition.INDETERMINATE,
         ))
         return
     found = []
@@ -1250,16 +1252,16 @@ def _project_pi_families(
             metadata = path.stat()
         except FileNotFoundError:
             issues.append(FamilyIssue(
-                "missing_pi_session", path,
+                IssueCode.MISSING_PI_SESSION, path,
                 f"Pi session {header.id!r} disappeared after its header was discovered",
-                "partial", "pi",
+                IssueDisposition.PARTIAL, Client.PI,
             ))
             continue
         except OSError as exc:
             issues.append(FamilyIssue(
-                "unreadable_pi_session", path,
+                IssueCode.UNREADABLE_PI_SESSION, path,
                 f"could not inspect Pi session identity: {type(exc).__name__}: {exc}",
-                "indeterminate", "pi",
+                IssueDisposition.INDETERMINATE, Client.PI,
             ))
             continue
         identity = ("pi", header.id, (metadata.st_dev, metadata.st_ino))
@@ -1336,18 +1338,18 @@ def _claude_session_family(requested_path: Path) -> SessionFamily:
             root_metadata = claude_code.session_metadata(root_path)
     except OSError as exc:
         issues.append(FamilyIssue(
-            "unreadable_primary", root_path,
+            IssueCode.UNREADABLE_PRIMARY, root_path,
             f"could not read parent transcript metadata: {type(exc).__name__}: {exc}",
-            "indeterminate",
+            IssueDisposition.INDETERMINATE,
         ))
     if isinstance(root_metadata, dict):
         declared_root_id = root_metadata.get("session_id")
         if isinstance(declared_root_id, str) and declared_root_id:
             if declared_root_id != root_id:
                 issues.append(FamilyIssue(
-                    "primary_identity_mismatch", root_path,
+                    IssueCode.PRIMARY_IDENTITY_MISMATCH, root_path,
                     f"parent path names {root_id!r}, transcript declares {declared_root_id!r}",
-                    "partial",
+                    IssueDisposition.PARTIAL,
                 ))
             root_id = declared_root_id
             try:
@@ -1355,16 +1357,16 @@ def _claude_session_family(requested_path: Path) -> SessionFamily:
             except FileNotFoundError:
                 root_real = None
                 issues.append(FamilyIssue(
-                    "missing_primary", root_path,
+                    IssueCode.MISSING_PRIMARY, root_path,
                     "the parent transcript disappeared during family resolution",
-                    "partial",
+                    IssueDisposition.PARTIAL,
                 ))
             except (OSError, RuntimeError) as exc:
                 root_real = None
                 issues.append(FamilyIssue(
-                    "unreadable_primary", root_path,
+                    IssueCode.UNREADABLE_PRIMARY, root_path,
                     f"could not resolve parent transcript: {type(exc).__name__}: {exc}",
-                    "indeterminate",
+                    IssueDisposition.INDETERMINATE,
                 ))
             if root_real is not None:
                 root_cwd = root_metadata.get("cwd")
@@ -1375,24 +1377,24 @@ def _claude_session_family(requested_path: Path) -> SessionFamily:
                 members.append(primary)
         else:
             issues.append(FamilyIssue(
-                "missing_primary_id", root_path,
+                IssueCode.MISSING_PRIMARY_ID, root_path,
                 "parent transcript does not declare a non-empty session id",
-                "partial",
+                IssueDisposition.PARTIAL,
             ))
-    elif is_child and not any(issue.code == "unreadable_primary" for issue in issues):
+    elif is_child and not any(issue.code == IssueCode.UNREADABLE_PRIMARY for issue in issues):
         issues.append(FamilyIssue(
-            "missing_primary", root_path,
+            IssueCode.MISSING_PRIMARY, root_path,
             "the child transcript's parent session file is absent or not a Claude transcript",
-            "partial",
+            IssueDisposition.PARTIAL,
         ))
-    elif not is_child and not any(issue.code == "unreadable_primary" for issue in issues):
+    elif not is_child and not any(issue.code == IssueCode.UNREADABLE_PRIMARY for issue in issues):
         # A caller explicitly supplied a Claude transcript that disappeared
         # after detection; retain a named issue instead of silently returning
         # an empty complete family.
         issues.append(FamilyIssue(
-            "unreadable_primary", requested,
+            IssueCode.UNREADABLE_PRIMARY, requested,
             "the requested transcript is no longer available as a Claude session",
-            "indeterminate",
+            IssueDisposition.INDETERMINATE,
         ))
 
     try:
@@ -1400,7 +1402,7 @@ def _claude_session_family(requested_path: Path) -> SessionFamily:
     except LocateError as exc:
         entries = []
         issues.append(FamilyIssue(
-            "unreadable_subagent_directory", subagents_dir, str(exc), "indeterminate",
+            IssueCode.UNREADABLE_SUBAGENT_DIRECTORY, subagents_dir, str(exc), IssueDisposition.INDETERMINATE,
         ))
 
     transcripts_by_id: dict[str, list[Path]] = {}
@@ -1426,14 +1428,14 @@ def _claude_session_family(requested_path: Path) -> SessionFamily:
             mode = _entry_mode_if_present(entry)
         except LocateError as exc:
             issues.append(FamilyIssue(
-                "unreadable_family_entry", entry, str(exc), "indeterminate",
+                IssueCode.UNREADABLE_FAMILY_ENTRY, entry, str(exc), IssueDisposition.INDETERMINATE,
             ))
             continue
         if mode is None:
             issues.append(FamilyIssue(
-                "missing_family_entry", entry,
+                IssueCode.MISSING_FAMILY_ENTRY, entry,
                 f"listed subagent {entry_kind} disappeared during family resolution",
-                "partial", "claude",
+                IssueDisposition.PARTIAL, Client.CLAUDE,
             ))
             continue
         if not stat.S_ISREG(mode):
@@ -1442,25 +1444,25 @@ def _claude_session_family(requested_path: Path) -> SessionFamily:
             metadata = entry.stat()
         except FileNotFoundError:
             issues.append(FamilyIssue(
-                "missing_family_entry", entry,
+                IssueCode.MISSING_FAMILY_ENTRY, entry,
                 f"listed subagent {entry_kind} disappeared during family resolution",
-                "partial", "claude",
+                IssueDisposition.PARTIAL, Client.CLAUDE,
             ))
             continue
         except OSError as exc:
             issues.append(FamilyIssue(
-                "unreadable_family_entry", entry,
+                IssueCode.UNREADABLE_FAMILY_ENTRY, entry,
                 f"could not inspect family entry: {type(exc).__name__}: {exc}",
-                "indeterminate",
+                IssueDisposition.INDETERMINATE,
             ))
             continue
         identity = (metadata.st_dev, metadata.st_ino)
         seen_paths = seen_transcripts if paths is transcript_paths else seen_sidecars
         if identity in seen_paths:
             issues.append(FamilyIssue(
-                "duplicate_file_alias", entry,
+                IssueCode.DUPLICATE_FILE_ALIAS, entry,
                 "this family entry aliases an earlier file with the same physical identity; counted once",
-                "partial",
+                IssueDisposition.PARTIAL,
             ))
             continue
         seen_paths.add(identity)
@@ -1470,40 +1472,40 @@ def _claude_session_family(requested_path: Path) -> SessionFamily:
     for agent_id, paths in sorted(transcripts_by_id.items()):
         if len(paths) > 1:
             issues.append(FamilyIssue(
-                "duplicate_subagent_id", paths[0],
+                IssueCode.DUPLICATE_SUBAGENT_ID, paths[0],
                 f"multiple transcript files claim the exact subagent id {agent_id!r}",
-                "partial",
+                IssueDisposition.PARTIAL,
             ))
         transcript = paths[0]
         try:
             transcript_metadata = claude_code.session_metadata(transcript)
         except OSError as exc:
             issues.append(FamilyIssue(
-                "unreadable_subagent_transcript", transcript,
+                IssueCode.UNREADABLE_SUBAGENT_TRANSCRIPT, transcript,
                 f"could not read transcript metadata: {type(exc).__name__}: {exc}",
-                "indeterminate",
+                IssueDisposition.INDETERMINATE,
             ))
             continue
         if transcript_metadata is None:
             issues.append(FamilyIssue(
-                "invalid_subagent_transcript", transcript,
+                IssueCode.INVALID_SUBAGENT_TRANSCRIPT, transcript,
                 "the side-file is not a recognized Claude transcript",
-                "partial",
+                IssueDisposition.PARTIAL,
             ))
             continue
         paired = sidecars_by_id.get(agent_id, [])
         if not paired:
             issues.append(FamilyIssue(
-                "missing_sidecar", transcript,
+                IssueCode.MISSING_SIDECAR, transcript,
                 f"no exact agent-{agent_id}.meta.json sidecar exists",
-                "partial",
+                IssueDisposition.PARTIAL,
             ))
             metadata = None
         elif len(paired) > 1:
             issues.append(FamilyIssue(
-                "duplicate_sidecar_id", paired[0],
+                IssueCode.DUPLICATE_SIDECAR_ID, paired[0],
                 f"multiple sidecars claim the exact subagent id {agent_id!r}",
-                "partial",
+                IssueDisposition.PARTIAL,
             ))
             metadata = None
         else:
@@ -1512,22 +1514,22 @@ def _claude_session_family(requested_path: Path) -> SessionFamily:
                 value = json.loads(sidecar.read_text(encoding="utf-8"))
             except OSError as exc:
                 issues.append(FamilyIssue(
-                    "unreadable_sidecar", sidecar,
+                    IssueCode.UNREADABLE_SIDECAR, sidecar,
                     f"could not read sidecar: {type(exc).__name__}: {exc}",
-                    "indeterminate",
+                    IssueDisposition.INDETERMINATE,
                 ))
                 metadata = None
             except (json.JSONDecodeError, UnicodeDecodeError) as exc:
                 issues.append(FamilyIssue(
-                    "malformed_sidecar", sidecar,
-                    f"sidecar is not valid UTF-8 JSON: {exc}", "partial",
+                    IssueCode.MALFORMED_SIDECAR, sidecar,
+                    f"sidecar is not valid UTF-8 JSON: {exc}", IssueDisposition.PARTIAL,
                 ))
                 metadata = None
             else:
                 if not isinstance(value, dict):
                     issues.append(FamilyIssue(
-                        "malformed_sidecar", sidecar,
-                        "sidecar JSON must be an object", "partial",
+                        IssueCode.MALFORMED_SIDECAR, sidecar,
+                        "sidecar JSON must be an object", IssueDisposition.PARTIAL,
                     ))
                     metadata = None
                 else:
@@ -1544,16 +1546,16 @@ def _claude_session_family(requested_path: Path) -> SessionFamily:
             physical_transcript = transcript.resolve(strict=True)
         except FileNotFoundError:
             issues.append(FamilyIssue(
-                "missing_subagent_transcript", transcript,
+                IssueCode.MISSING_SUBAGENT_TRANSCRIPT, transcript,
                 "the discovered subagent transcript disappeared during family resolution",
-                "partial", "claude",
+                IssueDisposition.PARTIAL, Client.CLAUDE,
             ))
             continue
         except (OSError, RuntimeError) as exc:
             issues.append(FamilyIssue(
-                "unreadable_subagent_transcript", transcript,
+                IssueCode.UNREADABLE_SUBAGENT_TRANSCRIPT, transcript,
                 f"could not resolve transcript: {type(exc).__name__}: {exc}",
-                "indeterminate",
+                IssueDisposition.INDETERMINATE,
             ))
             continue
         members.append(FamilyMember(
@@ -1572,9 +1574,9 @@ def _claude_session_family(requested_path: Path) -> SessionFamily:
     for agent_id, paths in sorted(sidecars_by_id.items()):
         if agent_id not in transcript_ids:
             issues.append(FamilyIssue(
-                "orphan_sidecar", paths[0],
+                IssueCode.ORPHAN_SIDECAR, paths[0],
                 f"sidecar has no exact agent-{agent_id}.jsonl transcript",
-                "partial",
+                IssueDisposition.PARTIAL,
             ))
 
     run_logs: list[Path] = []
@@ -1584,18 +1586,18 @@ def _claude_session_family(requested_path: Path) -> SessionFamily:
             references = claude_code.launch_run_references(member.path)
         except OSError as exc:
             issues.append(FamilyIssue(
-                "unreadable_launch_transcript", member.path,
+                IssueCode.UNREADABLE_LAUNCH_TRANSCRIPT, member.path,
                 f"could not inspect controller launch references: {type(exc).__name__}: {exc}",
-                "indeterminate",
+                IssueDisposition.INDETERMINATE,
             ))
             continue
         for run_id, referenced_path in references:
             if not referenced_path.is_absolute():
                 issues.append(FamilyIssue(
-                    "unresolved_run_path", member.path,
+                    IssueCode.UNRESOLVED_RUN_PATH, member.path,
                     f"controller run {run_id!r} has no absolute source cwd; "
                     f"the derived path is {referenced_path}",
-                    "partial",
+                    IssueDisposition.PARTIAL,
                 ))
                 continue
             run_path = referenced_path.resolve(strict=False)
@@ -1604,15 +1606,15 @@ def _claude_session_family(requested_path: Path) -> SessionFamily:
             except FileNotFoundError:
                 identity: tuple[int, int] | Path = run_path
                 issues.append(FamilyIssue(
-                    "missing_run_log", run_path,
+                    IssueCode.MISSING_RUN_LOG, run_path,
                     f"controller launch {run_id!r} names a run log that is not present",
-                    "partial",
+                    IssueDisposition.PARTIAL,
                 ))
             except OSError as exc:
                 issues.append(FamilyIssue(
-                    "unreadable_run_log", run_path,
+                    IssueCode.UNREADABLE_RUN_LOG, run_path,
                     f"could not inspect controller run log: {type(exc).__name__}: {exc}",
-                    "indeterminate",
+                    IssueDisposition.INDETERMINATE,
                 ))
                 continue
             else:
@@ -1623,12 +1625,12 @@ def _claude_session_family(requested_path: Path) -> SessionFamily:
 
     if is_child and not any(member.path == requested for member in members):
         issues.append(FamilyIssue(
-            "unlisted_requested_subagent", requested,
+            IssueCode.UNLISTED_REQUESTED_SUBAGENT, requested,
             "the requested child could not be included in the resolved family",
-            "indeterminate",
+            IssueDisposition.INDETERMINATE,
         ))
     return SessionFamily(
-        client="claude",
+        client=Client.CLAUDE,
         root_session_id=root_id,
         requested_path=requested,
         primary=primary,
@@ -1750,14 +1752,14 @@ def _adapter_session_family(target: SessionRef, client: str) -> SessionFamily:
     issues: list[FamilyIssue] = []
     if selected.parent_id is not None and selected.parent_id not in by_id:
         issues.append(FamilyIssue(
-            "missing_parent", path, f"parent session {selected.parent_id!r} is not discoverable",
-            "partial",
+            IssueCode.MISSING_PARENT, path, f"parent session {selected.parent_id!r} is not discoverable",
+            IssueDisposition.PARTIAL,
         ))
     if cycle:
         issues.append(FamilyIssue(
-            "parent_cycle", path,
+            IssueCode.PARENT_CYCLE, path,
             "adapter lineage contains a cycle; the requested session is used as the family root",
-            "indeterminate",
+            IssueDisposition.INDETERMINATE,
         ))
     return SessionFamily(
         client=client,

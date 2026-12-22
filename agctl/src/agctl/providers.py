@@ -32,8 +32,10 @@ Rules this module keeps:
 * **`default_effort` is documentation.** It is loaded for display only (DESIGN §5.4: every
   route states its effort explicitly). No route and no launch reads it; `routes.py` never
   consults a provider for an effort.
-* **The samples beside this module are never a default.** The live files are
-  `$CONTROLLER_HOME/providers.toml`; nothing here falls back to `providers.sample.toml`.
+* **`providers.defaults.toml` beside this module IS the shipped default**, not a sample to
+  copy: `config.resolve` reads it as the LAST layer with a WARNING naming it, and the operator
+  overrides it at `~/.config/agctl/providers.toml`, which wins. A path this loader is GIVEN is
+  loaded as declared — the choice of layer belongs to the resolver, never to this module.
 
 A refusal is a `ConfigError` (`.config`), never a second error type.
 """
@@ -45,7 +47,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
-from .capability import check_effort
+from .capability import DIALECT_NAMES, check_effort
 from .config import ConfigError, expand
 
 SCHEMA_KEY = "schema_version"
@@ -54,9 +56,8 @@ PROVIDER_TABLE = "provider"
 ACCOUNT_TABLE = "account"
 ID_KEY = "id"
 
-# The dialects a provider may declare in this milestone (DESIGN §5.2's two Pi rows). The
-# capability table owns the same two names as PAIRS; this set is the dialect half.
-DIALECTS = frozenset({"openai-codex", "openai-compatible"})
+# Keep the provider validator's local name as an alias, not a second dialect vocabulary.
+DIALECTS = DIALECT_NAMES
 PROVIDER_KEYS = frozenset(
     {ID_KEY, "kind", "base_url", "api_dialect", "default_effort", ACCOUNT_TABLE}
 )

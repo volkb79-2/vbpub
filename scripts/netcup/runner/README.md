@@ -1248,6 +1248,29 @@ Reusable operating contracts are linked to their repository sources:
 - Run-Gate environment installation:
   `scripts/netcup/runner/setup-cockpit-run-gate.sh`.
 
+### Images the gate lanes assume are already on the host
+
+A gate host's Docker image store must already carry the images its lanes run, because a lane's
+SQL qualification phase runs with the network disabled and cannot pull. The phase reports
+`image absent: docker pull postgres:18-alpine@sha256:…` as **INCONCLUSIVE** rather than a
+failure (it is not the tree's fault), so the effect is a lane that cannot return a verdict at
+all.
+
+The pinned image is `postgres:18-alpine@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2`
+(the digest is fixed by `assay/tools/sql-runner.sh`; the tag must be present too — a
+digest-only pull is content-addressed in the containerd store and an `image ls` check for the
+tag does not find it):
+
+```bash
+docker pull postgres:18-alpine@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2
+docker tag  postgres:18-alpine@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2 postgres:18-alpine
+docker image inspect postgres:18-alpine >/dev/null && echo present
+```
+
+Measured 2026-12-13: both gate hosts were missing it, `tester-unified` returned
+`ERROR … ASSAY_GATE_INCONCLUSIVE=sql-qualification — rerun` on `origin/main` too, and the
+same two commands fixed both hosts. Filed as NC-80.
+
 Host execution logs, handoff notes, and machine-specific command captures are
 scratch evidence. The reusable facts from them are stated here with links to
 the maintained code and operating procedures.

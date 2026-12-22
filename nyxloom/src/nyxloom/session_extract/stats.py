@@ -5,7 +5,8 @@ format already carries a full per-call token/cost ledger the extractor
 itself never reads (it only needs event text, not usage). This module reads
 that ledger and turns it into two views:
 
-  - a DETAILED view, one row per real API call (`build_call_rows`), and
+  - a DETAILED view, one row per rendered timeline event (`build_call_rows`),
+    with each source call's usage attributed to at most one owning row, and
   - a CONDENSED view, up to two rows per block of calls between prompt
     boundaries (`build_blocks`), meant to fit a whole session on one page:
     the block's FIRST REAL RESPONSE (its own individual tokens -- see
@@ -124,26 +125,39 @@ Known gaps, left honest rather than guessed:
 from __future__ import annotations
 
 import json
-import math
-import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from . import classifier
 from .adapters import claude_code, detect
 from .config import PROFILES, ExtractConfig
+from .display import count as _format_count
 from .events import EventKind, NormalizedEvent
 from .select import select
+from .usage_records import (
+    _PI_COST_KEYS,
+    _PI_USAGE_KEYS,
+    ClaudeDedupeStats,
+    UsageRecord,
+    _pi_cost_map,
+    _pi_count_map,
+    claude_compaction_metadata,
+    codex_usage_record,
+    iter_jsonl_records,
+    iter_unique_claude_messages,
+    iter_usage_records,
+)
 
 
 @dataclass
 class CallRow:
-    """One real API call (an `assistant`-type record with a `usage` block)
-    plus the OPERATOR_TEXT/QA_PAIR/LIFECYCLE_MARKER record immediately
-    preceding it, if any -- Claude Code turns are (prompt, response) pairs
-    on disk, and a cost row is meaningless without knowing what triggered it.
+    """One rendered timeline row, with source usage where it has an owner.
+
+    Claude Code can render one assistant message as several rows. Its usage
+    belongs to the first non-boundary row; a message rendered only as boundary
+    events is marked unowned instead of presenting measured zeros.
 
     For Codex, a row is also built per `token_count` event (see
     `_build_call_rows_codex`) -- those carry `kind == "api_call"`, a label
@@ -180,6 +194,12 @@ class CallRow:
     # including) this one; None if this row would not have survived under
     # that profile at all.
     profile_running_words: dict[str, int | None] = field(default_factory=dict)
+    # Another rendered row owns this message's usage. The field name keeps its
+    # legacy "duplicate" spelling for CSV/JSON compatibility: it is an
+    # accounting-ownership marker, not evidence of repeated content.
+    usage_duplicate: bool = False
+    # The source message has usage, but no non-boundary rendered row can own it.
+    usage_unowned: bool = False
 
     @property
     def context_size(self) -> int | None:
@@ -204,26 +224,7 @@ def extract_compaction_metadata(record: dict) -> dict[str, int | str | None] | N
     summary marker or arbitrary record carrying a similarly named field
     cannot become a second, incompatible compaction detector.
     """
-    if record.get("type") != "system" or record.get("subtype") != "compact_boundary":
-        return None
-    metadata = record.get("compactMetadata")
-    if not isinstance(metadata, dict) or not metadata:
-        return None
-    trigger = metadata.get("trigger")
-    if not isinstance(trigger, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", trigger):
-        trigger = None
-    result: dict[str, int | str | None] = {"trigger": trigger}
-    for source_key, result_key in (
-        ("preTokens", "pre_tokens"),
-        ("postTokens", "post_tokens"),
-        ("durationMs", "duration_ms"),
-    ):
-        value = metadata.get(source_key)
-        result[result_key] = (
-            value if isinstance(value, int) and not isinstance(value, bool) and value >= 0
-            else None
-        )
-    return result
+    return claude_compaction_metadata(record)
 
 
 @dataclass
@@ -236,15 +237,12 @@ class Block:
     every call after it (2026-09-10, operator feedback, refined after
     checking real data): the original ask was "a row for the operator call,
     a row for the agent-induced aggregate," to see whether the operator's
-    own prompt landed a warm cache -- but the boundary row itself
-    (OPERATOR_TEXT/QA_PAIR/LIFECYCLE_MARKER) NEVER carries usage in any of
-    the three formats this package reads (confirmed against the real
-    dstdns 8ebff140 replay: 0 of 706 real rows of kind
-    operator/qa/lifecycle carry any nonzero token field -- Claude Code and
-    opencode only attach usage to an assistant-role record, and
-    `_build_call_rows_codex` hardcodes zero usage on its own
-    operator/qa/lifecycle rows for the same structural reason). The cache-
-    warmth signal the operator actually wants -- was THIS prompt answered
+    own prompt landed a warm cache -- but a boundary row does not own usage
+    in this view. Claude can have source usage on a message that renders only
+    as a boundary event (for example, AskUserQuestion); that usage is marked
+    unowned and omitted from block aggregates instead of being assigned to a
+    false zero. The cache-warmth signal the operator actually wants -- was
+    THIS prompt answered
     from a warm cache -- lives on the FIRST real call that responded to the
     boundary, not on the boundary row itself. So `first_response_*` here is
     that first call's own individual tokens (high cache_read/low
@@ -293,6 +291,10 @@ class Block:
     compact_pre_tokens: int | None = None
     compact_post_tokens: int | None = None
     compact_duration_ms: int | None = None
+    # Rendered rows whose usage is attributed to another row.
+    n_duplicate_rows: int = 0
+    # Rendered rows whose source message has usage but no non-boundary row to own it.
+    n_unowned_rows: int = 0
 
 
 def _parse_ts(ts: str) -> datetime | None:
@@ -302,25 +304,6 @@ def _parse_ts(ts: str) -> datetime | None:
         return datetime.fromisoformat(ts.replace("Z", "+00:00"))
     except ValueError:
         return None
-
-
-def _claude_code_raw_scan(path: Path) -> list[dict]:
-    """One pass over the raw JSONL, unfiltered by record type -- mirrors
-    `adapters/claude_code.py._load_records` but keeps every record (incl.
-    `mode`/bookkeeping types this package's extractor ignores) since a
-    usage/cost view cares about call cadence, not just kept prose.
-    """
-    records: list[dict] = []
-    with path.open("r", errors="ignore") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                records.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-    return records
 
 
 def _event_kind_str(ev: NormalizedEvent, checkpoint_threshold: float) -> str:
@@ -422,53 +405,6 @@ def build_call_rows(path: Path, fmt: str | None = None, session_id: str | None =
     )
 
 
-def _pi_count(usage: dict[str, Any] | None, key: str) -> int | None:
-    """One recorded Pi token dimension, with absence left unknown."""
-    if usage is None:
-        return None
-    value = usage.get(key)
-    return value if type(value) is int and value >= 0 else None
-
-
-def _pi_cost_value(cost: dict[str, Any] | None, key: str) -> float | None:
-    if cost is None:
-        return None
-    value = cost.get(key)
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    try:
-        number = float(value)
-    except OverflowError:
-        return None
-    return number if math.isfinite(number) and number >= 0 else None
-
-
-_PI_USAGE_DIMENSIONS = (
-    "input", "cacheRead", "cacheWrite", "output", "reasoning", "totalTokens",
-)
-_PI_COST_DIMENSIONS = ("input", "output", "cacheRead", "cacheWrite", "total")
-
-
-def _pi_usage_dimensions(usage: dict[str, Any] | None) -> dict[str, int] | None:
-    if usage is None:
-        return None
-    return {
-        key: value for key in _PI_USAGE_DIMENSIONS
-        if (value := _pi_count(usage, key)) is not None
-    }
-
-
-def _pi_cost_dimensions(
-    cost: dict[str, Any] | None,
-) -> dict[str, int | float] | None:
-    if cost is None:
-        return None
-    return {
-        key: value for key in _PI_COST_DIMENSIONS
-        if (value := _pi_cost_value(cost, key)) is not None
-    }
-
-
 def _pi_dimension_keys(
     rows: list[CallRow], field_name: str, preferred: tuple[str, ...],
 ) -> list[str]:
@@ -496,6 +432,9 @@ def _build_call_rows_pi(path: Path) -> list[PiCallRow]:
 
     config = ExtractConfig()
     events, _report = pi.parse_with_stats(path, str(path), config)
+    usage_by_marker = {
+        record.marker: record for record in iter_usage_records(path, "pi")
+    }
     classifier.score_events(events)
     checkpoint_threshold = config.checkpoint_score_threshold
     profile_running = {name: _simulate_profile(events, cfg) for name, cfg in PROFILES.items()}
@@ -507,6 +446,7 @@ def _build_call_rows_pi(path: Path) -> list[PiCallRow]:
     previous_timestamp: datetime | None = None
     for line_index, rec in pi.records(path):
         marker = f"line{line_index}"
+        usage_record = usage_by_marker.get(marker)
         message = pi.message_of(rec)
         role = message.get("role") if message is not None else None
         source_events = events_by_marker.get(marker, [])
@@ -514,14 +454,14 @@ def _build_call_rows_pi(path: Path) -> list[PiCallRow]:
             continue
 
         if message is not None:
-            usage_value = message.get("usage")
-            usage = _pi_usage_dimensions(
-                usage_value if isinstance(usage_value, dict) else None,
-            )
-            cost_value = message.get("cost")
-            cost = _pi_cost_dimensions(
-                cost_value if isinstance(cost_value, dict) else None,
-            )
+            if usage_record is not None and usage_record.kind == "call":
+                usage = usage_record.pi_usage
+                cost = usage_record.pi_cost
+            else:
+                # Synthetic summary rows remain visible in extract-report but
+                # are excluded from the usage stream. Use the same validators.
+                usage = _pi_count_map(message.get("usage"), _PI_USAGE_KEYS)
+                cost = _pi_cost_map(message.get("cost"), _PI_COST_KEYS)
             content_blocks = pi.blocks(message)
             tools_called = [
                 block["name"] for block in content_blocks
@@ -585,11 +525,11 @@ def _build_call_rows_pi(path: Path) -> list[PiCallRow]:
             previous_timestamp = parsed_ts
 
         if is_assistant:
-            input_tokens = _pi_count(usage, "input")
-            cache_write = _pi_count(usage, "cacheWrite")
-            cache_read = _pi_count(usage, "cacheRead")
-            output_tokens = _pi_count(usage, "output")
-            reasoning_tokens = _pi_count(usage, "reasoning")
+            input_tokens = usage.get("input") if usage is not None else None
+            cache_write = usage.get("cacheWrite") if usage is not None else None
+            cache_read = usage.get("cacheRead") if usage is not None else None
+            output_tokens = usage.get("output") if usage is not None else None
+            reasoning_tokens = usage.get("reasoning") if usage is not None else None
         else:
             # Prompt and lifecycle rows are not API calls; zero here means
             # this source row did not make a model call, not missing usage.
@@ -613,15 +553,34 @@ def _build_call_rows_pi(path: Path) -> list[PiCallRow]:
             thinking_tokens=reasoning_tokens,
             cost_usd=None,
             model=model,
-            effort=None,
+            effort=usage_record.effort if usage_record is not None else None,
             tools_called=tools_called,
             checkpoint_score=checkpoint_score,
             is_real_lifecycle=(lifecycle is not None and lifecycle.meta.get("boundary_type") == "compaction"),
+            compact_trigger=(
+                usage_record.compact_trigger
+                if usage_record is not None and usage_record.kind == "compaction" else None
+            ),
+            compact_pre_tokens=(
+                usage_record.compact_pre_tokens
+                if usage_record is not None and usage_record.kind == "compaction" else None
+            ),
+            compact_post_tokens=(
+                usage_record.compact_post_tokens
+                if usage_record is not None and usage_record.kind == "compaction" else None
+            ),
+            compact_duration_ms=(
+                usage_record.compact_duration_ms
+                if usage_record is not None and usage_record.kind == "compaction" else None
+            ),
             profile_running_words={name: profile_running[name].get(marker) for name in PROFILES},
             pi_usage=usage,
             pi_cost=cost,
             pi_is_assistant=is_assistant,
-            pi_total_tokens=_pi_count(usage, "totalTokens") if is_assistant else None,
+            pi_total_tokens=(
+                usage.get("totalTokens")
+                if is_assistant and usage is not None else None
+            ),
         ))
 
     return rows
@@ -639,32 +598,85 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
 
     profile_running = {name: _simulate_profile(events, cfg) for name, cfg in PROFILES.items()}
 
-    raw_by_marker: dict[str, dict] = {}
-    for i, rec in enumerate(_claude_code_raw_scan(path)):
-        marker = rec.get("uuid") or f"line{i}"
-        raw_by_marker[marker] = rec
+    claude_dedupe = ClaudeDedupeStats()
+    usage_records = list(iter_unique_claude_messages(
+        iter_usage_records(path, "claude-code"), claude_dedupe,
+        collect_tool_names=True,
+    ))
+    usage_by_marker = {record.marker: record for record in usage_records}
+    usage_by_message_id = {
+        record.message_id: record
+        for record in usage_records
+        if record.kind == "call" and record.assistant_call and record.message_id is not None
+    }
+    message_id_by_marker = {
+        marker: next(iter(message_ids))
+        for marker, message_ids in claude_dedupe.message_ids_by_marker.items()
+        if marker not in claude_dedupe.ambiguous_markers
+        and len(message_ids) == 1
+        and None not in message_ids
+    }
+    first_rendered_row_by_message_id: dict[str, int] = {}
+    first_row_by_source_seq: dict[int, int] = {}
+    first_question_row_by_source_seq: dict[int, int] = {}
+    for row_index, event in enumerate(events):
+        first_row_by_source_seq.setdefault(event.seq, row_index)
+        if event.kind is EventKind.QA_PAIR:
+            first_question_row_by_source_seq.setdefault(event.seq, row_index)
+        if _event_kind_str(event, checkpoint_threshold) in _BOUNDARY_KINDS:
+            continue
+        message_id = message_id_by_marker.get(event.marker)
+        if message_id is not None:
+            first_rendered_row_by_message_id.setdefault(message_id, row_index)
 
     rows: list[CallRow] = []
     prev_ts: datetime | None = None
 
-    for ev in events:
-        rec = raw_by_marker.get(ev.marker, {})
-        msg = rec.get("message") or {}
-        usage = msg.get("usage") or {}
-        cache_creation = usage.get("cache_creation") or {}
-        content = msg.get("content") or []
-        tools_called = [
-            b.get("name", "") for b in content
-            if isinstance(b, dict) and b.get("type") == "tool_use"
-        ]
+    for row_index, ev in enumerate(events):
+        message_id = message_id_by_marker.get(ev.marker)
+        usage_duplicate = False
+        usage_unowned = False
+        row_facts: UsageRecord | None = None
+        if ev.marker in claude_dedupe.ambiguous_markers:
+            usage = usage_by_marker.get(ev.marker)
+        elif message_id is not None:
+            message_usage = usage_by_message_id.get(message_id)
+            row_facts = message_usage
+            owner_row = first_rendered_row_by_message_id.get(message_id)
+            if owner_row is None:
+                # This message rendered only as boundary events. Keep those
+                # rows as boundaries; source usage, if present, has no owner.
+                usage_unowned = message_usage is not None
+                usage = None
+            else:
+                usage_duplicate = owner_row != row_index
+                usage = None if usage_duplicate else message_usage
+        else:
+            usage = usage_by_marker.get(ev.marker)
+            row_facts = usage
 
         ts = _parse_ts(ev.timestamp)
         elapsed = (ts - prev_ts).total_seconds() if ts and prev_ts else None
         if ts:
             prev_ts = ts
 
-        compact_meta = extract_compaction_metadata(rec) or {}
+        row_tool_names = claude_dedupe.tool_names_by_source_seq.get(ev.seq, ())
+        question_row = first_question_row_by_source_seq.get(ev.seq)
+        has_rendered_question = (
+            question_row is not None and "AskUserQuestion" in row_tool_names
+        )
+        tools_called: list[str] = []
+        if first_row_by_source_seq.get(ev.seq) == row_index:
+            tools_called.extend(
+                name for name in row_tool_names
+                if name != "AskUserQuestion" or not has_rendered_question
+            )
+        if has_rendered_question and row_index == question_row:
+            tools_called.extend(
+                name for name in row_tool_names if name == "AskUserQuestion"
+            )
 
+        usage_is_unattributed = usage_duplicate or usage_unowned
         row = CallRow(
             marker=ev.marker,
             timestamp=ev.timestamp,
@@ -672,23 +684,52 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
             kind=_event_kind_str(ev, checkpoint_threshold),
             text_preview=ev.text[:80].replace("\n", " "),
             words=len(ev.text.split()),
-            input_tokens=usage.get("input_tokens", 0) or 0,
-            cache_creation_tokens=usage.get("cache_creation_input_tokens", 0) or 0,
-            cache_creation_1h_tokens=cache_creation.get("ephemeral_1h_input_tokens", 0) or 0,
-            cache_creation_5m_tokens=cache_creation.get("ephemeral_5m_input_tokens", 0) or 0,
-            cache_read_tokens=usage.get("cache_read_input_tokens", 0) or 0,
-            output_tokens=usage.get("output_tokens", 0) or 0,
-            thinking_tokens=(usage.get("output_tokens_details") or {}).get("thinking_tokens", 0) or 0,
-            model=msg.get("model"),
-            effort=rec.get("effort"),
-            tools_called=tools_called,
+            input_tokens=(
+                None if usage_is_unattributed else usage.input_tokens
+                if usage is not None else 0
+            ),
+            cache_creation_tokens=(
+                None if usage_is_unattributed else usage.cache_creation_tokens
+                if usage is not None else 0
+            ),
+            cache_creation_1h_tokens=(
+                None if usage_is_unattributed else usage.cache_creation_1h_tokens
+                if usage is not None else 0
+            ),
+            cache_creation_5m_tokens=(
+                None if usage_is_unattributed else usage.cache_creation_5m_tokens
+                if usage is not None else 0
+            ),
+            cache_read_tokens=(
+                None if usage_is_unattributed else usage.cache_read_tokens
+                if usage is not None else 0
+            ),
+            output_tokens=(
+                None if usage_is_unattributed else usage.output_tokens
+                if usage is not None else 0
+            ),
+            thinking_tokens=(
+                None if usage_is_unattributed else usage.thinking_tokens
+                if usage is not None else 0
+            ),
+            # Model and effort describe the source message even when this
+            # rendered row must not carry its usage dimensions.
+            model=row_facts.model if row_facts else None,
+            effort=row_facts.effort if row_facts else None,
             checkpoint_score=ev.checkpoint_score,
-            is_real_lifecycle=ev.kind is EventKind.LIFECYCLE_MARKER and bool(compact_meta),
-            compact_trigger=compact_meta.get("trigger"),
-            compact_pre_tokens=compact_meta.get("pre_tokens"),
-            compact_post_tokens=compact_meta.get("post_tokens"),
-            compact_duration_ms=compact_meta.get("duration_ms"),
+            is_real_lifecycle=(
+                ev.kind is EventKind.LIFECYCLE_MARKER
+                and usage is not None
+                and usage.kind == "compaction"
+            ),
+            compact_trigger=usage.compact_trigger if usage else None,
+            compact_pre_tokens=usage.compact_pre_tokens if usage else None,
+            compact_post_tokens=usage.compact_post_tokens if usage else None,
+            compact_duration_ms=usage.compact_duration_ms if usage else None,
             profile_running_words={name: profile_running[name].get(ev.marker) for name in PROFILES},
+            usage_duplicate=usage_duplicate,
+            usage_unowned=usage_unowned,
+            tools_called=tools_called,
         )
         rows.append(row)
 
@@ -697,9 +738,8 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
 
 def _codex_raw_scan(path: Path) -> list[dict]:
     """Mirrors adapters/codex.py's own top-level-type filter (`event_msg`,
-    `compacted`, and `response_item`) -- NOT every raw JSONL record the way
-    `_claude_code_raw_scan` is (response_item/turn_context/world_state/
-    session_meta are excluded, exactly as codex.py's own `parse()` excludes
+    `compacted`, and `response_item`) -- not every raw JSONL record: `turn_context`,
+    `world_state`, and `session_meta` are excluded, exactly as codex.py's own `parse()` excludes
     them before it enumerates for its ordinal fallback; response_item is
     included because tool-call visibility parses that layer). Kept in that
     same universe and `_fallback_markers()` policy so a marker computed here
@@ -708,21 +748,12 @@ def _codex_raw_scan(path: Path) -> list[dict]:
     misattribute every token_count row to the wrong nearby turn, not just
     miss a few.
     """
-    from .adapters.codex import _TOP_LEVEL_TYPES
+    from .adapters.codex import is_top_level_record
 
-    raw: list[dict] = []
-    with path.open("r", errors="ignore") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(obj, dict) and obj.get("type") in _TOP_LEVEL_TYPES:
-                raw.append(obj)
-    return raw
+    return [
+        record for _line_index, record in iter_jsonl_records(path)
+        if is_top_level_record(record)
+    ]
 
 
 def _codex_session_model(path: Path) -> str | None:
@@ -733,20 +764,12 @@ def _codex_session_model(path: Path) -> str | None:
     models mid-way (Codex allows this) would not have that switch reflected
     here -- an honest simplification, not a claim of per-call fidelity.
     """
-    with path.open("r", errors="ignore") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(obj, dict) and obj.get("type") == "turn_context":
-                payload = obj.get("payload")
-                model = payload.get("model") if isinstance(payload, dict) else None
-                if model:
-                    return model
+    for _line_index, obj in iter_jsonl_records(path):
+        if obj.get("type") == "turn_context":
+            payload = obj.get("payload")
+            model = payload.get("model") if isinstance(payload, dict) else None
+            if model:
+                return model
     return None
 
 
@@ -892,18 +915,21 @@ def _build_call_rows_codex(path: Path, session_id: str | None) -> list[CallRow]:
             ))
         else:
             rec = item
-            info = (rec.get("payload") or {}).get("info") or {}
-            last = info.get("last_token_usage") or {}
-            cached = last.get("cached_input_tokens", 0) or 0
-            cache_write = last.get("cache_write_input_tokens", 0) or 0
-            raw_input = last.get("input_tokens", 0) or 0
-            fresh_input = max(0, raw_input - cached - cache_write)
+            usage_record = codex_usage_record(
+                rec, marker=marker, model=session_model,
+            )
+            # `items` only receives this branch after the raw scan has
+            # filtered the record to event_msg/token_count above.
+            usage_record = cast(UsageRecord, usage_record)
 
             ts = _parse_ts(rec.get("timestamp", ""))
             elapsed = (ts - prev_ts).total_seconds() if ts and prev_ts else None
             if ts:
                 prev_ts = ts
 
+            # Unknown dimensions stay None: a contradictory raw input keeps
+            # fresh input and the derived context unknown instead of inventing
+            # a measured zero. An explicit source zero remains numeric zero.
             rows.append(CallRow(
                 marker=marker,
                 timestamp=rec.get("timestamp", ""),
@@ -911,15 +937,15 @@ def _build_call_rows_codex(path: Path, session_id: str | None) -> list[CallRow]:
                 kind="api_call",
                 text_preview="",
                 words=0,
-                input_tokens=fresh_input,
-                cache_creation_tokens=cache_write,
+                input_tokens=usage_record.input_tokens,
+                cache_creation_tokens=usage_record.cache_creation_tokens,
                 cache_creation_1h_tokens=0,
                 cache_creation_5m_tokens=0,
-                cache_read_tokens=cached,
-                output_tokens=last.get("output_tokens", 0) or 0,
-                thinking_tokens=last.get("reasoning_output_tokens", 0) or 0,
-                model=session_model,
-                effort=None,
+                cache_read_tokens=usage_record.cache_read_tokens,
+                output_tokens=usage_record.output_tokens,
+                thinking_tokens=usage_record.thinking_tokens,
+                model=usage_record.model,
+                effort=usage_record.effort,
                 tools_called=[],
                 checkpoint_score=None,
                 is_real_lifecycle=False,
@@ -934,7 +960,7 @@ def _opencode_raw_scan(db_path: Path, session_id: str) -> list[dict]:
     for one opencode session, both roles -- a SEPARATE sqlite3
     connection/query from adapters/opencode.py's own `parse()` (this
     module's usual "don't share code with the thing it's meant to help
-    judge" convention, matching `_claude_code_raw_scan`'s own independence
+    judge" convention, matching the prior Claude raw-scan's independence
     from adapters/claude_code.py), though the query shape itself mirrors
     that adapter's `SELECT ... FROM message WHERE session_id = ?` exactly.
     """
@@ -1070,19 +1096,26 @@ def _build_call_rows_opencode(path: Path, session_id: str | None) -> list[CallRo
 _BOUNDARY_KINDS = {"operator", "qa", "lifecycle"}
 
 
-def _sum_recorded(values: list[int | None]) -> int | None:
-    """Sum a dimension only when every contributing value was recorded."""
-    return None if any(value is None for value in values) else sum(values)
+def _sum_recorded(rows: list[CallRow], field_name: str) -> int | None:
+    """Sum attributed usage, skipping copies and rows without an owner."""
+    values = [
+        getattr(row, field_name) for row in rows
+        if not row.usage_duplicate and not row.usage_unowned
+    ]
+    return None if not values or any(value is None for value in values) else sum(values)
 
 
 def _block_cost(rows: list[CallRow]) -> float | None:
-    pi_rows = [row for row in rows if isinstance(row, PiCallRow)]
+    counted_rows = [
+        row for row in rows if not row.usage_duplicate and not row.usage_unowned
+    ]
+    pi_rows = [row for row in counted_rows if isinstance(row, PiCallRow)]
     if pi_rows:
         # Pi records a numeric total but the schema does not establish units;
         # retain it in the Pi ledger and leave the generic USD aggregate blank.
         return None
     cost_rows = [
-        row for row in rows
+        row for row in counted_rows
         if row.kind in {"api_call", "checkpoint", "assistant_minor", "thinking_only", "qa"}
     ]
     costs = [row.cost_usd for row in cost_rows]
@@ -1092,8 +1125,11 @@ def _block_cost(rows: list[CallRow]) -> float | None:
 
 
 def _peak_context(rows: list[CallRow]) -> int | None:
-    sizes = [row.context_size for row in rows]
-    return None if any(size is None for size in sizes) else max(sizes, default=0)
+    sizes = [
+        row.context_size for row in rows
+        if not row.usage_duplicate and not row.usage_unowned
+    ]
+    return None if not sizes or any(size is None for size in sizes) else max(sizes)
 
 
 def _add_recorded(left: int | None, right: int | None) -> int | None:
@@ -1101,7 +1137,7 @@ def _add_recorded(left: int | None, right: int | None) -> int | None:
 
 
 def _display_count(value: int | None) -> str:
-    return str(value) if value is not None else "—"
+    return _format_count(value)
 
 
 def build_blocks(rows: list[CallRow]) -> list[Block]:
@@ -1121,9 +1157,21 @@ def build_blocks(rows: list[CallRow]) -> list[Block]:
         if not current:
             return
         trigger = current[0]
-        rest = current[1:]  # every call after the boundary row itself
-        first_response = rest[0] if rest else None
-        trailing = rest[1:]  # every call after the FIRST response
+        rest = current[1:]  # candidate responses after the boundary row itself
+        first_response_index = next(
+            (
+                index for index, row in enumerate(rest)
+                if not row.usage_duplicate and not row.usage_unowned
+            ),
+            None,
+        )
+        first_response = (
+            rest[first_response_index] if first_response_index is not None else None
+        )
+        trailing = (
+            rest[first_response_index + 1:]
+            if first_response_index is not None else []
+        )
         tool_counts: dict[str, int] = {}
         for r in current:
             for t in r.tools_called:
@@ -1136,22 +1184,35 @@ def build_blocks(rows: list[CallRow]) -> list[Block]:
             trigger_text_preview=trigger.text_preview,
             trigger_timestamp=trigger.timestamp,
             has_response=first_response is not None,
-            first_response_input_tokens=first_response.input_tokens if first_response else 0,
-            first_response_cache_creation_tokens=first_response.cache_creation_tokens if first_response else 0,
-            first_response_cache_read_tokens=first_response.cache_read_tokens if first_response else 0,
-            first_response_output_tokens=first_response.output_tokens if first_response else 0,
-            first_response_context_size=first_response.context_size if first_response else 0,
+            first_response_input_tokens=first_response.input_tokens if first_response else None,
+            first_response_cache_creation_tokens=(
+                first_response.cache_creation_tokens if first_response else None
+            ),
+            first_response_cache_read_tokens=(
+                first_response.cache_read_tokens if first_response else None
+            ),
+            first_response_output_tokens=first_response.output_tokens if first_response else None,
+            first_response_context_size=first_response.context_size if first_response else None,
             first_response_timestamp=first_response.timestamp if first_response else "",
             start_ts=current[0].timestamp,
             end_ts=current[-1].timestamp,
-            n_trailing_calls=len(trailing),
-            n_checkpoints=sum(1 for r in current if r.kind == "checkpoint"),
-            n_minor_updates=sum(1 for r in current if r.kind == "assistant_minor"),
+            n_trailing_calls=sum(
+                1 for r in trailing
+                if not r.usage_duplicate and not r.usage_unowned
+            ),
+            n_checkpoints=sum(
+                1 for r in current
+                if r.kind == "checkpoint" and not r.usage_duplicate and not r.usage_unowned
+            ),
+            n_minor_updates=sum(
+                1 for r in current
+                if r.kind == "assistant_minor" and not r.usage_duplicate and not r.usage_unowned
+            ),
             tool_call_counts=tool_counts,
-            sum_input_tokens=_sum_recorded([r.input_tokens for r in trailing]),
-            sum_cache_creation_tokens=_sum_recorded([r.cache_creation_tokens for r in trailing]),
-            sum_cache_read_tokens=_sum_recorded([r.cache_read_tokens for r in trailing]),
-            sum_output_tokens=_sum_recorded([r.output_tokens for r in trailing]),
+            sum_input_tokens=_sum_recorded(trailing, "input_tokens"),
+            sum_cache_creation_tokens=_sum_recorded(trailing, "cache_creation_tokens"),
+            sum_cache_read_tokens=_sum_recorded(trailing, "cache_read_tokens"),
+            sum_output_tokens=_sum_recorded(trailing, "output_tokens"),
             sum_cost_usd=_block_cost(current),
             peak_context_size=_peak_context(current),
             contains_real_lifecycle_marker=is_real,
@@ -1159,6 +1220,8 @@ def build_blocks(rows: list[CallRow]) -> list[Block]:
             compact_pre_tokens=trigger.compact_pre_tokens if is_real else None,
             compact_post_tokens=trigger.compact_post_tokens if is_real else None,
             compact_duration_ms=trigger.compact_duration_ms if is_real else None,
+            n_duplicate_rows=sum(1 for row in current if row.usage_duplicate),
+            n_unowned_rows=sum(1 for row in current if row.usage_unowned),
         ))
 
     for row in rows:
@@ -1211,6 +1274,11 @@ def _merge_compaction_cluster(run: list[Block], real_trigger: Block | None = Non
     """
     real = next((m for m in run if m.contains_real_lifecycle_marker), run[0])
     last = run[-1]
+    duplicate_rows = sum(member.n_duplicate_rows for member in run)
+    unowned_rows = sum(member.n_unowned_rows for member in run)
+    if real_trigger is not None:
+        duplicate_rows += real_trigger.n_duplicate_rows
+        unowned_rows += real_trigger.n_unowned_rows
     if real_trigger is not None:
         return replace(
             last,
@@ -1224,6 +1292,8 @@ def _merge_compaction_cluster(run: list[Block], real_trigger: Block | None = Non
             compact_pre_tokens=real.compact_pre_tokens,
             compact_post_tokens=real.compact_post_tokens,
             compact_duration_ms=real.compact_duration_ms,
+            n_duplicate_rows=duplicate_rows,
+            n_unowned_rows=unowned_rows,
         )
     dated = [(t, m) for m in run if (t := _parse_ts(m.trigger_timestamp))]
     earliest = min(dated, key=lambda pair: pair[0])[1].trigger_timestamp if dated else real.trigger_timestamp
@@ -1239,6 +1309,8 @@ def _merge_compaction_cluster(run: list[Block], real_trigger: Block | None = Non
         compact_pre_tokens=real.compact_pre_tokens,
         compact_post_tokens=real.compact_post_tokens,
         compact_duration_ms=real.compact_duration_ms,
+        n_duplicate_rows=duplicate_rows,
+        n_unowned_rows=unowned_rows,
     )
 
 
@@ -1284,7 +1356,7 @@ def _coalesce_compaction_clusters(blocks: list[Block]) -> list[Block]:
 
 
 def render_detailed_csv(rows: list[CallRow]) -> str:
-    """One line per real API call. Profile columns show the cumulative
+    """One line per rendered timeline event. Profile columns show the cumulative
     kept-word-count select() would report if extraction had been triggered
     starting from the newest row down to this one, under that profile --
     blank if this row wouldn't have survived that profile's bar at all.
@@ -1312,7 +1384,9 @@ def render_detailed_csv(rows: list[CallRow]) -> str:
     if pi_rows:
         headers.extend(f"pi_usage_{key}" for key in pi_usage_keys)
         headers.extend(f"pi_cost_{key}" for key in pi_cost_keys)
-    w.writerow(headers + [f"profile_{p}_words" for p in profile_names])
+    profile_headers = [f"profile_{p}_words" for p in profile_names]
+    usage_headers = ["usage_duplicate", "usage_unowned"]
+    w.writerow(headers + profile_headers + usage_headers)
     for r in rows:
         values = [
             r.marker, r.timestamp,
@@ -1333,16 +1407,20 @@ def render_detailed_csv(rows: list[CallRow]) -> str:
                           for key in pi_usage_keys)
             values.extend(pi_cost.get(key, "") if pi_cost.get(key) is not None else ""
                           for key in pi_cost_keys)
-        w.writerow(["" if value is None else value for value in values] + [
+        profile_values = [
             r.profile_running_words.get(p) if r.profile_running_words.get(p) is not None else ""
             for p in profile_names
-        ])
+        ]
+        usage_values = [r.usage_duplicate, r.usage_unowned]
+        output_values = values + profile_values + usage_values
+        w.writerow(["" if value is None else value for value in output_values])
     return out.getvalue()
 
 
 def render_detailed_text(rows: list[CallRow]) -> str:
-    """Human-readable one-row-per-call report; use render_detailed_csv for
+    """Human-readable one-row-per-event report; use render_detailed_csv for
     spreadsheet/import workflows where stable columns matter more than width.
+    A USAGE_STATE legend under the table names the ownership states.
     """
     pi_rows = [row for row in rows if isinstance(row, PiCallRow)]
     pi_usage_keys = _pi_dimension_keys(
@@ -1351,7 +1429,7 @@ def render_detailed_text(rows: list[CallRow]) -> str:
     pi_cost_keys = _pi_dimension_keys(
         rows, "pi_cost", ("input", "output", "cacheRead", "cacheWrite", "total"),
     )
-    headers = ("#", "TIME", "KIND", "DURATION", "IN", "CACHE_W", "CACHE_R", "OUT",
+    headers = ("#", "TIME", "KIND", "USAGE_STATE", "DURATION", "IN", "CACHE_W", "CACHE_R", "OUT",
                "COST", "MODEL", "TOOLS", "TEXT")
     if pi_rows:
         headers += tuple(f"PI_USAGE_{key}" for key in pi_usage_keys)
@@ -1360,6 +1438,7 @@ def render_detailed_text(rows: list[CallRow]) -> str:
     for index, row in enumerate(rows, 1):
         values = (
             str(index), _fmt_time(row.timestamp), row.kind,
+            "non-owner" if row.usage_duplicate else "unowned" if row.usage_unowned else "",
             _fmt_elapsed(row.elapsed_since_prev_s),
             _display_count(row.input_tokens) if row.input_tokens is not None else "",
             _display_count(row.cache_creation_tokens) if row.cache_creation_tokens is not None else "",
@@ -1381,10 +1460,15 @@ def render_detailed_text(rows: list[CallRow]) -> str:
     lines = ["  ".join(header.ljust(widths[i]) for i, header in enumerate(headers)),
              "  ".join("-" * width for width in widths)]
     lines.extend("  ".join(value.ljust(widths[i]) for i, value in enumerate(row)) for row in table_rows)
+    lines.append("")
+    lines.append(
+        "USAGE_STATE: blank = no ownership marker; non-owner = another rendered row owns the "
+        "usage; unowned = the message has usage but no rendered non-boundary owner"
+    )
     return "\n".join(lines) + "\n"
 
 
-_TABLE_WIDTH = 115
+_TABLE_WIDTH = 124
 
 # compactMetadata.trigger's real observed values (dstdns 8ebff140 replay,
 # E-009/E-012) -> the reader-facing label. "Steered" over "Manual" to match
@@ -1411,8 +1495,9 @@ def _compaction_label(b: Block) -> str:
     label = _COMPACT_LABEL.get(b.compact_trigger, b.compact_trigger or "unknown")
     detail = ""
     if b.compact_pre_tokens is not None and b.compact_post_tokens is not None:
-        dur_s = (b.compact_duration_ms or 0) / 1000.0
-        detail = f", {b.compact_pre_tokens:,}→{b.compact_post_tokens:,} tok, {dur_s:.1f}s"
+        detail = f", {b.compact_pre_tokens:,}→{b.compact_post_tokens:,} tok"
+        if b.compact_duration_ms is not None:
+            detail += f", {b.compact_duration_ms / 1000.0:.1f}s"
     return f"[{label}, LLM-Endpoint{detail}]"
 
 
@@ -1482,19 +1567,28 @@ def render_condensed(blocks: list[Block]) -> str:
     any block had trailing agent work.
     """
     lines = [
-        "cp = checkpoint-scored assistant turns; minor = other (non-checkpoint) assistant prose turns; "
-        "row 1/block = the first real response (cache_r/cache_w here is the actual cache-warmth signal); "
-        "dur = this row's own span (start of its first call to the return of its last), not a gap to the next row",
-        "in = fresh (uncached) input tokens; cache_w = newly cached this call; cache_r = served from cache "
-        "(also input tokens, just already-cached ones -- in + cache_w + cache_r = this call's real input size)",
-        f"{'#':>3} {'kind':<11} {'time':<8} {'dur':>7} {'calls':>5} {'cp':>3} {'minor':>5} "
-        f"{'in':>8} {'cache_w':>8} {'cache_r':>8} {'out':>7} {'peak_ctx':>9}  trigger text",
+        (
+            "cp = checkpoint-scored assistant turns; minor = other (non-checkpoint) assistant prose turns; "
+            "calls = unique responses; non-owner = rows whose usage another rendered row owns; "
+            "unowned = the message has usage but no rendered non-boundary owner; "
+            "row 1/block = the first real response (cache_r/cache_w here is the actual cache-warmth signal); "
+            "dur = this row's own span (start of its first call to the return of its last), not a gap to the next row"
+        ),
+        (
+            "in = fresh (uncached) input tokens; cache_w = newly cached this call; cache_r = served from cache "
+            "(also input tokens, just already-cached ones -- in + cache_w + cache_r = this call's real input size)"
+        ),
+        (
+            f"{'#':>3} {'kind':<11} {'time':<8} {'dur':>7} {'calls':>5} {'non-owner':>10} {'unowned':>8} {'cp':>3} {'minor':>5} "
+            f"{'in':>8} {'cache_w':>8} {'cache_r':>8} {'out':>7} {'peak_ctx':>9}  trigger text"
+        ),
         "-" * _TABLE_WIDTH,
     ]
 
     shown = 0
     line_no = 0  # every PRINTED row's own number, trigger and ↳agents alike
     total_calls = total_cp = total_minor = 0
+    total_duplicates = total_unowned = 0
     total_in: int | None = 0
     total_cache_w: int | None = 0
     total_cache_r: int | None = 0
@@ -1503,24 +1597,31 @@ def render_condensed(blocks: list[Block]) -> str:
 
     for b in blocks:
         total_calls += (1 if b.has_response else 0) + b.n_trailing_calls
+        total_duplicates += b.n_duplicate_rows
+        total_unowned += b.n_unowned_rows
         total_cp += b.n_checkpoints
         total_minor += b.n_minor_updates
         total_in = _add_recorded(total_in, _add_recorded(
-            b.first_response_input_tokens, b.sum_input_tokens,
+            b.first_response_input_tokens if b.has_response else 0,
+            b.sum_input_tokens if b.n_trailing_calls else 0,
         ))
         total_cache_w = _add_recorded(total_cache_w, _add_recorded(
-            b.first_response_cache_creation_tokens, b.sum_cache_creation_tokens,
+            b.first_response_cache_creation_tokens if b.has_response else 0,
+            b.sum_cache_creation_tokens if b.n_trailing_calls else 0,
         ))
         total_cache_r = _add_recorded(total_cache_r, _add_recorded(
-            b.first_response_cache_read_tokens, b.sum_cache_read_tokens,
+            b.first_response_cache_read_tokens if b.has_response else 0,
+            b.sum_cache_read_tokens if b.n_trailing_calls else 0,
         ))
         total_out = _add_recorded(total_out, _add_recorded(
-            b.first_response_output_tokens, b.sum_output_tokens,
+            b.first_response_output_tokens if b.has_response else 0,
+            b.sum_output_tokens if b.n_trailing_calls else 0,
         ))
-        if total_peak_ctx is None or b.peak_context_size is None:
-            total_peak_ctx = None
-        else:
-            total_peak_ctx = max(total_peak_ctx, b.peak_context_size)
+        if b.has_response or b.n_trailing_calls:
+            if total_peak_ctx is None or b.peak_context_size is None:
+                total_peak_ctx = None
+            else:
+                total_peak_ctx = max(total_peak_ctx, b.peak_context_size)
 
         if _is_suppressed(b):
             continue
@@ -1529,35 +1630,40 @@ def render_condensed(blocks: list[Block]) -> str:
         own_dur = _row_duration_s(b.trigger_timestamp, b.first_response_timestamp) if b.has_response else None
         lines.append(
             f"{line_no:>3} {b.trigger_kind:<11} {_fmt_time(b.trigger_timestamp):<8} "
-            f"{_fmt_elapsed(own_dur):>7} {(1 if b.has_response else 0):>5} {0:>3} {0:>5} "
-            f"{_display_count(b.first_response_input_tokens):>8} "
-            f"{_display_count(b.first_response_cache_creation_tokens):>8} "
-            f"{_display_count(b.first_response_cache_read_tokens):>8} "
-            f"{_display_count(b.first_response_output_tokens):>7} "
-            f"{_display_count(b.first_response_context_size):>9}  {b.trigger_text_preview}"
+            f"{_fmt_elapsed(own_dur):>7} {(1 if b.has_response else 0):>5} {b.n_duplicate_rows:>10} {b.n_unowned_rows:>8} "
+            f"{0:>3} {0:>5} "
+            f"{_display_count(b.first_response_input_tokens if b.has_response else None):>8} "
+            f"{_display_count(b.first_response_cache_creation_tokens if b.has_response else None):>8} "
+            f"{_display_count(b.first_response_cache_read_tokens if b.has_response else None):>8} "
+            f"{_display_count(b.first_response_output_tokens if b.has_response else None):>7} "
+            f"{_display_count(b.first_response_context_size if b.has_response else None):>9}  {b.trigger_text_preview}"
         )
-        if b.n_trailing_calls:
+        if b.n_trailing_calls or b.tool_call_counts:
             line_no += 1
             trailing_dur = _row_duration_s(b.first_response_timestamp, b.end_ts)
             top_tools = sorted(b.tool_call_counts.items(), key=lambda kv: -kv[1])[:4]
             tool_summary = ", ".join(f"{t}×{n}" for t, n in top_tools)
             lines.append(
-                f"{line_no:>3} {'  ↳agents':<11} {'':<8} {_fmt_elapsed(trailing_dur):>7} {b.n_trailing_calls:>5} "
-                f"{b.n_checkpoints:>3} {b.n_minor_updates:>5} "
-                f"{_display_count(b.sum_input_tokens):>8} "
-                f"{_display_count(b.sum_cache_creation_tokens):>8} "
-                f"{_display_count(b.sum_cache_read_tokens):>8} "
-                f"{_display_count(b.sum_output_tokens):>7} "
-                f"{_display_count(b.peak_context_size):>9}  {tool_summary}"
+                f"{line_no:>3} {'  ↳agents':<11} {'':<8} {_fmt_elapsed(trailing_dur):>7} "
+                f"{_display_count(b.n_trailing_calls if b.n_trailing_calls else None):>5} "
+                f"{'':>10} {'':>8} {b.n_checkpoints:>3} {b.n_minor_updates:>5} "
+                f"{_display_count(b.sum_input_tokens if b.n_trailing_calls else None):>8} "
+                f"{_display_count(b.sum_cache_creation_tokens if b.n_trailing_calls else None):>8} "
+                f"{_display_count(b.sum_cache_read_tokens if b.n_trailing_calls else None):>8} "
+                f"{_display_count(b.sum_output_tokens if b.n_trailing_calls else None):>7} "
+                f"{_display_count(b.peak_context_size if b.n_trailing_calls else None):>9}  {tool_summary}"
             )
 
+    if total_calls == 0:
+        total_in = total_cache_w = total_cache_r = total_out = total_peak_ctx = None
     lines.append("-" * _TABLE_WIDTH)
     lines.append(
-        f"{'':>3} {'':<11} {'':<8} {'':>7} {total_calls:>5} {total_cp:>3} {total_minor:>5} "
+        f"{'':>3} {'':<11} {'':<8} {'':>7} {total_calls:>5} {total_duplicates:>10} {total_unowned:>8} {total_cp:>3} {total_minor:>5} "
         f"{_display_count(total_in):>8} {_display_count(total_cache_w):>8} "
         f"{_display_count(total_cache_r):>8} {_display_count(total_out):>7} "
         f"{_display_count(total_peak_ctx):>9}  "
-        f"({shown} rows shown, {len(blocks)} blocks total)"
+        f"({shown} rows shown, {len(blocks)} blocks total) "
+        f"(non-owner rows excluded: {total_duplicates}; unowned rows excluded: {total_unowned})"
     )
     return "\n".join(lines) + "\n"
 

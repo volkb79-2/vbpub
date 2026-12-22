@@ -313,6 +313,40 @@ Behaviour changes a consumer can see:
 
 <!-- cmru: release history -->
 
+## [0.8.1] - 2026-12-18
+<!-- cmru: generated -->
+<!-- cmru: source-end=e06a37f2142d65723969ce410923a825d54b4c9c -->
+
+### Fixed
+- fix(cli-extended): procio keeps a caller handler that only compares equal to the default (46b7cf659)
+- fix(cli-extended): remove gate wall budget (b31f6c693)
+- fix(cli-extended): remove r3 wall budget (2d0e99bc7)
+- fix(run-gate): bound silent command lanes across estate (18b12369d)
+- fix(run-gate): H1 second pass: the seven canary-runner lanes are silent by construction (RG-326, RG-328) (7d2b98142)
+- fix(run-gate): H1 — declare an explicit silence bound on lanes that are silent by construction (RG-320 fix round 1) (ed9a28248)
+
+### Changed
+- cli-extended: canary needs a clean oracle failure (CLI-EXT-50); procio keeps a caller's SIGTERM/SIGHUP handler (CLI-EXT-51) (480a5216d)
+- cli-extended: file CLI-EXT-53, the r2 lane's remaining wall bounds (1f29639e0)
+- chore(cli-extended): remove r0-r1 wall budget (b72cc0ab5)
+- docs and backlog: estate-lint owns the estate checks, budget tests slimmed (P-core-12 subtask 4) (6c779c3b4)
+- budget tests lose the groups 'run-gate lanes --check' already decides (CLI-EXT-45) (f5b405543)
+- cli-extended: test the project's own policy wiring; no resources block on the orchestrating gate lane (48ff756a2)
+
+### Documentation
+- docs(cli-extended): close the CLI-EXT-50/51 review findings in README, CHANGES, CONSUMERS and BACKLOG (cf86b52a5)
+- docs(cli-extended): record lane liveness bounds (4f2aa2296)
+- docs(backlog): file CLI-EXT-51 (procio signal scope replaces caller handlers) and TP-18 (analyze_source column-0 string crash) (17d63c31a)
+- docs(cli-extended): P-core-04b review NITs to backlog (CLI-EXT-48..50) (8556c803d)
+
+### Testing
+- test(cli-extended): canary counts only a passing control and a real oracle failure (32fa947b9)
+- test(cli-extended): drive the process tree witnesses with a fake clock (1578f0c6c)
+- test(cli-extended): wait for stable process tree snapshot (4c5e5a1c0)
+- test(cli-extended): adopt estate test policy (12cac6cc8)
+- test(cli-extended): load estate test policy from source (03b6a8aec)
+
+
 ## [0.8.0] - 2026-11-24
 <!-- cmru: generated -->
 <!-- cmru: source-end=b260a1ce039a7476c14e1df9fc7442c6b486085c -->

@@ -282,6 +282,12 @@ def _env_cli() -> Any:
         # before the full generation; not an operator control.
         flag("--identity-only", "write only the identity facts (S3.1b), not the machine facts",
              group="BEHAVIOUR", hidden=True),
+        # CIU-248: the explicit host-lane escape for a root that declares
+        # `[ciu] offline = true`. A per-invocation flag, never an ambient
+        # variable and never a default.
+        flag("--online", "derive a real Docker identity even though this root declares "
+             "`offline = true` in its [ciu] table (CIU-248 host lane)",
+             group="BEHAVIOUR"),
     )
     registry.register(VerbSpec(
         "generate",
@@ -926,6 +932,10 @@ def build_cli() -> Any:
                               "declares a healthy/completed requirement)", group="ACTION"),
         flag("--no-preflight", "skip host/provisioning preflight checks (break-glass)",
              group="BEHAVIOUR"),
+        value("--mode", "render the named mode this root declares in [deploy.modes.<name>] "
+                        "(CIU-249): its override template(s) merge over each stack's base render "
+                        "as real Compose overlays; without it the declared [deploy] default_mode "
+                        "applies", "NAME", group="MODE", dest="mode"),
         flag("--skip-check", "skip the `ciu check` static preflight that `ciu up` runs by default "
                              "(break-glass)", group="BEHAVIOUR", dest="skip_check"),
         flag("--render-toml", "(--dir) stop after rendering TOML", group="SINGLE STACK"),
@@ -965,8 +975,9 @@ def build_cli() -> Any:
     ))
     down_options = (
         PROFILE, PHASES, ROOT, PROTECTED,
-        value("--dir", "stop only the selected stack's running Compose project (with --host, "
-                       "the stack inside the pushed bundle)", "PATH", group="MODE"),
+        value("--dir", "stop ONE stack directory, selected explicitly (the active profile is "
+                       "not consulted, so this stops what `up --dir` started; with --host, the "
+                       "stack inside the pushed bundle)", "PATH", group="MODE"),
         value("--host", "run the stop action on a configured remote host", "NAME", group="MODE"),
     )
     register(VerbSpec(
@@ -977,6 +988,9 @@ def build_cli() -> Any:
     ))
     clean_options = (
         PROFILE, PHASES, ROOT, IGNORE_ERRORS, PROTECTED,
+        value("--dir", "reset ONE stack directory, selected explicitly (the active profile is "
+                       "not consulted; its siblings keep their containers and volumes)", "PATH",
+              group="MODE"),
         flag("--vanilla", "ALSO remove this workspace's rendered ciu.global.toml, ciu.env, "
                           "ciu.global.instance.toml.j2 and ciu.instance.generated.toml (a full "
                           "reset to freshly-cloned state); only after a successful teardown",
@@ -1007,7 +1021,11 @@ def build_cli() -> Any:
                         "an --identity clean removes a retired id's resources by exact labels "
                         "and cannot be combined with ordinary clean options")
               for other in ("--profile", "--phases", "--ignore-errors", "--vanilla",
-                            "--i-understand-this-is-protected")),
+                            "--dir", "--i-understand-this-is-protected")),
+            Conflicts(("--dir", "--phases"),
+                      "a one-stack clean selects one stack; --phases narrows a selection"),
+            Conflicts(("--dir", "--vanilla"),
+                      "--vanilla resets the whole workspace, which a one-stack clean leaves alone"),
         ),
     ))
     diagnose = (
@@ -1034,8 +1052,9 @@ def build_cli() -> Any:
                      "NAME", group="REMOTE")
     thin_opt = flag("--thin", "(with --gate --host) run the docker-optional 'health' activation "
                               "verb (S14.6)", group="REMOTE")
-    dir_opt = value("--dir", "(with --gate) gate ONE stack directory (with --host, the stack inside "
-                             "the pushed bundle)", "PATH", group="SELECTION")
+    dir_opt = value("--dir", "report ONE stack directory instead of the profile selection; with "
+                             "--gate, gate that one stack (with --host, the stack inside the "
+                             "pushed bundle)", "PATH", group="SELECTION")
     status_options = (
         PROFILE, ROOT, dir_opt,
         flag("--gate", "run the S7.7 health gate over the selection: the exit status is the "
@@ -1044,7 +1063,10 @@ def build_cli() -> Any:
              group="MODE", xgroup="status-mode"),
         strict_opt, PHASES, host_opt, thin_opt,
     )
-    report_handler = adapter(["status"], (PROFILE, ROOT), json_tokens=["--json"])
+    # R3: `--dir` without `--gate` is the same per-stack REPORT scoped to one
+    # explicitly selected stack, so the report handler must carry the option the
+    # gate handler already did.
+    report_handler = adapter(["status"], (PROFILE, ROOT, dir_opt), json_tokens=["--json"])
     gate_handler = adapter(["health"], (PROFILE, ROOT, dir_opt, PHASES, host_opt, thin_opt))
     preflight_handler = adapter(["health", "--preflight"], (ROOT, strict_opt))
 
@@ -1061,19 +1083,19 @@ def build_cli() -> Any:
             "Read-only per-stack report: the resolved Compose project, running containers, each "
             "container's health and image reference. A stack not yet deployed has an empty "
             "container list; an unreachable Docker daemon is a clean error, never a healthy-looking "
-            "result. --gate runs the S7.7 health gate instead and exits non-zero unless healthy; "
-            "--preflight probes images for missing healthcheck tools."
+            "result. --dir reports ONE explicitly selected stack (the active profile is not "
+            "consulted); --gate runs the S7.7 health gate instead and exits non-zero unless "
+            "healthy; --preflight probes images for missing healthcheck tools."
         ),
         group=VerbGroup.EXPLORATION.value, include_progress=False, options=status_options,
         handler=status_handler,
-        examples=("ciu status --json", "ciu status --gate --profile core",
-                  "ciu status --preflight --strict"),
+        examples=("ciu status --json", "ciu status --dir applications/web",
+                  "ciu status --gate --profile core", "ciu status --preflight --strict"),
         constraints=(
             Requires("--strict", ("--preflight",), "--strict qualifies --preflight"),
             Requires("--thin", ("--host",), "--thin applies to the --host path"),
             Requires("--host", ("--gate",), "a remote verdict is the --gate form"),
             Requires("--phases", ("--gate",), "phases restrict the health gate"),
-            Requires("--dir", ("--gate",), "--dir selects the stack the health gate checks"),
             Conflicts(("--json", "--gate"), "the gate's verdict is its exit status"),
             Conflicts(("--json", "--preflight"), "the preflight report is text"),
         ),

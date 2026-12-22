@@ -1,0 +1,89 @@
+---
+name: controller-handover
+description: Controller sessions only (the session that dispatches agents and owns its role's plan file). Write the controller's own handover, the prose that primes its next session after a compaction, restart, devcontainer rebuild or takeover - first action, binding decisions with reasons, temporary constraints, what is in flight and how to check it, the merge queue, the forward plan with its reasoning, open operator questions and a read-first list. Use when a context pressure note for the controller appears, before /compact or a rebuild, or when the operator asks to prepare for a compact, write the handoff or readback, or prime the next session. Not for implementers or reviewers (they return DONE, PARTIAL or BLOCKED with a finalization). Packaged in agctl; install and update it with `agctl skills install`.
+---
+
+# Controller handover
+
+Rationale: `docs/design/agctl/DESIGN.md` **sections 6 and 6a** (controller context and handover; successor restart). The controller's value is prose: decisions with their reasons, what is in flight, what comes next and why. Tool output, logs and file contents are re-readable: point to them, never paste. You write it because you know (a) the whole past and (b) the plan, at the moment you are about to lose (a). This skill defines WHAT to write; the ceiling and timing are configured elsewhere (a big warm context is cheap, the tail is the cost).
+
+## 1. The block (draft it here, deliver it in ONE call)
+
+The block lands in **the HANDOFF.md the reader will actually open** — and the verb of §3a PREPENDS it, numbered, newest first; you never append it by hand. For a profile-driven controller that is `<topic>/HANDOFF.md` (e.g. `.controller-state/agctl/HANDOFF.md`); for the main controller it is its OWN session directory — `.controller-state/sessions/<dir>/HANDOFF.md`, resolved through `.controller-state/sessions/index.tsv` — and the central `.controller-state/HANDOFF.md` is **frozen pre-migration lineage**, not the target. `resume-read.sh` decides from the file, not from a list: a topic that keeps a HANDOFF.md with a `## RESUME HERE #N` block gets it read, one without gets none.
+
+**Draft the block as a TEXT, not as a file write.** It travels as the `=== HANDOVER ===` section of the payload §3a hands to `ctl compact --spec`, together with the `=== STATE ===` section, the resume prompt and (usually empty) the guidance. Four separate tool calls — a HANDOFF.md write, a STATE.md write, a guidance write, a prompt write — are exactly the defect AGC-37 closed: auto-compaction can fire between two of them, and then the session compacts with NO handover and NO resume prompt at all.
+
+**Do not guess the size limit — it is enforced, not passed on by this skill.** `resume-read.sh` reads `RESUME_READ_CAP_BLOCK` and `RESUME_READ_CAP_STATE` from `.env.controller`, prints each slice with its size and cap, and WARNs when a slice is over. It also scales every cap down to fit `RESUME_READ_TOTAL`. So: after writing, RUN the reader and fix what its WARN names. A block that is over cap is silently truncated, and the tail that gets dropped is the part you wrote last.
+
+The newest block supersedes older ones; mark it `SUPERSEDES #N-1`.
+```
+## RESUME HERE #N (<date -u>, <controller name>) SUPERSEDES #N-1 where they differ
+FIRST ACTION: the one thing to do before anything else (a hazard to revert, a lease to renew), or "none".
+HEADLINE: where we are, what the operator wants now (2-3 sentences).
+TEMPORARY CONSTRAINTS: what, until when, who lifts it (e.g. gate profile off until the rebuilt container; no docker during a cut).
+STATE (events and measurements only — this is what `ctl compact` rotates, so nothing here needs to survive forever)
+  merged since #N-1: <merge number> <hash> <what>; next merge number
+  in flight, one line each: what | where (worktree/branch/log/unit/agent id) | check command | on arrival do X | agent: resume route (SendMessage, or successor if user-stopped) and expected DONE/PARTIAL/BLOCKED + finalization path
+  hosts/experiments: units, timetable, stop and cleanup commands, what to check after a reboot
+  PEERS and reservations: other sessions, keep-out paths, host leases, what each waits for
+  MERGE QUEUE with conditions (e.g. q57 after lane PASS bound to the head, then q58)
+  MONITORS: id, prefix, expiry, re-arm name. FINISHED agents: nothing to stop.
+NEXT STEPS, ordered, each with why this order.
+OPEN QUESTIONS for the operator: exact question, my default, what depends on it.
+UNKNOWNS: what you did not verify; do not assume it.
+RULES: pointers (AGENTS.md sections, memory file names), not restatements.
+READ FIRST, in order, each with why.
+AFTER A RESTART OF THE ENVIRONMENT: what dies (subagents, monitors, background tasks, scratch), what lives, the first commands.
+```
+**The two labels the machine parses are `FIRST ACTION:` and `READ FIRST:`** — `ctx-hooks.py` prints those lines from the newest block at session start and the hook's fallback names them. Keep both present and keep `READ FIRST` complete; nothing about a controller's plan is hard-coded in the hook, so a shortened list is a list nobody gets.
+
+Between blocks append `(#N HH:MMZ) ...` update lines from `date -u`; the next block folds them in. Keep merged-since hashes and the merge numbering; keep a lesson only as a rule; drop incident narratives, tool output, file contents, re-derivable facts.
+
+## 2. Before writing: check reality (one pass, keep only facts)
+```
+date -u; git fetch -q origin; git log origin/main --oneline -8; git worktree list
+for each in-flight worktree: git -C <wt> status --short; git -C <wt> rev-parse HEAD
+ListAgents + run records without .done; armed monitors (id, expiry); pgrep -af 'run-gate|cmru release'
+gate logs: verdict line AND run-gate.commit; remote-gates/<id>/result.json
+scripts/controller/job-check.sh <run>; ctl-status.sh; ctl-doctor.sh
+host units: read-only checks through hx.sh (failed units, timers, the experiment's own log tail)
+docker: exact container names only; grep operator-decisions.md for unanswered questions
+```
+Every number, hash and status in the block comes from this pass; a fact from a peer or an agent is tagged `(peer said)` / `(agent said)`. Never estimate a timestamp.
+
+## 3. Procedure
+1. Reach a boundary: nothing half-edited, your worktrees clean, each agent has a living state file. 2. Run the reality pass. 3. Update YOUR OWN plan file's item statuses (items, not stories) -- `.controller-state/../plan.yaml` (the checkout's `plan.yaml`) for the main controller, `.controller-state/<role>/plan.yaml` for a project role, which `resume-read.sh <role>` prints as the PLAN slice. Never edit another role's plan: the forced-yield hook permits only your own, and a bare `plan.yaml` is how a project controller used to write MAIN's (AGC-43). 4. Append unrecorded operator turns verbatim to `operator-decisions.md` with the derived decisions. 5. **Put every rule that still binds into `DECISIONS.md`** — one `## DEC-NNN` entry, newest first: the rule, a `status: binding|implemented-in|revoked|superseded-by` line, the date, and the operator wording where contested. A decision outlives the event that produced it; STATE rotates, DECISIONS does not. Remove one ONLY when it carries an implemented-in artefact, a revocation or a superseding id — age is never a reason. See `docs/design/agctl/DECISION-decisions-vs-state-20261214.md`. 6. Draft the block, the new STATE section, the guidance (usually EMPTY) and the resume prompt as the four SECTIONS of the ONE payload, and deliver them in ONE `ctl compact --spec` call (§3a) — never as separate writes. 7. Update the `MEMORY.md` controller line (read order, N, headline). 8. The ctx hook asks for this handover at 200k and 250k and forces it at 300k; past 300k it denies every tool call except the handover writes, your role's OWN plan file, the `controller-handover` skill and that ONE `ctl compact` call. 9. Cold-read test: follow only READ FIRST as a stranger: every path exists, every command runs (dry where it mutates), the next action needs no question, no secrets or host addresses anywhere. **Then run `resume-read.sh <role>` and confirm no slice is over its cap.**
+
+## 3a. Restarting into the successor without the operator
+After the block is drafted and the reality pass is done: choose a clean boundary, then hand every element to the tool in **ONE call** — a single `--spec` payload on STDIN carrying all four sections. This is the ONLY form to use, and the reason is atomicity, not convenience: the four-file form below cannot be interrupted-proof, because auto-compaction can fire between two tool calls and then the session compacts having written NO handover, NO guidance and NO resume prompt (AGC-37, measured twice by the operator). One call has no window to be interrupted in. It is also the ONE call the forced-yield hook lets through at 300k+.
+
+```
+scripts/controller/ctl compact --pane %N --state-dir <dir> \
+  --guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC'
+=== HANDOVER ===
+## RESUME HERE #N (UTC stamp, topic) SUPERSEDES #N-1
+<the block, verbatim>
+=== GUIDANCE ===
+<EMPTY is the NORMAL case: nothing after this marker means a bare /compact. Fill it ONLY if
+something must be said that the hook and the state files do not carry -- then a few hundred
+characters of POINTERS, never a copy of the handover>
+=== PROMPT ===
+FIRST ACTION: read <handoff path> in full, then <state path>.
+<the resume prompt>
+=== STATE ===
+<the new STATE section, verbatim>
+SPEC
+```
+
+`--guidance` and `--prompt` are REQUIRED and name the two files the verb WRITES inside the state dir (keep them bare file names: a path or a `..` component is refused, because these names are file names within the state directory, never paths). The GUIDANCE section body may be empty — that is the bare `/compact`.
+
+The format is deliberately plain text with four marker lines, not JSON: the bodies are markdown full of quotes, backslashes and shell fragments, and JSON is exactly the escaping layer that turns a correct handover into a corrupted one. The body after a marker is verbatim — do not add, strip or re-wrap lines.
+
+`--spec` refuses (exit 2) if it is combined with any of `--handover-block` / `--guidance-text` / `--prompt-text` / `--state-text`: two authorities for one element is how one of them silently wins. It also refuses an unknown, duplicated or missing section, and it refuses BEFORE the pane preflight, so a malformed payload on a busy pane reports the payload, not tmux. **The four-file flags are the narrow FALLBACK**, for a caller that already HOLDS the four files (a script writing them itself, or a harness with no heredoc): a partial four-file call is refused, because a missing handover, prompt or state cannot produce a complete handover (`--guidance-text` alone is optional — its absence is the bare `/compact`). Do not use that form for a self-compaction: it is the four calls the verb exists to replace.
+
+It preflights the pane (present, a Claude pane, idle, input empty), persists every file with cap checks and whole-section STATE rotation, and launches the helper detached; there is no hand-assembly step. **The receipt is its ONE JSON object** (`own_turn`, `ready`, `within_cap`, the rotation totals, the session id, and `guidance_mode`) — never the helper's process or exit code. The guidance is the EXCEPTION, not the default: leave the GUIDANCE section empty (or omit `--guidance-text`) and the tool types a BARE `/compact`, because the SessionStart hook already re-primes the session with its role, its one first command and this session's readback — a typed guidance is normally a hand-made copy of facts the hook delivers mechanistically, spent from the context the compaction exists to relieve (AGC-39 measured 12 KB of it against a 119 KB readback). Supply one ONLY when something must be said that the hook and the state files do NOT carry, and then a few hundred characters of POINTERS, never a copy of the handover (`/compact` re-summarises and caps its argument at 10,000 characters). `guidance_mode` in the receipt says which form was typed, so a reader is told rather than left to infer. The helper underneath is `h-claude-compact.sh` (`/compact`: context kept as a summary, background work survives); the resume prompt says: read the handover's newest block, check each in-flight run's report, continue, report back. `ctl restart -H claude --new` (`clear-resume.sh`, `/clear`) is only the clean-slate option (untrustworthy summary, other role). A sub-controller replies "ready for compact" (or "at boundary, ready for successor" for `/clear`) and ends its turn; its controller launches the helper for that pane DETACHED too — `setsid nohup scripts/controller/compact-resume.sh <pane> <guidance-file> <prompt-file> "$STATE/compact-launch.log" >/dev/null 2>&1 &` (the log INSIDE the state dir: a relative `>log` resolves outside it and the forced-yield deny then refuses the launch), never a foreground or `run_in_background` Bash call (the tool timeout is 2-10 min, the helper may wait up to 90 min, possibly between `/compact` and the resume prompt). Your own pane: the `ctl compact` call above already launches it; use the helper directly only where the verb cannot run.
+
+**A resumed session gets NO appended rule paragraph.** The three job wrappers append `implementer-prompt-rules.md`; an interactive or compacted session appends nothing, so the estate's self-review policy (AGENTS.md "Reviews") IS your instruction. Read `git diff` as a whole before calling anything done — a DONE that skipped it is not DONE.
+
+## 4. Variants
+Rebuild: fill AFTER A RESTART fully (first commands: `ctl-doctor.sh`, re-arm one monitor, check each host unit, re-test observer-lane availability and drop the profile-off default if it works). Successor takeover: add `nyxloom extract --preset readback` as the mechanical complement and name the transcript; adopt a controller name only with a stale lease or `--force`. Before the operator's `/compact`: the handover stays a FILE (text through the PreCompact hook is re-summarised and capped at 10,000 characters).

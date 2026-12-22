@@ -9,7 +9,7 @@ unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CO
 unset PI_ROUTE PI_MODEL PI_THINKING PI_SESSION_DIR OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2
 # The run mode (PI_RUN_MODE) must not be decided by an ambient value: every check
 # here names the contract it launches under.
-unset PI_RUN_MODE
+unset PI_RUN_MODE PI_REVIEW_WRAPPER
 # The pi seams pi-review.sh exports for its own child, and the review budget: an
 # ambient PI_EXTRA_ARGS (which is exactly what a review launcher leaves in a
 # controller shell) would refuse or widen every launch this check makes.
@@ -22,6 +22,14 @@ unset PI_CODING_AGENT_DIR FAKE_PIDNS_WRAPPER_RC FAKE_PI_AUTH_CHECK_RC
 # The committed default is PI_CTL_PIDNS=off; the checks below pin the sandbox contract, so they run
 # with the switch explicitly on. check_pidns_switch is the one that measures the off path.
 export PI_CTL_PIDNS=on
+# THE FIXTURE OWNS THE TRANSPORT. The copied `.env.controller` ships
+# `PI_TRANSPORT=rpc` (AGC-50), but this fake `pi` speaks only the print stream, so
+# every un-named launch would either refuse for a missing rpc driver or deadlock
+# in the rpc driver. A caller export is the highest layer, so it decides the
+# transport no matter what the copied (or symlinked, mutilated) file says, and a
+# shipped default that moves again cannot change what this suite asserts. Cases
+# that need rpc are test-pi-rpc.sh's, whose fake answers JSON-RPC.
+export PI_TRANSPORT=print
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 PI_IMPL_SOURCE=${PI_IMPL_SCRIPT:-$SCRIPT_DIR/../h-pi-job.sh}
 JOB_STATUS=${JOB_STATUS_SCRIPT:-$SCRIPT_DIR/../job-status.sh}
@@ -57,7 +65,7 @@ PI_IMPL_SOURCE_DIR=$(cd -- "$(dirname -- "$PI_IMPL_SOURCE")" && pwd -P)
 mkdir -p "$TEST_CONTROLLER"
 for sibling in lib.sh .env.controller pi-live.py opendesign-accounts.py pi-review-argv \
   continue-empty-completion.md implementer-prompt-rules.md implementer-yield-block.md \
-  review-prompt-rules.md pi-pidns-extension.js pi-ctx-extension.js context-policy.json; do
+  review-prompt-rules.md series-review-prompt-rules.md pi-pidns-extension.js pi-ctx-extension.js context-policy.json; do
   if [[ -e $PI_IMPL_SOURCE_DIR/$sibling ]]; then
     cp -a -- "$PI_IMPL_SOURCE_DIR/$sibling" "$TEST_CONTROLLER/$sibling"
   else
@@ -442,6 +450,7 @@ prompt_ends_with() {
 REVIEW_ARGV_FILE=$SCRIPT_DIR/../pi-review-argv
 IMPLEMENTER_RULES=$SCRIPT_DIR/../implementer-prompt-rules.md
 REVIEW_RULES=$SCRIPT_DIR/../review-prompt-rules.md
+SERIES_REVIEW_RULES=$SCRIPT_DIR/../series-review-prompt-rules.md
 YIELD_BLOCK=$SCRIPT_DIR/../implementer-yield-block.md
 argv_reset() { : > "$PI_ARGV0_LOG"; }
 argv_has() {
@@ -467,9 +476,15 @@ argv_absent() {
 # Assert the LAST invocation has exactly the allowed review argv elements.
 # The explicit allow-list is independent of pi-review-argv, so a new flag in
 # that file or in base_pi_args cannot certify itself by appearing in both.
+#
+# The list is `--no-extensions --no-mcp` since the 2026-12-13 operator decision
+# (record §12.1, AGC-10): a review carries the SAME tools as an implementer, so
+# a reviewer can run the test that proves its finding. The narrowing that used
+# to be here is witnessed GONE: a review argv that carries a tool list again is
+# this wrapper re-encoding a policy as a capability restriction.
 assert_review_argv() {
   local prefix=$1 i model thinking session_dir prompt_arg delimiter_index
-  local -a file_argv=() permitted_review=(--tools 'read,grep,find,ls' --exclude-tools 'mcp__*' --no-extensions --no-mcp) expected=()
+  local -a file_argv=() permitted_review=(--no-extensions --no-mcp) expected=()
   mapfile -t file_argv < "$REVIEW_ARGV_FILE"
   if (( ${#file_argv[@]} != ${#permitted_review[@]} )); then
     fail "$prefix: pi-review-argv has ${#file_argv[@]} elements, expected ${#permitted_review[@]}"
@@ -479,8 +494,12 @@ assert_review_argv() {
       || fail "$prefix: pi-review-argv element $i is not permitted (${file_argv[i]})"
   done
   argv_elements
-  if (( ${#ARGV[@]} != 17 && ${#ARGV[@]} != 19 )); then
-    fail "$prefix: review argv has ${#ARGV[@]} elements, expected 17 or 19 (${ARGV[*]})"
+  for i in "${ARGV[@]}"; do
+    [[ $i != --tools && $i != read,grep,find,ls ]] \
+      || fail "$prefix: the review argv narrows pi's tools again ($i); a role is a prompt, not a sandbox"
+  done
+  if (( ${#ARGV[@]} != 13 && ${#ARGV[@]} != 15 )); then
+    fail "$prefix: review argv has ${#ARGV[@]} elements, expected 13 or 15 (${ARGV[*]})"
   fi
   [[ ${ARGV[0]} == -p && ${ARGV[1]} == --mode && ${ARGV[2]} == json && ${ARGV[3]} == --model \
     && ${ARGV[5]} == --thinking && ${ARGV[7]} == --session-dir ]] \
@@ -489,10 +508,13 @@ assert_review_argv() {
   thinking=${ARGV[6]}
   session_dir=${ARGV[8]}
   expected=(-p --mode json --model "$model" --thinking "$thinking" --session-dir "$session_dir" "${permitted_review[@]}")
-  if (( ${#ARGV[@]} == 19 )); then
-    [[ ${ARGV[15]} == --session && -n ${ARGV[16]} ]] \
+  # The resume pair follows the review list, so its index tracks the list's
+  # LENGTH rather than a literal: the list shrank when the tool narrowing was
+  # reversed, and a literal here would silently stop checking the suffix.
+  if (( ${#ARGV[@]} == 15 )); then
+    [[ ${ARGV[11]} == --session && -n ${ARGV[12]} ]] \
       || fail "$prefix: the resume suffix is not the permitted --session pair (${ARGV[*]})"
-    expected+=(--session "${ARGV[16]}")
+    expected+=(--session "${ARGV[12]}")
   fi
   delimiter_index=$((${#ARGV[@]} - 2))
   [[ ${ARGV[delimiter_index]} == -- ]] \
@@ -588,6 +610,10 @@ assert_mode_prompt() {
   local mode=$1 prefix=$2 rules=$IMPLEMENTER_RULES
   local run=${3:-}
   [[ $mode != review ]] || rules=$REVIEW_RULES
+  # A FOURTH vocabulary entry (AGC-10): `series` is the whole-diff review role.
+  # It runs under pi's review MODE, so the mode-based branch below is unchanged;
+  # only the paragraph it must end with differs.
+  [[ $mode != series ]] || rules=$SERIES_REVIEW_RULES
   prompt_starts_with "$PROMPT" "$prefix: the brief is launched unchanged at the front"
   if [[ $mode == implementer ]]; then
     [[ -n $run ]] || fail "$prefix: the implementer check must name the run it launched"
@@ -783,6 +809,13 @@ check_outcome_success_report() {
     }
   [[ $(cat "$CONTROLLER_ROOT/runs/outcome-success.done") == 'EXIT=0 OUTCOME=SUCCESS' ]] \
     || fail 'a clean finished run with text and its report is not SUCCESS'
+  # THE PATH IS TOLD TO THE AGENT (AGC-64). It used to be validated and then checked at the
+  # end, but never COMMUNICATED: the agent learned it only from the caller's brief, and a brief
+  # naming it relatively left the agent to pick its own location -- write a complete report
+  # there and be stamped NO-REPORT, the label a controller reads first. Measured 2026-12-17 on
+  # two runs. This launch passes --report, so the launched prompt must name that exact path.
+  contains "$PI_PROMPT_LOG" "$report" \
+    'the launched prompt does not name the --report path the wrapper will check'
 }
 
 check_outcome_empty() {
@@ -865,13 +898,48 @@ SH
 }
 
 check_outcome_no_report() {
-  local before after
+  local before after done_file
   before=$(pi_invocations)
   wait_launch_sequence outcome-no-report deepseek-pi-volker pi-success --report "$ROOT/missing-report.md"
   after=$(pi_invocations)
   [[ $(( after - before )) == 1 ]] || fail 'a missing report was continued instead of reported'
-  [[ $(cat "$CONTROLLER_ROOT/runs/outcome-no-report.done") == 'EXIT=0 OUTCOME=NO-REPORT' ]] \
-    || fail 'a finish without the expected report is not NO-REPORT'
+  done_file=$CONTROLLER_ROOT/runs/outcome-no-report.done
+  # AGC-64 HALF 2: line 1 keeps its historical shape EXACTLY (every consumer
+  # parses it, and lib.sh reads to whitespace), so this assertion is unchanged in
+  # meaning and now matched as a LINE rather than as the whole file -- the extra
+  # lines are the discriminator that stops `NO-REPORT` meaning two things.
+  [[ $(head -n 1 "$done_file") == 'EXIT=0 OUTCOME=NO-REPORT' ]] \
+    || fail "a finish without the expected report is not NO-REPORT: $(head -n 1 "$done_file")"
+  # And the discriminator must be PRESENT and must say the truth of this case:
+  # the expected path is absent and the tree is CLEAN, so nothing looks like a
+  # report elsewhere. A record that omitted the line would let a reader still
+  # conclude "no report exists", which is the state this fix exists to end.
+  [[ $(sed -n '2p' "$done_file") == 'REPORT-ELSEWHERE=none' ]] \
+    || fail "NO-REPORT did not record WHERE ELSE a report might be: $(cat "$done_file")"
+}
+
+# The other half of the same fact, and the one the ticket exists for: a run that
+# COMMITTED its report elsewhere must have that path NAMED in the record, so a
+# controller reading `NO-REPORT` cannot conclude "no report exists".
+# It is committed, not left dirty, on purpose: a dirty report elsewhere is
+# classified UNCOMMITTED before the report check is reached, so only a COMMIT
+# reaches the NO-REPORT branch with evidence on disk.
+check_outcome_no_report_names_a_committed_one() {
+  local done_file
+  mkdir -p "$WORKTREE/docs/reports"
+  printf 'the real report\n' > "$WORKTREE/docs/reports/ELSEWHERE.md"
+  git -C "$WORKTREE" add docs/reports/ELSEWHERE.md
+  git -C "$WORKTREE" commit -qm 'report filed in the wrong place'
+  wait_launch_sequence outcome-no-report-committed deepseek-pi-volker pi-success \
+    --report "$ROOT/missing-report.md"
+  done_file=$CONTROLLER_ROOT/runs/outcome-no-report-committed.done
+  [[ $(head -n 1 "$done_file") == 'EXIT=0 OUTCOME=NO-REPORT' ]] \
+    || fail "a committed-elsewhere report was not NO-REPORT: $(head -n 1 "$done_file")"
+  contains "$done_file" 'docs/reports/ELSEWHERE.md' \
+    'NO-REPORT did not NAME the report that exists elsewhere, so the label still reads as "no report exists"'
+  git -C "$WORKTREE" reset -q --hard HEAD~1
+  rm -rf "$WORKTREE/docs"
+  clean_worktree
 }
 
 check_outcome_empty_retry_bounded() {
@@ -2349,22 +2417,78 @@ check_implementer_mode_unchanged() {
   argv_has_pair -e "$TEST_CONTROLLER/pi-pidns-extension.js" 'an implementer launch loads the fixed namespace extension'
   argv_has_pair -e "$TEST_CONTROLLER/pi-ctx-extension.js" 'an implementer launch loads the context signal extension'
   argv_absent '--no-mcp' 'an implementer launch does not carry the review MCP switch'
-  argv_absent 'read,grep,find,ls' 'an implementer launch does not carry the review tool list'
+  argv_absent 'read,grep,find,ls' 'an implementer launch does not carry a narrowed tool list'
   assert_mode_prompt implementer 'implementer launch' implementer-mode
   [[ $(cat "$CONTROLLER_ROOT/runs/implementer-mode.mode") == implementer ]] \
     || fail 'an implementer launch did not record its mode'
 }
 
-# The read-only set has ONE definition and the launcher never carries a second
-# copy of it: pi-review.sh sets the mode, it does not export the list.
+# The review argv has ONE definition and it does NOT narrow pi's tools (AGC-10,
+# operator 2026-12-13). Two direction checks, because both are load-bearing:
+# the file must not name a tool list again, and the launcher must not carry a
+# second copy of one.
 check_review_argv_single_definition() {
   local review_source=$SCRIPT_DIR/../pi-review.sh
   [[ -r $REVIEW_ARGV_FILE ]] || fail 'the review argv file is missing'
-  contains "$REVIEW_ARGV_FILE" 'read,grep,find,ls' 'the one review argv definition names the read-only set'
-  if sed 's/#.*$//' "$review_source" | grep -F -- '--tools read,grep,find,ls' >/dev/null; then
-    fail 'pi-review.sh carries a second copy of the review tool list instead of setting the mode'
+  if grep -F -- '--tools' "$REVIEW_ARGV_FILE" >/dev/null; then
+    fail 'pi-review-argv narrows the reviewer tools again; a role is a prompt, not a sandbox (operator 2026-12-13)'
+  fi
+  contains "$REVIEW_ARGV_FILE" '--no-extensions' 'the one review argv definition still disables extension discovery'
+  # `--no-extensions` on its own line and not a comment: the line-based check
+  # above would also match a commented-out `--tools` line, so this one strips
+  # comments first.
+  if sed 's/#.*$//' "$review_source" | grep -F -- '--tools' >/dev/null; then
+    fail 'pi-review.sh carries a second copy of a review tool list instead of setting the mode'
   fi
   contains "$review_source" 'PI_RUN_MODE=review' 'pi-review.sh launches in review mode'
+}
+
+# The ROLE decides the paragraph, and `series-reviewer` is a DIFFERENT role from
+# `reviewer` (AGC-10): it states a whole-diff scope. Before this, the two were
+# one mode and the series paragraph did not exist at all, so a series review
+# silently got the per-package text -- the one scope it must not have.
+check_series_role_paragraph() {
+  [[ -r $SERIES_REVIEW_RULES ]] || fail 'the series-review rule paragraph file is missing'
+  contains "$SERIES_REVIEW_RULES" 'SCOPE is the WHOLE diff' \
+    'the series paragraph states the whole-diff scope'
+  contains "$SERIES_REVIEW_RULES" 'controller DECLARED it to be' \
+    'the series paragraph says the controller declares the series'
+  not_contains 'This run is a REVIEW.' 'the series paragraph is not the per-package review text' "$SERIES_REVIEW_RULES"
+  local rc=0
+  clean_worktree
+  argv_reset
+  : > "$PI_PIDNS_PROBE_LOG"
+  PI_LIVE=0 AGENT_ROLE=series-reviewer PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=series-role-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" series-role > "$ROOT/series-role.launch.log" 2>&1 < /dev/null || rc=$?
+  (( rc == 0 )) || { cat "$ROOT/series-role.launch.log" >&2; fail "a series-reviewer launch exited $rc"; }
+  # The TOOL contract is the review role's, unchanged: same argv, same mode.
+  assert_review_argv 'series role'
+  assert_mode_prompt series 'series role'
+  [[ $(cat "$CONTROLLER_ROOT/runs/series-role.mode") == review ]] \
+    || fail 'a series reviewer does not run under pi review mode'
+  [[ $(cat "$CONTROLLER_ROOT/runs/series-role.role") == series-reviewer ]] \
+    || fail 'the canonical role is not recorded, so a resume would collapse it to reviewer'
+  # AGC-50 part 2: steerability is a fact of the LAUNCH, so the run must record WHICH transport it
+  # used. The old receipt set had no such file, so a reader could only infer it from global config --
+  # wrong for any run another controller launched under a different env.
+  [[ -r $CONTROLLER_ROOT/runs/series-role.transport ]] \
+    || fail 'the launch did not record its transport, so steerability cannot be recovered from the run'
+  # This file exports PI_TRANSPORT=print at the top (its fake `pi` speaks only the print stream), so
+  # the record must say `print` -- the assertion reads the file's OWN contract, not an assumption.
+  [[ $(cat "$CONTROLLER_ROOT/runs/series-role.transport") == print ]] \
+    || fail "the recorded transport is $(cat "$CONTROLLER_ROOT/runs/series-role.transport"), not the print the launch used"
+  # AGC-53: the MODEL the launch selected is likewise a fact of the RUN, and it is the only honest
+  # join to the trailer a commit must carry -- route and model are different vocabularies
+  # (`openai-codex-github2` runs `gpt-6-luna`). The witness is the value the test's OWN fixture
+  # configures (`controller.local.env` above) and that `assert_review_argv` already pins on the real
+  # argv, so the record is compared against a measured value, not a shell variable that the
+  # environment may have moved.
+  [[ -r $CONTROLLER_ROOT/runs/series-role.model ]] \
+    || fail 'the launch did not record its model, so job-check cannot audit the trailer the model justifies'
+  [[ $(cat "$CONTROLLER_ROOT/runs/series-role.model") == deepseek-v4.1-flash-eco ]] \
+    || fail "the recorded model is $(cat "$CONTROLLER_ROOT/runs/series-role.model"), not the configured deepseek-v4.1-flash-eco the launch used"
 }
 
 # The mode value is a closed vocabulary: a typo must be refused, not read as
@@ -2374,13 +2498,13 @@ check_mode_value_refused() {
     FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
     FAKE_PI_SESSION_ID=mode-value-session FAKE_PI_RC=0 \
     PI_RUN_MODE=reviewe "$SRC" "$WORKTREE" "$PROMPT" mode-typo
-  contains "$ROOT/focused-command.out" "PI_RUN_MODE must be 'implementer' or 'review'" \
-    'an unknown run mode is refused by name'
+  contains "$ROOT/focused-command.out" 'AGENT_ROLE must be implementer, reviewer or series-reviewer' \
+    'an unknown run mode is refused by name (the one resolver in lib.sh owns the message)'
   expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
     FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
     FAKE_PI_SESSION_ID=mode-value-session FAKE_PI_RC=0 \
     PI_RUN_MODE='' "$SRC" "$WORKTREE" "$PROMPT" mode-empty
-  contains "$ROOT/focused-command.out" "PI_RUN_MODE must be 'implementer' or 'review'" \
+  contains "$ROOT/focused-command.out" 'PI_RUN_MODE is set but empty' \
     'a set-but-empty run mode is refused rather than read as unset'
 }
 
@@ -2591,7 +2715,7 @@ check_mode_claimed_name_reread() {
   mkdir -p "$race_dir" "$runs/session-modes"
   src_dir=$(dirname -- "$SRC")
   for sibling in lib.sh .env.controller opendesign-accounts.py continue-empty-completion.md \
-    implementer-prompt-rules.md implementer-yield-block.md review-prompt-rules.md pi-review-argv \
+    implementer-prompt-rules.md implementer-yield-block.md review-prompt-rules.md series-review-prompt-rules.md pi-review-argv \
     pi-pidns-bash pi-pidns-extension.js pi-ctx-extension.js context-policy.json; do
     cp -- "$src_dir/$sibling" "$race_dir/$sibling"
   done
@@ -2692,9 +2816,9 @@ check_mode_session_thread_resume() {
   [[ $(cat "$runs/session-modes/$session") == review ]] || fail 'the learned session mode was not recorded as review'
 
   # A pre-session-record review from before `.mode` existed is represented by
-  # exactly its old `.thread` and pi-review's before-state material.
-  mkdir -p "$runs/legacy-review-material.review"
-  printf 'head=legacy\n' > "$runs/legacy-review-material.review/before-state.txt"
+  # exactly its old `.thread` and pi-review's `.review-d` before-state material.
+  mkdir -p "$runs/legacy-review-material.review-d"
+  printf 'head=legacy\n' > "$runs/legacy-review-material.review-d/before-state.txt"
   printf '%s\n' "$legacy_material_session" > "$runs/legacy-review-material.thread"
   argv_reset
   PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
@@ -2868,7 +2992,7 @@ check_mode_session_implementer_unchanged() {
     > "$ROOT/fresh-session-implementer.launch.log" 2>&1 < /dev/null \
     || fail 'a pre-existing implementer session was changed into a review'
   argv_absent '--no-mcp' 'an implementer session does not acquire the review MCP switch'
-  argv_absent 'read,grep,find,ls' 'an implementer session does not acquire the review tool set'
+  argv_absent 'read,grep,find,ls' 'an implementer session does not acquire a narrowed tool list'
   argv_has --no-extensions 'an implementer resume selected by the session record disables extension discovery'
   argv_has_pair -e "$extension" 'an implementer resume selected by the session record loads the fixed extension'
   assert_mode_prompt implementer 'session implementer resume' fresh-session-implementer
@@ -2894,14 +3018,14 @@ check_mode_session_implementer_unchanged() {
     || fail 'the narrowed session record did not become review'
 }
 
-# A resume of a name that carries review MATERIAL but no mode record is a review:
+# A resume of a name that carries `.review-d` MATERIAL but no mode record is a review:
 # the session is known to be one, and the safe direction is failing closed. A
 # pre-existing implementer session (no record, no material) resumes unchanged.
 check_mode_record_missing_reads_review_evidence() {
   local runs=$CONTROLLER_ROOT/runs before after
   clean_worktree
-  mkdir -p "$runs/review-material-only.review"
-  printf 'head=abc\n' > "$runs/review-material-only.review/before-state.txt"
+  mkdir -p "$runs/review-material-only.review-d"
+  printf 'head=abc\n' > "$runs/review-material-only.review-d/before-state.txt"
   printf 'review-material-session\n' > "$runs/review-material-only.thread"
   before=$(pi_invocations)
   expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
@@ -2940,7 +3064,92 @@ check_mode_record_missing_reads_review_evidence() {
     > "$ROOT/mode-pre-existing.launch.log" 2>&1 < /dev/null \
     || fail 'a resume of a pre-existing implementer session was refused'
   argv_absent 'read,grep,find,ls' 'a pre-existing implementer session is NOT silently turned into a review'
+  # The review TOOL set is gone from every argv, so the discriminator above is
+  # now weak on its own. The mode record and the paragraph are what tell the two
+  # roles apart; this asserts the paragraph so the case keeps a real witness.
   assert_mode_prompt implementer 'pre-existing resume' mode-pre-existing
+}
+
+check_exact_parent_receipt_forgery_does_not_skip_evidence() {
+  local runs=$CONTROLLER_ROOT/runs name=forged-review-wrapper before
+  local owner_pid=${BASHPID:-$$} stat_line rest field index=0 owner_ticks=''
+  clean_worktree
+  mkdir -p "$runs/$name.review-d"
+  printf 'head=prior-review\n' > "$runs/$name.review-d/before-state.txt"
+  IFS= read -r stat_line < "/proc/$owner_pid/stat" || fail 'could not read the direct caller start ticks'
+  rest=${stat_line##*) }
+  for field in $rest; do
+    (( index += 1 ))
+    if (( index == 20 )); then owner_ticks=$field; break; fi
+  done
+  [[ $owner_ticks =~ ^[0-9]+$ ]] || fail 'could not parse the direct caller start ticks'
+  printf 'STATE=PENDING\nOWNER_PID=%s\nOWNER_START_TICKS=%s\nWHAT=worktree=fixture\n' \
+    "$owner_pid" "$owner_ticks" > "$runs/$name.review"
+  before=$(pi_invocations)
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    PI_REVIEW_WRAPPER=1 CONTROLLER_OD_STATE="$ROOT/forged-review-wrapper-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=forged-review-wrapper-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" "$name"
+  contains "$ROOT/focused-command.out" "controller run name already has evidence: $name" \
+    'exact live caller PID and start ticks cannot forge review-wrapper ownership'
+  [[ $(pi_invocations) == "$before" ]] || fail 'a forged review receipt launched pi'
+  [[ -f $runs/$name.review && -f $runs/$name.review-d/before-state.txt ]] \
+    || fail 'the evidence refusal changed existing review artifacts'
+}
+
+check_legacy_review_material_resume_is_review() {
+  local runs=$CONTROLLER_ROOT/runs name=legacy-review-material-only session=legacy-review-material-session before
+  clean_worktree
+  mkdir -p "$runs/$name.review"
+  printf 'head=legacy\n' > "$runs/$name.review/before-state.txt"
+  printf '%s\n' "$session" > "$runs/$name.thread"
+  [[ ! -e $runs/$name.mode && ! -e $runs/session-modes/$session ]] \
+    || fail 'the legacy review resume fixture unexpectedly has mode evidence'
+  before=$(pi_invocations)
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    PI_RUN_MODE=implementer PI_LIVE=0 CONTROLLER_OD_STATE="$ROOT/legacy-review-implementer-state.json" \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID="$session" FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" "$name" resume "$session"
+  contains "$ROOT/focused-command.out" 'has review material and cannot be resumed in implementer mode' \
+    'legacy .review directory evidence refuses an implementer resume'
+  [[ $(pi_invocations) == "$before" ]] || fail 'legacy review material resumed with implementer tools'
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/legacy-review-resume-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID="$session" FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" "$name" resume "$session" \
+    > "$ROOT/$name.launch.log" 2>&1 < /dev/null \
+    || fail 'legacy review material without a mode record did not resume safely as review'
+  assert_review_argv 'legacy review material resume'
+  contains "$ROOT/$name.launch.log" 'has review material but no mode record' \
+    'legacy material is reported as the fail-closed review source'
+  [[ $(cat "$runs/$name.mode") == review ]] \
+    || fail 'legacy review material was resumed or recorded as implementer'
+}
+
+check_legacy_review_material_retirement_preserves_review_mode() {
+  local runs=$CONTROLLER_ROOT/runs name=legacy-review-retire old_session=legacy-review-retired-session archive
+  clean_worktree
+  mkdir -p "$runs/$name.review" "$runs/session-modes"
+  printf 'head=legacy-retire\n' > "$runs/$name.review/before-state.txt"
+  printf '%s\n' "$old_session" > "$runs/$name.thread"
+  printf 'EXIT=137 OUTCOME=ERROR\n' > "$runs/$name.done"
+  [[ ! -e $runs/$name.mode && ! -e $runs/session-modes/$old_session ]] \
+    || fail 'the legacy retirement fixture unexpectedly has mode evidence'
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/legacy-review-retire-state.json" PI_LIVE=0 CONTROLLER_RUN_FORCE=1 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=legacy-review-retirement-replacement FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" "$name" > "$ROOT/$name.launch.log" 2>&1 < /dev/null \
+    || { cat "$ROOT/$name.launch.log" >&2; fail 'forced retirement of legacy review material failed'; }
+  archive=$(find "$runs/retired/$name" -mindepth 1 -maxdepth 1 -type d -print -quit)
+  [[ -n $archive && -f $archive/$name.review/before-state.txt ]] \
+    || fail 'forced retirement did not preserve the legacy material directory'
+  [[ $(cat "$runs/session-modes/$old_session") == review ]] \
+    || fail 'retirement did not preserve review mode inferred from legacy material'
 }
 
 check_mode_review_material_unreadable() {
@@ -2948,15 +3157,18 @@ check_mode_review_material_unreadable() {
   clean_worktree
   mkdir -p "$runs"
   printf '%s\n' "$session" > "$runs/unreadable-review-material.thread"
-  printf 'not a directory\n' > "$runs/unreadable-review-material.review"
+  printf 'not a directory\n' > "$runs/unreadable-review-material.review-d"
   before=$(pi_invocations)
   expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
     CONTROLLER_OD_STATE="$ROOT/unreadable-review-material-state.json" PI_LIVE=0 \
     FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
     FAKE_PI_SESSION_ID="$session" FAKE_PI_RC=0 \
     "$SRC" "$WORKTREE" "$PROMPT" unreadable-review-material resume "$session"
-  contains "$ROOT/focused-command.out" 'review material directory is unreadable or not searchable' \
-    'a review-material path that cannot be searched is refused as unreadable state'
+  # A regular FILE at the material spelling is now classified as an ANOMALY (AGC-38/r2), not
+  # as "an unreadable directory": the helper distinguishes receipt / legacy-material / material
+  # / anomaly, and the message names which shape it found. The refusal is the subject.
+  contains "$ROOT/focused-command.out" 'review path is not a supported receipt or material directory' \
+    'a review-material path that is not a material directory is refused as unusable state'
   [[ $(pi_invocations) == "$before" ]] || fail 'an unreadable review-material path launched pi'
   [[ ! -e $runs/unreadable-review-material.lock ]] \
     || fail 'an unreadable review-material path claimed the run name'
@@ -2974,7 +3186,22 @@ check_rule_file_missing_refused() {
   contains "$rules" 'Never kill by pattern' 'the implementer rule refuses pattern kills'
   contains "$rules" 'no shell experiment' 'the implementer rule refuses shell experiments in the devcontainer'
   [[ -r $REVIEW_RULES ]] || fail 'the review rule paragraph file is missing'
-  contains "$REVIEW_RULES" 'execute nothing' 'the review rule refuses every execution'
+  # The "execute nothing" ban is REMOVED (operator 2026-12-13, AGC-10): the
+  # reviewer may run what validates a claim and may commit small fixes. Three
+  # assertions, one per sentence of the granted authority, and one that the old
+  # ban is really gone rather than reworded.
+  contains "$REVIEW_RULES" 'You may run things' 'the review rule grants execution for validation'
+  contains "$REVIEW_RULES" 'You may fix small things yourself' 'the review rule grants the small-fix authority'
+  # The PREAMBLE (decision §4 item 2): "a separate review follows a non-trivial
+  # package" used to be prose in rules.md that an agent may never be given; it is
+  # now part of the role template the wrapper appends to EVERY review.
+  contains "$REVIEW_RULES" 'A separate review follows a non-trivial' \
+    'the review rule carries the when-a-review-happens preamble'
+  contains "$REVIEW_RULES" 'not a second implementer' \
+    'the review rule says a reviewer does not finish the work'
+  contains "$REVIEW_RULES" 'with your own provenance trailer' 'the review rule names the trailer a fix carries'
+  not_contains 'Execute nothing that changes the tree' 'the retired execute-nothing ban is gone' "$REVIEW_RULES"
+  not_contains 'Do not run tests or gates' 'the retired test-and-gate ban is gone' "$REVIEW_RULES"
   local mode mutilated
   for mode in implementer review; do
     mutilated=$ROOT/rules-missing-$mode
@@ -3310,7 +3537,7 @@ check_mode_rule_paragraph() {
     'the self-review asks whether the tests are witnesses'
   contains "$IMPLEMENTER_RULES" 'does not replace it' \
     'the self-review says it is not the independent review'
-  contains "$REVIEW_RULES" 'The review is read from' 'the review rule names what the review is read from'
+  contains "$REVIEW_RULES" 'Your final assistant message is the report' 'the review rule names where the report is'
   contains "$REVIEW_RULES" 'say that it is unknown' 'the review rule names the honest report of an unreadable fact'
 }
 
@@ -3415,7 +3642,7 @@ check_mode_local_env_not_weaker() {
     FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
     FAKE_PI_SESSION_ID=mode-env-empty-session FAKE_PI_RC=0 \
     PI_RUN_MODE='' "$SRC" "$WORKTREE" "$PROMPT" mode-env-empty
-  contains "$ROOT/focused-command.out" "PI_RUN_MODE must be 'implementer' or 'review'" \
+  contains "$ROOT/focused-command.out" 'PI_RUN_MODE is set but empty' \
     'an empty caller mode is refused even though the host file names implementer'
 }
 
@@ -3424,6 +3651,7 @@ check_mode_local_env_not_weaker() {
 # case that covers the guard it weakened.
 check_run_mode() {
   check_review_argv_single_definition
+  check_series_role_paragraph
   check_mode_value_refused
   check_mode_extra_args_refused
   check_rule_file_missing_refused
@@ -3444,6 +3672,9 @@ check_run_mode() {
   check_mode_session_record_resume
   check_mode_session_implementer_unchanged
   check_mode_record_missing_reads_review_evidence
+  check_legacy_review_material_resume_is_review
+  check_legacy_review_material_retirement_preserves_review_mode
+  check_exact_parent_receipt_forgery_does_not_skip_evidence
   check_mode_review_material_unreadable
   check_implementer_mode_unchanged
 }
@@ -4192,6 +4423,7 @@ if [[ -n ${PI_TEST_FOCUS:-} ]]; then
     git-unreadable) clean_worktree; check_outcome_git_unreadable ;;
     retry-stream) clean_worktree; check_retry_streams_into_run ;;
     status-defaults) check_job_status_defaults ;;
+    receipt-parent-forgery) clean_worktree; check_exact_parent_receipt_forgery_does_not_skip_evidence ;;
     # One overwatch case per focused name, so a hand mutant is judged against
     # the single check that covers the guard it weakened.
     outcome-success|outcome-empty|outcome-recovered|outcome-uncommitted|outcome-no-report|report-unset|retry-bound)
@@ -4423,6 +4655,7 @@ PY
     review-argv) clean_worktree; check_review_mode_argv ;;
     implementer-mode) check_implementer_mode_unchanged ;;
     review-argv-definition) check_review_argv_single_definition ;;
+    series-role-paragraph) check_series_role_paragraph ;;
     mode-value) check_mode_value_refused ;;
     mode-extra-args) check_mode_extra_args_refused ;;
     mode-sticky) clean_worktree; check_mode_sticky_resume ;;
@@ -4776,6 +5009,17 @@ PY
         'README states that the yield block reads no run file for its context figure'
       contains "$BRIEF_SOURCE" 'deliberately does NOT' \
         'brief template states the block names no gauge file'
+      # AGC-53 want 2: the trailer table is keyed on the ROUTE, and it states that a subscription
+      # route follows its MODEL rather than its route name. Without these three, a briefer re-derives
+      # "openai-codex-* -> deepseek" from the route name and instructs a trailer the model cannot justify -- the exact defect the peer measured on 7 commits.
+      contains "$BRIEF_SOURCE" 'the ROUTE the' \
+        'brief template keys the trailer table on the route, not a model label'
+      contains "$BRIEF_SOURCE" "ChatGPT subscription (\`openai-codex-github2\`, \`openai-codex-volker\`)" \
+        'brief template has a subscription-route row'
+      contains "$BRIEF_SOURCE" 'A subscription route''s trailer follows its MODEL' \
+        'brief template states that a subscription route follows its MODEL, not its route name'
+      not_contains "$BRIEF_SOURCE" '| Codex Luna |' \
+        'the trailer table is no longer keyed on bare model labels'
       contains "$README_SOURCE" 'BRIEF-TEMPLATE.md' 'README points a briefer at the pi brief procedure'
       contains "$DESIGN_SOURCE" 'Why every pi prompt carries a rule paragraph, and where enforcement applies' \
         'design guide explains the appended rule paragraphs'
@@ -5121,6 +5365,7 @@ check_outcome_no_retry_other_classes
 check_outcome_uncommitted
 check_outcome_git_unreadable
 check_outcome_no_report
+check_outcome_no_report_names_a_committed_one
 check_outcome_empty_retry_bounded
 check_retry_streams_into_run
 check_live_snapshot

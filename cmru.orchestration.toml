@@ -43,12 +43,14 @@ registry = ["ghcr.io"]
 #   mdt-vsc-companion <- mdt-cockpit  (declared release order)
 #   tester-base <- none  (declared release order)
 #   tester-unified <- tester-base  (declared release order)
+#   tester-unified-go <- tester-base  (declared release order)
+#   tester-unified-rust <- tester-base  (declared release order)
 #   hostobs <- none  (declared release order)
 #   wordpress-salvage <- cli-extended  (declared release order)
 #
 # LEVELS (a project releases after every project on a lower level; longest declared chain)
 #   L0: cli-extended, assay, test-policy, iogovmon, tester-base, hostobs
-#   L1: augeaswrap, tnt, ciu, fleetd, nyxloom, pwmcp, iobench, vmscreen, rigor-record, agctl, tls-edge, tester-unified, wordpress-salvage
+#   L1: augeaswrap, tnt, ciu, fleetd, nyxloom, pwmcp, iobench, vmscreen, rigor-record, agctl, tls-edge, tester-unified, tester-unified-go, tester-unified-rust, wordpress-salvage
 #   L2: cgprofile, topos, vm-lab
 #   L3: run-gate-project
 #   L4: cmru
@@ -63,7 +65,7 @@ registry = ["ghcr.io"]
 # CMRU requires cli-extended at runtime and a published Run-Gate release for its gate.
 # Run-Gate's full R2 qualification requires the released CGProfile observer.
 # project_order must be a topological order of every level; the preflight enforces it.
-project_order = ["cli-extended", "augeaswrap", "tnt", "cgprofile", "run-gate-project", "cmru", "ciu", "assay", "fleetd", "topos", "nyxloom", "pwmcp", "iobench", "vmscreen", "vm-lab", "rigor-record", "test-policy", "agctl", "tls-edge", "iogovmon", "mdt-cockpit", "mdt-vsc-companion", "tester-base", "tester-unified", "hostobs", "wordpress-salvage"]
+project_order = ["cli-extended", "augeaswrap", "tnt", "cgprofile", "run-gate-project", "cmru", "ciu", "assay", "fleetd", "topos", "nyxloom", "pwmcp", "iobench", "vmscreen", "vm-lab", "rigor-record", "test-policy", "agctl", "tls-edge", "iogovmon", "mdt-cockpit", "mdt-vsc-companion", "tester-base", "tester-unified", "tester-unified-go", "tester-unified-rust", "hostobs", "wordpress-salvage", "wp-aio"]
 default_steps = ["run-tests", "build", "push"]
 execution_mode = "project-first"
 # Repository credentials live in gitignored root cmru.secret.toml. A project may
@@ -256,6 +258,18 @@ depends_on = []
 config = "tester-unified/cmru.toml"
 depends_on = ["tester-base"]
 
+# The Go image consumes the released tester-base image. Its Go toolchain is an
+# external version target inside the project config, not an orchestration edge.
+[orchestration.project.tester-unified-go]
+config = "tester-unified-go/cmru.toml"
+depends_on = ["tester-base"]
+
+# The Rust image follows the same release-order edge. The upstream Rust
+# toolchain remains a project version target and does not add an estate project.
+[orchestration.project.tester-unified-rust]
+config = "tester-unified-rust/cmru.toml"
+depends_on = ["tester-base"]
+
 # hostobs publishes the probe and its standard-library Python client. The client declares no
 # first-party wheel dependency, so its release-order dependency list is empty.
 [orchestration.project.hostobs]
@@ -347,7 +361,7 @@ depends_on = ["cli-extended", "augeaswrap"]
 
 [cleanup]
 release_tag_prefixes = ["*"]
-keep_release_tags = ["ciu-latest", "cmru-latest", "pwmcp-latest"]
+keep_release_tags = ["ciu-latest", "cmru-latest", "pwmcp-latest", "wp-aio-latest"]
 ghcr_packages = ["*"]
 ghcr_delete_packages = ["modern-debian-tools-python-debug-vsc-devcontainer-dev"]
 
@@ -362,3 +376,22 @@ scope = "shipped"
 [orchestration.project.wordpress-salvage]
 config = "wordpress-salvage/cmru.toml"
 depends_on = ["cli-extended"]
+
+# Generic WordPress stack as a standalone CIU root, one bundle per interpreter.
+# `depends_on` is release ORDER (S2.2a), read at dependency-run time — NOT a pip
+# resolution claim. Both entries are declared because BOTH edges are real:
+#   ciu            -- the bundle vendors the released ciu wheel and drives it as
+#                     the stack's own tooling (`launchers`/`stable_dir`/`stub_launchers`
+#                     all name `ciu`; the CIU_MODE_FLOOR gate in tools/bundle_wheels.py
+#                     refuses to stage below 7.29.0).
+#   cli-extended   -- a SEPARATE wheel the bundle also vendors: ciu's METADATA declares
+#                     `Requires-Dist: cli-extended>=0.8.0` and ciu imports cli_extended
+#                     at module import time, so an offline `--no-index` install of ciu
+#                     alone cannot resolve. That is a second DISTINCT artifact edge, and
+#                     declaring only the transitively-pulled one would understate it.
+# The artifact-edge preflight in cmru/dependencies.py reads `pip/wheels.list`, which
+# wp-aio does not have, so neither edge is machine-checked here; this list is the
+# hand-declared record of why a ciu or cli-extended release must land first.
+[orchestration.project.wp-aio]
+config = "wp-aio/cmru.toml"
+depends_on = ["cli-extended", "ciu"]

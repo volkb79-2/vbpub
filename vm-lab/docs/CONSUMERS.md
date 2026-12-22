@@ -43,9 +43,15 @@ The tool owns no paths. Pass `--state-dir` and `--base-disk` explicitly, taken
 from the repository's path resolver (entries declared in `cowtree.toml`) and never hardcoded:
 
 ```
-VM=$(libraries/cowtree/repo-path vm-lab --project scripts/debian-rollback)/deb1
-BASE=$(libraries/cowtree/repo-path vm-images)/debian-13.raw
+VM=$(libraries/cowtree/repo-path vm-lab --project scripts/debian-rollback) || exit 1
+BASE=$(libraries/cowtree/repo-path vm-images) || exit 1
+VM="$VM/deb1"; BASE="$BASE/debian-13.raw"
 ```
+
+The `|| exit 1` is not decoration: the resolver exits `14` (`inspection`) when it
+**could not look** at the configured CoW root or target (permissions, a stale mount,
+an I/O error). An unchecked substitution would leave `VM` empty and quietly use `/deb1`;
+never fall back to the plain folder on that status.
 
 `<project>` below is the project that owns the VM (for example
 `scripts/debian-rollback`); the resolver gives its `vm-lab/` folder (a CoW
@@ -124,13 +130,19 @@ vm-lab/vm-lab status $S
 vm-lab/vm-lab stop $S
 ```
 
-`console screendump` refuses to overwrite an existing file. The picture is a
-PPM file in `$VM`.
+`console screendump` refuses to overwrite an existing file. `--filename NAME`
+must be one simple filename (letters, digits, `.`, `_`, `-`), and the picture is
+written inside `$VM`; absolute and nested paths are refused. The output is an
+uncompressed P6 PPM, suitable for a consumer that decodes pixels itself.
+The `console text --engine vmscreen` path requires the `vmscreen` module to be
+installed for the Python that runs vm-lab on that host (or its console script on
+`PATH`); it works when installed and fails clearly when the module is absent.
 
 After the install, `stop` the guest, then resume it with the **same** command
-without the media options and without `--boot-order dc`, plus `--resume`. Repeat
-`--config-disk` and every `--data-disk-size` value of the install start, because
-those are still compared:
+without the media options and without `--boot-order dc`, plus `--resume`.
+Repeat every `--data-disk-size` value of the install start. A config disk may be
+omitted for this media-free boot; the recorded entry stays in `runner.json` for
+a later start, and a different config disk is still refused:
 
 ```
 vm-lab/vm-lab stop --name deb1 --state-dir "$VM"
@@ -152,8 +164,10 @@ the recorded boot order follows the resume (`c`, so the key is absent). A resume
 that does give media must name the recorded ISO exactly; a different ISO is
 refused, also after any number of media-less resumes. Everything else is still
 compared: the base disk, firmware, image, network, slice, guest sizing, CPU
-shares, forwards, config disk and data-disk sizes must match, a resume accepts
-any boot order, and a first start without an ISO may still add one on resume.
+shares, forwards and data-disk sizes must match, while an omitted config disk is
+the documented VML-BL-34 allowance (a supplied different one is refused). A
+resume accepts any boot order, and a first start without an ISO may still add
+one on resume.
 `destroy` removes the stopped container and keeps the disk state.
 
 **Keep the installer ISO if the guest may ever boot it again.** Deleting or
@@ -164,7 +178,39 @@ mtime differ), and a media-less resume keeps the entry, so once the recorded
 file is gone no later start of this guest can attach media again.
 
 Reach the guest from another container on the same Docker network at
-`<container address>:2222`. Nothing is published on the host.
+`<container address>:2222`. Nothing is published on the host by default.
+
+## Publish one forward on the host
+
+Host publication is an explicit, default-off mapping. `NAME` is the forward
+name: generic `--forward HOST:GUEST` options are named `fwd1`, `fwd2`, ... in
+command-line order, while a fixed profile uses its own names such as `ssh`.
+
+```
+VM=scripts/<project>/vm-lab/deb1
+vm-lab/vm-lab start \
+  --name deb1 --state-dir "$VM" \
+  --base-disk "$BASE" \
+  --ovmf-code /usr/share/OVMF/OVMF_CODE_4M.fd \
+  --ovmf-vars /usr/share/OVMF/OVMF_VARS_4M.fd \
+  --memory-mib 2048 --cpus 2 --display-device std \
+  --forward 2222:22 \
+  --publish fwd1:22022
+
+ssh -p 22022 <guest-address-on-loopback>
+vm-lab/vm-lab status --name deb1 --state-dir "$VM"
+```
+
+The binding is `127.0.0.1:22022 -> container:2222`. `status` reports Docker's
+actual binding under `published_ports`. Host ports are range-checked, a name
+must select an existing forward, and duplicate published host ports are refused
+before Docker starts.
+
+`--publish-host-wide` changes the bind address to `0.0.0.0`; it is a second
+explicit decision because it exposes the guest beyond loopback, and vm-lab
+prints a warning. It is refused when no `--publish` is present. For a profile
+front, fixed mappings live in `VmProfile.publish` as
+`PublishedPort(name, host_port)` values.
 
 ## Start from a raw base
 
@@ -230,6 +276,39 @@ admission lock for the whole copy and for hashing the copied file (a read of the
 whole image), so a `start` on any guest is refused as "in progress" until it
 finishes.
 
+### Golden directories
+
+Use `--golden` when the promoted disk is secret-bearing and must stay together
+with its checksum and optional credentials instead of entering the public
+`vm-images/` collection. The destination is a directory, not a file:
+
+```
+vm-lab/vm-lab disk promote \
+  --state-dir "$VM" \
+  --dest-dir "$PRIVATE_GOLDENS" \
+  --name truenas-golden \
+  --golden --zstd \
+  --secrets "$PRIVATE_SECRETS"
+```
+
+The result is `<dest-dir>/truenas-golden/` mode 0700 containing:
+
+- `source.raw.zst` (or `source.raw` without `--zstd`), mode 0600;
+- `source.raw.zst.sha256` (or `source.raw.sha256`), the digest of the stored
+  file, mode 0600;
+- `secrets.toml`, mode 0600, only when `--secrets` was supplied.
+
+`--secrets` must name a caller-owned regular file with exact mode 0600, not a
+symlink. vm-lab validates metadata, copies it byte-for-byte without parsing,
+reading for any other purpose, or printing its contents, and does not interpret
+or validate the TOML. The golden directory is assembled under a hidden
+`.<name>.golden.partial` and renamed only when complete; existing targets are
+refused and caught failures remove the partial. A SIGKILL or host crash can
+leave that partial directory behind; remove it by hand before retrying.
+`--zstd` requires the host `zstd` executable, and
+`--golden`, `--zstd` and `--secrets` do not change the default flat promote
+layout.
+
 A `disk promote` interrupted by Ctrl-C, SIGTERM or SIGHUP removes everything it
 made (`<name>.raw`, `<name>.raw.sha256`, the hidden partial copy and the partial
 digest) and exits 1 with `interrupted by SIGTERM; ...`; a second signal during
@@ -243,6 +322,24 @@ hand: `<name>.raw`, `<name>.raw.sha256`, `.<name>.raw.partial` and
 leftover (`refusing to reuse existing ...; remove the leftover of an earlier
 copy`): remove that hidden `.<name>.partial` file by hand and run the command
 again. Ctrl-C during a `start` removes its partial copy itself.
+
+## Read machine state and quit
+
+`status` remains the JSON status verb and keeps its existing fields. It adds:
+
+- `qmp_state`: the scalar `status` value returned by QMP `query-status` while
+  the guest is running, or `null` while the container is stopped;
+- `qmp_status`: the full QMP `query-status` object, as before;
+- `published_ports`: Docker's actual host bindings as
+  `container_port`, `host_address`, `host_port` objects.
+
+These additions are shape-compatible: consumers can keep reading the existing
+keys. A wait loop can use `qmp_state` without reparsing the nested object.
+
+`stop` requests ACPI powerdown; `quit` sends QMP `quit` and waits for QEMU to
+exit itself; `force-stop` is the separate `docker kill` path for an unresponsive
+QEMU. All three keep disk and firmware state, and `destroy` separately removes
+the stopped container.
 
 ## Record a console session
 
@@ -533,7 +630,7 @@ them on one guest together is untested.
 ## Define a profile front for a project
 
 Use a front when a project wants fixed sizing, its own names and labels, or its
-own default state directory. `scripts/truenas/tcg_vm.py` is the worked example.
+own default state directory. `truenas/unchained/tcg_vm.py` is the worked example.
 
 1. Put a small file in the project (for example `scripts/<project>/vm.py`).
 2. Make `vm-lab/src` importable by path from `__file__`, not by an
@@ -544,7 +641,7 @@ own default state directory. `scripts/truenas/tcg_vm.py` is the worked example.
    import sys
    from pathlib import Path
    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "vm-lab" / "src"))  # scripts/<project>/vm.py
-   from vm_lab import PortForward, VmProfile
+   from vm_lab import PortForward, PublishedPort, VmProfile
    from vm_lab import core as vm_lab
    ```
 
@@ -570,11 +667,15 @@ own default state directory. `scripts/truenas/tcg_vm.py` is the worked example.
        guest_memory_mib=2048,
        cpus=2,
        forwards=(PortForward(name="ssh", host_port=2222, guest_port=22),),
+       publish=(PublishedPort(name="ssh", host_port=22022),),
    )
    ```
 
    For command-line sizing instead, leave `guest_memory_mib`, `cpus` and
    `forwards` out and pass `sizing_from_cli=True`.
+
+   `publish` is optional and defaults to no host publication. A start
+   command's `--publish` entries override the profile tuple.
 
 4. Add your `(vm_label, label_value)` pair to `KNOWN_VM_LABELS` in
    `vm-lab/src/vm_lab/core.py`. This registry is the one list of labels that
@@ -637,9 +738,9 @@ get wrong:
   `eth0`. A fixture hard-coded to `eth0` attaches nothing on a ZFS guest and blocks nothing, and the
   resulting boot looks exactly like a clean proof.
 
-`scripts/debian-rollback/poc/dr189-no-dhcp-fixture.sh` is the fixture: it detects the interface, adds
-`clsact` with `matchall action drop` on both egress and ingress, deletes any lease already on disk, and
-then **self-proves**:
+`scripts/debian-rollback/poc/dr189-no-dhcp-fixture.sh` is the fixture: it detects the interface, raises
+it, adds `clsact` with `matchall action drop` on both egress and ingress, deletes any lease already on
+disk, and then **self-proves**:
 
 ```
 NO-DHCP-FIXTURE-ARMED iface=<name> egress_filters=<n> ingress_filters=<n>
@@ -651,7 +752,149 @@ unfounded: "no address" is also what an interface with no fixture at all produce
 `poc/dr189-review-fixture-teardown.sh`, which reads the armed interface back out of the marker file
 instead of assuming `eth0`.
 
-## TrueNAS
+**Run it as the unit, not by hand, and make the proof reach the console.** The fixture's real context is
+`ExecStartPre` on `networking.service` (`poc/dr189-nodhcp-dropin.conf`). A hand-run is a different test,
+not a quicker one, and both of these were measured failures (2026-12-13) that a hand-run could not see:
 
-TrueNAS guests are started with `scripts/truenas/tcg_vm.py`. See the
-[TrueNAS guide](../../scripts/truenas/docs/CONSUMERS.md#run-a-local-truenas-tcg-guest).
+| Hand-run | Under `ExecStartPre` |
+|---|---|
+| The link is already up (a failed `ifup` raised it), so interface detection by `ip -o link show up` finds it | The fixture runs *before* `ifup`, so the NIC is still `state DOWN`, detection by `show up` matches only `lo`, and the script exits 1 without attaching anything |
+| stdout **is** the console, so `echo`-ing the proof works | stdout is captured into the journal, so an `echo`-only proof never reaches the serial log |
+
+The script therefore selects the interface from `ip -o link show` (no `up` filter), raises the link with
+`ip link set … up` before attaching the qdisc, and writes every diagnostic through a `prove()` helper
+that emits to stdout **and** `/dev/console` **and** `/dev/kmsg`.
+
+**The failure paths are the ones that matter, and they have their own trap.** `set -euo pipefail` and
+`prove()` fight each other: an *unguarded* command that fails aborts the script **before** the diagnostic
+on the next line can print, so the failure is silent — which is indistinguishable from "the fixture never
+ran", the very ambiguity the self-proof exists to remove. Two consequences a reviewer found by testing
+rather than reading:
+
+- An assignment like `iface=$(… | grep -v '^lo$' | …)` aborts when the `grep` matches nothing, which is
+  exactly the lo-only host under `ExecStartPre`. The guard on the following line was therefore
+  **unreachable**. Every such assignment needs `|| true`.
+- `tc qdisc add` / `tc filter add` must not be left bare either: a refusal (no `CAP_NET_ADMIN`, an
+  unsupported `matchall`) exited silently. Each `rc` is captured and quoted in the failure line, so a
+  refused attach is a **proved** failure (`qdisc_rc=2, egress_rc=2, ingress_rc=2`) rather than a silent
+  exit.
+
+A test of this fixture, or a review of it, must run it **under a systemd unit with stdout redirected to
+a file**, with a stand-in `ip` and `tc` on `PATH`, and assert each of these paths:
+
+| Case | Required result |
+|---|---|
+| non-loopback NIC present, **`ip -o link show up` lists only `lo`** | finds the NIC, ARMED printed |
+| `ip -o link show` lists only `lo` | exit 1 **and** `NO-DHCP-FIXTURE: no usable interface found` on stdout |
+| `tc qdisc add` fails | exit 1 **and** a failure line naming the `rc`s |
+| `tc filter add` for one direction fails | exit 1 **and** `filters missing (egress=… ingress=…)`, never ARMED |
+| all succeed | `ARMED` then `OK`, and the marker file holds the ARMED line |
+
+Running it interactively — or with a stand-in `tc` whose `show` reports filters it never successfully
+added — proves nothing about the case the fixture exists for. When reading a boot's serial log, wait for
+that boot's own last marker (e.g. the getty line) before concluding a line is absent; counting mid-boot
+reads a truncated log.
+
+## Long acceptance runs: go interactive first, checkpoint the disk, automate last
+
+A multi-hour acceptance run (a real install, then a boot of the installed disk) should not be written
+as one automated lane and discovered broken at the end. The order that costs least is: drive it by
+hand, prove each step, then freeze the proven sequence into the lane. This is a practice, not a
+tool: the checkpoint is the **disk**, at a stop, not the guest's RAM.
+
+### What is and is not available
+
+| Want | Available? | How |
+|---|---|---|
+| Watch a guest while it runs | **yes** | `console serial` (interactive), `console record` (durable transcript), `console mark` (print a token for the current end of the log), `console wait-for-text` (wait for a pattern), `console text` (current screen once), `console screendump` (a frame as a PPM) |
+| Type into the guest | **yes** | `console type`, `console sendkey`, `console reset` |
+| Keep an installed disk, restart later | **yes** | `stop --name` keeps the disk, firmware state and serial log; `start --resume` reuses them |
+| **A checkpoint of a disk you can go back to** | **yes, at a stop** | `disk snapshot --label L` (reflink clone, beside the guest), `disk snapshots` (list), `disk restore --label L` |
+| Publish a checkpoint as a shared base | **yes, at a stop** | `disk promote` a *stopped* guest's `disk.raw` to a read-only base, then boot a **new** guest from it |
+| A live RAM snapshot (`savevm`/`loadvm`) | **no** | not exposed; a guest cannot be rolled back to a mid-boot instant |
+
+That last row is the one to know before planning. It is an **absence, not a prohibition**: vm-lab
+states no reason it lacks a RAM snapshot, so do not read one into this note. What the tool does
+guarantee is the disk checkpoint: a *running* guest cannot be snapshotted or promoted (the refusals
+say why — its disk is not a consistent image), so the honest checkpoint is **stop, then `disk
+snapshot` or `disk promote`**. Anything that needs to survive is already on the disk by then.
+
+A checkpoint is a **reflink clone**, so it costs a metadata operation and consumes no extra space
+until the two copies diverge — which is why `disk snapshot` refuses rather than falling back to a
+full copy. The label is a filename stem and is never overwritten; there is deliberately no delete
+verb, because removing a checkpoint by hand is the safe direction.
+
+### The practice
+
+1. **Keep the base immutable.** A raw base is reflink-cloned into `<state-dir>/disk.raw`, so
+   re-running from the same base costs a clone, not a rebuild. Never write to the base.
+2. **Checkpoint at the boundaries that are worth re-running.** An install is the expensive half; a
+   boot of the installed disk is the cheap half. So `stop` + `disk snapshot --label installed`
+   immediately after the install completes. Trying an assertion that breaks the guest is then
+   `disk restore --label installed`, which costs a reflink, not an install. `disk snapshots` lists
+   what you have; a second checkpoint before each risky step nests naturally.
+3. **Prove the step you are about to automate, by hand, first.** Each interactive step that works
+   becomes one command in the lane; each that needed a retry becomes a note about why. The lane then
+   runs a sequence someone has already seen work, which is the difference between a lane that is
+   *reviewed* and a lane that is *believed*.
+4. **Watch for the guest's own last marker, not an absence.** `console mark` prints a token for the
+   current end of the serial log; reading the log mid-boot shows a truncated file, so "the line is
+   not there" has to be judged after the marker that should precede it. (This is the same rule as the
+   fixture section above, and it cost a run.)
+5. **Parallel guests are legal, and the cap is memory, not count.** `--max-concurrent-guests` bounds
+   how many start at once and the admission check is `current-usage-plus-next-guest-cap`. Every guest
+   is **TCG regardless of host** — `-machine q35,accel=tcg` is hard-coded and vm-lab has no KVM path
+   — so wall-clock per guest is long and the useful parallelism is a few guests on *different* cases,
+   not many guests on the same one.
+
+### Why this is written down here
+
+The 2026-12-14 v2/IC-M1c planning found the two mistakes this prevents: a lane cited as evidence that
+had never run (see `debian-rollback/docs/DESIGN-INSTALL-CONVERGENCE.md` §C9, where `r1-vm-iso-btrfs`
+was referenced at a line that says something else and the lane had never been declared), and a plan
+that treated one long run as the unit of iteration. Both are cheap to avoid by checkpointing the disk
+and automating a sequence that already works.
+
+The checkpoint verbs exist because the estate's storage answer is already the CoW filesystem: a raw
+disk on btrfs clones by reflink, which `start` and `disk promote` have used since raw bases landed.
+`disk snapshot`/`restore` are the same mechanism kept beside the guest instead of published elsewhere,
+so an interactive session can spend minutes on a wrong step instead of hours on a reinstall.
+
+## Used by TrueNAS consumers
+
+TrueNAS guests are started with `truenas/unchained/tcg_vm.py`. See the
+[TrueNAS guide](../../truenas/unchained/docs/CONSUMERS.md#run-a-local-truenas-tcg-guest).
+The consolidation consumer side is `truenas/unchained`; it uses the fixed profile,
+explicit publication, golden-directory mode and the status/console verbs described
+here. vm-lab itself stays local to the selected host and gains no remote-host
+control.
+
+## Where vm-lab sits in the host stack (and what it must not grow)
+
+vm-lab drives guests **inside one host that it was already told about**. It opens a Docker socket, a
+serial socket and an SSH connection, all to a guest or to the local daemon. It has **no dial-out of its
+own**: no host table, no ssh to a bare host, no netcup/API client, no fleetd transport. Every guest is
+named by `--name`, and the state directory is an absolute path the caller supplies.
+
+That is deliberate, not unfinished. Several layers already own remote-host reach, and each owns a
+different question:
+
+| Question | Owner | Not vm-lab |
+|---|---|---|
+| Provision or reinstall a bare host, own its API credentials | `ciu` (netcup) | vm-lab has no provider client |
+| Where hosts are, which keys are pinned, admission/PSI/queue for a gate | `scripts/controller/remote-gate.sh` + the private host table | vm-lab has no host table |
+| Run a distributed gate over several hosts | `fleetd` | vm-lab is single-host by construction |
+| Deploy infrastructure or stacks onto a host | `ciu` | vm-lab is not a deployer |
+| Start/stop/console **one guest inside one host** | **vm-lab** | — |
+
+**vm-lab should not gain a host-reach verb** (`status --hosts`, a fleet `list`, an ssh-to-host mode,
+netcup calls). Adding one would duplicate the host table in a second place, give this tool two
+credential stores, and make its single-host invariants (`--name` uniqueness, per-state-dir leases,
+one-container-per-guest attribution) conditional on a network. A console that wants to report guests
+across several hosts belongs **above** vm-lab, in the layer that already knows the host table: it calls
+`vm-lab status` once per host and combines the answers.
+
+If a real need appears to reach other hosts from inside vm-lab, that is a signal the caller is the
+wrong layer, not that vm-lab is missing an option. The same rule applies to the acceptance helpers on
+`scripts/debian-rollback/poc/`: they drive an already-launched guest over its own serial socket and
+inherit vm-lab's single-host scope.

@@ -21,6 +21,7 @@ def test_sequential_untagged_no_build_skips_publish_and_records_progress(monkeyp
     monkeypatch.setattr(cli, "_prepare_release_projects", lambda *args, **kwargs: calls.append("prepare"))
     monkeypatch.setattr(cli, "_run_release_gates", lambda *args, **_kw: calls.append("gate"))
     monkeypatch.setattr(transaction, "promote_workspace", lambda *args, **kwargs: calls.append("promote"))
+    monkeypatch.setattr(transaction, "clear_release_promotion_failure", lambda *_a, **_k: None)
     monkeypatch.setattr(transaction, "push_backup_branch", lambda *args, **kwargs: calls.append("backup"))
     monkeypatch.setattr(cli, "_run_untagged_project", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("build")))
     monkeypatch.setattr(cli, "_git", lambda *args, **kwargs: "b" * 40)
@@ -48,6 +49,7 @@ def test_sequential_tagged_no_build_persists_tag_without_project_publish(monkeyp
     monkeypatch.setattr(cli, "_prepare_release_projects", lambda *args, **kwargs: calls.append("prepare"))
     monkeypatch.setattr(cli, "_run_release_gates", lambda *args, **_kw: calls.append("gate"))
     monkeypatch.setattr(transaction, "promote_workspace", lambda *args, **kwargs: calls.append("promote"))
+    monkeypatch.setattr(transaction, "clear_release_promotion_failure", lambda *_a, **_k: None)
     monkeypatch.setattr(transaction, "push_backup_branch", lambda *args, **kwargs: calls.append("backup"))
     monkeypatch.setattr(
         cli, "_assert_release_candidate_unchanged",
@@ -155,6 +157,7 @@ def test_sequential_publishes_before_promoting_exact_candidate(monkeypatch, tmp_
         lambda *args, **kwargs: calls.append(("verify", kwargs["phase"])),
     )
     monkeypatch.setattr(transaction, "promote_workspace", lambda *args, **kwargs: calls.append("promote"))
+    monkeypatch.setattr(transaction, "clear_release_promotion_failure", lambda *_a, **_k: None)
     monkeypatch.setattr(cli, "_git", lambda *args, **kwargs: "b" * 40)
     monkeypatch.setattr(cli, "_assert_release_gate_source_matches_commit", lambda *_a, **_k: None)
 

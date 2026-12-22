@@ -13,9 +13,15 @@ nice -n 19 tester-unified-rust/build-image.sh
 
 The script requires the host-injected gates slice, runs CMRU's host-systemd
 preflight, builds with the managed BuildKit builder, and verifies the image
-labels against the current base and the registry-set digest of
+labels against `tester-base:local`, the digest-pinned Rust toolchain stage, and
+the registry-set digest of
 `hostobs/Cargo.lock`. Image builds use network access for `cargo install` and
 `cargo fetch --locked`; lane containers do not have network access.
+
+`--base-image IMAGE` and `--rust-image TAG@SHA256` select non-default inputs.
+The release helper uses these to pass the released records from
+`tester-unified-rust/cmru.toml`; a developer can use them to test an explicit
+local or released base without moving `tester-base:local`.
 
 The builder is selectable: `--builder NAME`, else the environment variable
 `TESTER_UNIFIED_RUST_BUILDER`, else the default `mdt-managed` (NAME matches
@@ -23,7 +29,7 @@ The builder is selectable: `--builder NAME`, else the environment variable
 docker call). Hosts without the managed builder, such as the gate host v1001 and
 its cockpit container, which only have the `default` docker-driver builder, run
 `build-image.sh --builder default ...`; the script never creates a builder.
-The scripts take one slice-name input (`--cgroup-parent dev-gates.slice` or
+The scripts take a slice-name input (`--cgroup-parent dev-gates.slice` or
 `CGROUP_PARENT_DEV_GATES`) and derive the cgroup PATH for `docker buildx build
 --cgroup-parent` themselves (systemd dash expansion: `dev-gates.slice` becomes
 `dev.slice/dev-gates.slice`); the CMRU preflight and every `docker run` get the plain
@@ -43,11 +49,34 @@ check and never skipped) calls `discover_git_root` and refuses outside a git
 worktree, so the checkout the script runs in must be a git repository or linked
 worktree. A plain `git archive` export needs `git init && git add -A && git
 commit` first (a local one-commit repository is enough, no remote). The
-preflight also needs the `tester-unified:local` image (the default
-`CMRU_TESTER_UNIFIED_IMAGE`, `cmru.orchestration.toml`) and the digest-pinned
-probe image (`CMRU_TESTER_CGROUP_PROBE_IMAGE`) present or pullable on the
-daemon, python3 >= 3.11 (`tomllib`), and `hostobs/tools/verify-crate-cache.py`
-plus `cmru.orchestration.toml` in the checkout.
+preflight uses the selected base image directly (`tester-base:local` for a
+developer build or the recorded released `tester-base` for a release), plus
+the digest-pinned probe image (`CMRU_TESTER_CGROUP_PROBE_IMAGE`) present or
+pullable on the daemon, python3 >= 3.11 (`tomllib`), and
+`hostobs/tools/verify-crate-cache.py` plus `cmru.orchestration.toml` in the
+checkout.
+
+### Release
+
+The image has a registered CMRU release path:
+
+```sh
+cmru release tester-unified-rust
+```
+
+`prepare` builds one private candidate from the released first-party
+`tester-base` and external Rust toolchain tag+digest records. `run-tests`
+selects that candidate through `RUN_GATE_TESTER_UNIFIED_RUST_IMAGE` and runs
+the registered `selftest` lane. The `build` step gives the exact tested image
+`:latest` and its immutable version name; `push` publishes `:latest` first
+and `:<VERSION>` last, then verifies the served digests. Do not hand-tag or
+hand-push the image.
+
+Consumers may select a published image without changing the lane contract:
+
+```sh
+export RUN_GATE_TESTER_UNIFIED_RUST_IMAGE=ghcr.io/volkb79-2/tester-unified-rust:<VERSION>
+```
 
 Prerequisites for a build on the gate host v1001, run inside its cockpit container:
 - the digest-pinned probe image is present locally by its exact digest ref (the probe
@@ -99,11 +128,13 @@ Lane files that only call the baked `/usr/local/bin/verify-crate-cache "$PWD/Car
 work on both images (that call is unchanged), but a lock edit, even workspace-only,
 passes only on an image built from this source.
 
-The `tester-unified-rust` environment in `run-gate.root.toml` names
+The central `tester-unified-rust` environment in `run-gate.root.toml` names
 `tester-unified-rust:rs-20261124b` (registry-set identity; `rs-20261124` and `rs-20261118` stay tagged on the hosts for rollback). `:local` is the older
 whole-lock image; it is re-pointed to the new tag only after every Rust lane has passed
 on it. A new tag is built with `build-image.sh --tag tester-unified-rust:<new>` and
-adopted by changing that one `image` line.
+adopted by changing that one `image` line. The project-local environment in
+`tester-unified-rust/run-gate.toml` carries the release-candidate selector;
+`scripts/release_image.py gate` uses it to test the private candidate.
 
 ### Developer container (not a gate)
 

@@ -172,24 +172,26 @@ class TestFallbackWhenMountinfoYieldsNothing:
         result = _detect_physical_repo_root(Path("/workspaces/totally-unmounted-repo"))
         assert result == Path("/explicit/override")
 
-    def test_falls_back_to_devcontainer_origin_label_when_no_mount_match(
+    def test_falls_back_to_devcontainer_origin_label_when_it_contains_the_root(
         self, tmp_path, monkeypatch
     ):
         """No PHYSICAL_REPO_ROOT preset, mountinfo has no entry for repo_root
-        -> existing docker-ps devcontainer.local_folder behavior (pre-existing
-        code path, characterized as-is)."""
+        -> the docker-ps devcontainer.local_folder label, but ONLY because it
+        is a real ancestor of this root (CIU-257 narrowed the pre-existing
+        unconditional accept; the non-ancestor arm is in
+        TestCiu257LabelMustDescribeTheRoot below)."""
         monkeypatch.delenv("PHYSICAL_REPO_ROOT", raising=False)
         mountinfo = _write_mountinfo(tmp_path, _LIVE_SHAPED_MOUNTINFO)
         monkeypatch.setattr("ciu.workspace_env._MOUNTINFO_PATH", mountinfo)
 
         fake_result = subprocess.CompletedProcess(
-            args=[], returncode=0, stdout="/home/vb/volkb79-2/dstdns\n", stderr=""
+            args=[], returncode=0, stdout="/workspaces\n", stderr=""
         )
-        with patch("ciu.workspace_env.subprocess.run", return_value=fake_result) as mock_run:
+        with patch("ciu.procutil.run_cmd", return_value=fake_result) as mock_run:
             result = _detect_physical_repo_root(Path("/workspaces/totally-unmounted-repo"))
 
         mock_run.assert_called_once()
-        assert result == Path("/home/vb/volkb79-2/dstdns")
+        assert result == Path("/workspaces")
 
     def test_falls_back_to_identity_when_docker_unavailable(self, tmp_path, monkeypatch):
         """No preset, no mount match, docker binary missing entirely ->
@@ -200,7 +202,7 @@ class TestFallbackWhenMountinfoYieldsNothing:
         )
 
         with patch(
-            "ciu.workspace_env.subprocess.run", side_effect=FileNotFoundError()
+            "ciu.procutil.run_cmd", side_effect=FileNotFoundError()
         ):
             result = _detect_physical_repo_root(tmp_path / "some-native-repo")
 
@@ -403,3 +405,294 @@ class TestDefineRootReachesPhysicalDerivation:
         assert result == Path("/home/vb/volkb79-2/vbpub")
         # Must NOT be dstdns's physical root (the pre-fix bug).
         assert result != Path("/home/vb/volkb79-2/dstdns")
+
+
+# ---------------------------------------------------------------------------
+# CIU-257 — the devcontainer-origin label may answer only for a root it
+# CONTAINS. Measured live on the host: a native bundle install at
+# /srv/wp-aio-instance/stack (no mountinfo entry: /srv is not in the host's
+# mount table) adopted the COCKPIT's devcontainer origin
+# (/home/vb/volkb79-2/vbpub), and _compute_network_name then derived that
+# project's INSTANCE_ID and a network a RUNNING stack already owned.
+#
+# The contract these witnesses pin: a label is accepted iff repo_root lies
+# inside it (the one case where it legitimately describes this root's origin);
+# otherwise the documented native-host identity (S1.9: PHYSICAL_REPO_ROOT ==
+# REPO_ROOT) answers, and the rejection is REPORTED once, naming
+# PHYSICAL_REPO_ROOT as the explicit override.
+# ---------------------------------------------------------------------------
+
+
+#: The label the host's daemon really reports: the vbpub COCKPIT's origin
+#: folder, and therefore another project's repository.
+_FOREIGN_ORIGIN = "/home/vb/volkb79-2/vbpub"
+
+
+def _fake_docker(*, label: str, returncode: int = 0, noise: str = ""):
+    """A ``docker`` stand-in that answers the origin-label probe like a daemon.
+
+    Only the ``docker ps --format ...devcontainer.local_folder`` invocation is
+    answered with *label*; every other docker argv (``inspect`` for the /tmp
+    bind, etc.) fails exactly like a daemon that cannot answer, so one witness
+    cannot accidentally be satisfied by another probe's output.
+    """
+
+    def run(argv, *args, **kwargs):
+        if argv[:2] == ["docker", "ps"]:
+            return subprocess.CompletedProcess(
+                args=argv, returncode=returncode, stdout=noise + label, stderr=""
+            )
+        return subprocess.CompletedProcess(
+            args=argv, returncode=1, stdout="", stderr="no such object"
+        )
+
+    return run
+
+
+@pytest.fixture
+def ciu257_install_root(tmp_path: Path, monkeypatch) -> Path:
+    """A native install at a path that is NOT in the host's mount table.
+
+    ``/srv`` is not in the live mount table either, so a mountinfo fixture with
+    no entry for this root reproduces the reported shape rather than inventing
+    one. The root is a plain directory with no Git repository (a bundle install
+    writes its stack files first); ``ENV_TYPE=native`` is the runtime flag a
+    host install reports.
+    """
+    monkeypatch.setattr(
+        "ciu.workspace_env._MOUNTINFO_PATH", tmp_path / "no-mountinfo-here"
+    )
+    monkeypatch.delenv("PHYSICAL_REPO_ROOT", raising=False)
+    monkeypatch.delenv("DOCKER_NETWORK_INTERNAL", raising=False)
+    monkeypatch.setenv("ENV_TYPE", "native")
+    monkeypatch.setattr("ciu.workspace_env._detect_docker_gid", lambda: "1000")
+    monkeypatch.setattr("ciu.workspace_env._detect_host_mdt_tmp", lambda: "")
+    monkeypatch.delenv("PUBLIC_FQDN", raising=False)
+    monkeypatch.delenv("PUBLIC_IP", raising=False)
+    root = tmp_path / "srv" / "wp-aio-instance" / "stack"
+    root.mkdir(parents=True)
+    return root
+
+
+class TestCiu257LabelMustDescribeTheRoot:
+    """The label may answer only for a root it contains (CIU-257)."""
+
+    def test_foreign_label_is_rejected_and_the_root_is_its_own_physical_root(
+        self, ciu257_install_root, monkeypatch
+    ):
+        """Witness 1 (the reported case), unit level: mountinfo yields nothing,
+        the daemon answers ANOTHER project's origin folder -> the physical root
+        is the install root itself, not that folder."""
+        monkeypatch.setattr(
+            "ciu.procutil.run_cmd", _fake_docker(label=_FOREIGN_ORIGIN)
+        )
+
+        physical_root = _detect_physical_repo_root(ciu257_install_root)
+
+        assert physical_root == ciu257_install_root.resolve()
+        assert physical_root != Path(_FOREIGN_ORIGIN)
+
+    def test_foreign_label_does_not_corrupt_the_generated_identity(
+        self, ciu257_install_root
+    ):
+        """Witness 1, end-to-end through ``env generate``: PHYSICAL_REPO_ROOT,
+        INSTANCE_ID and the network name are ALL derived from the install root.
+
+        This is the entry's acceptance clause: assert all three, because
+        _compute_network_name derives the last two FROM the first, so a wrong
+        physical root silently propagates instead of failing.
+        """
+        with patch(_URLOPEN, side_effect=urllib.error.URLError("no network")), patch(
+            "ciu.procutil.run_cmd", _fake_docker(label=_FOREIGN_ORIGIN)
+        ):
+            out = generate_ciu_env(ciu257_install_root)
+
+        from worktree import workspace_id_for_path
+
+        content = out.read_text(encoding="utf-8")
+        expected_root = ciu257_install_root.resolve()
+        instance_id = workspace_id_for_path(expected_root)
+        network_values = _compute_network_name(expected_root)
+        assert network_values["INSTANCE_ID"] == instance_id
+
+        assert f'export PHYSICAL_REPO_ROOT="{expected_root}"' in content
+        assert f'export INSTANCE_ID="{instance_id}"' in content
+        assert (
+            f'export DOCKER_NETWORK_INTERNAL="'
+            f'{network_values["DOCKER_NETWORK_INTERNAL"]}"' in content
+        )
+        # The pre-fix corruption, named so a regression cannot look like a
+        # differently-shaped success: the COCKPIT's own identity.
+        assert 'export PHYSICAL_REPO_ROOT="/home/vb/volkb79-2/vbpub"' not in content
+        assert "vbpub-cmqemn-network" not in content
+
+    def test_label_that_really_contains_the_root_is_still_accepted(
+        self, ciu257_install_root, monkeypatch
+    ):
+        """Witness 2 — the devcontainer arm MUST STILL WIN. With mountinfo
+        yielding nothing, a root genuinely INSIDE the labelled origin folder
+        takes that folder as its physical root; this is the arm a naive
+        deletion of the probe would break for every devcontainer consumer."""
+        origin = ciu257_install_root.parent
+        monkeypatch.setattr(
+            "ciu.procutil.run_cmd",
+            _fake_docker(label=f"{origin}\n"),
+        )
+
+        physical_root = _detect_physical_repo_root(ciu257_install_root)
+
+        assert physical_root == origin.resolve()
+
+    def test_worktree_inside_the_labelled_folder_inherits_it(
+        self, tmp_path, monkeypatch
+    ):
+        """Witness 2, the shape devcontainer consumers actually hit: the label
+        is the checkout's origin and the derived root is a WORKTREE inside it,
+        at an offset — the label still answers, with the offset preserved."""
+        monkeypatch.setattr(
+            "ciu.workspace_env._MOUNTINFO_PATH", tmp_path / "no-mountinfo-here"
+        )
+        monkeypatch.delenv("PHYSICAL_REPO_ROOT", raising=False)
+        origin = tmp_path / "vbpub"
+        root = origin / ".worktrees" / "feature"
+        root.mkdir(parents=True)
+        monkeypatch.setattr(
+            "ciu.procutil.run_cmd", _fake_docker(label=f"{origin}\n")
+        )
+
+        assert _detect_physical_repo_root(root) == origin.resolve()
+
+    def test_rejection_is_reported_once_and_names_the_override(
+        self, ciu257_install_root, monkeypatch, capsys
+    ):
+        """Witness 3 — silent fall-through would trade one silence for another:
+        the non-ancestor label is REPORTED as rejected, with the reason and with
+        PHYSICAL_REPO_ROOT named as the explicit override."""
+        monkeypatch.setattr(
+            "ciu.procutil.run_cmd", _fake_docker(label=_FOREIGN_ORIGIN)
+        )
+
+        _detect_physical_repo_root(ciu257_install_root)
+
+        err = capsys.readouterr().err
+        assert "REJECTED" in err
+        assert _FOREIGN_ORIGIN in err
+        assert "PHYSICAL_REPO_ROOT" in err
+        # ONE line, not one per docker output line.
+        assert err.count("REJECTED") == 1
+
+    def test_several_foreign_labels_produce_one_rejection_line(
+        self, ciu257_install_root, monkeypatch, capsys
+    ):
+        """The daemon can report several containers' origins; each non-ancestor
+        label is refused, and the report stays ONE line."""
+        monkeypatch.setattr(
+            "ciu.procutil.run_cmd",
+            _fake_docker(label=f"{_FOREIGN_ORIGIN}\n/opt/another-project\n"),
+        )
+
+        assert _detect_physical_repo_root(ciu257_install_root) == (
+            ciu257_install_root.resolve()
+        )
+        assert capsys.readouterr().err.count("REJECTED") == 1
+
+    def test_first_ancestor_label_wins_over_later_lines(
+        self, ciu257_install_root, monkeypatch
+    ):
+        """Order is preserved: a foreign line does not poison a later legitimate
+        ancestor of the same root."""
+        origin = ciu257_install_root.parent
+        monkeypatch.setattr(
+            "ciu.procutil.run_cmd",
+            _fake_docker(label=f"{_FOREIGN_ORIGIN}\n{origin}\n"),
+        )
+
+        assert _detect_physical_repo_root(ciu257_install_root) == origin.resolve()
+
+    def test_daemon_down_answers_with_the_root_and_reports_no_rejection(
+        self, ciu257_install_root, monkeypatch, capsys
+    ):
+        """Witness 4 — a non-zero ``docker ps`` cannot establish ANY label, and
+        its diagnostics (which a wrapper may write to stdout) are never read as
+        a path. No rejection is reported either: nothing was rejected, because
+        nothing was a candidate."""
+        monkeypatch.setattr(
+            "ciu.procutil.run_cmd",
+            _fake_docker(
+                label="/no/such/origin\n",
+                returncode=1,
+                noise="cannot connect to the Docker daemon at unix:///var/run/docker.sock",
+            ),
+        )
+
+        assert _detect_physical_repo_root(ciu257_install_root) == (
+            ciu257_install_root.resolve()
+        )
+        assert "REJECTED" not in capsys.readouterr().err
+
+
+class TestCiu257ControlledWrong:
+    """CONTROLLED-WRONG counterparts: the PRE-FIX acceptance rule, reproduced.
+
+    The released code returned the first non-empty label unconditionally. Both
+    arms below re-create exactly that by replacing the one acceptance decision
+    the fix introduced, and show that the CIU-257 witnesses above go RED on it
+    — i.e. that they are witnesses of the fix and not of the surrounding code.
+    """
+
+    def test_controlled_wrong_arm_reproduces_the_reported_corruption(
+        self, ciu257_install_root, monkeypatch
+    ):
+        """Pre-fix acceptance -> witness 1's assertions FAIL, byte for byte the
+        identity measured on the host (``PHYSICAL_REPO_ROOT`` = the COCKPIT's
+        folder, INSTANCE_ID = the COCKPIT's instance, its network)."""
+        from worktree import workspace_id_for_path
+
+        monkeypatch.setattr(
+            "ciu.procutil.run_cmd", _fake_docker(label=_FOREIGN_ORIGIN)
+        )
+        monkeypatch.setattr(
+            "ciu.workspace_env._label_describes_repo_root",
+            lambda _candidate, _root: True,
+        )
+
+        with patch(_URLOPEN, side_effect=urllib.error.URLError("no network")):
+            out = generate_ciu_env(ciu257_install_root)
+
+        content = out.read_text(encoding="utf-8")
+        cockpit_root = Path(_FOREIGN_ORIGIN)
+        cockpit_id = workspace_id_for_path(cockpit_root)
+        cockpit_network = _compute_network_name(cockpit_root)["DOCKER_NETWORK_INTERNAL"]
+        # The three assertions of witness 1, inverted — every one of them is red
+        # under the pre-fix rule.
+        assert (
+            f'export PHYSICAL_REPO_ROOT="{ciu257_install_root.resolve()}"'
+            not in content
+        )
+        assert (
+            'export INSTANCE_ID="'
+            f'{workspace_id_for_path(ciu257_install_root.resolve())}"'
+            not in content
+        )
+        assert f'export PHYSICAL_REPO_ROOT="{cockpit_root}"' in content
+        assert f'export INSTANCE_ID="{cockpit_id}"' in content
+        assert f'export DOCKER_NETWORK_INTERNAL="{cockpit_network}"' in content
+
+    def test_controlled_wrong_arm_makes_the_ancestor_arm_vacuous(
+        self, ciu257_install_root, monkeypatch
+    ):
+        """Pre-fix acceptance -> witness 2's arm passes for a DIFFERENT reason
+        (it accepts anything), so the two arms' difference IS the constraint."""
+        origin = ciu257_install_root.parent
+        monkeypatch.setattr(
+            "ciu.procutil.run_cmd",
+            _fake_docker(label=f"{origin}\n"),
+        )
+        monkeypatch.setattr(
+            "ciu.workspace_env._label_describes_repo_root",
+            lambda _candidate, _root: True,
+        )
+
+        # Accepted — but so would any foreign label be, which is exactly why
+        # witness 1 (not this one) is the arm that proves the fix.
+        assert _detect_physical_repo_root(ciu257_install_root) == origin.resolve()

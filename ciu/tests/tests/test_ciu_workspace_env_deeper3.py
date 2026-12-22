@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from ciu import workspace_env  # noqa: E402
+from ciu import procutil, workspace_env  # noqa: E402
 
 
 def _result(returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
@@ -34,8 +34,8 @@ def test_failed_docker_discovery_never_selects_stdout_as_physical_root(
     monkeypatch.delenv("PHYSICAL_REPO_ROOT", raising=False)
     monkeypatch.setattr(workspace_env, "_physical_root_from_mountinfo", lambda _root: None)
     monkeypatch.setattr(
-        workspace_env.subprocess,
-        "run",
+        procutil,
+        "run_cmd",
         lambda *_args, **_kwargs: _result(returncode=1, stdout="/host/unrelated-repo\n", stderr="daemon down"),
     )
 
@@ -49,8 +49,8 @@ def test_failed_docker_inspect_never_exports_tmp_source(
     monkeypatch.delenv("HOST_MDT_TMP", raising=False)
     monkeypatch.setenv("DEVCONTAINER_NAME", "ciu-cockpit")
     monkeypatch.setattr(
-        workspace_env.subprocess,
-        "run",
+        procutil,
+        "run_cmd",
         lambda *_args, **_kwargs: _result(returncode=1, stdout="/host/stale-tmp\n", stderr="not found"),
     )
 
@@ -96,6 +96,12 @@ def test_bootstrap_env_init_reloads_generated_network_then_probes_tls(
     assert kwargs_seen[0]["verify_managed_instance"] is True
     assert kwargs_seen[0]["allocation_lock_held"] is False
     assert kwargs_seen[0]["allow_allocating_instance"] is False
+    # CIU-162: the same partial-assert risk the exact-dict doubles in
+    # test_ciu_workspace_env_branch106.py have — this double swallows any
+    # new kwarg, so name the one the product added. `plan_only` is
+    # `report_only` (workspace_env.py:2812), False unless the caller asks
+    # for the report (workspace_env.py:2751), and this call asks nothing.
+    assert kwargs_seen[0]["plan_only"] is False
 
 
 def test_bootstrap_env_init_generated_identity_beats_inconsistent_caller_network(

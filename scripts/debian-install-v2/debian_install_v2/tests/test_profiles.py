@@ -124,6 +124,7 @@ def test_stage_two_applies_optional_zswap_and_cgroup_configuration_from_profile(
     monkeypatch.setattr(installer, "_configure_ksm", lambda: events.append("ksm"))
     monkeypatch.setattr(installer, "_configure_oomd", lambda: events.append("oomd"))
     monkeypatch.setattr(installer, "_configure_fstrim", lambda: events.append("fstrim"))
+    monkeypatch.setattr(installer, "_configure_tmp_size", lambda: events.append("tmp-size"))
     monkeypatch.setattr(installer, "_configure_auto_reboot", lambda: events.append("auto-reboot"))
     monkeypatch.setattr(installer, "_apply_known_swap_shape", lambda: events.extend(["swap-shape", "table-write"]))
     monkeypatch.setattr(installer, "_ensure_disk_transaction_manifest", lambda: events.append("disk-manifest"))

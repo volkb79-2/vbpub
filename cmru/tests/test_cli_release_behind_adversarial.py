@@ -28,7 +28,7 @@ def fake_release_preflight(monkeypatch):
     )
     monkeypatch.setattr(
         cli, "_project_config_paths_at_snapshot",
-        lambda _root, _base, _config, _configs, names: {
+        lambda _root, _base, _config, _configs, names, **_kwargs: {
             name: Path(name) / "cmru.toml" for name in names
         },
     )
@@ -60,7 +60,7 @@ def test_release_uses_fetched_origin_and_moved_config_path_when_local_main_is_be
     )
     monkeypatch.setattr(
         cli, "_project_config_paths_at_snapshot",
-        lambda *_args: {"demo": Path("new/demo/cmru.toml")},
+        lambda *_args, **_kwargs: {"demo": Path("new/demo/cmru.toml")},
     )
     workspace_args = {}
     handed = []
@@ -77,7 +77,8 @@ def test_release_uses_fetched_origin_and_moved_config_path_when_local_main_is_be
         lambda *args, **kwargs: transaction._SyncLocalMainResult(True),
     )
     exc = cli.main([
-            "release", "demo", "--config", str(tmp_path / "cmru.orchestration.toml"),
+            "release", "demo", "--from-origin-main",
+            "--config", str(tmp_path / "cmru.orchestration.toml"),
             "--discard", "logs", "--discard", "artifacts",
         ])
     assert exc == 0
@@ -88,6 +89,7 @@ def test_release_uses_fetched_origin_and_moved_config_path_when_local_main_is_be
         "git_auth": cli.GitHubGitAuth(owner="o", repo="r", token="token"),
         "require_remote_branch_absent": False,
         "feature_source": False,
+        "source_mode": "origin-main",
     }
     # The parent hands its already-resolved credential to the child; it copies
     # no secret file into the release worktree.
@@ -129,7 +131,7 @@ def test_release_ref_flag_overrides_the_ahead_of_origin_comparison_ref(monkeypat
         lambda *args, **kwargs: transaction._SyncLocalMainResult(True),
     )
     exc = cli.main([
-            "release", "demo", "--config", str(tmp_path / "cmru.toml"),
+            "release", "demo", "--from-origin-main", "--config", str(tmp_path / "cmru.toml"),
             "--discard", "logs", "--discard", "artifacts",
             "--ahead-check-ref", "origin/main",
         ])
@@ -166,7 +168,7 @@ def test_release_ref_flag_defaults_to_main_when_omitted(monkeypatch, tmp_path):
         lambda *args, **kwargs: transaction._SyncLocalMainResult(True),
     )
     exc = cli.main([
-            "release", "demo", "--config", str(tmp_path / "cmru.toml"),
+            "release", "demo", "--from-origin-main", "--config", str(tmp_path / "cmru.toml"),
             "--discard", "logs", "--discard", "artifacts",
         ])
     assert exc == 0

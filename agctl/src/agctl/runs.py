@@ -6,6 +6,7 @@ no transcript, and never decides whether a lock is held (that is `sources`, whic
 
 * the outcome, with the documented rule that any `REVIEW-*` token wins over `EXIT=0` (a review
   that modified the tree did not pass);
+* the receipt and material path classes (`receipt`, `legacy-material`, `material`, `anomaly`);
 * the live context (`latest_total_tokens`) of a `.live` file;
 * the last `READY`/`YIELD` line of `.last.txt`, which is how the `<run>-y<N>` yield chain is
   evidenced (E-021);
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import json
 import re
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -37,7 +39,9 @@ RUN_SCHEMA = "agctl-run/1"
 REGISTRY_STATES = ("launching", "running", "ended")
 
 # The extensions of a legacy record set, longest suffix first so `last.txt` is not read as `txt`.
-EXTENSIONS = ("last.txt", "done", "live", "wt", "route", "thread", "lock")
+# `review` is the review OWNER's receipt, not a verdict: its presence means the wrapper has
+# claimed the name and has not finished adjudicating (AGC-30 #4).
+EXTENSIONS = ("last.txt", "done", "live", "review", "wt", "route", "thread", "lock")
 
 OUTCOME_PREFIX = "OUTCOME="
 EXIT_PREFIX = "EXIT="
@@ -71,11 +75,25 @@ class RunRecord:
     boundary: str
     mark: str
     registry_state: str = ""  # "launching"|"running"|"ended" of a run.json record
+    review_receipt_kind: str = "absent"  # receipt|legacy-material|anomaly|absent
+    review_material_kind: str = "absent"  # material|anomaly|absent
     paths: dict[str, Path] = field(default_factory=dict, repr=False)
 
     def state(self) -> str:
-        """`ended` or `active`; DIED is the caller's decision from the lock, never this reader's."""
+        """`ended` or `active`; DIED is the caller's decision from the lock, never this reader's.
 
+        A review OWNER's receipt (`<run>.review`) outranks `.done`. Legacy material at that
+        spelling and anomalous receipt/material paths also fail closed: they cannot turn a
+        successful `.done` into an ordinary ended run. Current `.review-d/` material is
+        classified and displayed, but does not by itself replace the child's `.done` result.
+        """
+
+        if (
+            "review" in self.files
+            or self.review_receipt_kind in {"receipt", "legacy-material", "anomaly"}
+            or self.review_material_kind == "anomaly"
+        ):
+            return ACTIVE
         if self.registry_state == "ended" or "done" in self.files:
             return ENDED
         return ACTIVE
@@ -302,6 +320,30 @@ def extension_of(name: str) -> str:
     return ""
 
 
+def _review_path_kind(path: Path) -> str:
+    """Classify one present review path without following symlinks.
+
+    `.review` is either a receipt file or legacy material directory. `.review-d`
+    is current material and must be a directory. Symlinks (including dangling
+    ones), unsupported file types, and a path that vanished after listing are
+    anomalies rather than absence.
+    """
+
+    try:
+        mode = path.lstat().st_mode
+    except OSError:
+        return "anomaly"
+    if stat.S_ISLNK(mode):
+        return "anomaly"
+    if path.name.endswith(".review-d"):
+        return "material" if stat.S_ISDIR(mode) else "anomaly"
+    if stat.S_ISREG(mode):
+        return "receipt"
+    if stat.S_ISDIR(mode):
+        return "legacy-material"
+    return "anomaly"
+
+
 def _registry_value(document: dict[str, object], key: str) -> str:
     value = document.get(key)
     return value if isinstance(value, str) else ""
@@ -312,6 +354,7 @@ def _record(
     source: str,
     paths: dict[str, Path],
     registry: dict[str, object] | None,
+    review_kinds: dict[str, str] | None = None,
 ) -> RunRecord:
     exit_code, outcome, review = parse_done(bounded.head(paths["done"]) if "done" in paths else None)
     tokens, _updated = parse_live(bounded.head(paths["live"]) if "live" in paths else None)
@@ -364,6 +407,8 @@ def _record(
         boundary=boundary,
         mark=mark,
         registry_state=registry_state,
+        review_receipt_kind=(review_kinds or {}).get("receipt", "absent"),
+        review_material_kind=(review_kinds or {}).get("material", "absent"),
     )
 
 
@@ -377,6 +422,7 @@ def read(config) -> RunSet:
     paths: dict[str, dict[str, Path]] = {}
     sources: dict[str, str] = {}
     registries: dict[str, dict[str, object]] = {}
+    review_kinds: dict[str, dict[str, str]] = {}
     readable: list[str] = []
     unreadable: list[tuple[str, str]] = []
     for directory in config.runs_dirs:
@@ -388,7 +434,29 @@ def read(config) -> RunSet:
             continue
         readable.append(str(directory))
         for entry in entries:
+            review_suffix = next(
+                (
+                    suffix
+                    for suffix in (".review-d", ".review")
+                    if entry.name.endswith(suffix) and len(entry.name) > len(suffix)
+                ),
+                "",
+            )
+            if review_suffix:
+                run_id = entry.name[: -len(review_suffix)]
+                slot = "material" if review_suffix == ".review-d" else "receipt"
+                kind = _review_path_kind(entry)
+                slot_kinds = review_kinds.setdefault(run_id, {})
+                paths.setdefault(run_id, {})
+                sources.setdefault(run_id, str(directory))
+                if slot not in slot_kinds:
+                    slot_kinds[slot] = kind
+                    if slot == "receipt" and kind == "receipt":
+                        paths[run_id].setdefault("review", entry)
+                continue
             if entry.is_dir():
+                # Remaining directories are registry records; the two review
+                # path spellings were classified above before this branch.
                 document = parse_registry(bounded.head(entry / RUN_JSON), entry.name)
                 if document is not None:
                     registries.setdefault(entry.name, document)
@@ -404,7 +472,13 @@ def read(config) -> RunSet:
             paths.setdefault(run_id, {}).setdefault(extension, entry)
             sources.setdefault(run_id, str(directory))
     records = tuple(
-        _record(run_id, sources[run_id], paths[run_id], registries.get(run_id))
+        _record(
+            run_id,
+            sources[run_id],
+            paths[run_id],
+            registries.get(run_id),
+            review_kinds.get(run_id),
+        )
         for run_id in sorted(paths)
     )
     return RunSet(

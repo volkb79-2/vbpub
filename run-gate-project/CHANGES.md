@@ -9,7 +9,113 @@ KNOWN_ISSUES_TODO_BACKLOG.md and git history.
 
 ## [Unreleased]
 
+<!-- cmru: release history -->
+
+## [25.10.1] - 2026-12-17
+<!-- cmru: generated -->
+<!-- cmru: source-end=7091cf10a8fd4dad762da6cdc0db92d74c80b730 -->
+
+### Fixed
+- fix(run-gate): name both temp source paths (c82aa2138)
+- fix(run-gate): protect configured scratch ancestors from prune (d434b7566)
+- fix(run-gate): validate translated scratch mount source (10d9c564a)
+- fix(run-gate): refuse container-local mount roots (a5f312ba0)
+- fix(run-gate, tester-unified): the review's three findings (af7286dcd)
+- fix(run-gate): remove all pragmas -- this project forbids them (05a902d23)
+- fix(run-gate): a pragma'd arm must not carry a comment block (ca8c75673)
+- fix(gates): document and verify host worker cap forwarding (2c8b9a217)
+- fix(assay): mark infrastructure identity opt-outs (6d27a8550)
+- fix(run-gate): close event file review r2 lows (RG-329, RG-331) (447afdb08)
+- fix(run-gate): close event-file review follow-ups (d912c660a)
+- fix(run-gate): harden job event write and mount contracts (d4f511206)
+- fix(run-gate): validate event container identities (dbbdb48d4)
+- fix(run-gate): harden event identity and sink checks (9fcdbebdd)
+
+### Changed
+- run-gate: test current tester image preflight behavior (a81f59bd5)
+- run-gate: protect configured scratch base during prune (ade4d51db)
+- run-gate: clarify temp root documentation (40e5dbd7b)
+- run-gate: allow explicit private scratch temp root (f573761be)
+- run-gate: a promoted follower carries the record it decided from (RG-s2) (b439652d8)
+- run-gate: file RG-340 and RG-341 (RG-s2 review lows) (b1c13ea5a)
+- run-gate: fix the unverified adopt shape and pin the recheck and follower decisions (RG-s2) (5ee2ad7e9)
+- run-gate: decide the skipped recheck from the run record, tolerate a missing retain attribute (RG-s2) (f5eac916d)
+- run-gate: changelog, help and backlog for RG-s2 (080252450)
+- run-gate: document retain on every emitter (RG-s2) (63ab12614)
+- run-gate: pin the skipped recheck and the retaining sequence member (RG-s2 T6) (9f1791890)
+- run-gate: tests for retain on every emitter -- sequence and bare-host (RG-s2 T5) (dccc6d7a8)
+- run-gate: tests for retain on every emitter -- exec and adopted (RG-s2 T5) (e51819b5c)
+- run-gate: tests for retain on every emitter (RG-s2 T5) (aed04c375)
+- run-gate: make the dry-run removal assertion able to fail (RG-s1 L2) (a30257585)
+- run-gate: amend the two RG-s1 pins to what T5 requires (RG-s2) (d7e88b9eb)
+- run-gate: fix the exec retain forwarding syntax (RG-s2) (1cbc60805)
+- run-gate: follower words the keep line from the promotion's own decision (RG-s1 L1, L3) (748d76a00)
+- run-gate: forward the retain request to sequence members; skip the recheck of a retained run (RG-s2) (912bd1966)
+- run-gate: write retain on every lane-started emitter (RG-s2) (9e06f4f00)
+- run-gate: mark the exhaustive absent-container branch (RG-s1 coverage) (a025bd0cc)
+- run-gate: the retained follower test marks the record on disk (RG-s1 r6) (bc579c307)
+- run-gate: direct tests for the --fresh retained refusal and owner reading (RG-s1 r5) (bee726f54)
+- run-gate: case-4 dry-run test and the one-call-site docstring (RG-s1 r2) (31669c3a0)
+- run-gate: a retained follower failure no longer claims a removal (RG-s1 r2) (5212bfba0)
+- run-gate: file RG-337 (723f839ea)
+- run-gate: fix five RG-s1 tests found by the gate (c4bda3a21)
+- run-gate: docs for the RG-s1 review fixes (ecc933958)
+- run-gate: docs for the RG-s1 review fixes (16fbcb5f2)
+- run-gate: the escape shim's identity inspect answers its own exit code (RG-s1 fix tests) (cd19642a9)
+- run-gate: tests for the unreadable retained marker (RG-s1 fix tests) (df7484115)
+- run-gate: tests for the unknown-schema retained refusal (RG-s1 fix tests) (bce57c457)
+- run-gate: tests for the escape ordering and identity probe (RG-s1 fix tests) (2adf71f72)
+- run-gate: an unreadable retained marker keeps the container (RG-s1 fix) (381246626)
+- run-gate: refuse an unknown-schema retained record (RG-s1 fix) (c6f8d6d63)
+- run-gate: --dry-run never removes a retained container; the escape runs only under --fresh (RG-s1 fix) (9fae617db)
+- fleetd: FD-s1 review lows filed; FD-067 note --fresh row (RG-s1 run 5) (5e4796ce8)
+- run-gate: document lane container retention (RG-s1 run 5 docs) (c60bd5935)
+- run-gate: assert the refused rewrite still carried the flag (RG-s1 run 4 tests) (4ba5e1da4)
+- run-gate: tests for retention leftovers (RG-s1 run 4 tests) (d3449339b)
+- run-gate: tests for the retained --fresh escape (RG-s1 run 4 tests) (5a7f64a9b)
+- run-gate: --fresh removes a retained container only when ownership and state are proven (RG-s1 run 4 code) (6ae15c5c4)
+- run-gate: tests for retained record reconcile, second group (RG-s1 run 3 tests) (d7d065404)
+- run-gate: tests for retained record reconcile, first group (RG-s1 run 3 tests) (c0c73a0df)
+- run-gate: reconcile a retained lane record, recorded flag (RG-s1 run 3 code) (e49039886)
+- run-gate: tests for lane container retention, second group (RG-s1 run 2 tests) (39b13856a)
+- run-gate: promote_follower says it removes only when it does (RG-s1 run 2) (ecd3f5371)
+- run-gate: tests for lane container retention, first group (RG-s1 run 2 tests) (9dad71c20)
+- run-gate: keep the lane container and a retained record when retention applies (RG-s1 run 2 code) (9708d47d5)
+- run-gate: add --retain-lane-container, parsed and refused only (RG-s1 run 1) (debaab4a9)
+- Test run-gate event flags ignore environment (44f8913e0)
+- Guard nested run-gate event file mounts (e63610db4)
+- Document Run-Gate job event contract (885b438a1)
+- Forward nested lane starts through the parent event stream (f88fe6971)
+- Record run-gate verdicts and isolate nested events (9cc403fb9)
+- Emit run-gate lane start events (acfff9cb6)
+- Add run-gate job event options and writer (add430a52)
+
+### Documentation
+- docs(run-gate): document temp root mount restrictions (81ae31a2d)
+- docs(run-gate): document temp root mount restrictions (cdbfad518)
+- docs(run-gate): clarify temp root disclosure defaults (7610bdee3)
+- docs(gates): clarify empty xdist host cap handling (31799f4b1)
+- docs(run-gate): --fresh retained-record escape in help and CHANGES (RG-s1 run 4 text) (07d6277e5)
+
+### Testing
+- test(run-gate): cover sequence temp root admission ordering (d29052bf0)
+- test(run-gate): cover live temp root lane placement (46d9ab9d3)
+- test(run-gate): cover prune refusal for invalid temp root (adda4a877)
+- test(run-gate): cover configured prune entry types (e3259c1ad)
+- test(run-gate): create roots for mount mapping cases (04b59df6c)
+- test(run-gate): cover central temp root end to end (de1e26196)
+- test(run-gate): pin the two no-scratch-run dispatch arms (b9f878376)
+- test(run-gate): cover the temp-root doctor arms and the dispatch hand-off (46e1e0bde)
+- test(run-gate): call the entry point in-process so the refusal arms are covered (2a72ff299)
+- test(run-gate): pin builder prerequisite refusal text (16ec4b4cc)
+- test(run-gate): close job event coverage gaps (dbc1b0c4e)
+
+<!-- cmru: pending release notes begin -->
 ### Added
+- run-gate: optional project or central `[defaults].temp_root` places its
+  private scratch in an explicitly chosen host-visible directory, so callers
+  can deviate from `/tmp` without changing the existing default or fallback
+  (RG-258 partial).
 - run-gate: paired `--event-file` and `--job-id` flags emit host-owned
   `lane-started` and `lane-verdict` JSONL events for fleet runners (RG-329,
   rev 78).
@@ -98,7 +204,7 @@ KNOWN_ISSUES_TODO_BACKLOG.md and git history.
 ### Documentation
 - docs(run-gate): document RG-329's event-file contract and verdict acceptance
   rule (rev 78).
-<!-- cmru: release history -->
+<!-- cmru: pending release notes end -->
 
 ## [25.10.0] - 2026-11-26
 <!-- cmru: generated -->

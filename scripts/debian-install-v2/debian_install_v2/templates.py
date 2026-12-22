@@ -383,7 +383,7 @@ vm.dirty_background_ratio = 5
 # The script takes the file to adjust as $1 so it is testable without /proc.
 MIN_FREE_FLOOR_SCRIPT = """\
 #!/bin/sh
-# /usr/local/sbin/vbpub-min-free-floor [PROC_FILE]
+# /usr/lib/vbpub/vbpub-min-free-floor [PROC_FILE]
 # Raise vm.min_free_kbytes to FLOOR_KB only when the kernel's value is lower;
 # never lower it (larger-RAM hosts compute a higher value themselves).
 set -eu
@@ -418,10 +418,154 @@ Before=sysinit.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/local/sbin/vbpub-min-free-floor
+ExecStart=/usr/lib/vbpub/vbpub-min-free-floor
 
 [Install]
 WantedBy=sysinit.target
+"""
+
+
+# Fstab rows are installer-owned but marked noauto: that keeps
+# systemd-fstab-generator from creating a swap unit pulled through a device
+# unit with a five-second coldplug timeout. This script is the one activation
+# path. It waits for the named PARTUUID paths, applies the priority/discard
+# policy recorded in fstab, and names the exact source that did not activate.
+SWAP_ACTIVATE_SCRIPT = """\
+#!/bin/sh
+# /usr/lib/vbpub/vbpub-swap-activate
+# Activate and verify every installer-owned swap row in /etc/fstab.
+set -u
+SWAPON=${VBPUB_SWAPON:-/usr/sbin/swapon}
+FSTAB=${VBPUB_FSTAB:-/etc/fstab}
+WAIT_SECONDS=${VBPUB_SWAP_WAIT_SECONDS:-15}
+case "$WAIT_SECONDS" in
+  ""|*[!0-9]*) echo "vbpub-swap-activate: invalid VBPUB_SWAP_WAIT_SECONDS=$WAIT_SECONDS" >&2; exit 1 ;;
+esac
+
+active_swap() {
+  _active_swap_names=$("$SWAPON" --show=NAME --noheadings) || return 1
+  printf '%s\n' "$_active_swap_names"
+}
+
+canonical_swap_path() {
+  _canonical_swap_path=$(readlink -f "$1" 2>/dev/null) || return 1
+  [ -n "$_canonical_swap_path" ] || return 1
+  printf '%s\n' "$_canonical_swap_path"
+}
+
+resolve_source() {
+  case "$1" in
+    PARTUUID=*) printf '%s\n' "/dev/disk/by-partuuid/${1#PARTUUID=}" ;;
+    UUID=*) printf '%s\n' "/dev/disk/by-uuid/${1#UUID=}" ;;
+    LABEL=*) printf '%s\n' "/dev/disk/by-label/${1#LABEL=}" ;;
+    PARTLABEL=*) printf '%s\n' "/dev/disk/by-partlabel/${1#PARTLABEL=}" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+rows=$(awk '$1 !~ /^#/ && $3 == "swap" { print $1 "|" $4 }' "$FSTAB")
+[ -n "$rows" ] || { echo "vbpub-swap-activate: no swap rows in $FSTAB" >&2; exit 1; }
+
+# Wait for the names, not for systemd's generated device-unit timeout. A boot
+# that cannot resolve every configured source fails swap.target by name.
+deadline=$(( $(cut -d. -f1 /proc/uptime) + WAIT_SECONDS ))
+while :; do
+  missing=""
+  for row in $rows; do
+    source=${row%%|*}
+    path=$(resolve_source "$source")
+    [ -e "$path" ] || missing="$missing $path"
+  done
+  [ -z "$missing" ] && break
+  if [ "$(cut -d. -f1 /proc/uptime)" -ge "$deadline" ]; then
+    echo "vbpub-swap-activate: swap device path(s) absent after ${WAIT_SECONDS}s:$missing" >&2
+    exit 1
+  fi
+  sleep 0.2
+done
+
+active=$(active_swap) || {
+  echo "vbpub-swap-activate: could not inspect active swap sources with $SWAPON --show=NAME --noheadings" >&2
+  exit 1
+}
+activation_failures=""
+for row in $rows; do
+  source=${row%%|*}
+  options=${row#*|}
+  path=$(resolve_source "$source")
+  canonical=$(canonical_swap_path "$path") || {
+    echo "vbpub-swap-activate: could not canonicalize existing swap path $path" >&2
+    exit 1
+  }
+  printf '%s\n' "$active" | grep -Fxq "$canonical" && continue
+  priority=""
+  discard=""
+  old_ifs=$IFS
+  IFS=,
+  set -f
+  for option in $options; do
+    case "$option" in
+      pri=*) priority=${option#pri=} ;;
+      discard=*) discard=${option#discard=} ;;
+      discard) discard=both ;;
+    esac
+  done
+  set +f
+  IFS=$old_ifs
+  set -- "$path"
+  [ -z "$priority" ] || set -- "$@" -p "$priority"
+  if [ "$discard" = "both" ]; then
+    set -- "$@" --discard
+  elif [ -n "$discard" ]; then
+    set -- "$@" "--discard=$discard"
+  fi
+  if ! "$SWAPON" "$@"; then
+    activation_failures="$activation_failures $source($path)"
+  fi
+done
+
+active=$(active_swap) || {
+  echo "vbpub-swap-activate: could not inspect active swap sources with $SWAPON --show=NAME --noheadings" >&2
+  exit 1
+}
+missing=""
+for row in $rows; do
+  source=${row%%|*}
+  path=$(resolve_source "$source")
+  canonical=$(canonical_swap_path "$path") || {
+    echo "vbpub-swap-activate: could not canonicalize existing swap path $path" >&2
+    exit 1
+  }
+  printf '%s\n' "$active" | grep -Fxq "$canonical" || missing="$missing $source($canonical)"
+done
+if [ -n "$activation_failures" ]; then
+  echo "vbpub-swap-activate: activation incomplete; swapon failed for:$activation_failures; inactive after activation:$missing" >&2
+  exit 1
+fi
+[ -z "$missing" ] || {
+  echo "vbpub-swap-activate: fstab swap source(s) inactive after activation:$missing" >&2
+  exit 1
+}
+echo "vbpub-swap-activate: every configured swap source is active"
+"""
+
+
+SWAP_ACTIVATE_SERVICE = """\
+[Unit]
+Description=Activate and verify fstab swap partitions
+DefaultDependencies=no
+After=zswap-config.service
+Before=swap.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/vbpub/vbpub-swap-activate
+FailureAction=none
+TimeoutStartSec=30s
+
+[Install]
+RequiredBy=swap.target
 """
 
 
@@ -666,6 +810,48 @@ FSTRIM_OVERRIDE = """\
 OnCalendar=
 OnCalendar=daily
 """
+
+
+TMP_MOUNT_UNIT = "tmp.mount"
+TMP_MOUNT_DROPIN = "90-vbpub-tmp-size.conf"
+TMP_MOUNT_DROPIN_DIR = f"/etc/systemd/system/{TMP_MOUNT_UNIT}.d"
+TMP_MOUNT_DROPIN_PATH = f"{TMP_MOUNT_DROPIN_DIR}/{TMP_MOUNT_DROPIN}"
+# The stock tmp.mount [Mount] Options= string this installer re-states. A
+# systemd `Options=` assignment is a string LIST, so an overriding drop-in
+# REPLACES the whole value: dropping any of these would silently change
+# permissions (mode=1777), atime policy (strictatime), the nosuid/nodev
+# restrictions or the inode ceiling. `size=` is the ONLY member this
+# installer rewrites; the value comes from the installer's resolved rule.
+# Docs: docs/DESIGN-GUIDE.md "The /tmp tmpfs ceiling".
+TMP_MOUNT_STOCK_OPTIONS_WITHOUT_SIZE = (
+    "mode=1777",
+    "strictatime",
+    "nosuid",
+    "nodev",
+    "nr_inodes=1m",
+)
+
+
+def render_tmp_mount_dropin(size_gib: int) -> str:
+    """Render the tmp.mount drop-in that caps /tmp at ``size_gib``.
+
+    The stock unit keeps its other options because this assignment restates
+    them beside the resolved size; anything from the stock Options= list that
+    is NOT restated here is lost at the next boot.
+    """
+    if isinstance(size_gib, bool) or not isinstance(size_gib, int) or size_gib < 1:
+        raise ValueError(f"tmp.mount size must be a positive whole-GiB integer: {size_gib!r}")
+    options = ",".join(
+        [f"size={size_gib}G", *TMP_MOUNT_STOCK_OPTIONS_WITHOUT_SIZE]
+    )
+    return (
+        "# Managed by debian-install-v2.\n"
+        "# Explicit /tmp tmpfs ceiling; the stock `size=50%` (of RAM) is\n"
+        "# deliberately not inherited. Replaces the unit's whole Options=\n"
+        "# string, so every stock option is restated here.\n"
+        "[Mount]\n"
+        f"Options={options}\n"
+    )
 
 
 # Reusable Telegram/Mattermost notifier — any unit/timer/script can call this instead of
@@ -1034,13 +1220,18 @@ blockdev --rereadpt "$DISK" 2>/dev/null || true
 """
 
 
+# The stage-two unit's retry guard must not trust stage2_done: that marker is
+# returned to customScript callers, who may write it after stage one and before
+# the reboot-crossing stage two has run. Only the installer writes this sentinel.
+STAGE2_INSTALLER_COMPLETE_SENTINEL = "stage2_installer_complete"
+
 STAGE2_SERVICE = """\
 [Unit]
 Description=vbpub debian install stage2
 After=network-online.target local-fs.target
 Wants=network-online.target
 ConditionPathExists={state_dir}/stage1_done
-ConditionPathExists=!{state_dir}/stage2_done
+ConditionPathExists=!{state_dir}/{installer_complete_sentinel}
 OnFailure={failed_unit}
 
 [Service]
