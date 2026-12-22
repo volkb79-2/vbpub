@@ -15,7 +15,8 @@ records, Path A mounting, and the guarded Path B wizard.
 | Build | Support status | Evidence and limits |
 |---|---|---|
 | `27.0.0-RC.1` | Supported, exact build registered. | Path A/B API and UI acceptance passed. Update creates a stock `/usr` in a new BE; the old BE retains its patch. |
-| `27.0.0-RC.2`, GA and `27.0.x` | Register each exact build as it appears and passes acceptance. | No unregistered build is accepted by a version-prefix match. |
+| `27.0.1` | Registered, exact build; live acceptance is the next package. | Its 19 pre-patch hashes and all nine zero-fuzz hunks pass against the released ISO's middleware tree; nine hunks were re-anchored for this release. No install, update/reapply, API/UI or boot evidence yet. |
+| `27.0.0-RC.2` and later unregistered `27.0.x` builds | Register each exact build as it appears and passes acceptance. | No unregistered build is accepted by a version-prefix match. |
 | v27 Nightlies | One rolling pre-RC.2 bridge; retire when RC.2 is registered. | `27.0.0-MASTER+20261029-173417` is registered. Exact-source, update/reapply survival, patch checks, and API acceptance passed; the latest UI lane refused on its fresh-target guard. |
 | v28 Nightlies | One rolling base, always the latest nightly. | `28.0.0-MASTER+20261029-175210` is the sole registered v28 nightly. Older builds are refused after retarget. |
 

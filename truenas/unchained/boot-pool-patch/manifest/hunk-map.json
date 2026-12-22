@@ -1999,6 +1999,1032 @@
       ]
     },
     {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/vm/info.py",
+      "hunk": 1,
+      "hunk_sha256": "7ec867864d41f017aca5297dc206a96b9ec00168faf0f8e55d98d888dfb59697",
+      "legacy_changed_lines": 1,
+      "legacy_patch": "middleware.patch",
+      "series_change_ids": [
+        "tcg-virtualization-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "tcg-virtualization-api",
+          "changed_lines": 1
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/vm/info.py",
+      "hunk": 2,
+      "hunk_sha256": "2536022206e538239027610559fa3bd92f13d8edc24fa6e13d75cd90a31286a2",
+      "legacy_changed_lines": 2,
+      "legacy_patch": "middleware.patch",
+      "series_change_ids": [
+        "tcg-virtualization-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "tcg-virtualization-api",
+          "changed_lines": 2
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/vm/info.py",
+      "hunk": 3,
+      "hunk_sha256": "4cbe3879ac7d19dbd0f8aeac08351b67d65d40fed6a48b14094c496a5f4ef29f",
+      "legacy_changed_lines": 5,
+      "legacy_patch": "middleware.patch",
+      "series_change_ids": [
+        "tcg-virtualization-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "tcg-virtualization-api",
+          "changed_lines": 5
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/vm/info.py",
+      "hunk": 4,
+      "hunk_sha256": "cc0ab4fc6865709d3bf4cc26dc6d2f3e92a8bcd7c6741544b2647ac6b3a43567",
+      "legacy_changed_lines": 3,
+      "legacy_patch": "middleware.patch",
+      "series_change_ids": [
+        "tcg-virtualization-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "tcg-virtualization-api",
+          "changed_lines": 3
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/boot.py",
+      "hunk": 5,
+      "hunk_sha256": "c16dba35d762dab00f01923d716a1d1925fd285fdb30f048822b588787f63cb3",
+      "legacy_changed_lines": 1,
+      "legacy_patch": "middleware.patch",
+      "series_change_ids": [
+        "path-b-boot-attach-guard"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "path-b-boot-attach-guard",
+          "changed_lines": 1
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/async_validators.py",
+      "hunk": 1,
+      "hunk_sha256": "dfc4719512015ef40fd0c6be9fae969d8d323587c784e9894306268f65013a2b",
+      "legacy_changed_lines": 8,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "path-a-dataset-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "path-a-dataset-api",
+          "changed_lines": 8
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/async_validators.py",
+      "hunk": 2,
+      "hunk_sha256": "b3aa9d9315befb0dc416e55cb6bf58ba8a2820ea04454c0ffd4338b427381c97",
+      "legacy_changed_lines": 31,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "path-a-dataset-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "path-a-dataset-api",
+          "changed_lines": 34
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/async_validators.py",
+      "hunk": 3,
+      "hunk_sha256": "2f4099b00a88bfee5d60d771c3d3e46ff90604417054d426059da344a7c3e43d",
+      "legacy_changed_lines": 40,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "path-a-dataset-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "path-a-dataset-api",
+          "changed_lines": 43
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/dataset_query_utils.py",
+      "hunk": 4,
+      "hunk_sha256": "d45b88831be594f07ededb397e844dfcb444c717db01919cad1f813bb0e5893c",
+      "legacy_changed_lines": 1,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "path-a-dataset-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "path-a-dataset-api",
+          "changed_lines": 1
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/dataset_query_utils.py",
+      "hunk": 5,
+      "hunk_sha256": "875f367dc8ef9a6742bddb9422913acbbe7b20c2412e8c264af3b423a12039ae",
+      "legacy_changed_lines": 8,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "path-a-dataset-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "path-a-dataset-api",
+          "changed_lines": 8
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/dataset_query_utils.py",
+      "hunk": 6,
+      "hunk_sha256": "db6e3ec5cf5f562470b5cda7b9e4cb63d25e5a2307ed3dac666f681c9c5e864a",
+      "legacy_changed_lines": 1,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "path-a-dataset-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "path-a-dataset-api",
+          "changed_lines": 1
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/dataset.py",
+      "hunk": 7,
+      "hunk_sha256": "c0975f2ac1d376c0419247fe3604eb07240b10294d7ec2d517b241006bfc3f0f",
+      "legacy_changed_lines": 4,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "path-a-dataset-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "path-a-dataset-api",
+          "changed_lines": 5
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/dataset.py",
+      "hunk": 8,
+      "hunk_sha256": "c9b3d96d5697d200b1013fb4312a1773d8b3c21b99ffa43f7b562d7bc2cd8099",
+      "legacy_changed_lines": 4,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "path-a-dataset-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "path-a-dataset-api",
+          "changed_lines": 5
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/dataset.py",
+      "hunk": 9,
+      "hunk_sha256": "17b03e00bdd5b8306282addf259760c34fdb1105bcf202010163191897ec04d9",
+      "legacy_changed_lines": 29,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "path-a-dataset-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "path-a-dataset-api",
+          "changed_lines": 34
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/dataset.py",
+      "hunk": 10,
+      "hunk_sha256": "d05199422eb7c3d8ddadb93e4a0aa4c5fef31e15cdffcbd745d2acaf75c961b6",
+      "legacy_changed_lines": 15,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "path-a-dataset-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "path-a-dataset-api",
+          "changed_lines": 23
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/dataset.py",
+      "hunk": 11,
+      "hunk_sha256": "9d039402c6c56237acdec76fb8a426d3f3e2c7dc0156467be32f5e492bca70b3",
+      "legacy_changed_lines": 9,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "path-a-dataset-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "path-a-dataset-api",
+          "changed_lines": 14
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/dataset.py",
+      "hunk": 12,
+      "hunk_sha256": "8f2232580aa4b65cf1e6a9ceeb7d86cf004fbf353468b1b2d8c102f560f0cbe6",
+      "legacy_changed_lines": 3,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "path-a-dataset-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "path-a-dataset-api",
+          "changed_lines": 5
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/dataset.py",
+      "hunk": 13,
+      "hunk_sha256": "c13b1131f21c50d9b57273c611895b95eadb9791b98745e9da9f046e22b20009",
+      "legacy_changed_lines": 7,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "path-a-dataset-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "path-a-dataset-api",
+          "changed_lines": 13
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/dataset.py",
+      "hunk": 14,
+      "hunk_sha256": "2ee8573a61597227fc338daf8fdb12efa408372d7f31d2cf1005712695995e5b",
+      "legacy_changed_lines": 6,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "path-a-dataset-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "path-a-dataset-api",
+          "changed_lines": 7
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/dataset.py",
+      "hunk": 15,
+      "hunk_sha256": "01ba20c5c31ed0aa8185b6e4e49bf429386b7ef6095696f696ee5c864e62b401",
+      "legacy_changed_lines": 3,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "path-a-dataset-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "path-a-dataset-api",
+          "changed_lines": 3
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/dataset.py",
+      "hunk": 16,
+      "hunk_sha256": "162e20d40982cd9c2f0a82e178614f59da6b1851c84f454916b802e2862ba16b",
+      "legacy_changed_lines": 5,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "path-a-dataset-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "path-a-dataset-api",
+          "changed_lines": 6
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/dataset.py",
+      "hunk": 17,
+      "hunk_sha256": "d698e73ec327abd008995694ae58c23eea7ec88334fa8fef670ee8f199c776a1",
+      "legacy_changed_lines": 21,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "path-a-dataset-api"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "path-a-dataset-api",
+          "changed_lines": 27
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/container/container.py",
+      "hunk": 18,
+      "hunk_sha256": "24d85416bbb59ceca6d55e8b8cc63666f3d9af47bfaab222420d4cf1b8d92ea6",
+      "legacy_changed_lines": 1,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "container-user-data-storage"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "container-user-data-storage",
+          "changed_lines": 1
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/container/container.py",
+      "hunk": 19,
+      "hunk_sha256": "6c97ce111c62d8cdefacf6dd69596484e66626f453254de2f2c936a7d805e4c8",
+      "legacy_changed_lines": 42,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "container-user-data-storage"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "container-user-data-storage",
+          "changed_lines": 42
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/container/dataset.py",
+      "hunk": 20,
+      "hunk_sha256": "bf31f382c7011ead2d713fbd411c87c059eaceb61753f8cdc667d86492d0afe1",
+      "legacy_changed_lines": 5,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "container-user-data-storage"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "container-user-data-storage",
+          "changed_lines": 5
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/container/dataset.py",
+      "hunk": 21,
+      "hunk_sha256": "3aeca0c577739a3fd647672f932ad32dad28ebdea3defa46d6290bcba81d0e4e",
+      "legacy_changed_lines": 4,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "container-user-data-storage"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "container-user-data-storage",
+          "changed_lines": 4
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/container/dataset.py",
+      "hunk": 22,
+      "hunk_sha256": "187b6b44cc42a9b7e30e702c87ccc11e97a74c40f31c34e623fba7fcfd0a3de2",
+      "legacy_changed_lines": 1,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "container-user-data-storage"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "container-user-data-storage",
+          "changed_lines": 1
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/container/dataset.py",
+      "hunk": 23,
+      "hunk_sha256": "d4fbb56ab08a955ee71339866dd6eba8920edcfd6f687026fe933d4693dcca73",
+      "legacy_changed_lines": 10,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "container-user-data-storage"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "container-user-data-storage",
+          "changed_lines": 10
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/container/utils.py",
+      "hunk": 24,
+      "hunk_sha256": "e2f58f41f107b85afe3d89722a68ffa3c65cbc1d35862bed3e3e29ca7473d95e",
+      "legacy_changed_lines": 6,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "container-user-data-storage"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "container-user-data-storage",
+          "changed_lines": 7
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/container/utils.py",
+      "hunk": 25,
+      "hunk_sha256": "3c57be33ebbb4e689b9a30f5d9afa3568b1340a5e6582bc9b8946fa3cebfa89c",
+      "legacy_changed_lines": 2,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "container-user-data-storage"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "container-user-data-storage",
+          "changed_lines": 2
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/container/utils.py",
+      "hunk": 26,
+      "hunk_sha256": "656729e99f8626cad86a8f84bef00a92a5d3fb688dc4ed9d5c2e1b11500f797f",
+      "legacy_changed_lines": 5,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "container-user-data-storage"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "container-user-data-storage",
+          "changed_lines": 5
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/container/utils.py",
+      "hunk": 27,
+      "hunk_sha256": "e112659be41c7ce73d3b23f2bad52b3998151fcab83b5ea079ae7d63b9f4f540",
+      "legacy_changed_lines": 12,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "container-user-data-storage"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "container-user-data-storage",
+          "changed_lines": 13
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/container/image.py",
+      "hunk": 28,
+      "hunk_sha256": "579115df198b2f94c1b59214a0bed5ad3802429f846f253e43d4983ab5f001af",
+      "legacy_changed_lines": 2,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "container-user-data-storage"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "container-user-data-storage",
+          "changed_lines": 2
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/container/image.py",
+      "hunk": 29,
+      "hunk_sha256": "b36dde803e25ffa190191c083efe3a763ea0fa77470731738ad85c546e14b2b6",
+      "legacy_changed_lines": 2,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "container-user-data-storage"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "container-user-data-storage",
+          "changed_lines": 2
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/container/lifecycle.py",
+      "hunk": 30,
+      "hunk_sha256": "753e9efb16c4442be2fc9932a60f4882fc98bf1a516db3c504081c293288c5f6",
+      "legacy_changed_lines": 6,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "container-user-data-storage"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "container-user-data-storage",
+          "changed_lines": 6
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/container/lifecycle.py",
+      "hunk": 31,
+      "hunk_sha256": "c2713e51d3ba3964d2585ce1834a6fe9fec4a5c0467fcf10a193655ac5260ba8",
+      "legacy_changed_lines": 6,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "container-user-data-storage"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "container-user-data-storage",
+          "changed_lines": 6
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/container/lifecycle.py",
+      "hunk": 32,
+      "hunk_sha256": "8b453eb02f72c493f05f28bd9643a3faffb115d37b9c6b2c077e230e4bebe3cc",
+      "legacy_changed_lines": 2,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "container-user-data-storage"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "container-user-data-storage",
+          "changed_lines": 2
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/vm/vm_devices.py",
+      "hunk": 33,
+      "hunk_sha256": "bf8dfb864c0f158b2d33ab0addd0dd6eb4132fc3de13333b13fdfb4d3030f96c",
+      "legacy_changed_lines": 4,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "workload-storage-path-guards"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "workload-storage-path-guards",
+          "changed_lines": 4
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/vm/vm_devices.py",
+      "hunk": 34,
+      "hunk_sha256": "93b1ea20e260e76255737327714ff433db2f4e74650818b20c571d03ce720f80",
+      "legacy_changed_lines": 4,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "workload-storage-path-guards"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "workload-storage-path-guards",
+          "changed_lines": 8
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/vm/vm_devices.py",
+      "hunk": 35,
+      "hunk_sha256": "5a49cfe7e1ac6e1587674fbaf742767a790c7efc394fcd99f7af036f03e905a7",
+      "legacy_changed_lines": 4,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "workload-storage-path-guards"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "workload-storage-path-guards",
+          "changed_lines": 8
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/vm/vm_devices.py",
+      "hunk": 36,
+      "hunk_sha256": "4f717f450acf35eaa22542455fd30b04a5c39f35fac96ea9f5f9e157904fb6ab",
+      "legacy_changed_lines": 4,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "workload-storage-path-guards"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "workload-storage-path-guards",
+          "changed_lines": 4
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/utils/libvirt/storage_devices.py",
+      "hunk": 37,
+      "hunk_sha256": "e9932687091d7d7e492233ad43eea3423edd2f23e991a283f99d34b8bf3090c1",
+      "legacy_changed_lines": 4,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "workload-storage-path-guards"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "workload-storage-path-guards",
+          "changed_lines": 4
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/utils/libvirt/storage_devices.py",
+      "hunk": 38,
+      "hunk_sha256": "5d03bf5c04397ebb1b4ad554ca58ed957595b3af4faf31c5fc7f78af8e651174",
+      "legacy_changed_lines": 4,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "workload-storage-path-guards"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "workload-storage-path-guards",
+          "changed_lines": 4
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/utils/libvirt/storage_devices.py",
+      "hunk": 39,
+      "hunk_sha256": "e6e4be88db765089b881aae75e7b0f744cf502845317bb9bb9a757aecff1add8",
+      "legacy_changed_lines": 40,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "workload-storage-path-guards"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "workload-storage-path-guards",
+          "changed_lines": 40
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/zfs/utils.py",
+      "hunk": 40,
+      "hunk_sha256": "a8fc224d71888c038db93457456f4217d0f9772a5a50f543bc104f9f874c62ff",
+      "legacy_changed_lines": 11,
+      "legacy_patch": "storage.patch",
+      "series_change_ids": [
+        "workload-storage-path-guards"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "workload-storage-path-guards",
+          "changed_lines": 11
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "truenas_pylibvirt/domain/vm/xml.py",
+      "hunk": 1,
+      "hunk_sha256": "0f0d243e4b08fc01f3855a9a1dc49bfedb2f07972baed2c85aa0cda580e2f7a8",
+      "legacy_changed_lines": 1,
+      "legacy_patch": "libvirt.patch",
+      "series_change_ids": [
+        "libvirt-qemu-fallback"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "libvirt-qemu-fallback",
+          "changed_lines": 1
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "truenas_pylibvirt/domain/vm/xml.py",
+      "hunk": 2,
+      "hunk_sha256": "b9b2581a96392d2f993ad4332bb17a28b86311d0c0e1231956eb22b980931b59",
+      "legacy_changed_lines": 2,
+      "legacy_patch": "libvirt.patch",
+      "series_change_ids": [
+        "libvirt-qemu-fallback"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "libvirt-qemu-fallback",
+          "changed_lines": 2
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/import_pool.py",
+      "hunk": 1,
+      "hunk_sha256": "eec0cd9c639a9659f25bb6c9fa8cf620893086ec3b47541b626af398d58f948d",
+      "legacy_changed_lines": 6,
+      "legacy_patch": "boot-mount.patch",
+      "series_change_ids": [
+        "boot-pool-user-data-mount"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "boot-pool-user-data-mount",
+          "changed_lines": 6
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/import_pool.py",
+      "hunk": 2,
+      "hunk_sha256": "3319eb8af359ff82b4876c7669728df4292a3b2378c0a7f380039ec1090793ba",
+      "legacy_changed_lines": 168,
+      "legacy_patch": "boot-mount.patch",
+      "series_change_ids": [
+        "boot-pool-user-data-mount"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "boot-pool-user-data-mount",
+          "changed_lines": 169
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/import_pool.py",
+      "hunk": 3,
+      "hunk_sha256": "13911cfe3aae0c504d1399bcdd9df923e4542e03f0cc611d6d3830b5513c6e4c",
+      "legacy_changed_lines": 7,
+      "legacy_patch": "boot-mount.patch",
+      "series_change_ids": [
+        "boot-pool-user-data-mount"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "boot-pool-user-data-mount",
+          "changed_lines": 8
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/dataset_info.py",
+      "hunk": 1,
+      "hunk_sha256": "1fa7257b9dcfc70d0fb86acbeeb89ad71c1909232b2276208b9600aaaadd017b",
+      "legacy_changed_lines": 5,
+      "legacy_patch": "zvol-blocksize.patch",
+      "series_change_ids": [
+        "boot-pool-zvol-default"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "boot-pool-zvol-default",
+          "changed_lines": 5
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/pool.py",
+      "hunk": 1,
+      "hunk_sha256": "7fe689b616051eb3fc4a9f4c9f7bec6f2dbcc6be596a4a8be269190741e6084a",
+      "legacy_changed_lines": 2,
+      "legacy_patch": "ui-pools.patch",
+      "series_change_ids": [
+        "boot-storage-pool-ui"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "boot-storage-pool-ui",
+          "changed_lines": 2
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/pool.py",
+      "hunk": 2,
+      "hunk_sha256": "403d46136e9fecc8200d5c6a010493cf2cda949419c5cf5e9f78c18ec7611724",
+      "legacy_changed_lines": 3,
+      "legacy_patch": "ui-pools.patch",
+      "series_change_ids": [
+        "boot-storage-pool-ui"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "boot-storage-pool-ui",
+          "changed_lines": 3
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/pool.py",
+      "hunk": 3,
+      "hunk_sha256": "19ad32b7a3d868682c5674b3bb81dd9f797f22ef2b135c09be0db9ec07b18985",
+      "legacy_changed_lines": 44,
+      "legacy_patch": "ui-pools.patch",
+      "series_change_ids": [
+        "boot-storage-pool-ui"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "boot-storage-pool-ui",
+          "changed_lines": 45
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/pool.py",
+      "hunk": 4,
+      "hunk_sha256": "8491f46c0554f2714754641ebec0a8992d9d485e5aa148d18ec5febdf17d9f1d",
+      "legacy_changed_lines": 21,
+      "legacy_patch": "ui-pools.patch",
+      "series_change_ids": [
+        "boot-storage-pool-ui"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "boot-storage-pool-ui",
+          "changed_lines": 22
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/disk_/availability.py",
+      "hunk": 5,
+      "hunk_sha256": "9ba226b57a558b684404ecbda5ec180f966fad78330682dd03ca1ad2d47c35b2",
+      "legacy_changed_lines": 4,
+      "legacy_patch": "ui-pools.patch",
+      "series_change_ids": [
+        "boot-storage-pool-ui"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "boot-storage-pool-ui",
+          "changed_lines": 4
+        }
+      ]
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "build": "27.0.1",
+      "file": "middlewared/plugins/pool_/export.py",
+      "hunk": 6,
+      "hunk_sha256": "01fef4ccb199ebcc7b40fd210ba437e3207e47b3ae92278388eda85806aea633",
+      "legacy_changed_lines": 8,
+      "legacy_patch": "ui-pools.patch",
+      "series_change_ids": [
+        "boot-storage-pool-ui"
+      ],
+      "series_change_line_overlap": [
+        {
+          "change_id": "boot-storage-pool-ui",
+          "changed_lines": 8
+        }
+      ]
+    },
+    {
       "adapter_id": "v28-nightly-20261029",
       "build": "28.0.0-MASTER+20261029-175210",
       "file": "middlewared/async_validators.py",
