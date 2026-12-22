@@ -230,7 +230,11 @@ cd {worktree}/cmru
 /opt/tester-venv/bin/python -m pip install --quiet --disable-pip-version-check --no-input --no-deps --no-build-isolation --editable ../assay
 export PYTHONPATH="src:../libraries/worktree/src"
 export PYTHONDONTWRITEBYTECODE=1
-exec nice -n 10 /opt/tester-venv/bin/python -m pytest tests/ -x -q --cli-case-partial
+# NO -x (CMRU 2026-12-22): -x stopped at the FIRST red, so a gate cost ~11 min and
+# returned exactly one failure -- and three real defects sat behind three gates that
+# read green. The whole run is needed to see the tail; pytest still exits 1 on any
+# failure, so the verdict is unchanged, only the number of facts it carries.
+exec nice -n 10 /opt/tester-venv/bin/python -m pytest tests/ -q --cli-case-partial
 ''',
 ]
 budget = "45m"
