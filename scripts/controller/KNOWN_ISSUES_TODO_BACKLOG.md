@@ -5040,3 +5040,68 @@ test that only asserts "refuses when busy" is already satisfied by the defect an
 **Fixture the witness needs:** a captured footer line carrying `← 10 agents`. CTL-82 has a captured frame
 at `.controller-state/platform/smoke/evidence-20261128-ctl80/frame-ide-chip.ansi` (Claude Code 2.1.332)
 that is worth reusing rather than re-capturing.
+
+## CTL-152 — `pi-run-ctl state` returns `status: "done"` when the run is ALIVE; one word, two subjects
+
+**Status:** OPEN 2026-12-22; filed by vbpub-truenas. Severity: Low-to-Medium — it is a defect in the CONSUMER'S
+reading, not a missing signal, which makes the fix cheap and the severity low.
+
+### The mechanism (verified in the driver and in real payloads, by identifier not line)
+
+`pi-rpc-driver.py`'s `handle_state` ends with:
+
+```python
+ok = bool(record.get("success"))
+self.write_result(identifier, {"id": identifier, "ok": ok,
+                               "status": "done" if ok else "failed", ...})
+```
+
+**`ok` is whether the state QUERY succeeded, not whether the run finished.** `done` there means "I answered your
+question". `pi-run-ctl.sh <run> state` then hands that object to a caller who reads `done` as "the run is over".
+
+Measured in existing payloads (`artifacts/release-program-20261027/codex/runs/L1-live-r1002.ctl/results/*.json`),
+no capture needed:
+
+```
+done   | streaming=True  | asstMsgs=34 | ok=True
+queued | streaming=None  | asstMsgs=None | ok=True
+queued | streaming=None  | asstMsgs=None | ok=True
+done   | streaming=True  | asstMsgs=38 | ok=True
+```
+
+The object is **self-contradictory within one JSON**: `status: done` beside `data.isStreaming: true`.
+
+### A THIRD meaning in the same field
+
+`queued` also appears in `status`: a steer that has been accepted but not yet submitted (this is how a steer
+sits behind a blocked tool call). So the field carries **at least three subjects** — "the query was answered",
+"the run is over", "the steer is waiting" — and `handle_abort`/`handle_compact` write `"done"` in the same slot
+with a fourth sense (the action completed).
+
+### WHAT IT COST, two ways in one session
+
+1. This controller read `status: done` for an agent that was **alive and 35 minutes into a single blocked tool
+   call**, twice, and nearly reported it as finished.
+2. A steer sent to that same run returned `{"status":"queued"}` and was **invisible** — the run had a tool call
+   open, so the queued steer could not land. Reading `queued` as "delivered" would be the same error from the
+   other side.
+
+**Second-order note, and it LOWERS the severity:** the same object carries `updated_epoch` and
+`assistantMessages`, which advance while the run is alive. A caller CAN detect the contradiction from the same
+payload. So this is not "agent liveness is unobservable"; it is "the one field a caller reaches for first
+answers a different question".
+
+### WHAT WOULD CLOSE IT
+
+A NAME, not a mechanism. The reply's own token should say what it means (`answered` / `queued` / `refused`), and
+the caller's OUTCOME must come from the `.done` marker plus the report — the two must not share a field. If a
+single field must keep `done`/`failed` for compatibility, then `state` must not also use it for "the query
+worked".
+
+**Witness a fix must satisfy:** a run that is streaming when `state` is asked must NOT report an outcome word at
+all; and `status` must be tested for its own meaning rather than the caller's. **A test asserting
+`status == 'done'` after a successful query PASSES on today's defect and certifies nothing** — that is the
+vacuous form to avoid.
+
+**Same family as AGC-82** ("which holdings survive a harness restart?"): both are "is this thing over / can I
+trust this signal", and both were answered today by `/proc` inspection rather than by the tool saying so.
