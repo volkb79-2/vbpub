@@ -69,7 +69,9 @@ This may be intentional, for example if upstream boot.py already refuses (GUESS)
 > **Superseded in part by "Patcher project?" below.** For new adapters, the change identity moves into per-change patch headers. `hunk-map.json` stays only as an optional bridge for the frozen, already-gated builds.
 
 Location: `boot-pool-patch/manifest/`.
-- Hand-written files are TOML, read with stdlib `tomllib`, which the tree already uses (`truenas_api_client.py:28`).
+- Hand-written files are TOML, read with stdlib `tomllib`. At the time of this
+  2026-10-30 manifest this tree used it in `truenas_api_client.py:28`; that
+  superseded client was retired by TN-02 on 2026-12-13.
 - Machine-written files are JSON, written with the stdlib so there is no `tomli_w` dependency.
 
 `manifest/changes.toml` (hand-written, the only place purpose and risk live):

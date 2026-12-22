@@ -10,8 +10,8 @@ detail lives. A FIXED entry means code, tests and docs landed together.
 
 | ID | Summary | Severity | Status |
 |---|---|---|---|
-| TN-01 | `vanilla-iso-patcher create` needs root and leaves root-owned work trees; run it as the invoking user | Major | OPEN |
-| TN-02 | Fold the generic API client and VM lifecycle CLIs (`truenas-api.py`, `install-vm.py`, `truenas_api_client.py`) into `truenas/tnt` (TNT-60 device verbs, TNT-61 disk-image import), then delete them here | Major | OPEN |
+| TN-01 | `vanilla-iso-patcher create` needs root and leaves root-owned work trees; run it as the invoking user | Major | BLOCKED 2026-12-13 (no verified rootless path/toolchain) |
+| TN-02 | Fold the generic API client and VM lifecycle CLIs (`truenas-api.py`, `install-vm.py`, `truenas_api_client.py`) into `truenas/tnt` (TNT-60 device verbs, TNT-61 disk-image import), then delete them here | Major | FIXED 2026-12-13 |
 | TN-03 | Golden-image credentials are dynamic (random admin password and API key per capture, 0600 sidecar) and the baked-in secrets plus the post-restore rotation checklist are documented; each capture has an 8-hex ID in the image and sidecar names | Major | FIXED |
 | TN-14 | Optional: first-boot rotation helper script that implements the post-restore checklist (golden-iso/README.md); restore itself stays unattended and unrotated by design | Minor (low priority) | OPEN |
 | TN-04 | Exercise golden source/restore on a stable TrueNAS 27 release and run a live smoke test of the restore runtime on TrueNAS 28 | Minor | OPEN |
@@ -19,15 +19,15 @@ detail lives. A FIXED entry means code, tests and docs landed together.
 | TN-06 | Clean-target UI acceptance for the v27 `20261029-173417` bridge build | Minor | OPEN |
 | TN-07 | Update/reapply retention of existing Path A container and VM records and UI Start/Stop; v28 natural update/reinstall with patched data present | Minor | OPEN |
 | TN-08 | Open acceptance boundaries: guest OS boot and real KVM selection, NFS/SMB client access, real second-disk cache target and import order, UI cache controls, real SLOG/special behaviour, Path B auxiliary roles | Minor | OPEN |
-| TN-09 | Legacy TrueNAS 24.10 API adapter (WebSocket/auth/job) for the shared client; moot once TN-02 lands on tnt | Minor | OPEN |
+| TN-09 | Legacy TrueNAS 24.10 API adapter (WebSocket/auth/job) for the shared client; moot once TN-02 lands on tnt | Minor | OPEN (live-host closure required by the TN-series brief) |
 | TN-10 | Committed docs link to ignored evidence logs under `boot-pool-patch/artifacts/` and name host-specific absolute paths (`/home/vscode/...`); move durable evidence into `docs/acceptance-results/` and make references host-agnostic | Minor | OPEN |
 | TN-11 | `vanilla-iso-patcher` upstream builds re-download the ISO into a per-run work directory; reuse the checksum-verified copy in the repo's ISO folder (`iso` of the path config, `downloads/iso/` in plain mode; was flat `downloads/` until RP-03; since RP-06 a copy that is still flat in the resolved `downloads` folder is reused too, and an `iso` folder created under sudo is handed to the invoking user, and so is the `.lock` file) | Minor | FIXED (19f71f7ff; RP-06 follow-up) |
 | TN-12 | Registered gate lanes: confirm `unit` budget and the CoW/fsync-off lane switch (run-gate RG-149) once main's gate policy applies; keep live lanes manual | Minor | OPEN |
 | TN-13 | Storage layout migration (vm-lab, downloads, cache modes, requirements naming) | Minor | FIXED (finish-truenas-iso-20261104) |
 | TN-15 | `unit` and `unit-boot-pool-patch` lanes are red on main: the live-UI Playwright pin (1.64.0) no longer matches the pwmcp contract (1.64.1) | Major | FIXED (truenas-red-20261118) |
 | TN-16 | `unit` and `unit-boot-pool-patch` lanes are red on main: the registered v27 RC.1 install bundle digest differs from the digest recomputed from the archive | Major | FIXED (truenas-red-20261118) |
-| TN-17 | Acceptance uses a fixed release-program lock path with no alternate-home override | Minor | OPEN 2026-11-13 |
-| TN-18 | TrueNAS docs miss the read-only cgroup and D-Bus mount requirement inherited from vm-lab (tracked as `vm-lab` VML-BL-11) | Minor | OPEN 2026-11-24 |
+| TN-17 | Acceptance uses a fixed release-program lock path with no alternate-home override | Minor | FIXED 2026-12-13 |
+| TN-18 | TrueNAS docs miss the read-only cgroup and D-Bus mount requirement inherited from vm-lab (tracked as `vm-lab` VML-BL-11) | Minor | FIXED 2026-12-13 |
 
 ## Entries
 
@@ -42,17 +42,32 @@ the worktree and a root cleanup helper. Closes when a full `create` runs as the
 invoking user, leaves nothing root-owned, and `unsquashfs -ll` of the result equals
 the root-built image except for the intended changes.
 
+BLOCKED 2026-12-13. No rootless path could be verified in the implementation
+environment. `sqfs2tar`, `tar2sqfs`, and `fakeroot` are absent (`rc=127` for
+each); the standard `unsquashfs`/`mksquashfs` extraction still cannot preserve
+numeric ownership, device nodes, and xattrs as the invoking user. A private user
+namespace starts but does not make real device nodes creatable. Every reachable
+ISO folder in this worktree and the shared downloads folder is empty, so neither
+the full `create` nor the required `unsquashfs -ll` root-built comparison can
+run. The throwaway-container and privileged-helper routes are outside this
+run's no-root/no-Docker boundary. No partial `--work-dir` code was landed; the
+measured details are also in `TODO.md`.
+
 ### TN-02 fold the shared API and VM CLIs into tnt
 
-`truenas/tnt` targets vanilla v27 and detects patch-only features at runtime. The
-branch's `install-vm.py` (disk-image import, VM create/start/stop/delete) maps to
-TNT-60/TNT-61; `truenas-api.py` and the client to tnt's API layer. Port the tests with
-each verb, keep the `rebind`/`--yes` safety behaviour, then remove the scripts and their
-docs here. `tcg_vm.py` (local QEMU guests) and `accept-update-survival.py` stay: they
-drive guests and patch acceptance, not the TrueNAS API. Neither `truenas-api.py` nor
-`install-vm.py` has a reviewed `cli-extended` surface (no `cli-extended.toml`), which is
-the reason not to invest in them further; `cli-extended surface check` passes for
-`vanilla-iso-patcher` and for `scripts/netcup` `install-restore-iso`.
+FIXED 2026-12-13. `truenas/tnt` already owned the offline-tested TNT-60 VM device verbs and
+TNT-61 disk-image import/upload workflows (the TNT-61 live
+virtual-size/convert probe remains tracked in the `tnt` backlog), plus VM lifecycle, read views, jobs,
+transport, profiles, secrets, and guarded plan/apply. The remaining generic frontend
+had no reviewed `cli-extended` surface and allowed caller-classified arbitrary writes
+and event subscriptions that tnt's reviewed method policy intentionally does not
+expose. Golden-image step 1 now validates its one-time capture key through
+`tnt.profile` and `tnt.transport`; its new witness proves the profile, TLS
+acknowledgement, `system.info` check, cleanup, and secret-scrubbed failure. The
+retired `truenas-api.py`, `install-vm.py`, `truenas_api_client.py`, their test, local
+config examples and dependency manifest were removed. `tcg_vm.py`,
+`accept-update-survival.py`, and the remaining scripted workflows stay because they
+drive local guests and acceptance rather than the TrueNAS API.
 
 ### TN-03 credential rotation (fixed)
 
@@ -78,8 +93,9 @@ tests are forbidden on the shared host).
 
 ### TN-13 storage layout (fixed)
 
-Disposable overlays use `cache=unsafe`, golden source disks `cache=writeback`, requirements
-are named `requirements-api.txt`. Tests: `tests/test_tcg_vm.py`,
+Disposable overlays use `cache=unsafe`, golden source disks `cache=writeback`; the API client
+dependency comes from `truenas/tnt/pyproject.toml` (its `requirements-api.txt` was retired with
+the frontends, TN-02). Tests: `tests/test_tcg_vm.py`,
 `golden-iso/tests/test_storage_layout.py`.
 
 Where the folders are (RP-03, supersedes the first TN-13 wording `artifacts/vm-lab/<vm>/` and flat
@@ -121,16 +137,19 @@ bundle members are digest-frozen.
 
 ### TN-17 acceptance lock is rooted in the release-program directory
 
-`boot-pool-patch/acceptance/accept.py` opens `v1001.lock` from a fixed
-release-program location. The acceptance command has no lock-path or
-controller-home override, so it cannot run from an alternate program home
-today. Preserve that lock location while the acceptance script remains
-unchanged, or add a configuration-driven path before retiring the current
-program directory.
+FIXED 2026-12-13. `boot-pool-patch/acceptance/accept.py` retains the historical
+`/home/vscode/vbpub-release-program-20261027/v1001.lock` default and accepts
+`--lock-path PATH` or `TRUENAS_ACCEPT_LOCK_PATH=PATH`; the CLI wins over the
+environment. Tests in `boot-pool-patch/tests/test_accept.py` cover both
+overrides and the unchanged default. The consumer and design guides document
+the precedence and the requirement that concurrent runs use the same lock.
 
 ### TN-18 TrueNAS docs miss the vm-lab mount requirement (cross-entry)
 
-Owned and tracked in `vm-lab/KNOWN_ISSUES_TODO_BACKLOG.md` VML-BL-11: `tcg_vm.py` inherits vm-lab's read-only
-cgroup and D-Bus mount requirement, which `docs/CONSUMERS.md` and `docs/DESIGN-GUIDE.md` do not mention; no
-TrueNAS test covers the new scope path, and `host_pid_cgroup` still needs `/hostproc`. This entry closes when
-VML-BL-11 does.
+FIXED 2026-12-13 with `vm-lab` VML-BL-11. The TrueNAS README, consumer
+guide and design guide now name the single `io.vbpub.hostctx=1` inspector and
+its read-only `/sys/fs/cgroup` and `/run/dbus/system_bus_socket` mounts.
+`tests/test_tcg_vm.py` witnesses the current scope path through the host
+systemd/D-Bus inspector and proves TrueNAS start does not call
+`host_pid_cgroup` or depend on `/hostproc`. The exported helper retains its
+explicit `/hostproc/<pid>/cgroup` contract for standalone callers.

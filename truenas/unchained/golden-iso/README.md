@@ -63,6 +63,10 @@ A restore is unattended and does not rotate anything: the restored host keeps
 the golden image's secrets, and rotating them is the user's job after the
 restore.
 
+Step 1 validates the generated API key through `tnt`'s pinned transport; the
+golden-image workflow no longer carries a private copy of the shared API
+client.
+
 ## Secrets baked into a golden ISO / what to change after a restore
 
 The golden disk is restored byte for byte, so these secrets travel with the
