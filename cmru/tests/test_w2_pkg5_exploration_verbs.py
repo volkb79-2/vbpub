@@ -140,6 +140,10 @@ EXPLORATION_VERBS = [
     ("status", ["status"]),
     ("resolve", ["resolve"]),
     ("versions-preview", ["versions", "preview"]),
+    # KI-250: drift INSPECTS an image and writes nothing; it sits under the mutating
+    # `versions` group, so its read-only promise is checked here, not by the group label.
+    # The fixture declares no wheel pin, so it refuses (exit 2) before any docker call.
+    ("versions-drift", ["versions", "drift", "--image", "tester-unified:local"]),
     ("doctor", ["doctor"]),
     ("skills-list", ["skills", "list"]),
     ("skills-check", ["skills", "check"]),

@@ -4549,6 +4549,97 @@ effects = ["Stops at configuration discovery (exit 2) before target selection or
 test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/option-spelling/--target/--target]"]
 
 [[cases]]
+id = "case:route:entrypoint:cmru/versions/drift/argument-shape/argument:route:entrypoint:cmru/versions/drift/target"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:c0e35d359a821874087a3e1fc039361b22440d13234bfcdfad339e7d5ec1aafa"
+rationale = "The optional positional target selects PROJECTS by name (the mirrors of `versions resolve`'s positional), and the check looks at each selected project's OWN declared github-release target. It is not a registry target id; `--target` carries those."
+invocation = ["versions", "drift", "--image", "tester-unified:local", "demo"]
+expected_exit_status = 2
+expected_stdout_contains = ""
+expected_stderr_contains = "config file not found"
+effects = ["Stops at configuration discovery (exit 2) before any project, target or image is read; read-only."]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/drift/argument-shape/target]"]
+
+[[cases]]
+id = "case:route:entrypoint:cmru/versions/drift/minimum"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:e746991b480cdf68fc5c1dadb4c0b55ebcdf090a5d35f0e94d849b67f216b6d9"
+rationale = "The minimum valid invocation is the image alone: `--image` is declared REQUIRED in the parser (the generated manifest carries that fact and the surface check refuses a minimum row that omits a required option), because a drift check without a built image would have verified nothing. The positional project list and `--target` stay optional -- with neither, every selected project's declared wheel pin is compared."
+invocation = ["versions", "drift", "--image", "tester-unified:local"]
+expected_exit_status = 2
+expected_stdout_contains = ""
+expected_stderr_contains = "config file not found"
+effects = ["Stops at configuration discovery (exit 2) before the image is inspected; read-only, and the sandbox's stub docker is never reached."]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/drift/minimum]"]
+
+[[cases]]
+id = "case:route:entrypoint:cmru/versions/drift/option-spelling/option:route:entrypoint:cmru/versions/drift/--config/--config"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:e0380643eb041e47559d65b55ce3aa014556a559607397d12e7b073b97ea0030"
+rationale = "--config PATH selects the file holding the committed resolved record; only the two canonical names are accepted, because which file a record may live in is part of the contract."
+invocation = ["versions", "drift", "--image", "tester-unified:local", "--config", "missing.toml"]
+expected_exit_status = 2
+expected_stdout_contains = ""
+expected_stderr_contains = "must be named cmru.toml or cmru.orchestration.toml"
+effects = ["Refuses on the file name (exit 2) before reading it; read-only."]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/drift/option-spelling/--config/--config]"]
+
+[[cases]]
+id = "case:route:entrypoint:cmru/versions/drift/option-spelling/option:route:entrypoint:cmru/versions/drift/--debug-raw/--debug-raw"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:e9c2303136a2e2859b5cdf1c1087ef54cf5ea11dc24c220e5f92a4739d845b53"
+rationale = "Library control: --debug-raw lifts diagnostic redaction and always warns that exposed values may contain secrets."
+invocation = ["versions", "drift", "--image", "tester-unified:local", "--debug-raw"]
+expected_exit_status = 2
+expected_stdout_contains = ""
+expected_stderr_contains = "--debug-raw is active"
+effects = ["Prints the redaction warning, then stops at configuration discovery (exit 2); read-only."]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/drift/option-spelling/--debug-raw/--debug-raw]"]
+
+[[cases]]
+id = "case:route:entrypoint:cmru/versions/drift/option-spelling/option:route:entrypoint:cmru/versions/drift/--image/--image"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:1879adb00dfbcf37681769242434c71d978b2284012f63294aa9a20cfcc19e69"
+rationale = "--image REF names ONE local image that is inspected exactly once with `docker image inspect`; an unreadable image or daemon is a prerequisite failure (exit 3) carrying docker's own words, never a clean 'no label'."
+invocation = ["versions", "drift", "--image", "tester-unified:local"]
+expected_exit_status = 2
+expected_stdout_contains = ""
+expected_stderr_contains = "config file not found"
+effects = ["Stops at configuration discovery (exit 2) before the image is inspected; read-only, and the sandbox's stub docker is never reached."]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/drift/option-spelling/--image/--image]"]
+
+[[cases]]
+id = "case:route:entrypoint:cmru/versions/drift/option-spelling/option:route:entrypoint:cmru/versions/drift/--log-prefix-time-short/--log-prefix-time-short"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:93b9d7e6537dc798457a3c04786a936e4bbb45465dee94758d7227d6c379c5a7"
+rationale = "Consumer-global presentation option: prefixes severity lines with local HH:MM:SS; it changes no decision."
+invocation = ["versions", "drift", "--image", "tester-unified:local", "--log-prefix-time-short"]
+expected_exit_status = 2
+expected_stdout_contains = ""
+expected_stderr_contains = "config file not found"
+effects = ["Presentation only; the refusal at configuration discovery (exit 2) is unchanged and nothing is read."]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/drift/option-spelling/--log-prefix-time-short/--log-prefix-time-short]"]
+
+[[cases]]
+id = "case:route:entrypoint:cmru/versions/drift/option-spelling/option:route:entrypoint:cmru/versions/drift/--target/--target"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:4d0428ac9284118d68942636807df80b06287129da4723a178087a82f3d6027a"
+rationale = "--target ID narrows the check to target ids inside the projects selected positionally; repeating it checks the union, and an id nothing declares is refused rather than silently checked as nothing."
+invocation = ["versions", "drift", "--image", "tester-unified:local", "--target", "github-release.cli-extended"]
+expected_exit_status = 2
+expected_stdout_contains = ""
+expected_stderr_contains = "config file not found"
+effects = ["Stops at configuration discovery (exit 2) before target selection; read-only."]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/drift/option-spelling/--target/--target]"]
+
+[[cases]]
 id = "case:route:entrypoint:cmru/worktrees/minimum"
 state = "active"
 decision = "accept"
