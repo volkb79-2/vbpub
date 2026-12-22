@@ -5,25 +5,33 @@ Measured 2026-12-22 in worktree `dr159-hostkey-prefix` at base
 
 ## Conclusion
 
-The filed guess is wrong on the code path: cloud-final does not forward the
-builder's module stdout to the console, so it does not create a
-`cloud-init[<pid>]: DR-AUTOINSTALL-HOSTKEY ...` copy. The builder's
-`tee` already writes one *bare* copy directly to `/dev/ttyS0`; its other echo
-goes to cloud-init's redirected output file, not the serial console.
+SOURCE INSPECTION INDICATES that the pre-fix builder line did create a
+`cloud-init[<pid>]: DR-AUTOINSTALL-HOSTKEY ...` copy on the console. The filed
+guess named the wrong stage service but described the right effect. No real
+serial log exists in this tree, so that copy remains **UNOBSERVED at runtime**;
+this is not a finding of zero occurrences.
 
-This supports option (a): keep the direct serial copy and the log file, but
-discard `tee`'s inherited stdout. That makes the one-copy property structural
-instead of relying on cloud-init's packaging configuration.
+The pre-fix builder's `tee` wrote one *bare* copy directly to `/dev/ttyS0` and
+also echoed its input to the stdout it inherited from cloud-init. Cloud-init's
+own output `tee` then wrote its configured output file and inherited
+`cloud-init-main.service`'s console and journal destinations. Systemd therefore
+journaled the forwarded copy with the `cloud-init[<pid>]:` identifier.
+
+The fix keeps the direct serial copy and the log file, discards the builder
+`tee`'s inherited stdout, waits for that trace writer to drain, and makes a
+trace-destination failure part of the build result. It removes the actual
+second stream rather than depending on the parser accepting cloud-init's
+identifier.
 
 ## What was traced
 
-- `poc/seed/user-data:39-40` places `/usr/local/sbin/dr-build.sh` in
-  `runcmd`, so it is a final-stage user-data script.
-- `poc/seed/user-data:15` redirects that script's stdout and stderr into a
-  process substitution running
-  `tee /dev/ttyS0 /var/log/dr-build.log`. `tee` writes one copy to each named
-  destination and echoes the same bytes to the stdout it inherited. This is
-  the only path by which cloud-init could receive a second copy.
+- `poc/seed/user-data:54-55` places `/usr/local/sbin/dr-build.sh` in `runcmd`,
+  so it is a final-stage user-data script.
+- Before this fix, that script ran
+  `exec > >(tee /dev/ttyS0 /var/log/dr-build.log) 2>&1`. The builder `tee`
+  wrote one copy to each named destination and echoed the same bytes to the
+  stdout it inherited from cloud-init. That was the path by which cloud-init
+  received a second copy.
 - `poc/build-seed.sh:53-55` and `:119-120` stage the seed and installer
   payload. The renderer copies `seed/user-data` unchanged; it does not rewrite
   the stdout contract.
@@ -38,10 +46,13 @@ available here, `25.1.4-1+deb13u1`:
 
 - [`config/cloud.cfg.d/05_logging.cfg:68-71`](https://sources.debian.org/data/main/c/cloud-init/25.1.4-1%2Bdeb13u1/config/cloud.cfg.d/05_logging.cfg)
   defines the default `output: {all: '| tee -a /var/log/cloud-init-output.log'}`.
-  That destination is a file; it does not name `/dev/ttyS0` or the console.
-- [`cloudinit/util.py:729-732` and `:778-805`](https://sources.debian.org/data/main/c/cloud-init/25.1.4-1%2Bdeb13u1/cloudinit/util.py)
-  apply that `output` rule by redirecting cloud-init's stdout and stderr to the
-  configured pipe.
+  That destination names the output file; the console copy comes from the
+  stdout inherited by the process running that pipe.
+- [`cloudinit/util.py:787-792`](https://sources.debian.org/data/main/c/cloud-init/25.1.4-1%2Bdeb13u1/cloudinit/util.py)
+  starts the configured output `tee -a` with `stdin=PIPE` and no stdout
+  redirection. Its stdout therefore inherits its parent cloud-init process's
+  original stdout, including `cloud-init-main.service`'s console and journal
+  destination.
 - [`config/cloud.cfg.tmpl:190-222`](https://sources.debian.org/data/main/c/cloud-init/25.1.4-1%2Bdeb13u1/config/cloud.cfg.tmpl)
   keeps `scripts_user` in `cloud_final_modules` at line 216.
 - [`cloudinit/config/cc_runcmd.py:37-48`](https://sources.debian.org/data/main/c/cloud-init/25.1.4-1%2Bdeb13u1/cloudinit/config/cc_runcmd.py)
@@ -50,14 +61,36 @@ available here, `25.1.4-1+deb13u1`:
   runs those scripts from `scripts_user`.
 - [`cloudinit/subp.py:350-373`](https://sources.debian.org/data/main/c/cloud-init/25.1.4-1%2Bdeb13u1/cloudinit/subp.py)
   starts each `runparts` child with `capture=False`, so the child inherits
-  cloud-init's already-redirected stdout. Its `tee` echo therefore joins
-  `/var/log/cloud-init-output.log`.
+  cloud-init's already-redirected stdout, which feeds cloud-init's output
+  `tee`.
+- [`systemd/cloud-init-main.service.tmpl:30`](https://sources.debian.org/data/main/c/cloud-init/25.1.4-1%2Bdeb13u1/systemd/cloud-init-main.service.tmpl)
+  starts the process as `/usr/bin/cloud-init --all-stages`, so that process owns
+  the stdout inherited across the stages. Its
+  [`StandardOutput=journal+console` at `:39`](https://sources.debian.org/data/main/c/cloud-init/25.1.4-1%2Bdeb13u1/systemd/cloud-init-main.service.tmpl)
+  sends that process's output to both destinations.
 - [`systemd/cloud-final.service:15-22`](https://sources.debian.org/data/main/c/cloud-init/25.1.4-1%2Bdeb13u1/systemd/cloud-final.service)
-  explains that the unit is only a socket-driven completion shim for the single
-  cloud-init Python process. Its
-  [`StandardOutput=journal+console` at `:27-28`](https://sources.debian.org/data/main/c/cloud-init/25.1.4-1%2Bdeb13u1/systemd/cloud-final.service)
-  applies to that shim's short completion message, not to stdout inherited by
-  the child script from the Python process.
+  is only a socket-driven completion shim. The earlier measurement inspected
+  this service instead of `cloud-init-main.service.tmpl`; this service does not
+  own the child script's inherited stdio.
+
+The pre-fix chain was:
+
+```text
+install-btrfs.sh stdout
+  -> builder tee wrote a bare copy to /dev/ttyS0 and echoed to cloud-init's redirected stdout
+  -> cloud-init's output tee wrote /var/log/cloud-init-output.log
+  -> cloud-init's output tee inherited cloud-init-main.service stdout
+  -> systemd journaled a journal+console copy as cloud-init[<pid>]
+```
+
+The fixed builder instead has:
+
+```text
+install-btrfs.sh stdout
+  -> builder tee writes a bare copy to /dev/ttyS0 and one to /var/log/dr-build.log
+  -> builder tee's stdout is /dev/null
+  -> cloud-init's output tee receives no forwarded host-key line
+```
 
 ## Log search and count
 
@@ -67,16 +100,17 @@ log-like files (`*.log`, `*.txt`, `*.out`, and `*.jsonl`) containing
 serial log found**, and no runtime count is available. I did not turn that
 absence into a count of zero.
 
-The only match anywhere in the scanned tree for
-`cloud-init\[.*DR-AUTOINSTALL-HOSTKEY` is the prose of the DR-159 backlog entry
-itself, at `KNOWN_ISSUES_TODO_BACKLOG.md:439`. That is the hypothesis under
-test, not observed output. Every file containing `DR-AUTOINSTALL-HOSTKEY` was
-source code or documentation.
+The tree-wide matches for `cloud-init\[.*DR-AUTOINSTALL-HOSTKEY` are prose in
+the DR-159 backlog entry and this measurement itself. They state the hypothesis
+under test; neither is observed output. Every file containing
+`DR-AUTOINSTALL-HOSTKEY` was source code or documentation.
 
 ## Scope and residual risk
 
-This question is decided from the stdio and cloud-init code paths, as the
-subtask permits when no log exists. It is not a new guest observation. The
-builder change will nonetheless remove dependence on the packaged `output`
-setting: `tee` will write only `/dev/ttyS0` and `/var/log/dr-build.log`, and
-its inherited stdout will be `/dev/null`.
+The direction of the pre-fix and fixed paths is based on source inspection,
+not a new guest observation. A runtime before/after count remains unavailable
+until a builder boot retains its serial log. The fixed builder writes only
+`/dev/ttyS0` and `/var/log/dr-build.log`, sends its inherited stdout to
+`/dev/null`, closes its copy of the trace pipe, and waits for `tee`; an
+unwritable trace destination consequently makes the build return non-zero
+instead of reporting success after a partial console trace.
