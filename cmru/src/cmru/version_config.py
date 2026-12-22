@@ -10,6 +10,7 @@ import copy
 import re
 from datetime import date, datetime
 from pathlib import PurePosixPath
+from typing import Mapping
 from urllib.parse import urlsplit
 
 from cmru.version_registry import RegistryError, validate_constraint, version_satisfies
@@ -23,12 +24,23 @@ SOURCE_FIELDS = {
         "image", "tag", "selection", "digest", "reason", "internal",
         "token_env", "username_env", "password_env",
     },
+    # KI-250: a wheel this estate publishes lives on a versioned GitHub Release.
+    # `release_tag` and `asset` are `{version}` templates, and the digest is read
+    # from the ``.sha256`` sidecar asset published beside the wheel.
+    "github-release": {
+        "repository", "release_tag", "asset", "internal",
+        "token_env", "username_env", "password_env",
+    },
 }
+
+#: The source kinds that may declare themselves internal (no 14-day minimum age).
+_INTERNAL_SOURCE_KINDS = {"oci", "github-release"}
 
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _PACKAGE_NAME = re.compile(r"^(?:@[a-z0-9._-]+/)?[a-z0-9][a-z0-9._-]*$", re.IGNORECASE)
 _GO_MODULE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~/-]*$")
 _IMAGE = re.compile(r"^[a-z0-9.-]+(?::[0-9]+)?/[a-z0-9._/-]+$", re.IGNORECASE)
+_REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _RESOLVED_REGIMES = {"dev-build", "released"}
 
@@ -131,6 +143,35 @@ def _https_url(value: object, where: str) -> str:
     return url.rstrip("/")
 
 
+def _version_template(value: object, where: str, *, suffix: str | None = None) -> str:
+    """A ``{version}`` template naming exactly one file or release tag.
+
+    One placeholder, so the version cannot be half-written into the name; no
+    path separators, so a release asset stays an asset; and an optional
+    ``suffix`` the rendered name must end with, because this source kind resolves
+    a WHEEL and a declared asset naming anything else would record a digest for
+    a file the build cannot install.
+    """
+    template = _nonempty(value, where)
+    if template.count("{version}") != 1:
+        _fail(f"{where} must contain exactly one {{version}} placeholder")
+    placeholders = re.findall(r"\{([^{}]+)\}", template)
+    if any(token != "version" for token in placeholders):
+        _fail(f"{where} supports only the {{version}} placeholder")
+    if "{{" in template or "}}" in template:
+        _fail(f"{where} contains malformed placeholders")
+    rendered_literal = template.replace("{version}", "0.0.0")
+    if (
+        any(character.isspace() for character in rendered_literal)
+        or "/" in rendered_literal or "\\" in rendered_literal
+        or ".." in rendered_literal
+    ):
+        _fail(f"{where} must be a plain name without whitespace, path separators or '..'")
+    if suffix is not None and not rendered_literal.endswith(suffix):
+        _fail(f"{where} must name a {suffix} file")
+    return template
+
+
 def _source(raw: object, source_type: str, where: str, *, allow_partial: bool) -> dict:
     if not isinstance(raw, dict):
         _fail(f"{where} must be a table")
@@ -152,7 +193,7 @@ def _source(raw: object, source_type: str, where: str, *, allow_partial: bool) -
             if key == "module" and (not _GO_MODULE.fullmatch(value) or ".." in value.split("/")):
                 _fail(f"{where}.module is not a valid Go module path")
             result[key] = value if key == "module" else _https_url(value, f"{where}.{key}")
-    else:
+    elif source_type == "oci":
         selection = raw.get("selection", "semver")
         if not isinstance(selection, str) or selection not in {"semver", "rolling"}:
             _fail(f"{where}.selection must be one of: semver, rolling")
@@ -197,6 +238,24 @@ def _source(raw: object, source_type: str, where: str, *, allow_partial: bool) -
             elif not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", tag):
                 _fail(f"{where}.tag must be a valid literal OCI tag for rolling selection")
             result["tag"] = tag
+    else:
+        internal = raw.get("internal", False)
+        if not isinstance(internal, bool):
+            _fail(f"{where}.internal must be a boolean")
+        if internal:
+            result["internal"] = True
+        repository = (
+            _nonempty(raw.get("repository"), f"{where}.repository")
+            if "repository" in raw or not allow_partial else None
+        )
+        if repository is not None:
+            if not _REPOSITORY.fullmatch(repository) or ".." in repository.split("/"):
+                _fail(f"{where}.repository must be an OWNER/REPOSITORY GitHub name")
+            result["repository"] = repository
+        for key, suffix in (("release_tag", None), ("asset", ".whl")):
+            if key not in raw and allow_partial:
+                continue
+            result[key] = _version_template(raw.get(key), f"{where}.{key}", suffix=suffix)
     _validate_auth_fields(result, where, allow_partial=allow_partial)
     return result
 
@@ -215,7 +274,8 @@ def _validate_auth_fields(raw: dict, where: str, *, allow_partial: bool) -> None
 
 
 def _resolved(
-    raw: object, where: str, *, target_oci: dict | None = None, validate_target_internal: bool = True,
+    raw: object, where: str, *, target_sources: Mapping[str, dict] | None = None,
+    validate_target_internal: bool = True,
 ) -> dict:
     if not isinstance(raw, dict):
         _fail(f"{where} must be a table")
@@ -246,7 +306,13 @@ def _resolved(
     for source_type, source_result in raw["sources"].items():
         if source_type not in SOURCE_FIELDS or not isinstance(source_result, dict):
             _fail(f"{where}.sources.{source_type} must be a supported source table")
-        _keys(source_result, {"version", "released_at", "age_source", "tag", "digest"}, f"{where}.sources.{source_type}")
+        # A GitHub Release wheel records the release tag, the asset name, its URL
+        # and the digest read from the release's own sidecar (KI-250); every other
+        # kind keeps the tag/digest vocabulary it always had.
+        allowed = {"version", "released_at", "age_source", "tag", "digest"} | (
+            {"asset", "url", "sha256"} if source_type == "github-release" else set()
+        )
+        _keys(source_result, allowed, f"{where}.sources.{source_type}")
         _nonempty(source_result.get("version"), f"{where}.sources.{source_type}.version")
         released_at = _nonempty(source_result.get("released_at"), f"{where}.sources.{source_type}.released_at")
         try:
@@ -262,6 +328,22 @@ def _resolved(
             digest = _nonempty(source_result["digest"], f"{where}.sources.{source_type}.digest")
             if source_type != "oci" or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
                 _fail(f"{where}.sources.{source_type}.digest must be a sha256 OCI digest")
+        if source_type == "github-release":
+            for key in ("asset", "url", "sha256"):
+                if key not in source_result:
+                    _fail(
+                        f"{where}.sources.github-release must record {key}: the release tag, the "
+                        "asset it names, and the digest that asset's sidecar states"
+                    )
+            _nonempty(source_result["asset"], f"{where}.sources.github-release.asset")
+            _https_url(source_result["url"], f"{where}.sources.github-release.url")
+            if not re.fullmatch(r"[0-9a-f]{64}", _nonempty(
+                source_result["sha256"], f"{where}.sources.github-release.sha256",
+            )):
+                _fail(
+                    f"{where}.sources.github-release.sha256 must be 64 lowercase hex digits "
+                    "(the wheel's own digest, not an OCI digest reference)"
+                )
     provenance = raw.get("provenance")
     if provenance is not None and not isinstance(provenance, str):
         _fail(f"{where}.provenance must be a string")
@@ -281,18 +363,24 @@ def _resolved(
     internal = raw.get("internal")
     if internal is not None and not isinstance(internal, bool):
         _fail(f"{where}.internal must be a boolean")
-    target_internal = target_oci.get("internal", False) if target_oci is not None else False
-    if validate_target_internal and internal is not None and internal is not target_internal:
+    declared_internal = sorted(
+        kind for kind, table in (target_sources or {}).items()
+        if kind in _INTERNAL_SOURCE_KINDS and isinstance(table, dict) and table.get("internal") is True
+    )
+    if validate_target_internal and internal is not None:
         target_where = where.removesuffix(".resolved")
-        if target_oci is None:
+        if internal is True and not declared_internal:
             _fail(
-                f"{where}.internal = {str(internal).lower()} has no "
-                f"{target_where}.oci table to declare it internal"
+                f"{where}.internal = true has no source table declaring it internal: `internal` is "
+                f"declared by a .oci or .github-release source table (set {target_where}.oci.internal "
+                f"= true or {target_where}.github-release.internal = true), or the zero age window "
+                "is derived from nothing"
             )
-        _fail(
-            f"{where}.internal = {str(internal).lower()} disagrees with "
-            f"{target_where}.oci.internal = {str(target_internal).lower()}"
-        )
+        if internal is False and declared_internal:
+            declared = ", ".join(f"{target_where}.{kind}" for kind in declared_internal)
+            _fail(
+                f"{where}.internal = false disagrees with {declared}.internal = true"
+            )
     record_digest = raw.get("record_digest")
     digest_reason = raw.get("digest_reason")
     if record_digest is not None and not isinstance(record_digest, bool):
@@ -417,7 +505,8 @@ def parse_versions_section(raw: object, where: str, *, allow_partial: bool = Fal
                 _fail(f"{target_where}.oci.selection = 'rolling' does not support exact version overrides")
         if "resolved" in target_raw:
             clean["resolved"] = _resolved(
-                target_raw["resolved"], f"{target_where}.resolved", target_oci=oci,
+                target_raw["resolved"], f"{target_where}.resolved",
+                target_sources={kind: clean[kind] for kind in SOURCE_FIELDS if kind in clean},
                 validate_target_internal=not allow_partial,
             )
         clean_targets[target_id] = clean
