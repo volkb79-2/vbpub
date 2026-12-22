@@ -41,11 +41,12 @@ repository, `start` refuses and names `--lock-dir` and the variable.
 
 The tool owns no paths. Pass `--state-dir` and `--base-disk` explicitly, taken
 from the repository's path resolver (entries declared in `cowtree.toml`) and never hardcoded.
-`status` resolves `--state-dir` and requires it to carry the container's
-`state-identity` label; a missing directory, or one belonging to another guest,
-is a hard `RunnerError` with a non-zero exit and no status JSON. The lifecycle
-verbs `stop`, `terminate-paused`, `force-stop` and `quit` check identity only
-while the container is running; their stopped-container path returns early.
+`status` resolves `--state-dir` and requires the container's `state-identity`
+label to match the identity of that resolved directory; a missing directory, or
+one belonging to another guest, is a hard `RunnerError` with a non-zero exit and
+no status JSON. The lifecycle verbs `stop`, `terminate-paused`, `force-stop` and
+`quit` check identity only while the container is running; their
+stopped-container path returns early.
 
 ```
 VM=$(libraries/cowtree/repo-path vm-lab --project scripts/debian-rollback) || exit 1
