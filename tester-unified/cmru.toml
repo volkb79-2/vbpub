@@ -109,6 +109,11 @@ repository = "volkb79-2/vbpub"
 release_tag = "cli-extended-v{version}"
 asset = "cli_extended-{version}-py3-none-any.whl"
 internal = true
+# The image label the build must carry. `org.vbpub.cli-extended.wheel-sha256`
+# already exists (Dockerfile LABEL); naming it here is what lets `cmru versions
+# drift` compare a built image's label with this record -- the comparison whose
+# absence let a stale image carry 0.8.0 beside a correct 0.8.1 Dockerfile.
+label = "org.vbpub.cli-extended.wheel-sha256"
 
 [versions.targets."github-release.cli-extended".resolved]
 version = "0.8.1"
