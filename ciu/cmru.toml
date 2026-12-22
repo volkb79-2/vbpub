@@ -95,6 +95,21 @@ distribution = "ciu"
 
 [steps.run-tests]
 quiet = true
+# CIU-259: the runner's progress watchdog is measured from the console, and
+# `run-gate ciu-gate` prints NOTHING while the lane's pytest baseline runs. A
+# MEASURED 22m05s baseline (1324.9 s, 2026-12-22) plus canary and mutation time
+# routinely exceeds the 1800 s default, which then kills a HEALTHY lane:
+#   `[cmru] 'run-gate' produced no output for 1800s (...); process tree before termination`
+#   `run-gate: interrupted before a closed result (exit status 143); verdict ERROR, exit 2`
+# That is exactly cmru KI-253's shape ("not slow-and-failing, slow-and-killed"), whose
+# fix raised the bound for cmru's OWN gate but left the DEFAULT at 1800 s
+# (`cmru/src/cmru/runner.py:25`). A release gate killed on silence is worse than a
+# late one: it costs the whole candidate and reports ERROR, not a lane failure.
+# 8h is the LANE's own declared budget (run-gate.toml); this only stops the runner
+# from killing a lane that is genuinely working. KI-253's fix is what made silence
+# an only-signal path (assay captures its child with stdout=subprocess.PIPE), so the
+# bound must sit ABOVE the lane, not below it.
+no_progress_timeout_seconds = 28800
 commands = [
   # CIU-225: the coverage gate runs the project's OWN registered lane (run-gate.toml
   # `[lanes.ciu-gate]`), not a retired cmru verb. `run-gate` starts the lane's
