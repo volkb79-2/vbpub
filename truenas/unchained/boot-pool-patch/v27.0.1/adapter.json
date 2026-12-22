@@ -1,0 +1,19 @@
+{
+  "id": "v27-27.0.1",
+  "target_count": 19,
+  "target_manifest_sha256": "78a7908b9e892342dd48e2fc8f405503fd23ab08b8cb3129fb0d929f6a57732a",
+  "train": "TrueNAS-27",
+  "version": "27.0.1",
+  "series_dir": "series",
+  "patches": [
+    "0001-path-a-dataset-api.patch",
+    "0002-container-user-data-storage.patch",
+    "0003-workload-storage-path-guards.patch",
+    "0004-boot-pool-user-data-mount.patch",
+    "0005-tcg-virtualization-api.patch",
+    "0006-libvirt-qemu-fallback.patch",
+    "0007-path-b-boot-attach-guard.patch",
+    "0008-boot-storage-pool-ui.patch",
+    "0009-boot-pool-zvol-default.patch"
+  ]
+}

@@ -2,9 +2,11 @@
 <!-- Evidence scrub 2026-11-10: environment-specific home, checkout, worktree, and per-run temporary paths were normalized to neutral placeholders; command output and verdict text are otherwise unchanged. -->
 # Boot-pool patch design and evidence
 
-**Status: experimental. Exact-build adapters are registered for v27 RC.1, one
-v27 pre-RC.2 nightly, and one rolling v28 nightly. Do not treat an unregistered
-build as supported.**
+**Status: experimental. Exact-build adapters are registered for v27 RC.1, the
+v27 `27.0.1` point release, one v27 pre-RC.2 nightly, and one rolling v28
+nightly. `27.0.1` is registered from source and build evidence only: its live
+install, update/reapply, API/UI and boot acceptance is still open. Do not treat
+an unregistered build as supported.**
 
 This work investigates using bounded unused boot-disk space for VM/container
 storage and user data while keeping TrueNAS boot environments and internal
@@ -15,8 +17,11 @@ working implementation; its UI workflow failed and remains historical.
 
 The closed compatibility boundary is
 [`supported-builds.json`](../supported-builds.json). It currently contains
-`27.0.0-RC.1`, `27.0.0-MASTER+20261029-173417`, and
-`28.0.0-MASTER+20261029-175210`. v27 RC.1 remains the release base. We retain
+`27.0.0-RC.1`, `27.0.1`, `27.0.0-MASTER+20261029-173417`, and
+`28.0.0-MASTER+20261029-175210`. v27 RC.1 remains the release base. `27.0.1` is
+the first release after GA: its installer source is byte-identical to GA's, its
+middleware moved eleven of the nineteen fingerprinted targets, and nine hunks
+across three series patches were re-anchored onto that source with no fuzz. We retain
 one latest v27 nightly as a pre-RC.2 bridge because the updater advertises it
 and its update/reapply path is needed for v27-to-v28 transitions; retire that
 entry when RC.2 is registered. v28 has one rolling base, the latest nightly
@@ -112,8 +117,9 @@ the resulting installed middleware bytes did not change.
 | `27.0.0-RC.1` | `50105fc127ab8a17e969d36eba5070efc76fbc0ef2a5dc52b27e2125d869e11c` | `9d96a3ae5603f33f470cf23929b5f3857a48b85d7055da76060a58bc0a6d0409` |
 | `27.0.0-MASTER+20261029-173417` | `60b3696c44768f9c6958791e8b46c2a205d5daede9c8ab29b23228c141b58e76` | `f3fa0be3d25ac3c9fc21a536028c10accf5e66978e5110eb096d443f1e23a702` |
 | `28.0.0-MASTER+20261029-175210` | `5366a8029f34162515e2b6c0935cf9b19abe3c41cc214886428af583d6db069b` | `4ff5f7e9ba90481e2d663588ffa2c98b121f7e937343abfd61081b2d9dff9935` |
+| `27.0.1` | not applicable; registered after the series migration, so its archive was series-native from the start | `e04f784d6f74c7d3de2c1990b51c07bcb17c0555382ee103ec385cb1f761ecc2` |
 
-Recompute all three archive digests from the same bundle builders used by the
+Recompute all four archive digests from the same bundle builders used by the
 installers with:
 
 ```bash
