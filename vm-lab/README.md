@@ -72,7 +72,7 @@ vm-lab <verb> [options]
 | `destroy` | Remove a stopped container. Disk and firmware state are kept. |
 | `rebind-media` | Point a stopped guest at an ISO with identical bytes at a new path. |
 | `console screendump` | Save the current screen as a PPM (P6) file in the state directory. `--filename` must be one simple filename, never an absolute or nested path. |
-| `console sendkey KEY` | Send one QEMU key name or a hyphen-separated combination. QMP `send-key` reaches the guest's VGA keyboard only. A console program that draws *and* reads on the serial chardev (the TrueNAS installer's ncurses TUI on `ttyS0`, measured 2026-12-22) ignores it: the serial log does not change by one byte. Write the bytes to the serial socket instead (`vm_lab.guest.serial_write`, or `console serial` interactively); see "Serial console input is not `sendkey`" below. |
+| `console sendkey KEY` | Send one QEMU key name or a hyphen-separated combination. QMP `send-key` reaches the guest's VGA keyboard only. A console program that draws *and* reads on the serial chardev (the TrueNAS installer's ncurses TUI on `ttyS0`, measured 2026-12-22) ignores it: the serial log does not change by one byte. Write the bytes to the serial socket instead (`vm_lab.guest.Guest.serial_write`, or `console serial` interactively); see "Serial console input is not `sendkey`" below. |
 | `console reset` | Hard-reset the guest (QMP `system_reset`), like the reset button. |
 | `console serial` | Attach the terminal to the guest serial socket. Leave with Ctrl-]. |
 | `console type` | Type US-layout ASCII text through QMP `send-key`; the whole text is validated before any key is sent. |
@@ -83,18 +83,24 @@ vm-lab <verb> [options]
 | `console wait-for-text PATTERN` | Poll the screen text until `PATTERN` (a regular expression) shows up; also stops on a fail pattern or a detected boot loop. With `--engine serial` it sees only text written after the wait began; in `auto` only while the serial log has new text (see `--since-mark`). |
 
 `--state-dir` is required on every verb that takes it (all except `destroy`).
-`status` resolves and opens the supplied directory once, then binds the
-container's `state-identity` label and disk discovery to that opened directory.
-A rename or replacement cannot redirect the disk fields, because disk entries
-are inspected relative to the same descriptor and the pathname is checked
-against it again before disk fields enter the result. A path that is missing or
-not a directory, or one that belongs to another guest, is a hard error: `status`
-exits non-zero with `RunnerError` and emits no status JSON. An unreadable or
-permission-denied directory is the same hard error and reports `cannot inspect
-state directory …`. A mismatched directory error names both the supplied and
-resolved paths. The lifecycle verbs `stop`, `terminate-paused`, `force-stop` and
-`quit` perform the same identity check only while the container is running; an
-already-stopped container takes its early return instead.
+`status` opens the supplied directory exactly once. The descriptor, rather than
+another lookup of the supplied pathname, supplies the resolved path and the
+identity compared with the container's `state-identity` label; that identity
+hashes the resolved path plus the directory's device and inode. Disk entries
+are inspected relative to the same descriptor, and the descriptor identity is
+checked again before disk fields enter the result. A foreign directory moved
+onto the original pathname therefore cannot inherit the original directory's
+label, and disk discovery cannot switch to it after the open. A path that is
+missing or not a directory, or one that belongs to another guest, is a hard
+error: `status` exits non-zero with `RunnerError` and emits no status JSON. An
+unreadable or permission-denied directory is the same hard error and reports
+`cannot inspect state directory …`. A mismatched directory error names both the
+supplied and resolved paths. The running status QMP probe still reopens
+`qmp.sock` by pathname after the descriptor is released (VML-BL-39). The
+lifecycle verbs `stop`, `terminate-paused`, `force-stop` and `quit` perform the
+same identity check only while the container is running; an already-stopped
+container takes its early return instead, and their pathname reopen family is
+tracked as VML-BL-40.
 
 ### Serial console input is not `sendkey`
 
@@ -110,7 +116,7 @@ console *application* reads the chardev: an ncurses program started on `ttyS0`
 from `sendkey` and repaints nothing, so a `sendkey` sequence that "did nothing"
 does not prove the guest is stuck. To steer one from a script, send raw bytes
 (`\x1b[A`/`\x1b[B` arrows, `\t`, `\r`, ` `) to the serial socket, or use
-`vm_lab.guest.serial_write`; read the result with `console text --engine serial`.
+`vm_lab.guest.Guest.serial_write`; read the result with `console text --engine serial`.
 
 ### Booting the installed disk after an install
 

@@ -93,16 +93,22 @@ All notable changes to vm-lab are recorded here.
 
 ### Fixed
 - **Stopped `status` verifies the state directory (VML-BL-36).** A supplied
-  `--state-dir` is resolved and opened once, and must match the container's
-  state-identity label before `status` reads or prints its disk fields, for
-  running and stopped containers alike. Identity validation and disk discovery
-  both use that opened directory; its pathname is rebound to the descriptor's
-  device and inode before discovery and again before result fields are emitted,
-  so a concurrent replacement cannot redirect the disk fields. A mismatch
-  names both the supplied and resolved paths. Missing paths and paths that are
-  not directories are refused explicitly; an unreadable or permission-denied
-  directory reports `cannot inspect state directory …` instead of a guest with
-  no disk. The running-only QMP probe is unchanged.
+  `--state-dir` is opened exactly once, without a separate resolve lookup.
+  `status` derives both the resolved path and the `state-identity` comparison
+  from that descriptor; the shared identity hash includes the resolved path
+  plus the directory's device and inode. It validates the label before disk
+  discovery, inspects disk entries with `dir_fd`, and revalidates the descriptor
+  identity before disk fields enter the result, for running and stopped
+  containers alike. A foreign directory moved onto the same pathname cannot
+  inherit the original guest's label. A mismatch names both the supplied and
+  resolved paths. Missing paths and paths that are not directories are refused
+  explicitly; an unreadable or permission-denied directory reports `cannot
+  inspect state directory …` instead of a guest with no disk. The new
+  `vm_lab.main()` witness swaps a foreign directory immediately before the
+  single open: the pre-round-6 implementation exits 0 with the foreign QCOW2
+  fields, while the fixed path refuses them. The running-only QMP probe remains
+  pathname-based and is tracked as VML-BL-39; the lifecycle and console reopen
+  family is tracked as VML-BL-40.
 - **VML-BL-34 regression retained.** `check_runner_manifest` still accepts
   `allow_config_disk_omission=True`, and the regression test covers a resumed
   guest whose recorded config disk is omitted while the record is kept for a

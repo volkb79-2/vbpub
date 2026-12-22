@@ -1475,10 +1475,20 @@ def test_start_docker_run_argv_and_guest_script_match_the_base_commit(monkeypatc
 
     run_calls = [call for call in docker_calls if call[:2] == ["docker", "run"]]
     assert len(run_calls) == 1
+    state = (root / "state").resolve(strict=True)
+    state_stat = state.stat()
     tokens = {
-        # The base commit's formula, written out here on purpose: taking it from the
-        # code under test would let a changed digest pass unnoticed.
-        "@STATE_HASH@": hashlib.sha256(str((root / "state").resolve(strict=True)).encode()).hexdigest(),
+        # The current label formula, written out here on purpose: taking it from
+        # the code under test would let a changed digest pass unnoticed.
+        "@STATE_HASH@": hashlib.sha256(
+            b"\0".join(
+                (
+                    os.fsencode(str(state)),
+                    str(state_stat.st_dev).encode(),
+                    str(state_stat.st_ino).encode(),
+                )
+            )
+        ).hexdigest(),
         "@UID_GID@": f"{os.getuid()}:{os.getgid()}",
         "@STATE@": str(root / "state"),
         "@BASE@": str(root / "base.qcow2"),
