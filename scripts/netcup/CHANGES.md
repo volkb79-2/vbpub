@@ -5,6 +5,14 @@ All notable changes to scripts/netcup are recorded here.
 ## [Unreleased]
 
 ### Fixed
+- 2026-12-22: a `409 server.lock.error` response to an attempt-token-bound
+  install now refuses to reattach to the existing task. The provider task list
+  does not preserve the running task's launch token, so monitoring with the
+  rejected request's new token could report a successful foreign task as
+  unobserved. The refusal tells the operator to wait and rerun when the server
+  is free; presence-only markers retain best-effort reattach. The README's
+  `attemptToken` example now uses a validator-accepted 32-hex value and shows
+  that presence-only markers omit the key.
 - 2026-12-22: debian-install-v2 bundles now return
   `<state_dir>/customscript_done` as `completionMarker` plus an all-zero
   `attemptToken` replacement anchor. Netcup materializes one fresh 32-hex token

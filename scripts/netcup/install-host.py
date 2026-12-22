@@ -992,7 +992,16 @@ def _parse_iso_ts(ts: Optional[str]) -> Optional[datetime]:
 
 
 def _find_active_task_for_server(client: "NetcupSCPClient", server_id: int) -> Optional[Dict[str, Any]]:
-    """Best-effort: find the most recent non-terminal task for a server."""
+    """Best-effort: find the most recent non-terminal task for a server.
+
+    Netcup exposes no attempt-token binding on these task records, so this
+    helper cannot prove that the selected task launched the customScript whose
+    completion marker is being monitored. Callers must not use it to reattach
+    an attempt-token-bound marker; that path refuses reattachment instead.
+    This remains only for markers whose documented contract is presence-only.
+    Even there, the selected task is best effort and never proves which
+    process produced the marker.
+    """
     resp = client.get("/api/v1/tasks", params={"serverId": server_id, "limit": 50})
 
     # The API is documented as returning a list, but be defensive in case a HAL-ish
@@ -3339,6 +3348,26 @@ def _run_install_workflow_body(args, runtime):
 
                 code = error_data.get("code") if isinstance(error_data, dict) else None
                 if code == "server.lock.error":
+                    # Policy (a): refuse token-bound reattachment. The running
+                    # task was launched with its own token, while this rejected
+                    # request materialized a different token. Netcup's task list
+                    # cannot restore the running task's original binding, so
+                    # monitoring it with this request's token would reject a
+                    # successful foreign-attempt marker as unobserved.
+                    if (
+                        getattr(args, "completion_marker", None)
+                        and getattr(args, "completion_attempt_token", None)
+                    ):
+                        raise CliFailure(
+                            "Server is locked by an existing task. This install "
+                            "declares an attempt-token-bound completion marker, "
+                            "and Netcup does not expose the existing task's "
+                            "original attempt token, so refusing to reattach and "
+                            "monitor a task that cannot be proven to belong to "
+                            "this attempt. Wait for the existing task to finish, "
+                            "then rerun this install when the server is free.",
+                            exit_code=1,
+                        )
                     active_task = _find_active_task_for_server(client, int(server_id))
                     if active_task and isinstance(active_task.get("uuid"), str):
                         task_uuid = active_task["uuid"]

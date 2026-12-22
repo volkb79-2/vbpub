@@ -76,6 +76,16 @@ the consumer advertises a token-bound contract. Its separate in-guest
 `stage1_done` remains the stage-two unit's resume condition. A plain image
 install can therefore complete without any temporary controller key.
 
+Netcup does not expose a task's launch-time attempt token in its task list.
+Consequently, a `409 server.lock.error` response to an attempt-token-bound
+submission refuses to reattach rather than selecting the newest non-terminal
+task and monitoring it with the rejected request's newly materialized token.
+The refusal tells the operator to wait for the existing task and rerun when the
+server is free. This deliberately gives up convenience reattach for token-bound
+markers because the provider cannot prove task identity; a presence-only
+marker, which promises no attempt identity, retains the legacy best-effort
+reattach.
+
 ## Generated target and source selection
 
 `target-host.<hostname>.jsonc` is an operator-local reviewed request, not a

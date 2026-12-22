@@ -5,6 +5,12 @@ All notable changes to debian-install-v2 are recorded here.
 ## [Unreleased]
 
 ### Fixed (installed swap activates after boot; the memory floor reaches /usr before local-fs)
+- 2026-12-22: `materialize_customscript_attempt()` now replaces the unique
+  executable `attempt_token` assignment by its AST source range instead of a
+  string search. A comment containing identical assignment text can no longer
+  make the rewrite target the wrong text. The function re-parses the rewritten
+  customScript and refuses to return unless its contract reports the requested
+  attempt token.
 - 2026-12-22: `build_customscript_bundle` advertises
   `<state_dir>/customscript_done` as `completionMarker` and emits an all-zero
   32-hex `attemptToken` replacement anchor. A consumer must materialize one
