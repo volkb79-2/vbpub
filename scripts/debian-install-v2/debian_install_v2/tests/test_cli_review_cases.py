@@ -108,6 +108,9 @@ class FakeInstaller:
         self.calls.append("show_plan")
         return PLAN
 
+    def prepare_fresh_install(self):
+        self.calls.append("prepare_fresh_install")
+
     def install(self):
         self._record("install")
 

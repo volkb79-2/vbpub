@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import shlex
 import urllib.request
@@ -12,10 +13,15 @@ import pytest
 from debian_install_v2.bootstrap import main
 from debian_install_v2.config import Config, load_config
 from debian_install_v2.customscript import (
+    ATTEMPT_TOKEN_PLACEHOLDER,
     CONTROLLER_SSH_PUBKEY_MARKER,
+    _ast_node_offsets,
     build_customscript_bundle,
+    customscript_attempt_contract,
+    materialize_customscript_attempt,
     resolve_bootstrap_url,
 )
+from debian_install_v2.state import StateError, StateStore
 
 
 def _launcher_from_command(command):
@@ -28,6 +34,19 @@ def _launcher_from_command(command):
     return environment, tokens[python_index + 2]
 
 
+def _marker_config(state_dir):
+    return Config(state_dir=str(state_dir), credential_mode="systemd")
+
+
+def _materialized_launcher(bundle, *, attempt_token=None):
+    script, marker, token = materialize_customscript_attempt(
+        bundle["customScript"],
+        attempt_token=attempt_token,
+    )
+    assert marker == bundle["completionMarker"]
+    return (*_launcher_from_command(script), token)
+
+
 def test_bundle_uses_valid_config_and_resolves_the_configured_bootstrap_source():
     config = load_config(
         raw_json=json.dumps({
@@ -38,8 +57,12 @@ def test_bundle_uses_valid_config_and_resolves_the_configured_bootstrap_source()
     )
     bundle = build_customscript_bundle(config, repo_branch="feature/install-v2")
 
+    assert set(bundle) == {"config", "customScript", "completionMarker", "attemptToken"}
     assert bundle["config"]["run_docker_install"] is False
-    assert bundle["completionMarker"] == "/srv/vbpub/state/stage2_done"
+    assert bundle["completionMarker"] == "/srv/vbpub/state/customscript_done"
+    assert bundle["attemptToken"] == ATTEMPT_TOKEN_PLACEHOLDER
+    assert not bundle["completionMarker"].endswith("stage1_done")
+    assert not bundle["completionMarker"].endswith("stage2_done")
     command = bundle["customScript"]
     assert "feature/install-v2/scripts/debian-install-v2/bootstrap-remote.py" in command
     assert "curl" not in command
@@ -49,6 +72,149 @@ def test_bundle_uses_valid_config_and_resolves_the_configured_bootstrap_source()
     assert load_config(raw_json=env["VBPUB_CONFIG_EXTRA_JSON"]) == config
     assert "urllib.request.urlopen" in launcher
     assert "exec(compile(source" in launcher
+    assert f"attempt_token = {ATTEMPT_TOKEN_PLACEHOLDER!r}" in launcher
+    assert customscript_attempt_contract(command) == (
+        bundle["completionMarker"],
+        ATTEMPT_TOKEN_PLACEHOLDER,
+    )
+
+
+def test_materialization_replaces_the_bundle_anchor_with_a_fresh_attempt_token():
+    bundle = build_customscript_bundle(Config())
+    first, marker, first_token = materialize_customscript_attempt(
+        bundle["customScript"], attempt_token="a" * 32
+    )
+    second, second_marker, second_token = materialize_customscript_attempt(
+        bundle["customScript"], attempt_token="b" * 32
+    )
+
+    assert first_token != second_token
+    assert first != second
+    assert first == materialize_customscript_attempt(
+        bundle["customScript"], attempt_token="a" * 32
+    )[0]
+    assert marker == second_marker == bundle["completionMarker"]
+    assert customscript_attempt_contract(first)[1] == first_token
+    assert customscript_attempt_contract(second)[1] == second_token
+
+
+def test_round7_anchor_is_replaced_rather_than_reused():
+    bundle = build_customscript_bundle(Config(), attempt_token="c" * 32)
+    first, _marker, first_token = materialize_customscript_attempt(
+        bundle["customScript"], attempt_token="d" * 32
+    )
+    second, _marker, second_token = materialize_customscript_attempt(
+        bundle["customScript"], attempt_token="e" * 32
+    )
+
+    assert bundle["attemptToken"] == "c" * 32
+    assert (first_token, second_token) == ("d" * 32, "e" * 32)
+    assert first != second
+    assert customscript_attempt_contract(first)[1] == "d" * 32
+    assert customscript_attempt_contract(second)[1] == "e" * 32
+
+
+def test_materialization_replaces_the_ast_assignment_despite_a_matching_comment():
+    bundle = build_customscript_bundle(Config())
+    _environment, launcher = _launcher_from_command(bundle["customScript"])
+    anchor_assignment = f"attempt_token = {bundle['attemptToken']!r}"
+    compact_assignment = f"attempt_token={bundle['attemptToken']!r}"
+    launcher_with_compact_assignment = launcher.replace(
+        anchor_assignment, compact_assignment, 1
+    )
+    launcher_with_comment = launcher_with_compact_assignment.replace(
+        "import glob, json, os, sys\n",
+        f"import glob, json, os, sys\n# {anchor_assignment}\n",
+        1,
+    )
+    custom_script_with_comment = bundle["customScript"].replace(
+        shlex.quote(launcher), shlex.quote(launcher_with_comment), 1
+    )
+
+    # This is the reviewer's trap: only the comment matches the old launcher
+    # string, while the real AST assignment has equivalent spacing. The shell
+    # command representation escapes the Python quotes around both values.
+    assert launcher_with_comment.count(anchor_assignment) == 1
+    assert customscript_attempt_contract(custom_script_with_comment)[1] == (
+        bundle["attemptToken"]
+    )
+    rewritten, marker, token = materialize_customscript_attempt(
+        custom_script_with_comment,
+        attempt_token="a" * 32,
+    )
+    rewritten_launcher = _launcher_from_command(rewritten)[1]
+
+    assert marker == bundle["completionMarker"]
+    assert f"# {anchor_assignment}" in rewritten_launcher
+    assert customscript_attempt_contract(rewritten)[1] == token == "a" * 32
+
+
+def test_materialization_keeps_unicode_line_separators_inside_a_comment():
+    bundle = build_customscript_bundle(Config())
+    _environment, launcher = _launcher_from_command(bundle["customScript"])
+    comment = "# U+2028=\u2028 U+2029=\u2029 U+0085=\x85 all remain comment bytes\n"
+    launcher_with_comment = launcher.replace(
+        "import glob, json, os, sys\n",
+        f"import glob, json, os, sys\n{comment}",
+        1,
+    )
+    compile(launcher_with_comment, "<generated-bootstrap-launcher>", "exec")
+    custom_script_with_comment = bundle["customScript"].replace(
+        shlex.quote(launcher), shlex.quote(launcher_with_comment), 1
+    )
+
+    rewritten, marker, token = materialize_customscript_attempt(
+        custom_script_with_comment,
+        attempt_token="a" * 32,
+    )
+    rewritten_launcher = _launcher_from_command(rewritten)[1]
+
+    assert marker == bundle["completionMarker"]
+    assert rewritten_launcher.count(comment) == 1
+    assert comment.encode("utf-8") in rewritten_launcher.encode("utf-8")
+    assert customscript_attempt_contract(rewritten)[1] == token == "a" * 32
+
+
+def test_ast_offsets_follow_compile_on_a_lone_cr_line_break():
+    token = "c" * 32
+    expected = f"attempt_token = {token!r}"
+    source = f"first = 1\r{expected}\n"
+    tree = compile(
+        source,
+        "<generated-bootstrap-launcher>",
+        "exec",
+        flags=ast.PyCF_ONLY_AST,
+    )
+    assignment = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id == "attempt_token"
+    )
+    assert assignment.lineno == 2
+
+    start, end = _ast_node_offsets(source, assignment)
+    assert source.encode("utf-8")[start:end].decode("utf-8") == expected
+
+
+def test_generated_launcher_refuses_an_unmaterialized_bundle_anchor(monkeypatch):
+    bundle = build_customscript_bundle(Config())
+    _environment, launcher = _launcher_from_command(bundle["customScript"])
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("an unmaterialized template must not start the bootstrap")
+
+    monkeypatch.setattr(urllib.request, "urlopen", forbidden)
+    stderr = StringIO()
+    with redirect_stderr(stderr), pytest.raises(SystemExit) as error:
+        exec(compile(launcher, "<generated-bootstrap-launcher>", "exec"), {
+            "__name__": "__main__",
+            "__file__": "<generated-bootstrap-launcher>",
+        })
+
+    assert error.value.code == 1
+    assert "launched without materialization" in stderr.getvalue()
 
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -88,7 +254,7 @@ def test_explicit_bootstrap_url_still_wins_but_commit_is_exported():
 
 def test_python_launcher_reports_download_failure_and_returns_nonzero(monkeypatch):
     bundle = build_customscript_bundle(Config())
-    _environment, launcher = _launcher_from_command(bundle["customScript"])
+    _environment, launcher, _token = _materialized_launcher(bundle)
 
     def fail_download(*args, **kwargs):
         raise OSError("network unavailable")
@@ -108,7 +274,7 @@ def test_python_launcher_reports_download_failure_and_returns_nonzero(monkeypatc
 
 def test_python_launcher_rejects_an_empty_download(monkeypatch):
     bundle = build_customscript_bundle(Config())
-    _environment, launcher = _launcher_from_command(bundle["customScript"])
+    _environment, launcher, _token = _materialized_launcher(bundle)
 
     class EmptyResponse:
         def __enter__(self):
@@ -133,9 +299,13 @@ def test_python_launcher_rejects_an_empty_download(monkeypatch):
     assert "downloaded bootstrap source was empty" in stderr.getvalue()
 
 
-def test_python_launcher_executes_downloaded_bootstrap(monkeypatch, capsys):
-    bundle = build_customscript_bundle(Config())
-    _environment, launcher = _launcher_from_command(bundle["customScript"])
+def test_python_launcher_executes_downloaded_bootstrap_and_marks_success(
+    monkeypatch, capsys, tmp_path,
+):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    bundle = build_customscript_bundle(_marker_config(state_dir))
+    _environment, launcher, attempt_token = _materialized_launcher(bundle)
 
     class Response:
         def __enter__(self):
@@ -149,11 +319,190 @@ def test_python_launcher_executes_downloaded_bootstrap(monkeypatch, capsys):
             return b"print('bootstrap source executed')"
 
     monkeypatch.setattr(urllib.request, "urlopen", lambda *args, **kwargs: Response())
-    exec(compile(launcher, "<generated-bootstrap-launcher>", "exec"), {
-        "__name__": "__main__",
-        "__file__": "<generated-bootstrap-launcher>",
-    })
+    with pytest.raises(SystemExit) as error:
+        exec(compile(launcher, "<generated-bootstrap-launcher>", "exec"), {
+            "__name__": "__main__",
+            "__file__": "<generated-bootstrap-launcher>",
+        })
+    assert error.value.code == 0
     assert capsys.readouterr().out.strip() == "bootstrap source executed"
+    marker = Path(bundle["completionMarker"])
+    assert marker.read_text(encoding="utf-8") == attempt_token + "\n"
+    assert not (state_dir / "stage1_done").exists()
+
+
+def test_python_launcher_clears_stale_markers_before_download_failure(
+    monkeypatch, tmp_path,
+):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    bundle = build_customscript_bundle(_marker_config(state_dir))
+    marker = Path(bundle["completionMarker"])
+    marker.touch()
+    stage1_marker = state_dir / "stage1_done"
+    stage1_marker.touch()
+    _environment, launcher, _token = _materialized_launcher(bundle)
+
+    def fail_download(*args, **kwargs):
+        raise OSError("network unavailable")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail_download)
+    with pytest.raises(SystemExit) as error:
+        exec(compile(launcher, "<generated-bootstrap-launcher>", "exec"), {
+            "__name__": "__main__",
+            "__file__": "<generated-bootstrap-launcher>",
+        })
+
+    assert error.value.code == 1
+    assert not marker.exists()
+    assert not stage1_marker.exists()
+
+
+def test_python_launcher_preserves_stage1_marker_for_completed_install(
+    monkeypatch, tmp_path,
+):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    (state_dir / "state.json").write_text(
+        json.dumps({"phase": "done", "status": "success"}), encoding="utf-8",
+    )
+    stage1_marker = state_dir / "stage1_done"
+    stage1_marker.touch()
+    bundle = build_customscript_bundle(_marker_config(state_dir))
+    _environment, launcher, _token = _materialized_launcher(bundle)
+
+    def fail_download(*args, **kwargs):
+        raise OSError("network unavailable")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail_download)
+    with pytest.raises(SystemExit) as error:
+        exec(compile(launcher, "<generated-bootstrap-launcher>", "exec"), {
+            "__name__": "__main__",
+            "__file__": "<generated-bootstrap-launcher>",
+        })
+
+    assert error.value.code == 1
+    assert stage1_marker.exists()
+    assert not Path(bundle["completionMarker"]).exists()
+
+
+@pytest.mark.parametrize(
+    ("state_bytes", "installer_refuses"),
+    [
+        (
+            json.dumps({
+                "schema_version": 1,
+                "config": {},
+                "phase": "stage1",
+                "status": "running",
+            }).encode(),
+            False,
+        ),
+        (b"[]", True),
+        (b'{"schema_version": 1,', True),
+        (b"\xff", True),
+        (
+            json.dumps({
+                "schema_version": 1,
+                "config": {},
+                "steps": [],
+            }).encode(),
+            True,
+        ),
+    ],
+)
+def test_launcher_preserves_stage1_exactly_when_the_installer_refuses_state(
+    monkeypatch, tmp_path, state_bytes, installer_refuses,
+):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    state_path = state_dir / "state.json"
+    state_path.write_bytes(state_bytes)
+    stage1_marker = state_dir / "stage1_done"
+    stage1_marker.touch()
+
+    if installer_refuses:
+        with pytest.raises(StateError):
+            StateStore(str(state_dir)).load()
+    else:
+        assert StateStore(str(state_dir)).load()["status"] == "running"
+
+    bundle = build_customscript_bundle(_marker_config(state_dir))
+    _environment, launcher, _token = _materialized_launcher(bundle)
+
+    def fail_download(*args, **kwargs):
+        raise OSError("network unavailable")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail_download)
+    with pytest.raises(SystemExit) as error:
+        exec(compile(launcher, "<generated-bootstrap-launcher>", "exec"), {
+            "__name__": "__main__",
+            "__file__": "<generated-bootstrap-launcher>",
+        })
+
+    assert error.value.code == 1
+    assert not Path(bundle["completionMarker"]).exists()
+    assert stage1_marker.exists() is installer_refuses
+
+
+def test_readme_does_not_claim_customscript_done_proves_stage_one():
+    readme = Path(__file__).resolve().parents[2] / "README.md"
+    text = " ".join(readme.read_text(encoding="utf-8").split())
+    assert (
+        "`customscript_done` certifies only that the generated outer customScript "
+        "returned successfully; it does not prove stage one completed."
+    ) in text
+    assert (
+        "`<state_dir>/stage1_done` remains the separate in-guest condition used to resume "
+        "stage two."
+    ) in text
+
+
+@pytest.mark.parametrize(
+    ("exit_expression", "exception_type", "expected_code"),
+    [
+        ("raise SystemExit(7)", SystemExit, 7),
+        ("raise KeyboardInterrupt()", KeyboardInterrupt, None),
+    ],
+)
+def test_python_launcher_never_marks_a_failed_bootstrap(
+    monkeypatch, tmp_path, exit_expression, exception_type, expected_code,
+):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    stage1_marker = state_dir / "stage1_done"
+    bundle = build_customscript_bundle(_marker_config(state_dir))
+    marker = Path(bundle["completionMarker"])
+    marker.touch()
+    _environment, launcher, _token = _materialized_launcher(bundle)
+    source = (
+        "from pathlib import Path\n"
+        f"Path({str(stage1_marker)!r}).touch()\n"
+        f"{exit_expression}\n"
+    ).encode()
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        @staticmethod
+        def read():
+            return source
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *args, **kwargs: Response())
+    with pytest.raises(exception_type) as error:
+        exec(compile(launcher, "<generated-bootstrap-launcher>", "exec"), {
+            "__name__": "__main__",
+            "__file__": "<generated-bootstrap-launcher>",
+        })
+
+    if expected_code is not None:
+        assert error.value.code == expected_code
+    assert stage1_marker.exists()
+    assert not marker.exists()
 
 
 def test_bundle_can_emit_provider_replacement_marker():

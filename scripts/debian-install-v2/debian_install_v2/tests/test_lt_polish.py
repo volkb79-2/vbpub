@@ -118,8 +118,11 @@ def test_config_parse_failure_still_leaves_0600_files(tmp_path, monkeypatch):
 
 def test_launcher_chmods_before_a_download_failure(tmp_path, monkeypatch):
     bundle = build_customscript_bundle(Config())
+    custom_script, _marker, _token = customscript.materialize_customscript_attempt(
+        bundle["customScript"], attempt_token="a" * 32
+    )
     import shlex
-    tokens = shlex.split(bundle["customScript"])
+    tokens = shlex.split(custom_script)
     launcher = tokens[tokens.index("python3") + 2]
     assert "/root/custom_script*" in launcher
     files = _provider_files(tmp_path)

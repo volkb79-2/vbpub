@@ -53,8 +53,9 @@ fix-direction list) is IMPLEMENTED, not yet witnessed live.** The sentinel is
 (btrfs in `_stage2_btrfs()` and ext4 in `resume()`) write it, and `disable-stage2` writes it because disabling
 means "stage two must never run again".
 
-`stage2_done` remains the caller-facing completion marker: the bundle's `completionMarker`, the unit's
-`ExecStartPost` cleanup, and `_refuse_completed_install()` all keep using it. Bootstrap's resume shortcut and
+Before DIV2-BL-31, `stage2_done` was the bundle's caller-facing completion marker. That conflation is superseded
+below by the separate customScript and stage-one markers; the unit's `ExecStartPost` cleanup and
+`_refuse_completed_install()` still use `stage2_done`. Bootstrap's resume shortcut and
 `Installer.resume()` now share ONE predicate: stage two is complete iff the installer sentinel exists OR
 `stage2_done` exists AND either the fixed `/var/lib/vbpub/install-v2-complete` marker and a
 `cloud_init_cache_cleanup` step in `success`/`skipped` exist, or saved `phase == "done"` AND
@@ -115,7 +116,66 @@ Either way it needs a witness: a caller writes `stage2_done` → the unit still 
 re-running against the `installed` checkpoint) produced a genuine stage two: the unit ran on the next boot
 and the disk gained `@cow`, a grown root and the `/srv/cow` row. So (a) is a workaround, not a fix.
 
-## OPEN (DIV2-BL-31, 2026-12-14): the Netcup poller still trusts caller-visible `stage2_done`
+## IMPLEMENTED (DIV2-BL-31, 2026-12-22): the bundle advertises customScript completion and an unobserved marker fails loudly
+
+**Implemented 2026-12-22.** The stage-two unit's in-guest resume condition is
+`STAGE1_COMPLETE_MARKER = "stage1_done"`. The caller-facing bundle instead
+advertises `CUSTOMSCRIPT_COMPLETE_MARKER = "customscript_done"`, written by the
+generated command's outermost launcher after the bootstrap exits successfully.
+The Netcup preflight validates the bundle's regenerated `completionMarker`
+without reconstructing its path.
+`install-host.py` exits 1 when the declared marker was not observed after
+monitoring. Round 7 binds `customscript_done` to a random 32-hex `attemptToken`
+carried by the bundle and written into the file, and the receiver refuses a
+present marker carrying another attempt's token. The local controller key is
+still retained on every failure path.
+
+The actual consumer defect was the silent exit 0 plus a marker that did not
+certify the consumed work. `custom_script_completed` remains scoped to the
+declared customScript marker, not full installation success; every enforced
+command site retains the local key before failing on that field. Tracking an
+unobserved marker changes the command status, not that field's meaning.
+
+**Round 3 closes the remaining evidence holes.** A fresh stage one clears a
+previous run's `stage1_done` before its first fallible step, so a failed early
+retry cannot expose stale evidence. An automatic reboot keeps the marker only
+when the transient timer named by `systemd-run` is active; a non-active timer
+raises and removes it. A monitoring interrupt with a declared marker records the
+marker as unobserved and exits 1, while a marker-less interrupt keeps its prior
+return.
+
+**Round 6 separates the two receivers.** The old `stage1_done` file cannot mean
+both "the in-guest unit may resume stage two" and "the provider-side
+customScript poller observed success": the installer writes it before the outer
+bootstrap can still fail. The generated command now owns a distinct
+`customscript_done` marker, clears it before its download, and writes it only
+after the child bootstrap exits 0. It also clears stale `stage1_done` evidence
+before its download unless completed-install state or markers are present; the
+installer repeats that clear after its refusal check for direct callers.
+
+**Round 7 closes foreign-token rejection and malformed-state asymmetry.** A present
+`customscript_done` with the wrong token is refused immediately rather than
+waiting for timeout, so an earlier failed execution cannot consume a later
+attempt's success. The launcher's completed-install predicate now mirrors
+`StateStore.load`: only valid, installer-accepted, unfinished state clears
+`stage1_done`; non-object JSON, corrupt UTF-8/JSON, and unsupported schemas
+preserve it as refusal evidence.
+
+**Round 8 makes the token a launch identity.** The bundle now carries an all-zero
+replacement anchor; a consumer materializes one fresh 32-hex token immediately
+before submission and the launcher refuses an unmaterialized anchor. Re-running
+one saved bundle therefore cannot reuse attempt A's token, whether the bundle
+was written by round 8 or still carries round 7's random frozen token. Netcup
+also consumes file-driven `completionMarker`/`attemptToken` metadata instead of
+silently dropping it, refuses a Debian-v2 marker without an anchor, and strips
+the metadata from the provider request.
+
+DIV2-BL-29's unit-side question is **not** closed here: a caller that separately
+writes `stage2_done` can still create the old false-green artifact. What this
+ticket closes is that trigger in every bundle in this tree, because no
+`build_customscript_bundle` result now tells a caller to write `stage2_done`.
+
+**Original finding (retained verbatim as found on 2026-12-14):**
 
 This is pre-existing and is not part of DIV2-BL-29. `scripts/netcup/install-host.py` polls only the
 `completionMarker` returned by `build_customscript_bundle`, which remains `<state_dir>/stage2_done`. A failure
@@ -133,13 +193,11 @@ The operator ruled (2026-12-22) that this is an immediate follow-up behind DIV2-
 being merged for a different reason, and folding a path change into an already-refused commit would widen it and
 move `_refuse_completed_install`'s gross behaviour in the same change that renames the marker.
 
-**Problem.** BL-31 makes `build_customscript_bundle` advertise `f"{config.state_dir}/stage1_done"`. On a btrfs
+**Problem.** BL-31 makes `build_customscript_bundle` advertise `f"{config.state_dir}/customscript_done"`. On a btrfs
 root that path is inside the running `@os-*` state, and this repo says so itself (`README.md:641`): markers
 "live under `/var/lib` inside the OS state and **roll back with it**". A rollback therefore erases or resurrects
-the guard while **nothing errors** — the silent-degrade shape the project forbids. Three consumers read the same
-file with three meanings (the stage-two unit's positive `ConditionPathExists`; an external poller's `test -f`;
-`_refuse_completed_install`'s exists⇒refuse), so coupling a lifecycle predicate to rolling data makes it lie at
-both edges, and no consumer can detect that it has.
+the guard while **nothing errors** — the silent-degrade shape the project forbids. Coupling the external
+poller's lifecycle predicate to rolling data makes it lie at both edges, and no consumer can detect that it has.
 
 **Wanted.** Move the advertised `completionMarker` to a path that genuinely survives a rollback. Write it at the
 same point in the sequence BL-31 round 3 establishes, keep the same cleanup on step/reboot failure, and leave

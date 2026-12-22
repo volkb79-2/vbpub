@@ -9,6 +9,32 @@ schedules a reboot; stage2 resumes automatically after that reboot and
 finishes the rest. Full success confirmed live end-to-end 2026-09-09 against
 both starting-disk shapes (see "Case A vs. Case B" below).
 
+Generated customScript bundles carry a 32-hex `attemptToken` replacement anchor
+and advertise `<state_dir>/customscript_done` as their completion marker. The
+bundle is a template, not an attempt: immediately before submission a consumer
+must call `materialize_customscript_attempt`, which replaces the anchor with one
+fresh token. The generated command's outermost launcher refuses the all-zero
+template anchor, clears the marker before the bootstrap download, and writes the
+materialized attempt token there only after the bootstrap exits successfully.
+A consumer must compare that content; the file's presence alone can belong to
+another attempt. Netcup does this materialization for every wizard or
+file-driven submission.
+
+A round-7 bundle saved before this change has a random frozen token. The round-8
+consumer accepts either form as an anchor and replaces it with a fresh token for
+each submission, so re-running the saved file is attempt-safe through that
+consumer. Executing such a legacy file directly outside a materializing consumer
+still runs its old frozen token; re-materialize it (or regenerate the bundle)
+instead. New zero-anchor bundles cannot be launched accidentally.
+`customscript_done` certifies only that the generated outer customScript
+returned successfully; it does not prove stage one completed.
+`<state_dir>/stage1_done` remains the separate in-guest condition used to resume
+stage two. The installer leaves it after stage-two unit setup and configured
+reboot handling succeed. Neither marker proves stage-two completion.
+The launcher clears stale stage-one evidence only for `state.json` that the
+installer's `StateStore` accepts as valid and unfinished; completed or
+installer-refused state preserves both the refusal evidence and `stage1_done`.
+
 Design/status docs elsewhere in this tree, not duplicated here:
 `CASE-B-ROOT-SHRINK-DESIGN.md` (the offline root-shrink mechanism), `TODO.md`
 + `zswap-shrinker-threshold-feasibility.md` (open zswap-shrinker work),
@@ -612,15 +638,17 @@ IC-M1c. The data row remains harmless and continues to document the intent.
 
 When the cloud-init package is absent, a requested cleanup is a named no-op,
 not an error. When `/usr/local/sbin/dr-state` exists and reports a managed
-running `@os-*` state, stage two writes `phase=done`, `stage2_done`, and
+running `@os-*` state, stage two writes `phase=done`, the compatibility and
+cleanup-trigger marker `stage2_done`, and the authoritative stage-two evidence
 `stage2_installer_complete` before exactly one
 `dr-state snapshot --reason host-setup`; the snapshot is the last change to
 the OS state and captures a completed stage two. A snapshot failure removes
 both completion files and fails stage two.
 If the layer is absent or reports an unmanaged root, no snapshot is taken and
 the summary says why. A stage-two re-run plans nothing and takes no second
-snapshot only when the installer sentinel exists, or when the legacy
-`stage2_done` marker is backed by saved `phase=done`/`status=success` state
+snapshot only when the authoritative `stage2_installer_complete` sentinel
+exists, or when the legacy `stage2_done` compatibility marker is backed by saved
+`phase=done`/`status=success` state
 or the fixed `/var/lib/vbpub/install-v2-complete` disk-work marker. A
 caller-written marker beside unfinished state cannot suppress the run. Both
 v2 stage paths export
@@ -640,7 +668,8 @@ replay when the marker or a done/success state exists.
 
 That guard cannot protect a rollback to the pre-v2 initial state: its marker
 and done/success state live under `/var/lib` inside the OS state and roll back
-with it. C4's deletion of `/root/.vbpub/firstboot.json` and
+with it. The `stage1_done` marker's lifetime is the current installation
+lifecycle; it is not rollback-stable. C4's deletion of `/root/.vbpub/firstboot.json` and
 `/root/.vbpub/firstboot.started`, which live in `@root` outside every state,
 is what prevents v2's install from replaying on that rollback.
 

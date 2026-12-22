@@ -35,8 +35,10 @@ KVM, TrueNAS and Proxmox guests and bare metal. `install-btrfs.sh` stays; P-21 a
 after network-online. For v2 the command is the `customScript` from `build-customscript`
 (`v2/debian_install_v2/customscript.py:123-190`), written by the installer to `/root/.vbpub/firstboot.json` (0600,
 in `@root`, outside every state). `ConditionPathExists=` names that unstarted file; the unit's first action renames
-it to `firstboot.started`; the bundle is deleted when v2's `completionMarker` appears (`ExecStartPost=` on v2's
-stage-two unit). So the boot between stage one and two does not re-run `customScript`: v2's guard
+it to `firstboot.started`; the bundle is deleted when v2's `stage2_done` cleanup trigger appears
+(`ExecStartPost=` on v2's stage-two unit). `stage2_done` is a compatibility and cleanup trigger;
+`stage2_installer_complete` is the authoritative stage-two evidence. So the boot between stage one
+and two does not re-run `customScript`: v2's guard
 (`installer.py:518-544`) refuses only on its marker or a state of phase done or status success. On failure the unit
 fails visibly, keeps the bundle, no auto-retry. Retry: rename it back, `dr-state set-default <initial>`,
 reboot. The bundle comes embedded in the ISO (secrets then sit in provider ISO storage up to 48 h: delete the
@@ -235,7 +237,7 @@ swap-partition experiment may revise C6's ZFS no-swap rule.
 
 | IC-M | Content | Order | Acceptance (vm-lab OVMF guest) |
 |---|---|---|---|
-| IC-M1 | ISO btrfs + GRUB, layer on; v2 via C4; section 2, C8, section 3, C11 | after r2 acceptance, P-21, P-25, P-31b; v2 code may start at acceptance | boots from the disk alone; `rootflags=subvol=@os-000001-…`; default subvolume 5; D18 and `@cow` mounted; **swap partitions active and in fstab** (C6 as ruled 2026-12-14, not a swapfile); v2 stage two marker; `host-setup` snapshot; **firstboot bundle gone** (C4: `/root/.vbpub/firstboot.json`, deleted by `ExecStartPost` when the marker appears — it is the customScript bundle, not the installed tree at `/opt/`); GRUB upgrade leaves ESP and NVRAM unchanged; v2 `r0-r1` PASS, dr `offline` PASS, and `r1-vm-iso-btrfs` PASS once IC-M1c DECLARES that lane (it does not exist today — see §C9) |
+| IC-M1 | ISO btrfs + GRUB, layer on; v2 via C4; section 2, C8, section 3, C11 | after r2 acceptance, P-21, P-25, P-31b; v2 code may start at acceptance | boots from the disk alone; `rootflags=subvol=@os-000001-…`; default subvolume 5; D18 and `@cow` mounted; **swap partitions active and in fstab** (C6 as ruled 2026-12-14, not a swapfile); authoritative v2 stage-two marker `stage2_installer_complete`; `host-setup` snapshot; **firstboot bundle gone** (C4: `/root/.vbpub/firstboot.json`, deleted by `ExecStartPost` when the `stage2_done` compatibility/cleanup trigger appears — it is the customScript bundle, not the installed tree at `/opt/`); GRUB upgrade leaves ESP and NVRAM unchanged; v2 `r0-r1` PASS, dr `offline` PASS, and `r1-vm-iso-btrfs` PASS once IC-M1c DECLARES that lane (it does not exist today — see §C9) |
 | P-40 | release matrix | Depends 22-26, 33, IC-M1 (C17) | as PLAN-rollback P-40 |
 | IC-M2 | P-27a enroll, ready layouts; P-27b foreign btrfs | 27a after P-22, P-24; 27b after 27a | `offline` covers refusals and re-runs; guests: `ROLLBACK=off` then enroll; `@rootfs`, subvolume-5 and `@`/`@home` guests; an injected boot failure falls back to the source and `abort` restores it; no `EFI/debian` after a GRUB upgrade |
 | IC-M4 | r1002 reinstall (C18) | after IC-M1, P-40 or C17 subset, C8 | boots, SSH, v2 stage two, runner finds `/srv/cow`, restore list applied; apt snapshot, older state via the console, `set-default` back |
