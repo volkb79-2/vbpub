@@ -4974,3 +4974,69 @@ controller is compacted, restarted or SIGKILLed mid-lane — i.e. the normal lif
 **Reproduction is cheap and needs no lane:** launch a lane on any host, kill the client after the
 heartbeat's first read, then compare the local run dir with `status <id>` on the host. The state file
 and this entry both name the shape.
+
+## CTL-151 — `ctl compact`'s DRAFT_RE reads IDE chrome as a typed draft; a THIRD site for CTL-82's defect class
+
+**Status:** OPEN 2026-12-22; filed by vbpub-truenas at the operator's direction (operator granted a one-off
+exception for filing it). Severity: Medium — it disables a controller's own self-compaction.
+
+**This is CTL-82's class in a third reader, not a new class.** CTL-82 (OPEN 2026-11-28) already records an
+IDE selection chip being mistaken for typed input, at `pane_state_of` (the resume helpers). `ctl-compact.py`
+carries its own copy of the same mistake, and neither ticket fixes the other site.
+
+### The measured mechanism
+
+`DRAFT_RE` (at `968ac42ff`; quote by identifier, not line — this region has drifted twice):
+
+```python
+DRAFT_RE = re.compile(r"^[│>❯]\s+[^\s?│❯].*$")
+```
+
+The harness renders an IDE linked-file marker on the prompt row when the operator has a file open
+(`[⧉ In Untitled-2]`, `[⧉ 1 line selected]`). That row is `❯` + space + a non-space character, so it
+**matches**, and the pattern is therefore testing "a non-space character follows the prompt glyph" rather
+than "the operator typed something". Measured against the shipped regex on the real strings:
+
+```
+'❯ [⧉ 1 line selected]' -> draft: True    <-- harness chrome
+'❯'                     -> draft: False
+'❯ hello'               -> draft: True    <-- a real draft
+```
+
+`pane_state_from_text` (`ctl-compact.py`, at `968ac42ff`) then sets `draft=True`, `idle_clean = idle and
+busy is None and not draft and not dialog` fails, and `ctl compact` **refuses to compact a controller's own
+pane** — the exact case the verb exists for — while the input row is genuinely empty.
+
+### The refusal MISDIRECTS, which is the half I would have missed
+
+The message is `pane %69 is not ready for compaction: busy (esc to interrupt); refusing to type into a
+running turn`. Nothing is generating. A refusal that names the TRUE reason (draft vs dialog vs busy) is
+worth as much as the detection fix; a wrong reason invites the operator to look for an interrupt that does
+not exist.
+
+Operator's report, verbatim: *"the input area was idle, just the harness in VS Code auto-linked an open file
+like `[⧉ In Untitled-2]` in the start. this might be a backlog for agctl (ignore/remove linked file)"*.
+
+### A SEPARATE hypothesis — do NOT fold it into this change
+
+`BUSY_MARKERS` (same file, `968ac42ff`) includes the bare phrase `"esc to interrupt"`, and the captured
+footer also carried `← 10 agents`. A footer line that merely DISPLAYS an interrupt hint or an agent counter
+may satisfy the busy test with no generating turn. That is a hypothesis about a DIFFERENT marker and
+needs its own measurement — the marker may be correct on a correct line that merely co-occurs with the
+counter. An agctl maintainer reviewing this entry declined to merge the two without measuring separately,
+and that is the right call.
+
+### WHAT WOULD CLOSE IT
+
+Distinguish harness chrome from typed text (an explicit chrome pattern, not a tightened `DRAFT_RE`), make
+the refusal name the reason it found, and cover all THREE sites (`pane_state_of`, `ctl-compact.py`, and
+whatever CTL-82's fix does not touch) — a fix at one site leaves the other two.
+
+**Witness a fix must satisfy:** with the input row genuinely EMPTY and an IDE linked-file marker present,
+`ctl compact` must compact (or refuse naming `draft`, not `busy`); with real text typed it must still
+refuse; and a footer carrying only `← 10 agents` and a displayed interrupt hint must not read as busy. A
+test that only asserts "refuses when busy" is already satisfied by the defect and passes vacuously.
+
+**Fixture the witness needs:** a captured footer line carrying `← 10 agents`. CTL-82 has a captured frame
+at `.controller-state/platform/smoke/evidence-20261128-ctl80/frame-ide-chip.ansi` (Claude Code 2.1.332)
+that is worth reusing rather than re-capturing.
