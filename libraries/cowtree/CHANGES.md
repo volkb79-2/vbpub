@@ -16,6 +16,20 @@ internal library, not a separately published release target.
 ### Fixed
 - COW-BL-04: declare per-write persistence expectations under relaxed fsync
   (SPEC P1-P4) and test that a truncated `owner.json` is untrusted and retained.
+- F3: a cache key whose `COMPLETE` marker exists but cannot be read is kept by
+  `cowtree cache gc` and its result names `COMPLETE` and the OS error, instead of
+  being deleted as an incomplete build; `ensure`, `lease`, `verify` and
+  `require_complete` raise `backend` (exit 6) for that state rather than
+  `key-missing`. Only a genuinely absent or malformed marker means "not published".
+- F4: `cowtree cache gc` keeps a published key whose `.lease` pathname is gone, because
+  a lessee can still hold its flock on the now-unlinked inode; a missing pathname is not
+  proof of zero holders. `HOST-CONTRACT.md` item 4 states the rule the host GC must
+  follow; the shipped `mdt-cockpit/host-setup/mdt_tree_cache.py` still maps that case to
+  unleased and is tracked as mdt-cockpit MDT-121.
+- F8: a standard `survey` returns an empty `runs` list only when the runs directory is
+  genuinely absent; an inspection failure (permission, I/O, or a present non-directory)
+  raises `backend` (exit 6) naming the path and the OS error instead of reporting an area
+  with no runs.
 
 ### Added
 - Add `cowtree.repo_paths` and the repo-root `cowtree.toml` config (first named `vm-lab.toml`, renamed under Changed): one tracked file names a repository's shared
