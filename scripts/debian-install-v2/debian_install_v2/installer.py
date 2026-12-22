@@ -78,6 +78,7 @@ from .templates import (
     REBOOT_CHECK_TIMER,
     ROOT_SHRINK_BUILD_HOOK,
     ROOT_SHRINK_LOCAL_PREMOUNT_HOOK,
+    STAGE1_COMPLETE_MARKER,
     STAGE2_INSTALLER_COMPLETE_SENTINEL,
     STAGE2_SERVICE,
     SWAP_ACTIVATE_SCRIPT,
@@ -1233,8 +1234,8 @@ class Installer:
                 self.state.save(status="success", phase="done")
                 if not self.actions.dry_run:
                     self._completion_marker.touch(mode=0o600)
-                    # The unit keys its retry guard on this separate sentinel.
-                    # stage2_done remains the caller-facing completion marker.
+                    # The unit keys its retry guard on this separate sentinel;
+                    # stage2_done remains a compatibility marker for legacy pollers.
                     self._stage2_installer_sentinel.touch(mode=0o600)
             # The host-setup snapshot is the last change to the OS state.
             # Only NOW, after the marker external pollers watch for already
@@ -6680,8 +6681,9 @@ MaxFileSec=1month
         self.actions.write_file(env_file, env, 0o600)
         service = STAGE2_SERVICE.format(
             state_dir=self.config.state_dir,
+            stage1_complete_marker=STAGE1_COMPLETE_MARKER,
             installer_complete_sentinel=STAGE2_INSTALLER_COMPLETE_SENTINEL,
-            completion_marker=f"{self.config.state_dir}/stage2_done",
+            stage2_done_marker=f"{self.config.state_dir}/stage2_done",
             env_file=env_file,
             python=python,
             entrypoint=entrypoint,
@@ -6698,7 +6700,11 @@ MaxFileSec=1month
         )
         self.actions.write_file(f"/etc/systemd/system/{FAILED_UNIT_NAME}", failed_service)
         self.actions.write_file("/etc/systemd/system/vbpub-bootstrap-stage2.service", service)
-        marker = Path(self.config.state_dir) / "stage1_done"
+        # This is the bundle's advertised caller completionMarker, outside the
+        # installer's stage-two completion state. It is written last in stage
+        # one, immediately before reboot, so a poller that sees it knows the
+        # reboot-crossing stage-two work has not started yet.
+        marker = Path(self.config.state_dir) / STAGE1_COMPLETE_MARKER
         if not self.actions.dry_run:
             marker.touch(mode=0o600)
         self._run(["/usr/bin/systemctl", "daemon-reload"], "reload stage2 unit")
@@ -7468,7 +7474,7 @@ MaxFileSec=1month
         # must not be confused.
         if not self.actions.dry_run:
             self._completion_marker.touch(mode=0o600)
-            # The unit keys its retry guard on this separate sentinel.
-            # stage2_done remains the caller-facing completion marker.
+            # The unit keys its retry guard on this separate sentinel;
+            # stage2_done remains a compatibility marker for legacy pollers.
             self._stage2_installer_sentinel.touch(mode=0o600)
         self._snapshot_host_setup_once()

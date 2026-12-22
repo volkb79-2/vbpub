@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from cli_extended import CliFailure, CliOutput, CliRuntime, UsageError
 
+from case_harness import run_install_host
 from conftest import FakeHTTPResponse
 
 
@@ -638,7 +639,7 @@ def test_debian_v2_bundle_rejects_stale_config_before_any_api_work(
         json.dumps({
             "config": stale_config,
             "customScript": _v2_script(stale_config),
-            "completionMarker": "/var/lib/vbpub/bootstrap/stage2_done",
+            "completionMarker": "/var/lib/vbpub/bootstrap/stage1_done",
         }),
         encoding="utf-8",
     )
@@ -662,7 +663,7 @@ def test_debian_v2_bundle_rejects_disagreeing_embedded_and_script_configs(
     bundle.write_text(json.dumps({
         "config": valid,
         "customScript": _v2_script(stale),
-        "completionMarker": "/var/lib/vbpub/bootstrap/stage2_done",
+        "completionMarker": "/var/lib/vbpub/bootstrap/stage1_done",
     }), encoding="utf-8")
     with pytest.raises(CliFailure, match="strict v2 config validation"):
         install_host_mod._load_custom_script_file(str(bundle))
@@ -1616,6 +1617,52 @@ def test_controller_retention_rejects_invalid_local_value(install_host_mod):
     args = types.SimpleNamespace(local_controller_key="later")
     with pytest.raises(CliFailure, match="local controller-key retention"):
         install_host_mod._validate_controller_retention(args)
+
+
+def test_unobserved_stage1_marker_fails_the_install_command(
+    install_host_mod, tmp_path, monkeypatch, capsys, fake_client
+):
+    task_dir = tmp_path / "bootstrap"
+    task_dir.mkdir()
+    (task_dir / "stage2_done").write_text("rc=0\n", encoding="utf-8")
+    marker = str(task_dir / "stage1_done")
+    assert not Path(marker).exists()
+
+    marker_error = f"timed out waiting for customScript completion marker {marker!r} after 1s"
+
+    def marker_never_appears(**_kwargs):
+        raise TimeoutError(marker_error)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(install_host_mod, "_wait_for_completion_marker", marker_never_appears)
+    client = fake_client(get_responses=[{"state": "FINISHED"}], allow=("get",))
+    observed = install_host_mod.monitor_task(
+        client,
+        "task-1",
+        poll_interval=1.0,
+        ssh_host="host.example.test",
+        attach_custom_script=False,
+        completion_marker=marker,
+        completion_wait_seconds=1.0,
+    )
+    assert observed["custom_script_completed"] is False
+    assert observed["custom_script_completion_marker"] == marker
+    assert observed["custom_script_completion_error"] == marker_error
+
+    run = run_install_host(
+        install_host_mod,
+        ["wizard", "--yes", "--monitor", "--completion-marker", marker, "--image", "2"],
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        capsys=capsys,
+        fake_client=fake_client,
+        scenario="gather",
+        monitor_calls=[],
+        monitor_result=observed,
+    )
+    assert run.status == 1
+    assert f"customScript completion marker {marker!r} was not observed" in run.err
+    assert marker_error in run.err
 
 
 def test_parse_args_exposes_only_long_help(install_host_mod, monkeypatch, capsys):

@@ -11,6 +11,7 @@ from dataclasses import asdict
 from typing import Any
 
 from .config import Config, validate_config
+from .templates import STAGE1_COMPLETE_MARKER
 
 REPO_URL_DEFAULT = "https://github.com/volkb79-2/vbpub"
 REPO_BRANCH_DEFAULT = "main"
@@ -131,6 +132,13 @@ def build_customscript_bundle(
 ) -> dict[str, Any]:
     """Return validated v2 settings and a paste-ready cloud-init command.
 
+    ``completionMarker`` is the path the customScript's caller may wait for. The
+    installer writes it at the end of stage one, before the reboot that starts
+    stage two, so observing it proves the customScript finished but proves
+    nothing about stage two. Writing it yourself is harmless but proves nothing.
+    It must never be treated as proof that stage two ran; the installer-only
+    stage-two truth is ``stage2_installer_complete``.
+
     ``repo_commit`` pins the exact commit the host runs: the bootstrap URL names
     it and ``REPO_COMMIT`` makes bootstrap-remote.py fetch and verify that commit
     instead of whatever the branch points to at boot time.
@@ -189,7 +197,7 @@ def build_customscript_bundle(
     return {
         "config": config_data,
         "customScript": custom_script,
-        "completionMarker": f"{config.state_dir}/stage2_done",
+        "completionMarker": f"{config.state_dir}/{STAGE1_COMPLETE_MARKER}",
     }
 
 

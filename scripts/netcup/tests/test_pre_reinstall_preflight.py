@@ -123,7 +123,7 @@ def test_preflight_refuses_stale_payload_bundle_before_submit(tmp_path, key, val
     stale_bundle_path.write_text(json.dumps({
         "config": stale,
         "customScript": "REPO_BRANCH=main VBPUB_CONFIG_EXTRA_JSON='" + json.dumps(stale) + "' python3 -c pass",
-        "completionMarker": "/var/lib/vbpub/bootstrap/stage2_done",
+        "completionMarker": "/var/lib/vbpub/bootstrap/stage1_done",
     }), encoding="utf-8")
 
     calls = []

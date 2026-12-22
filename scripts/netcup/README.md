@@ -298,8 +298,13 @@ in the Netcup account.
 
 The generic controller-key policy defaults to local `retain`. The consumed
 customScript owns any remote key cleanup. If its JSON bundle declares a
-`completionMarker`, the Netcup monitor can safely wait for that marker before
-applying `--local-controller-key remove`; without one, the local key is kept.
+`completionMarker`, the Netcup monitor can wait for that marker before applying
+`--local-controller-key remove`; without one, the local key is kept. The marker
+must be written after the remote work it certifies has finished. For
+debian-install-v2 it is `<state_dir>/stage1_done`: it proves the customScript's
+stage-one work finished immediately before the stage-two reboot, not that stage
+two ran. If monitoring finishes without observing the declared marker, the
+command exits 1 and retains the local key for diagnosis.
 
 Host/local policy (2x2): host `remove` + local `retain` (default), host `remove`
 + local `remove`, and host `retain` + local `retain` are valid. Host `retain` +
@@ -784,8 +789,9 @@ elsewhere. Build with `--controller-ssh-placeholder`. Also note
 `--repo-branch` to test unmerged code.
 
 If the bundle declares `completionMarker`, the wizard carries it into task
-monitoring. For a file-driven target, provide the same generic contract
-explicitly, for example:
+monitoring. The marker certifies the producer's customScript completion only;
+it is not a stage-two or full-install proof. For a file-driven target, provide
+the same generic contract explicitly, for example:
 
 ```bash
 ./install-host.py install --config target-host.jsonc \

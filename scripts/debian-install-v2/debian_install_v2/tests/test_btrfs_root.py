@@ -27,6 +27,7 @@ from debian_install_v2.installer import (
     InstallerError,
 )
 from debian_install_v2.state import StateStore
+from debian_install_v2.templates import STAGE1_COMPLETE_MARKER
 
 
 COW_VOLUME = {"name": "@cow", "mount": "/srv/cow", "nocow": False}
@@ -2365,6 +2366,22 @@ def test_stage2_unit_guard_is_not_the_caller_marker(tmp_path):
         f"ConditionPathExists=!{state_dir}/{STAGE2_INSTALLER_COMPLETE_SENTINEL}",
     ]
     assert f"ConditionPathExists=!{state_dir}/stage2_done" not in unit
+
+
+def test_bundle_completion_marker_is_the_stage_one_unit_condition(tmp_path):
+    actions = BoundaryActions()
+    installer = _btrfs_installer(tmp_path, actions=actions)
+    installer._install_stage2()
+
+    bundle = build_customscript_bundle(installer.config)
+    unit = actions.files["/etc/systemd/system/vbpub-bootstrap-stage2.service"]
+    stage_one_condition = next(
+        line for line in unit.splitlines()
+        if line.startswith("ConditionPathExists=") and not line.startswith("ConditionPathExists=!")
+    )
+    expected_marker = f"{installer.config.state_dir}/{STAGE1_COMPLETE_MARKER}"
+    assert bundle["completionMarker"] == expected_marker
+    assert stage_one_condition == f"ConditionPathExists={bundle['completionMarker']}"
 
 
 def test_stage_two_unit_full_render_is_golden(tmp_path):

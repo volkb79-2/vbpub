@@ -5,6 +5,11 @@ All notable changes to debian-install-v2 are recorded here.
 ## [Unreleased]
 
 ### Fixed (installed swap activates after boot; the memory floor reaches /usr before local-fs)
+- 2026-12-22: `build_customscript_bundle` advertises
+  `<state_dir>/stage1_done` as `completionMarker`. The installer writes that
+  marker at the end of stage one, immediately before the stage-two reboot; it
+  does not prove stage two completed. Consumers must treat
+  `stage2_installer_complete` as the installer-only stage-two truth.
 - The swap-activation unit and the `/usr/lib/vbpub/vbpub-min-free-floor`
   relocation apply to a fresh install or an unfinished resume. A host whose
   stage two has already completed must be reinstalled to receive them; the

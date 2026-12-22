@@ -39,7 +39,8 @@ def test_bundle_uses_valid_config_and_resolves_the_configured_bootstrap_source()
     bundle = build_customscript_bundle(config, repo_branch="feature/install-v2")
 
     assert bundle["config"]["run_docker_install"] is False
-    assert bundle["completionMarker"] == "/srv/vbpub/state/stage2_done"
+    assert bundle["completionMarker"] == "/srv/vbpub/state/stage1_done"
+    assert not bundle["completionMarker"].endswith("stage2_done")
     command = bundle["customScript"]
     assert "feature/install-v2/scripts/debian-install-v2/bootstrap-remote.py" in command
     assert "curl" not in command
