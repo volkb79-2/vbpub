@@ -28,6 +28,7 @@ listed below:
 | 25.04.2.6 | [`TS-25.04.2.6`](https://github.com/truenas/truenas-installer/tree/390ee5aa69096cd35cbb11420dbc7b448595ca03) | `2be17bbd17fd37aec48f9c0ea4cf7a3323a3d83ada4b1202c972af94023e5672` | `sgdisk -n3:0:0 -t3:BF01` |
 | 25.10.7 | [`TS-25.10.7`](https://github.com/truenas/truenas-installer/tree/f66c7830bc511f3dc516ae0c5097662f5ed4d27b) | `2be17bbd17fd37aec48f9c0ea4cf7a3323a3d83ada4b1202c972af94023e5672` | `sgdisk -n3:0:0 -t3:BF01` |
 | 27.0.0-RC.1 | [`TS-27.0.0-RC.1`](https://github.com/truenas/truenas-installer/tree/cdf7df94963918013ce74af418bacc9b10298157) | `bb9f07d3ada5b2117eb8d917e5775afed17c0ab62977b7a942465ddfcdeb8446` | `sgdisk -n3:0:0 -t3:BF01` |
+| 27.0.1 | [`TS-27.0.1`](https://github.com/truenas/truenas-installer/tree/cdf7df94963918013ce74af418bacc9b10298157) | `bb9f07d3ada5b2117eb8d917e5775afed17c0ab62977b7a942465ddfcdeb8446` | `sgdisk -n3:0:0 -t3:BF01` |
 | 28.0.0-MASTER+20261014-230204 | Installer source extracted from the ISO; source commit not independently resolved | `bb9f07d3ada5b2117eb8d917e5775afed17c0ab62977b7a942465ddfcdeb8446` | `sgdisk -n3:0:0 -t3:BF01` |
 
 ## In-place ISO build checks
@@ -41,6 +42,7 @@ reported no GPT problems for each output.
 |---|---|---|---|
 | 25.10.7 | `54ce9441ce66966a392e28f63604ca3c2c083d0bec4db7bb5af2f74f7a007c8e` | `1dcda3e1fadb587b632c31516a5049a7b40c8e6d026e57e4c0507fd3b15a6cd9` | `2,339,317,760` |
 | 27.0.0-RC.1 | `515a0252e72f1a6c86d603fa4d1661333029fe9a4804d0a7a28d24fe4f63498e` | `012ad365859a3cfc6ea8d2950f1469447f6cbcbf205117db652b13b3077debce` | `2,683,439,104` |
+| 27.0.1 | `d12b027bd75e93bed0bd98b4f3d7baec2e23a5a7c1780430fe28c5dd58de4502` | `67656dd3e22e38011233e1cfa76bbe45708dc5dc8cf04b6567389bc8e46bb0fc` | `2,727,995,392` |
 | 28.0.0-MASTER+20261014-230204 | `9312f77d0a94f54dc0396050bd26bb31ea0e81d62b124e30a94075a006e7bc9a` | `d22c123f5d35376ad167ca89e71ea7ba68404e554b8a88c9379c81e0a5a36284` | `2,727,788,544` |
 
 The 25.10.7 output came from the CLI's local-ISO path. The 28.0.0 nightly was
@@ -48,6 +50,62 @@ downloaded through `iso.sys.truenas.net` and SHA-256 verified before the CLI
 build. The 27.0.0-RC.1 output was rebuilt through the same `patch_iso` path.
 These are ISO build checks; they do not certify installation on every release.
 The 25.04.2.6 entry above is source-level evidence only.
+
+### 27.0.1 rebuild from the checksum-pinned local ISO (2026-12-22)
+
+Both 27.0.1 images were built from the downloaded, checksum-pinned copy rather
+than an upstream re-download. `--input-iso` and `--family` are mutually
+exclusive, so neither build names a family; the builder refuses a local input
+without `--expected-input-sha256`.
+
+```bash
+sudo "$(command -v python3)" \
+  truenas/unchained/vanilla-iso-patcher/truenas-vanilla-iso.py create \
+  --input-iso "$MDT_COW_ROOT/vbpub/downloads/iso/TrueNAS-27.0.1.iso" \
+  --expected-input-sha256 d12b027bd75e93bed0bd98b4f3d7baec2e23a5a7c1780430fe28c5dd58de4502 \
+  --output-iso truenas/unchained/vanilla-iso-patcher/artifacts/TrueNAS-27.0.1-bounded-16GiB.iso \
+  --delta-output truenas/unchained/vanilla-iso-patcher/artifacts/TrueNAS-27.0.1-bounded-16GiB.vcdiff \
+  --boot-pool-size-gib 16 --yes
+
+sudo "$(command -v python3)" \
+  truenas/unchained/vanilla-iso-patcher/truenas-vanilla-iso.py create \
+  --input-iso "$MDT_COW_ROOT/vbpub/downloads/iso/TrueNAS-27.0.1.iso" \
+  --expected-input-sha256 d12b027bd75e93bed0bd98b4f3d7baec2e23a5a7c1780430fe28c5dd58de4502 \
+  --output-iso truenas/unchained/vanilla-iso-patcher/artifacts/TrueNAS-27.0.1-unattended-relaxed-16GiB.iso \
+  --delta-output truenas/unchained/vanilla-iso-patcher/artifacts/TrueNAS-27.0.1-unattended-relaxed-16GiB.vcdiff \
+  --boot-pool-size-gib 16 --flavor unattended-relaxed --post-install-action poweroff --yes
+```
+
+The builder reported the input it actually read as
+`d12b027bd75e93bed0bd98b4f3d7baec2e23a5a7c1780430fe28c5dd58de4502`, the same
+digest passed on the command line; both `.json` manifests reprint it.
+Independent post-build checks on the outputs, not on the intent:
+
+- `/TrueNAS.update` extracted from each output hashes to
+  `f86933b03db62a384354c084019c7b1de5e0641d54773a2601552e67fa78b15d`, byte-identical
+  to the input's, so the middleware tree the adapter verifies at install time is
+  unchanged by the rebuild; both outputs keep the input's exact byte length.
+- The bounded output's `/live/filesystem.squashfs` carries the patched installer
+  with `sgdisk -n3:0:+16G -t3:BF01` at `install.py:81` and no unattended GRUB
+  entry; the relaxed output carries the same call, the `truenas.autoinstall=1`
+  entry, and `profile.json` with `release_version 27.0.1`,
+  `relaxation_adapter v27-27.0.1`, `boot_pool_size_gib 16`, `experimental true`,
+  `post_install_action poweroff`.
+- The adapter bundle embedded in the relaxed ISO is byte-identical to the
+  vendored `adapters/v27-27.0.1/` (all eleven files, `bundle.sha256` and
+  `targets.sha256` included).
+- Drift diagnosis against the ISO's own middleware tree:
+  `patch_drift verify --version 27.0.1` reports `PASS 27.0.1: 19 pre-patch target
+  hashes and 9 zero-fuzz patch dry-runs match`; `diagnose --candidate-version
+  27.0.1 --reference-build 27.0.1` reports `PREIMAGE-MATCH` and nine
+  `ANCHORS-MATCH` (`RESULT=REFERENCE_MATCH`, exit 0); `diagnose
+  --candidate-version 27.0.1 --reference-build 27.0.0-RC.1` still reports
+  `RESULT=REVIEW_REQUIRED` (exit 2) because the RC.1 patch bytes are anchored to
+  the RC.1 sources — that is the drift the 27.0.1 adapter re-anchored.
+
+These two outputs are build and delta measurements. Live installation, the
+post-install adapter transaction, update/reapply survival, and API/UI
+acceptance for 27.0.1 are not recorded yet.
 
 ## Unattended flavor build verification
 
@@ -62,6 +120,7 @@ target hash.
 |---|---|---|---|---:|---|
 | 25.10.7 | `unattended` | `54ce9441ce66966a392e28f63604ca3c2c083d0bec4db7bb5af2f74f7a007c8e` | `ce3003c746d8c7fb62273fefed3fc3b7ef2b2b99b1a6d11ec6c24e3264206e56` | `44,799,066` | `3f39a741291faee946903e091388e7103eae1fffd2db66c94aacc7df500c703c` |
 | 27.0.0-RC.1 | `unattended-relaxed` | `515a0252e72f1a6c86d603fa4d1661333029fe9a4804d0a7a28d24fe4f63498e` | `eb1639344107d3fdf5c19d689e87a362b919f6daac45a2507cff5b05aa1d7063` | `39,497,116` | `2ff86bb5402bc7fbd6b569b96df8156fe2bef2fc1e734de86b9c2ba9cd63daa7` |
+| 27.0.1 | `unattended-relaxed` | `d12b027bd75e93bed0bd98b4f3d7baec2e23a5a7c1780430fe28c5dd58de4502` | `a8ff02c674092d1b9c456a8f0b002dc941b4c7b48e63e7cd608b56ddad48a521` | `40,052,315` | `d4aae768d97bef72694249364be1e52ae25f06b1e818ea6b062dbb07f4af798e` |
 | 28.0.0-MASTER+20261014-230204 | `unattended-relaxed` | `9312f77d0a94f54dc0396050bd26bb31ea0e81d62b124e30a94075a006e7bc9a` | `cad3ff093accab316c36af2bb37dd6f27acb9d1c3047a99516cd52790a7ffc54` | `39,765,384` | `409a34f7e28facb8a34db55c5e7d850c98fea9eb58abaa5ff83a722e2783be66` |
 
 These measurements apply to the exact source images and `xdelta3 3.0.11`;
@@ -80,6 +139,8 @@ SHA-256 against the target ISO:
 | 28.0.0-MASTER+20261014-230204 bounded | `2,727,788,544` | `186,252` | `0.0068%` | `3.0.11` |
 | 25.10.7 unattended | `2,339,317,760` | `44,799,066` | `1.915%` | `3.0.11` |
 | 27.0.0-RC.1 unattended-relaxed | `2,683,439,104` | `39,497,116` | `1.472%` | `3.0.11` |
+| 27.0.1 bounded | `2,727,995,392` | `144,069` | `0.0053%` | `3.0.11` |
+| 27.0.1 unattended-relaxed | `2,727,995,392` | `40,052,315` | `1.468%` | `3.0.11` |
 | 28.0.0-MASTER+20261014-230204 unattended-relaxed | `2,727,788,544` | `39,765,384` | `1.458%` | `3.0.11` |
 
 The v28 patch's JSON manifest is created beside the VCDIFF and records the
