@@ -72,17 +72,46 @@ vm-lab <verb> [options]
 | `destroy` | Remove a stopped container. Disk and firmware state are kept. |
 | `rebind-media` | Point a stopped guest at an ISO with identical bytes at a new path. |
 | `console screendump` | Save the current screen as a PPM (P6) file in the state directory. `--filename` must be one simple filename, never an absolute or nested path. |
-| `console sendkey KEY` | Send one QEMU key name or a hyphen-separated combination. |
+| `console sendkey KEY` | Send one QEMU key name or a hyphen-separated combination. QMP `send-key` reaches the guest's VGA keyboard only. A console program that draws *and* reads on the serial chardev (the TrueNAS installer's ncurses TUI on `ttyS0`, measured 2026-12-22) ignores it: the serial log does not change by one byte. Write the bytes to the serial socket instead (`vm_lab.guest.serial_write`, or `console serial` interactively); see "Serial console input is not `sendkey`" below. |
 | `console reset` | Hard-reset the guest (QMP `system_reset`), like the reset button. |
 | `console serial` | Attach the terminal to the guest serial socket. Leave with Ctrl-]. |
 | `console type` | Type US-layout ASCII text through QMP `send-key`; the whole text is validated before any key is sent. |
 | `console record` | Run the changed-frame recorder in the foreground; it also executes commands queued with `console ctl`. |
-| `console ctl` | Queue keys, text, a QMP command, or `--quit` for a running recorder. |
+| `console ctl` | Queue keys, text, a QMP command, or `--quit` for a running recorder. `--keys`/`--type` are VGA-keyboard input (see "Serial console input is not `sendkey`"); `--qmp-json` reaches QMP's own commands such as `{"execute":"eject"}`. |
 | `console mark` | Print a mark token (the only stdout line) for the current end of the guest's serial log (`<state-dir>/serial.log`; QEMU writes it for every guest, so this works whenever the log exists). A stale mark (log truncated or replaced since) is an error, exit 1. |
 | `console text` | Print the current screen as text once: the serial log (exact; guests started with `--serial-console`), else exact VGA text through vmscreen, else OCR through `pwmcp ocr`. |
 | `console wait-for-text PATTERN` | Poll the screen text until `PATTERN` (a regular expression) shows up; also stops on a fail pattern or a detected boot loop. With `--engine serial` it sees only text written after the wait began; in `auto` only while the serial log has new text (see `--since-mark`). |
 
 `--state-dir` is required on every verb that takes it (all except `destroy`).
+
+### Serial console input is not `sendkey`
+
+Two channels exist and they are not interchangeable. `console sendkey`, `console
+type` and `console ctl --keys/--type` all inject through QMP `send-key`, which is
+the VGA keyboard. The serial chardev socket (`<state-dir>/serial.sock`, QEMU
+`server=on,wait=off`) is the other channel: bytes written there go to the guest's
+`/dev/console` when the kernel command line names `console=ttyS0`.
+
+A boot loader reads the VGA keyboard, so `sendkey` drives a GRUB menu. A serial
+console *application* reads the chardev: an ncurses program started on `ttyS0`
+(the TrueNAS installer, measured 2026-12-22 on `truenas-l1-2710`) sees nothing
+from `sendkey` and repaints nothing, so a `sendkey` sequence that "did nothing"
+does not prove the guest is stuck. To steer one from a script, send raw bytes
+(`\x1b[A`/`\x1b[B` arrows, `\t`, `\r`, ` `) to the serial socket, or use
+`vm_lab.guest.serial_write`; read the result with `console text --engine serial`.
+
+### Booting the installed disk after an install
+
+An installer boot records `boot_order: "dc"` in `runner.json` (CD-ROM, then
+disk), so the guest's own reboot lands back in the installer's boot menu while
+the medium is still attached. Two ways to boot the installed disk from there:
+the recorded route, `stop` then `start --resume` (whose default `--boot-order c`
+boots the disk and keeps the recorded media), or, without a restart, eject the
+medium in the running guest: HMP `info block` names the device (`ide2-cd0` on
+the TrueNAS profile) and `vm_lab.qmp_human_monitor_command(qmp_sock, "eject -f
+ide2-cd0")` opens the tray; a bare HMP `eject` fails with `block device name
+expected`. Measured 2026-12-22 on `truenas-l1-2710`: after that eject the
+installed `27.0.1` booted from `boot-pool/ROOT/27.0.1` with no further action.
 
 ### Start one guest on a test host
 
