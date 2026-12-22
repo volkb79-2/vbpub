@@ -816,6 +816,26 @@ def docker_run(argv: list[str], *, check: bool = True, timeout: int = 30) -> sub
     return result
 
 
+_DOCKER_CONTAINER_ABSENCE_PATTERN = re.compile(
+    r"^(?:Error(?: response from daemon)?: )?No such (?:object|container)(?::|$)",
+    re.MULTILINE,
+)
+
+
+def _docker_container_absent(name: str) -> bool:
+    """Return true only when Docker explicitly reports that the container is absent."""
+    result = docker_run(["docker", "inspect", name], check=False)
+    if result.returncode == 0:
+        return False
+    detail = (result.stderr or result.stdout).strip()
+    if _DOCKER_CONTAINER_ABSENCE_PATTERN.search(detail):
+        return True
+    raise RunnerError(
+        f"cannot determine whether Docker container {name!r} exists: "
+        f"docker inspect exited {result.returncode}: {detail!r}"
+    )
+
+
 def docker_inspect(name: str) -> dict[str, Any]:
     result = docker_run(["docker", "inspect", name, "--format", "{{json .}}"], check=False)
     if result.returncode:
@@ -1869,6 +1889,7 @@ def _create_state_identity_from_fd(fd: int, *, allow_existing_state: bool) -> st
     )
     published = False
     try:
+        os.fchmod(temporary_fd, 0o600)
         _write_all(temporary_fd, _state_identity_payload(nonce_hex))
         os.fsync(temporary_fd)
         os.close(temporary_fd)
@@ -2907,8 +2928,7 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
     if not os.access(state_dir, os.W_OK | os.X_OK):
         raise RunnerError(f"state directory is not writable: {state_dir}")
     if args.resume and adopt_unversioned_state:
-        existing = docker_run(["docker", "inspect", args.name], check=False)
-        if existing.returncode == 0:
+        if not _docker_container_absent(args.name):
             labels = container_labels(args.name)
             if labels.get(profile.vm_label) == profile.label_value:
                 raise RunnerError(
@@ -2916,6 +2936,10 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
                     "finish and stop it with the launcher that created it, remove the stopped "
                     "container with `destroy`, then retry"
                 )
+            raise RunnerError(
+                f"cannot adopt state identity while Docker container {args.name!r} exists; "
+                "remove the container and retry"
+            )
     with qmp_socket_address(state_dir / "qmp.sock"):
         pass
     try:
@@ -3016,8 +3040,7 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
         "memory-check=current-usage-plus-next-guest-cap",
         flush=True,
     )
-    existing = docker_run(["docker", "inspect", args.name], check=False)
-    if existing.returncode == 0:
+    if not _docker_container_absent(args.name):
         labels = container_labels(args.name)
         if labels.get(profile.vm_label) != profile.label_value:
             raise RunnerError(f"container name {args.name!r} is owned by another workload")
