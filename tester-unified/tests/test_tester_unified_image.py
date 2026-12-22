@@ -1787,8 +1787,8 @@ def test_dockerignore_excludes_gitignored_checkout_state_from_the_source_trees(c
     `.dockerignore` never consults `.gitignore`, and a whitelisted directory arrives
     WHOLESALE, so a project's local `ciu.env`, `logs/` and `evidence/` were copied into a
     published image's source tree even though Git ignores every one of them. The rule is
-    the class, not a list, so a file that does not exist yet is excluded too. None of the
-    wheel inputs is affected.
+    the class, not a list, so a file that does not exist yet is excluded too. CMRU's own
+    wheel inputs all still survive the rules.
     """
     rules = _dockerignore_rules()
     for rule in _CHECKOUT_STATE_RULES:

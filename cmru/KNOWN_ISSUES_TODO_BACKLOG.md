@@ -6078,8 +6078,10 @@ in-image byproducts named above are untouched and still carry the build's mtime.
 
 **Committed files the rules also hide, and why that is safe (corrected 2026-12-22).** The first
 comment claimed "none is a wheel or gate input" without measuring the committed side. Measured
-against `git ls-tree -r HEAD`: `**/ciu.env` → 0, `**/logs` → 0, `**/evidence` → **190** (139 under
-`assay/docs/evidence`, 51 under `cmru/docs/evidence`). Those are `docs/` records, not package data
+against `git ls-tree -r HEAD` as the delta the three rules add beside the whitelist: `**/ciu.env` →
+0 committed paths, `**/logs` → 0, `**/evidence` → **190** (139 under `assay/docs/` — its
+`docs/evidence` plus the `docs/rust-r0` and `docs/rust-r3a` evidence trees — and 51 under
+`cmru/docs/evidence`). Those are `docs/` records, not package data
 (`assay/pyproject.toml:54` packages `src`, `analysis/src`, `../libraries/cowtree/src`; cmru packages
 `src` plus `../libraries/worktree/src`), and `assay/tools/replay_pilot.py:310` reads
 `<worktree>/cmru/docs/evidence` from the BOUND worktree via `PYTHONPATH`, never from `/src`. So the
