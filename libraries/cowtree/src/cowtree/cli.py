@@ -28,6 +28,7 @@ _ERROR_EXIT_CODES = {
     "unrepairable": 11,
     "level-unavailable": 12,
     "key-collision": 13,
+    "inspection": 14,
     "usage": 2,
 }
 
@@ -171,7 +172,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     _output(report, True)
                 else:
                     for row in report["entries"]:
-                        print(f"{row['name']} path={row['path']} status={row['status']}")
+                        extra = "" if "error" not in row else f" error={row['error']}"
+                        print(f"{row['name']} path={row['path']} status={row['status']}{extra}")
+                    if "root_error" in report:
+                        print(f"root_error={report['root_error']}")
                     print(f"plain_hazards={report['plain_hazards']}")
                 return 0
             if args.repo_root is not None or args.project is not None:

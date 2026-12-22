@@ -41,6 +41,7 @@ guide](DESIGN-GUIDE.md#cli-exit-statuses).
 | 11 | `unrepairable` | An overlay entry cannot be repaired from the template |
 | 12 | `level-unavailable` | No provisioning level is usable (or the pinned one is not) |
 | 13 | `key-collision` | `ensure` found the key published with a different content identity |
+| 14 | `inspection` | A configured path could not be inspected, so its existence is unproven |
 
 ZFS uses the reflink backend when block cloning is available; cowtree does not
 provide a native ZFS dataset backend.
@@ -83,10 +84,15 @@ iso_dir = paths.resolve("iso").path                      # Resolved(path, mode, 
 `resolve` answers with the CoW folder (mode `cow`) only when the entry has a `cow`
 location, `MDT_COW_ROOT` is an existing directory on btrfs and that folder is a btrfs
 subvolume (the read-only inode check is `lstat().st_ino == 256`). A missing
-or empty `MDT_COW_ROOT` is a normal plain host and falls back silently (so does a permission
-error while looking at the root or an OS error such as EACCES on the folder below it, which
-is what another uid sees); a missing CoW target is also a plain fallback. An existing plain
-directory at a declared CoW location is an error (`PathRefused`, status 5), not a fallback:
+or empty `MDT_COW_ROOT` is a normal plain host, an entry without `cow` never uses the area, and a
+confirmed absent CoW target (`ENOENT`/`ENOTDIR`) is also a plain fallback (provision it to switch).
+An **inspection error is not an absence**: a permission or I/O error while looking at the root (`EACCES`,
+`ESTALE`, `EIO` ...) raises `InspectionFailed` (status 14) naming `MDT_COW_ROOT` and the root, and the same
+kind of error below the root raises it naming the target, the configured root and the OS error. The distinction
+is the point: "I could not look" must not be answered as "there is no CoW area", because the caller would then
+write into the checkout instead of the configured shared folder. The caller can tell the states apart by the
+exception (none for the plain states), and inspect `errno` and `__cause__` for the OS error. An existing plain
+directory at a declared CoW location is an error too (`PathRefused`, status 5), not a fallback:
 `resolve` names the path and directs the operator to provision after emptying or moving it.
 A set `MDT_COW_ROOT` that is relative, a symlink, not an existing
 directory or not on btrfs raises `RootInvalid` (status 3, naming the filesystem type found). `resolve` performs
@@ -114,7 +120,10 @@ python -m cowtree survey --repo-paths --repo-root "${REPO_ROOT}" --project scrip
 
 It lists every entry with a `cow` location as `cow`, `missing`, `plain` or `unreadable` and
 ends with the `plain_hazards` count. `plain` means an existing CoW target is not a btrfs
-subvolume. The JSON shape is stable for scripts: `{"entries":[{"name":"iso","path":"/srv/cow/mdt-cow/vbpub/downloads/iso","status":"cow"}],"plain_hazards":0}`.
+subvolume; `missing` is a confirmed absence (the case `resolve` answers plain for), while an
+`unreadable` row carries an `error` with the OS error and the report carries `root_error` when
+the root itself could not be inspected, so the report never tells "cannot look" as "absent".
+The JSON shape is stable for scripts: `{"entries":[{"name":"iso","path":"/srv/cow/mdt-cow/vbpub/downloads/iso","status":"cow"}],"plain_hazards":0}`; an unreadable row adds `"error"` and a failed root adds top-level `"root_error"`.
 The root must be active (`COWTREE_MODE=auto` and non-empty `MDT_COW_ROOT`), and `--project`
 is required when the config has a `{project}` entry. See the [survey design](DESIGN-GUIDE.md#repo-path-survey).
 
