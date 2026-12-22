@@ -137,7 +137,7 @@ future system updates. See [why the updater needs this space](DESIGN-GUIDE.md#wh
 
 `--flavor unattended-relaxed` runs the pinned boot-pool adapter after the
 TrueNAS installer finishes copying the new environment and before the first
-reboot. It is limited to `27.0.0-RC.1` and
+reboot. It is limited to `27.0.0-RC.1`, `27.0.1`, and
 `28.0.0-MASTER+20261014-230204`; v25 does not have an adapter. Example for the
 exact v27 release:
 
@@ -159,6 +159,24 @@ before it applies the adapter. A mismatch stops before reboot. These adapters
 are experimental and still have open acceptance items; use this combined
 flavor only on disposable or controlled systems. See the
 [adapter design and release pins](DESIGN-GUIDE.md#applying-the-boot-pool-adapter-before-first-reboot).
+
+Build the same relaxed flavor from a checksum-pinned local 27.0.1 ISO. `--input-iso`
+and `--family` are mutually exclusive, and the local ISO needs an explicit
+`--expected-input-sha256`:
+
+```bash
+sudo "$(command -v python3)" \
+  truenas/unchained/vanilla-iso-patcher/truenas-vanilla-iso.py create \
+  --input-iso "$MDT_COW_ROOT/vbpub/downloads/iso/TrueNAS-27.0.1.iso" \
+  --expected-input-sha256 d12b027bd75e93bed0bd98b4f3d7baec2e23a5a7c1780430fe28c5dd58de4502 \
+  --output-iso ./TrueNAS-27.0.1-unattended-relaxed-16GiB.iso \
+  --delta-output ./TrueNAS-27.0.1-unattended-relaxed-16GiB.vcdiff \
+  --boot-pool-size-gib 16 \
+  --flavor unattended-relaxed \
+  --post-install-action poweroff \
+  --yes
+```
+
 `--post-install-action poweroff` shuts the guest down after the adapter succeeds
 instead of rebooting. Use it when a provider-side workflow must detach its ISO
 before powering on the new disk; without that option the unattended flavor
