@@ -198,14 +198,6 @@ def pipe_holder_docker(tmp_path):
     if pid_file.exists():
         _reap_pid(int(pid_file.read_text(encoding="utf-8")), signal_first=True)
 
-def _pid_is_running(pid: int) -> bool:
-    """Whether exactly *pid* can still run: a zombie has exited and cannot."""
-    try:
-        return _pidfd_is_alive(pid)
-    except ProcessLookupError:
-        return False
-
-
 def _pidfd_is_alive(pid: int) -> bool:
     pidfd = os.pidfd_open(pid)
     poller = select.poll()
@@ -345,7 +337,9 @@ class _InterruptedByTheChildsSignal(Exception):
 
 # The child every interrupt arm shares. It publishes the leader's pid and the pid of a
 # backgroundised grandchild -- the grandchild is what still holds BOTH pipes after the
-# leader exits -- and then signals the Python process that supervises it.
+# leader exits -- and then signals the Python process that supervises it: the leader
+# itself unless LEADER_EXITS makes a helper do it, and nobody when SELF_SIGNAL is 0 (the
+# arm where the TEST signals that process).
 _INTERRUPTING_CHILD = (
     'printf "%s\\n" "$$" > "$PID_FILE"\n'
     '/bin/sleep 600 &\n'
@@ -429,8 +423,12 @@ def test_run_cmd_captures_on_the_main_thread(monkeypatch):
 
     cli-extended 0.8.1's ``_SignalScope`` installs handlers from the main thread only, so
     the property this package relies on is not "a workaround exists" but "the call goes to
-    the one thread that can honour a caller's handler" (CLI-EXT-51). RED when CIU-234's
-    helper-thread branch is restored: the recorded thread is then a worker.
+    the one thread that can honour a caller's handler" (CLI-EXT-51).
+
+    A caller handler IS installed here on purpose: it is the shape CIU-234's branch keyed
+    on, so restoring that branch makes this assertion the one that fails (the recorded
+    thread is then a worker). Without it, a restored branch would simply not fire and this
+    arm could never go red — a witness that cannot fail is not a witness.
     """
     seen: list[object] = []
     real = procutil.procio.run_capture
@@ -440,7 +438,11 @@ def test_run_cmd_captures_on_the_main_thread(monkeypatch):
         return real(argv, **kwargs)
 
     monkeypatch.setattr(procutil.procio, "run_capture", record)
-    assert run_cmd(["sh", "-c", "printf ok"]).stdout == "ok"
+    previous = signal.signal(signal.SIGTERM, lambda _signum, _frame: None)
+    try:
+        assert run_cmd(["sh", "-c", "printf ok"]).stdout == "ok"
+    finally:
+        signal.signal(signal.SIGTERM, previous)
     assert seen == [threading.main_thread()]
 
 
