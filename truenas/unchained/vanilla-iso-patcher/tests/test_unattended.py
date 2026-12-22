@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -559,9 +560,54 @@ def _make_installer_root(root: Path) -> Path:
     ("release", "adapter_id"),
     [
         ("27.0.0-RC.1", "v27"),
+        ("27.0.1", "v27-27.0.1"),
         ("28.0.0-MASTER+20261014-230204", "v28-nightly-20261014"),
     ],
 )
+def _patch_targets(patch: Path) -> set[str]:
+    return {
+        line[6:].strip()
+        for line in patch.read_text(encoding="utf-8", errors="replace").splitlines()
+        if line.startswith("+++ b/")
+    }
+
+
+def test_v27_271_vendored_adapter_is_the_registered_builds_own_bytes():
+    """The 27.0.1 bundle must stay the registry's bytes, not a copy that drifted.
+
+    `iso_profiles.install_profile` verifies the bundle's own `bundle.sha256`,
+    which cannot notice that the registry moved underneath a frozen copy; this
+    test compares both sides file by file.
+    """
+    patch_root = PATCHER_DIR.parent / "boot-pool-patch"
+    adapter = PATCHER_DIR / "adapters" / "v27-27.0.1"
+    builds = json.loads((patch_root / "supported-builds.json").read_text(encoding="utf-8"))
+    build = builds["supported_builds"]["27.0.1"]
+    metadata = json.loads((adapter / "adapter.json").read_text(encoding="utf-8"))
+
+    assert metadata["id"] == build["adapter_id"] == "v27-27.0.1"
+    assert metadata["release_version"] == "27.0.1"
+    assert metadata["experimental"] is True
+    assert metadata["target_hash_manifest"] == "targets.sha256"
+    assert sorted(metadata["patches"]) == sorted(build["legacy_patches"])
+
+    source = patch_root / build["directory"]
+    for name in build["legacy_patches"]:
+        assert (adapter / name).read_bytes() == (source / "legacy" / name).read_bytes(), name
+    manifest = (adapter / "targets.sha256").read_bytes()
+    assert manifest == (source / "targets.sha256").read_bytes()
+    assert hashlib.sha256(manifest).hexdigest() == build["target_manifest_sha256"]
+    assert len(manifest.decode("ascii").splitlines()) == build["target_count"] == 19
+    for helper in metadata["helper_files"]:
+        assert (adapter / helper).read_bytes() == (patch_root / "shared" / helper).read_bytes(), helper
+
+    # The vendored list orders ui-pools.patch before zvol-blocksize.patch, the
+    # reverse of the registry's legacy_patches. That is only sound while the two
+    # touch disjoint files, so pin it whenever the order differs.
+    if metadata["patches"] != build["legacy_patches"]:
+        assert _patch_targets(adapter / "ui-pools.patch").isdisjoint(_patch_targets(adapter / "zvol-blocksize.patch"))
+
+
 def test_unattended_relaxed_profile_vendoring_is_pinned_and_fingerprinted(
     tmp_path, release, adapter_id
 ):

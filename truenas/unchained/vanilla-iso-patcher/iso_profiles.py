@@ -19,6 +19,7 @@ RUNTIME_SOURCE = Path(__file__).resolve().parent / "runtime"
 ADAPTERS_SOURCE = Path(__file__).resolve().parent / "adapters"
 ADAPTERS_BY_VERSION = {
     "27.0.0-RC.1": "v27",
+    "27.0.1": "v27-27.0.1",
     "28.0.0-MASTER+20261014-230204": "v28-nightly-20261014",
 }
 
@@ -275,8 +276,7 @@ def install_profile(
         adapter_id = ADAPTERS_BY_VERSION.get(release_version)
         if adapter_id is None:
             raise ProfileError(
-                "unattended-relaxed is pinned to TrueNAS 27.0.0-RC.1 or "
-                "28.0.0-MASTER+20261014-230204"
+                "unattended-relaxed is pinned to " + ", ".join(sorted(ADAPTERS_BY_VERSION))
             )
         adapter = _copy_adapter(live_root, adapter_id, release_version)
         profile["relaxation_adapter"] = adapter_id
