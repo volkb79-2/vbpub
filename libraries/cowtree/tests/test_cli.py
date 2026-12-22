@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 import runpy
+import stat
 import sys
+from types import SimpleNamespace
 
 import pytest
 from cowtree import cli
@@ -75,6 +78,94 @@ def test_survey_cli_off_and_area(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(cli, "survey", lambda _area: {"backend": "copy", "runs": []})
     assert cli.main(["survey"]) == 0
     assert "backend: copy" in capsys.readouterr().out
+
+
+def test_repo_paths_survey_cli_reports_all_states_and_counts_plain_hazards(tmp_path, monkeypatch, capsys):
+    from cowtree import repo_paths
+
+    root = write_repo(
+        tmp_path,
+        text='''\
+schema = 1
+repo = "myrepo"
+
+[paths.cow]
+repo = "cow"
+cow = "cow"
+
+[paths.missing]
+repo = "missing"
+cow = "missing"
+
+[paths.plain]
+repo = "{project}/vm-lab"
+cow = "{project}/vm-lab"
+
+[paths.unreadable]
+repo = "unreadable"
+cow = "unreadable"
+''',
+    )
+    area = tmp_path / "cow-area"
+    cow_target = area / "myrepo" / "cow"
+    plain_target = area / "myrepo" / "scripts" / "x" / "vm-lab"
+    unreadable_target = area / "myrepo" / "unreadable"
+    cow_target.mkdir(parents=True)
+    plain_target.mkdir(parents=True)
+    unreadable_target.mkdir(parents=True)
+    monkeypatch.setenv("MDT_COW_ROOT", str(area))
+    monkeypatch.delenv("COWTREE_MODE", raising=False)
+    monkeypatch.setattr(repo_paths, "_fs_type", lambda _root, _ops: "btrfs")
+    monkeypatch.setattr(cli, "detect", lambda: pytest.fail("repo-path survey must not call detect"))
+    real_lstat = repo_paths.os.lstat
+
+    def lstat_for_survey(path, *args, **kwargs):
+        if os.fspath(path) == str(unreadable_target):
+            raise PermissionError(13, "denied")
+        if os.fspath(path) == str(cow_target):
+            return SimpleNamespace(st_ino=256, st_mode=stat.S_IFDIR | 0o755)
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(repo_paths.os, "lstat", lstat_for_survey)
+    monkeypatch.chdir(root)
+    argv = ["survey", "--repo-paths", "--project", "scripts/x", "--json"]
+    assert cli.main(argv) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report == {
+        "entries": [
+            {"name": "cow", "path": str(cow_target), "status": "cow"},
+            {"name": "missing", "path": str(area / "myrepo" / "missing"), "status": "missing"},
+            {"name": "plain", "path": str(plain_target), "status": "plain"},
+            {"name": "unreadable", "path": str(unreadable_target), "status": "unreadable"},
+        ],
+        "plain_hazards": 1,
+    }
+    assert cli.main(["survey", "--repo-paths", "--repo-root", str(root), "--project", "scripts/x"]) == 0
+    output = capsys.readouterr().out
+    assert "plain path=" + str(plain_target) + " status=plain" in output
+    assert output.rstrip().endswith("plain_hazards=1")
+
+
+def test_repo_paths_survey_requires_a_configured_cow_root(tmp_path, monkeypatch):
+    root = write_repo(tmp_path)
+    monkeypatch.delenv("MDT_COW_ROOT", raising=False)
+    monkeypatch.delenv("COWTREE_MODE", raising=False)
+    assert cli.main(["survey", "--repo-paths", "--repo-root", str(root), "--json"]) == 2
+
+
+def test_repo_paths_survey_without_cow_entries_reports_zero_hazards(tmp_path):
+    from cowtree.repo_paths import parse_repo_paths
+
+    _repo, entries = parse_repo_paths('schema = 1\nrepo = "empty"\n[paths.plain]\nrepo = "plain"\n')
+    from cowtree.repo_paths import RepoPaths
+
+    report = RepoPaths(tmp_path, "empty", entries).survey_cow_paths(environ={})
+    assert report == {"entries": [], "plain_hazards": 0}
+
+
+def test_survey_repo_path_options_require_the_repo_paths_mode(capsys):
+    assert cli.main(["survey", "--project", "scripts/x"]) == 2
+    assert "require survey --repo-paths" in capsys.readouterr().err
 
 
 def test_gc_cli_scan_and_off(monkeypatch, tmp_path, capsys):
@@ -246,9 +337,21 @@ def test_path_cli_searches_upward_from_the_current_directory_without_repo_root(t
 
 
 def test_path_cli_reports_cow_mode_for_an_existing_cow_folder(tmp_path, monkeypatch, capsys):
+    from cowtree import repo_paths
+
     root = write_repo(tmp_path)
     area = _cow_area(tmp_path, monkeypatch)
-    (area / "myrepo" / "downloads" / "iso").mkdir(parents=True)
+    target = area / "myrepo" / "downloads" / "iso"
+    target.mkdir(parents=True)
+    real_lstat = os.lstat
+
+    def lstat_with_subvolume_inode(path, *args, **kwargs):
+        info = real_lstat(path, *args, **kwargs)
+        if os.fspath(path) == str(target):
+            return SimpleNamespace(st_ino=256, st_mode=info.st_mode)
+        return info
+
+    monkeypatch.setattr(repo_paths.os, "lstat", lstat_with_subvolume_inode)
     assert cli.main(["path", "iso", "--repo-root", str(root), "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == {
         "name": "iso", "project": None, "path": f"{area}/myrepo/downloads/iso", "mode": "cow", "repo": "myrepo",
