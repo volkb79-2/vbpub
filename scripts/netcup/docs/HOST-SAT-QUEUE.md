@@ -19,10 +19,16 @@ used: remote-gate refuses exec-mode/bare-host lanes and the VM lane waits for th
 automatically disable that host's queue (`host-sat-queue.disabled.<host>`) and write the pause reason into the flag;
 every INFRA result backs off 10 min.
 
-Results: `logs/host-sat-results.tsv` (utc, host, lane, commit, run_name, verdict, seconds, log); verdict is PASS, FAIL,
-INFRA:<remote-gate verdict> (PREREQ_MISSING, ERROR, PSI_REFUSED, NO_FINISH, LAUNCH_FAILED...) or `PAUSED:queue-auto` for
-the synthetic automatic-pause event. Completion marker per run:
-`logs/host-sat-queue/runs/<run_name>.done`. Run artifacts: `remote-gates/<run_name>/`. Queue log: `logs/host-sat-queue/<host>.log`.
+Results: `logs/host-sat-results.tsv` (utc, host, lane, commit, run_name, verdict, seconds, log, exit_code); verdict is PASS,
+FAIL, INFRA:<remote-gate verdict> (PREREQ_MISSING, ERROR, PSI_REFUSED, NO_FINISH, LAUNCH_FAILED, PASS_EXIT_MISMATCH...) or
+`PAUSED:queue-auto` for the synthetic automatic-pause event. `exit_code` is the runner's own exit code for that row and is
+EVALUATED, not merely stored: a `result.json` whose `verdict` is PASS with any other exit code is recorded
+`INFRA:PASS_EXIT_MISMATCH`, because a PASS the runner did not exit 0 for is not a pass (the mismatch is also logged). It is
+the ninth and LAST column because this TSV is append-only: rows written before that column existed keep their first eight
+columns where they are, instead of having their `seconds` shift into the new slot. `-` marks a row with no exit code at all
+(a synthetic pause, an INFRA result that never launched). Completion marker per run:
+`logs/host-sat-queue/runs/<run_name>.done` (`<verdict> <seconds> exit=<exit_code>`). Run artifacts:
+`remote-gates/<run_name>/`. Queue log: `logs/host-sat-queue/<host>.log`.
 If metadata creation or installation fails, the queue logs the failure and falls back to an empty pause flag so the
 host stays paused; an empty flag then means the reason metadata is unavailable, not that an automatic pause is inactive.
 

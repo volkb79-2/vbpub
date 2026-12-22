@@ -15,7 +15,6 @@ import tomllib
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -199,14 +198,6 @@ def pipe_holder_docker(tmp_path):
     if pid_file.exists():
         _reap_pid(int(pid_file.read_text(encoding="utf-8")), signal_first=True)
 
-def _pid_is_running(pid: int) -> bool:
-    """Whether exactly *pid* can still run: a zombie has exited and cannot."""
-    try:
-        return _pidfd_is_alive(pid)
-    except ProcessLookupError:
-        return False
-
-
 def _pidfd_is_alive(pid: int) -> bool:
     pidfd = os.pidfd_open(pid)
     poller = select.poll()
@@ -344,65 +335,145 @@ class _InterruptedByTheChildsSignal(Exception):
     """A caller's own SIGTERM handler that raises instead of merely recording it."""
 
 
+# The child every interrupt arm shares. It publishes the leader's pid and the pid of a
+# backgroundised grandchild -- the grandchild is what still holds BOTH pipes after the
+# leader exits -- and then signals the Python process that supervises it: the leader
+# itself unless LEADER_EXITS makes a helper do it, and nobody when SELF_SIGNAL is 0 (the
+# arm where the TEST signals that process).
+_INTERRUPTING_CHILD = (
+    'printf "%s\\n" "$$" > "$PID_FILE"\n'
+    '/bin/sleep 600 &\n'
+    'grandchild=$!\n'
+    'printf "%s\\n" "$grandchild" >> "$PID_FILE"\n'
+    'if [ "$LEADER_EXITS" = "1" ]; then\n'
+    '    TARGET=$PPID; export TARGET\n'
+    '    /bin/sh -c \'sleep "$INTERRUPT_SETTLE_SECONDS"; '
+    'kill -s "$INTERRUPT_SIGNAL" "$TARGET"\' &\n'
+    '    printf "%s\\n" "$!" >> "$PID_FILE"\n'
+    '    exit 0\n'
+    'fi\n'
+    'if [ "$SELF_SIGNAL" != "0" ]; then\n'
+    '    sleep "$INTERRUPT_SETTLE_SECONDS"\n'
+    '    kill -s "$INTERRUPT_SIGNAL" "$PPID"\n'
+    'fi\n'
+    'wait'
+)
+
+_CHILD_START_SECONDS = 30.0
+
+# The real ciu process arm 2 signals: it captures a child exactly as a CIU verb does.
+_CIU_CHILD_CAPTURE = (
+    "import os, sys\n"
+    "from ciu.procutil import run_cmd\n"
+    "run_cmd([sys.argv[1]], timeout=60, env=dict(os.environ))\n"
+    "raise SystemExit(0)\n"
+)
+
+
+def _interrupting_child(
+    tmp_path: Path, *, signum: int, leader_exits: bool, self_signal: bool = True,
+) -> tuple[Path, dict[str, str], Path]:
+    """The signalling child, the environment it reads, and the pid file it publishes."""
+    pid_file = tmp_path / "pids"
+    executable = _write_executable(tmp_path / "interrupted-child", _INTERRUPTING_CHILD)
+    env = dict(os.environ)
+    env["PID_FILE"] = str(pid_file)
+    env["INTERRUPT_SETTLE_SECONDS"] = "0.5"
+    env["INTERRUPT_SIGNAL"] = signal.Signals(signum).name.removeprefix("SIG")
+    env["LEADER_EXITS"] = "1" if leader_exits else "0"
+    env["SELF_SIGNAL"] = "1" if self_signal else "0"
+    return executable, env, pid_file
+
+
+def _published_pids(pid_file: Path, count: int) -> list[int]:
+    """Wait, bounded, for *count* published pids: a child that never publishes is a failure."""
+    deadline = time.monotonic() + _CHILD_START_SECONDS
+    published: list[int] = []
+    while time.monotonic() < deadline:
+        if pid_file.exists():
+            published = [int(value) for value in pid_file.read_text(encoding="utf-8").split()]
+            if len(published) >= count:
+                return published
+        time.sleep(0.02)
+    raise AssertionError(
+        f"the child published {len(published)} pids, not {count}, "
+        f"within {_CHILD_START_SECONDS}s"
+    )
+
+
+def _assert_the_group_died_without_force(pid_file: Path) -> None:
+    """Every pid the child published must exit ON ITS OWN: a forced kill is a survived interrupt.
+
+    ``_reap_pid`` polls a pidfd, so this is a bounded wait for the death, never a fixed
+    sleep, and it also collects the signalling helper and any zombie the container's PID 1
+    has not taken. A killed grandchild stays a group MEMBER as a zombie until then, which
+    is exactly what "gone" means here (it has exited and can run nothing).
+    """
+    written = _published_pids(pid_file, 2)
+    assert _reap_pid(written[1], signal_first=False) is False, (
+        "the interrupt left the group's grandchild running"
+    )
+    assert _reap_pid(written[0], signal_first=False) is False
+    for pid in written[2:]:
+        _reap_pid(pid, signal_first=False)
+
+
+def test_run_cmd_captures_on_the_main_thread(monkeypatch):
+    """The capture MUST be the main thread's: it is the only thread procio installs from.
+
+    cli-extended 0.8.1's ``_SignalScope`` installs handlers from the main thread only, so
+    the property this package relies on is not "a workaround exists" but "the call goes to
+    the one thread that can honour a caller's handler" (CLI-EXT-51).
+
+    A caller handler IS installed here on purpose: it is the shape CIU-234's branch keyed
+    on, so restoring that branch makes this assertion the one that fails (the recorded
+    thread is then a worker). Without it, a restored branch would simply not fire and this
+    arm could never go red — a witness that cannot fail is not a witness.
+    """
+    seen: list[object] = []
+    real = procutil.procio.run_capture
+
+    def record(argv, **kwargs):
+        seen.append(threading.current_thread())
+        return real(argv, **kwargs)
+
+    monkeypatch.setattr(procutil.procio, "run_capture", record)
+    previous = signal.signal(signal.SIGTERM, lambda _signum, _frame: None)
+    try:
+        assert run_cmd(["sh", "-c", "printf ok"]).stdout == "ok"
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert seen == [threading.main_thread()]
+
+
 @pytest.mark.requires_contained_cgroup
 @pytest.mark.estate_allow(
     "short-timeout",
     reason="the command timeout is a deadlock failsafe; the child's own signal decides the assertion",
     backlog="CIU-234",
 )
-@pytest.mark.parametrize(
-    ("reap_the_group", "leader_exits"),
-    [(True, False), (True, True), (False, False), (False, True)],
-)
-def test_an_interrupted_capture_leaves_no_child(
-    tmp_path, monkeypatch, reap_the_group, leader_exits,
+@pytest.mark.parametrize("leader_exits", [False, True])
+def test_a_callers_raising_sigterm_handler_survives_and_the_child_dies(
+    tmp_path, leader_exits,
 ):
-    """CIU-234: a main-thread interrupt must not outlive the child being captured.
+    """Arm 1 (CIU-232): a caller's own RAISING SIGTERM handler survives, and the child dies.
 
-    The raising handler is the shape a caller can take; the child signals it
-    while ``run_cmd`` waits for the helper thread. ``leader_exits`` is the
-    descendant shape CIU-220 is about: the leader tears down the moment it has
-    signalled, and only a backgroundised grandchild — still holding both pipes —
-    is left in the group, so an interrupt path that re-derives the group from
-    ``/proc`` after the fact signals nothing and the pipe holder survives.
-
-    The controlled-wrong arms (``reap_the_group=False``) disable the reap and
-    assert CIU-234's exact symptom: the child (and its group) is STILL ALIVE
-    after the interrupt has propagated, so a green witness cannot be green for
-    the wrong reason.
+    ``leader_exits`` is the descendant shape CIU-220 is about: the leader tears down the
+    moment it has signalled, and only a backgroundised grandchild -- still holding both
+    pipes -- is left in the group, so a reap that re-derived the group after the fact would
+    signal nothing. The call runs on the MAIN thread, so procio leaves the caller's handler
+    alone (CLI-EXT-51) and reaps the group in its own exception arm (CIU-234). ``received``
+    is the proof the caller's handler ran; the pidfd oracle is the proof nothing outlived it.
     """
-    pid_file = tmp_path / "pids"
-    executable = _write_executable(
-        tmp_path / "interrupted-child",
-        'printf "%s\\n" "$$" > "$PID_FILE"\n'
-        '/bin/sleep 600 &\n'
-        'grandchild=$!\n'
-        'printf "%s\\n" "$grandchild" >> "$PID_FILE"\n'
-        'if [ "$LEADER_EXITS" = "1" ]; then\n'
-        '    TARGET=$PPID; export TARGET\n'
-        '    /bin/sh -c \'sleep "$INTERRUPT_SETTLE_SECONDS"; '
-        'kill -s TERM "$TARGET"\' &\n'
-        '    printf "%s\\n" "$!" >> "$PID_FILE"\n'
-        '    exit 0\n'
-        'fi\n'
-        'sleep "$INTERRUPT_SETTLE_SECONDS"\n'
-        'kill -s TERM "$PPID"\n'
-        'wait',
+    executable, env, pid_file = _interrupting_child(
+        tmp_path, signum=signal.SIGTERM, leader_exits=leader_exits,
     )
-    env = dict(os.environ)
-    env["PID_FILE"] = str(pid_file)
-    env["INTERRUPT_SETTLE_SECONDS"] = "0.5"
-    env["LEADER_EXITS"] = "1" if leader_exits else "0"
+    received: list[int] = []
 
-    def interrupt(_signum, _frame):
+    def interrupt(signum, _frame):
+        received.append(signum)
         raise _InterruptedByTheChildsSignal("the caller's own SIGTERM handler raised")
 
-    if not reap_the_group:
-        monkeypatch.setattr(
-            procutil,
-            "_terminate_the_interrupted_capture_group",
-            lambda _worker, _groups: None,
-        )
     previous = signal.signal(signal.SIGTERM, interrupt)
     try:
         with pytest.raises(_InterruptedByTheChildsSignal):
@@ -412,102 +483,109 @@ def test_an_interrupted_capture_leaves_no_child(
     finally:
         signal.signal(signal.SIGTERM, previous)
 
-    written = pid_file.read_text(encoding="utf-8").splitlines()
-    leader_pid, grandchild_pid = int(written[0]), int(written[1])
-
-    # The oracle is RUNNABILITY, not `os.killpg(pid, 0)`: a killed grandchild stays a
-    # member of the group as a ZOMBIE until the container's PID 1 reaps it, and a
-    # zombie is exactly what "gone" means here (it has exited and can run nothing).
-    if reap_the_group:
-        # Bounded WAIT for the death, never a fixed sleep: `_reap_pid` polls the
-        # pidfd and reports whether the test had to force-kill it (it did not).
-        assert _reap_pid(grandchild_pid, signal_first=False) is False, (
-            "the interrupt left the group's grandchild running"
-        )
-        assert _reap_pid(leader_pid, signal_first=False) is False
-    else:
-        assert _pid_is_running(grandchild_pid) is True, (
-            "controlled-wrong arm: with the reap disabled the child group outlives the "
-            "interrupt, which is exactly CIU-234's symptom"
-        )
-        _reap_pid(leader_pid, signal_first=True)
-        _reap_pid(grandchild_pid, signal_first=True)
-    # The signalling grandchild exits on its own and is reparented away from the
-    # child's group: reap whatever is left of it, so the test leaves no direct
-    # child behind (the suite's estate policy guard fails a test that does).
-    for pid in written[2:]:
-        _reap_pid(int(pid), signal_first=False)
-
-
-def test_thread_child_pids_is_empty_for_a_worker_it_cannot_name():
-    """A worker with no tid, or whose tid's own /proc entry is gone, yields ()."""
-    assert procutil._thread_child_pids(SimpleNamespace(native_id=None)) == ()
-    assert procutil._thread_child_pids(SimpleNamespace(native_id=2 ** 22 + 7)) == ()
-
-
-def test_a_group_memberless_by_measurement_is_reported_gone_not_signalled():
-    """An EMPTY group is a fact both helpers answer, and neither signals anything.
-
-    The child runs in its own session (so its own pid IS its group id), is
-    waited for, and is therefore an empty group by measurement — not by a
-    guess about a pid number.
-    """
-    child = subprocess.Popen(["sh", "-c", "exit 0"], start_new_session=True)
-    child.wait()
-
-    assert procutil._group_is_alive(child.pid) is False
-    assert procutil._signal_group(child.pid, signal.SIGTERM) is False
+    assert received == [signal.SIGTERM]
+    _assert_the_group_died_without_force(pid_file)
 
 
 @pytest.mark.requires_contained_cgroup
 @pytest.mark.estate_allow(
     "short-timeout",
-    reason="the reap grace is a deadlock failsafe; the pidfd poll decides the assertion",
+    reason="the command timeout is a deadlock failsafe; the child's own signal decides the assertion",
     backlog="CIU-234",
 )
-def test_the_reap_discovers_a_group_the_join_loop_had_not_recorded(tmp_path):
-    """The interrupt can arrive before the first join poll: discover, then kill.
+@pytest.mark.parametrize("leader_exits", [False, True])
+def test_a_keyboard_interrupt_mid_capture_leaves_no_child(tmp_path, leader_exits):
+    """Arm 3 (CIU-234's exact symptom): a ``KeyboardInterrupt`` mid-capture leaves no child.
 
-    ``groups`` starts EMPTY (nothing was recorded), and it also carries one
-    group measured gone, so the escalation loop is asked both questions: a
-    discovered live group is signalled, a remembered dead one is not.
+    No caller handler is installed, so SIGINT's DEFAULT disposition is procio's to take
+    over: the scope raises the ``KeyboardInterrupt`` itself and reaps the group before it
+    propagates. CIU-234's symptom needed a helper thread to exist at all; the capture is the
+    main thread's now, and the pidfd oracle is what says the group still died.
     """
-    pid_file = tmp_path / "leader-pid"
-    executable = _write_executable(
-        tmp_path / "group-child",
-        'printf "%s\\n" "$$" > "$PID_FILE"\n'
-        'exec sleep 600',
+    executable, env, pid_file = _interrupting_child(
+        tmp_path, signum=signal.SIGINT, leader_exits=leader_exits,
     )
-    env = dict(os.environ)
-    env["PID_FILE"] = str(pid_file)
-    spawned: list[subprocess.Popen] = []
-
-    def worker_body():
-        spawned.append(
-            subprocess.Popen([str(executable)], env=env, start_new_session=True)
-        )
-        spawned[0].wait()
-
-    gone = subprocess.Popen(["sh", "-c", "exit 0"], start_new_session=True)
-    gone.wait()
-
-    worker = threading.Thread(target=worker_body)
-    worker.start()
-    deadline = time.monotonic() + _TERMINATION_HANDLER_TIMEOUT_SECONDS
-    while not pid_file.exists() and time.monotonic() < deadline:
-        time.sleep(0.02)
+    # Pinned explicitly: this arm is about the DEFAULT disposition, so a plugin that
+    # installed its own SIGINT handler must not silently turn it into a different arm.
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
     try:
-        leader = int(pid_file.read_text(encoding="utf-8").strip())
-        procutil._terminate_the_interrupted_capture_group(worker, {gone.pid})
-        assert _reap_pid(leader, signal_first=False) is False, (
-            "the discovered group survived the reap"
-        )
+        with pytest.raises(KeyboardInterrupt):
+            run_cmd(
+                [str(executable)], timeout=_TERMINATION_HANDLER_TIMEOUT_SECONDS, env=env
+            )
     finally:
-        worker.join(_TERMINATION_HANDLER_TIMEOUT_SECONDS)
-        if worker.is_alive():  # a witnesses-only cleanup, never the happy path
-            spawned[0].kill()
-            worker.join(_TERMINATION_HANDLER_TIMEOUT_SECONDS)
-    assert worker.is_alive() is False
+        signal.signal(signal.SIGINT, previous)
+
+    _assert_the_group_died_without_force(pid_file)
+
+
+@pytest.mark.requires_contained_cgroup
+@pytest.mark.estate_allow(
+    "short-timeout",
+    reason="the command timeout is a deadlock failsafe; the child's own signal decides the assertion",
+    backlog="CIU-234",
+)
+def test_a_no_handler_capture_still_reaps_on_the_default_disposition(tmp_path):
+    """Arm 4: the common case -- no caller handler -- keeps procio's own disposition.
+
+    A plain no-handler capture returning normally is witnessed by
+    ``test_run_cmd_keeps_text_input_and_replacement_decoding``; this arm is the other half
+    of "still works": with the DEFAULT disposition the scope takes SIGTERM over, the child
+    group dies, and ciu ends like a step (143) exactly as it did before the workaround.
+    """
+    executable, env, pid_file = _interrupting_child(
+        tmp_path, signum=signal.SIGTERM, leader_exits=False,
+    )
+    previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        with pytest.raises(SystemExit) as exited:
+            run_cmd(
+                [str(executable)], timeout=_TERMINATION_HANDLER_TIMEOUT_SECONDS, env=env
+            )
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+    assert exited.value.code == 128 + signal.SIGTERM
+    _assert_the_group_died_without_force(pid_file)
+
+
+@pytest.mark.requires_contained_cgroup
+@pytest.mark.estate_allow(
+    "short-timeout",
+    reason="the 60s capture bound and the 30s wait are deadlock failsafes; the child's exit status decides the assertion",
+    backlog="CIU-234",
+)
+def test_a_sigterm_to_ciu_during_a_capture_ends_ciu_like_a_step(tmp_path):
+    """Arm 2: SIGTERM delivered TO ciu ends it like a step, and no child group outlives it.
+
+    This is the CIU/CLI-EXT contract S8.1b pins, measured on a real ciu process rather
+    than on the test's own thread: the default disposition becomes ``SystemExit(143)``
+    inside ``run_capture``, the group is reaped, and the process exits 143 -- not 0, and
+    not 143 with a surviving grandchild.
+    """
+    executable, env, pid_file = _interrupting_child(
+        tmp_path, signum=signal.SIGTERM, leader_exits=False, self_signal=False,
+    )
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(
+            None,
+            [str(Path(engine.__file__).resolve().parent.parent), env.get("PYTHONPATH")],
+        )
+    )
+    captured = subprocess.Popen(
+        [sys.executable, "-c", _CIU_CHILD_CAPTURE, str(executable)], env=env,
+    )
+    try:
+        _published_pids(pid_file, 2)
+        captured.send_signal(signal.SIGTERM)
+        returncode = captured.wait(timeout=_CHILD_START_SECONDS)
+    finally:
+        if captured.poll() is None:  # a witnesses-only cleanup, never the happy path
+            captured.kill()
+            captured.wait()
+
+    assert returncode == 128 + signal.SIGTERM
+    _assert_the_group_died_without_force(pid_file)
 
 
 def test_malformed_utf8_in_streamed_output_is_replacement_text_and_success(

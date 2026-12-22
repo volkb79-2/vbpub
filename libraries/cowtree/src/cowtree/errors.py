@@ -1,6 +1,8 @@
 """Typed failures raised by cowtree."""
 from __future__ import annotations
 
+import errno
+
 
 class CowError(Exception):
     """Base class for failures safe for a consumer to classify."""
@@ -33,6 +35,42 @@ class DestinationExists(PathRefused):
 
 class RepoPathsInvalid(PathRefused):
     """``cowtree.toml`` is malformed or breaks one of its validation rules (status 5, like any refused path)."""
+
+
+class InspectionFailed(CowError):
+    """A read-only lookup of a configured path failed, so whether it exists is unproven.
+
+    This is deliberately not one of the plain-path states: ``RepoPaths.resolve`` answers ``plain`` only for a
+    *confirmed* absence (``MDT_COW_ROOT`` unset, ``COWTREE_MODE=off``, an entry without ``cow``, or ``ENOENT``/``ENOTDIR``
+    on the CoW target). A ``PermissionError``, ``ESTALE``, ``EIO`` or any other error while looking means "I could not
+    look", which must not be reported as "there is no CoW area": the consumer would write its data into the checkout
+    instead of the configured shared folder. ``path`` is the configured root or the exact target, and ``error``
+    (with ``errno`` repeating its number) preserves the OS error; the resolver raises it ``from`` that error, so
+    ``__cause__`` is set as well and a caller can tell this from the plain states.
+    """
+
+    code = "inspection"
+
+    def __init__(self, what: str, path: str, error: OSError, *, root: str | None = None):
+        self.what = what
+        self.path = path
+        self.error = error
+        self.errno = error.errno
+        self.root = root
+        message = f"cannot inspect {what} at {path!r}"
+        if root is not None:
+            message += f" under the configured CoW root (MDT_COW_ROOT={root!r})"
+        message += f": {_os_error_text(error)}; whether it exists is unproven, so plain mode cannot be assumed"
+        super().__init__(message)
+
+
+def _os_error_text(error: OSError) -> str:
+    """One line naming the OS error's symbolic name, number and text, for an error message or a report row."""
+    if error.errno is None:
+        return str(error)
+    name = errno.errorcode.get(error.errno)
+    detail = error.strerror or str(error)
+    return f"{name} ({error.errno}): {detail}" if name else f"errno {error.errno}: {detail}"
 
 
 class UsageError(CowError):
