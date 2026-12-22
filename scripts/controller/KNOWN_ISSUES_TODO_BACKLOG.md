@@ -5340,6 +5340,12 @@ gives a stable remote path to reproduce against (it was seen on the same broken 
 - ciu fixed it in ITS config (`no_progress_timeout_seconds = 28800`, `73783c7ac`, CIU-259); the DEFAULT
   and the assay capture are unchanged, so every other consumer is exposed. **File separately** (it is
   cmru+assay's surface, not remote-gate's) once the shard path can reproduce it deterministically.
+- **RE-CONFIRMED LIVE, reported by the ciu peer, NOT measured by me (kept separate on purpose):** its
+  release attempt 1 died at 2026-12-20:47Z on this same 1800 s bound; attempt 2 runs with 28800. The
+  **counterfactual to watch for** is same lane, same box, same image, ONLY the bound changed — if attempt
+  2 passes, that converts this from a ciu anecdote into a proven estate defect. **This ticket should not
+  claim that counterfactual as settled until the ciu peer reports the attempt-2 result; a green attempt
+  2 with an unchanged default is the evidence, not the inference.**
 
 ### Repro the peer gave (dry run, no host work)
 `CONTROLLER_REMOTE_DRYRUN=1 CONTROLLER_REMOTE_DRY_HOLD=1 scripts/controller/remote-gate.sh v1001 ciu ciu 06b5beecbd4d --base e7024877d -- --shard 2/8 --jobs 1`
