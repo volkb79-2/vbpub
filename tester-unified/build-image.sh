@@ -54,6 +54,13 @@ while [[ $# -gt 0 ]]; do
       echo "  --pip-min-release-age PnD  THIRD-PARTY releases must be at least n days old (pip --uploaded-prior-to; default P14D);"
       echo "                             pair with --no-cache so the dependency layer is re-resolved. First-party wheels"
       echo "                             (run-gate, cli-extended, cmru) are never aged: always the published release"
+      echo "  --cli-extended-resolve pinned|latest|local"
+      echo "                             pinned (default) installs the wheel the committed resolved record in"
+      echo "                             tester-unified/cmru.toml names (its url + sha256), and falls back to the Dockerfile"
+      echo "                             ARG defaults only when no record exists; latest|local still need"
+      echo "                             --cli-extended-wheel-sha256. This build never resolves anything: refresh the record"
+      echo "                             with 'cmru versions resolve tester-unified --target github-release.cli-extended', and"
+      echo "                             check a built or deployed image with 'cmru versions drift --image REF'."
       echo "  Required tester-gate inputs (normally inherited from cmru.orchestration.toml by cmru release):"
       echo "    CMRU_TESTER_UNIFIED_IMAGE       preflight image (not needed with --base-image)"
       echo "    CMRU_TESTER_MEMORY              gate container user-space memory cap"
@@ -111,37 +118,113 @@ if (( no_cache )); then
 elif [[ -n "$pip_min_release_age" ]]; then
   echo "warning: --pip-min-release-age without --no-cache can reuse a cached dependency layer resolved earlier" >&2
 fi
+# >>> cli-extended pin block (exercised directly by tests/test_cli_extended_pin.py)
 # The digest the installed cli-extended wheel must have, whatever the mode. The
 # image labels it (org.vbpub.cli-extended.wheel-sha256) and the build verifies the
 # installed wheel file against it; this script re-reads the label after the build.
+# The Dockerfile ARG is the FALLBACK pin (and the fallback LABEL source) only.
 pinned_digest() {
   sed -n 's/^ARG CLI_EXTENDED_WHEEL_SHA256=\([0-9a-f]\{64\}\)$/\1/p' \
     "$repo_root/tester-unified/Dockerfile"
 }
-case "$cli_extended_resolve" in
-  ""|pinned)
-    [[ -z "$cli_extended_sha256" ]] || {
-      echo "--cli-extended-wheel-sha256 is valid only with --cli-extended-resolve local or latest" >&2
+# The RESOLVED cli-extended record: nothing here fetches or resolves. cmru owns
+# resolution; this build CONSUMES the committed record, so a plain rebuild picks up
+# a newly resolved release with NO Dockerfile edit. Prints url, then sha256, then
+# version; prints nothing when no record exists (the Dockerfile ARG defaults stand).
+recorded_cli_extended() {
+  python3 - "$repo_root/tester-unified/cmru.toml" <<'PY'
+import re, sys, tomllib
+path = sys.argv[1]
+try:
+    document = tomllib.loads(open(path, encoding="utf-8").read())
+except FileNotFoundError:
+    sys.exit(0)
+except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+    sys.stderr.write(f"cannot read the cli-extended pin from {path}: {exc}\n")
+    sys.exit(2)
+target = document.get("versions", {}).get("targets", {}).get("github-release.cli-extended")
+if not isinstance(target, dict):
+    sys.exit(0)
+record = target.get("resolved")
+source = record.get("sources", {}).get("github-release") if isinstance(record, dict) else None
+if source is None:
+    sys.exit(0)
+url = source.get("url")
+sha256 = source.get("sha256")
+version = source.get("version")
+if not isinstance(url, str) or not url.startswith("https://"):
+    sys.stderr.write(f"{path}: github-release.cli-extended records no HTTPS wheel url; refusing\n")
+    sys.exit(2)
+if not isinstance(sha256, str) or not re.fullmatch("[0-9a-f]{64}", sha256):
+    sys.stderr.write(f"{path}: github-release.cli-extended records no sha256 (64 lowercase hex digits); refusing\n")
+    sys.exit(2)
+print(url)
+print(sha256)
+print(version if isinstance(version, str) else "")
+PY
+}
+# The pinned-mode buildx args, one `--build-arg X=Y` per line, then
+# `EXPECTED_SHA256=<digest>`. The main body below consumes them; the test calls this
+# function itself, which is how "the record decides the build args" is witnessed.
+cli_extended_pin() {
+  case "$cli_extended_resolve" in
+    ""|pinned)
+      [[ -z "$cli_extended_sha256" ]] || {
+        echo "--cli-extended-wheel-sha256 is valid only with --cli-extended-resolve local or latest" >&2
+        return 2
+      }
+      local record_lines
+      record_lines="$(recorded_cli_extended)" || return 2
+      if [[ -n "$record_lines" ]]; then
+        local -a record
+        mapfile -t record <<< "$record_lines"
+        [[ "${#record[@]}" -eq 3 ]] || {
+          echo "could not read the resolved cli-extended pin (url, sha256, version)" >&2
+          return 2
+        }
+        echo "--build-arg CLI_EXTENDED_RESOLVE=pinned"
+        echo "--build-arg CLI_EXTENDED_WHEEL_URL=${record[0]}"
+        echo "--build-arg CLI_EXTENDED_WHEEL_SHA256=${record[1]}"
+        echo "EXPECTED_SHA256=${record[1]}"
+        echo "cli-extended from the resolved record: ${record[2]:-<no version>} ${record[0]}" >&2
+        return 0
+      fi
+      # No record yet (a fresh checkout before the first resolve): the Dockerfile
+      # ARG default is the pin, exactly as before KI-250.
+      [[ -z "$cli_extended_resolve" ]] || echo "--build-arg CLI_EXTENDED_RESOLVE=pinned"
+      echo "EXPECTED_SHA256=$(pinned_digest)"
+      echo "no resolved cli-extended record; using the Dockerfile ARG default digest" >&2
+      ;;
+    latest|local)
+      [[ "$cli_extended_sha256" =~ ^[0-9a-f]{64}$ ]] || {
+        echo "--cli-extended-resolve $cli_extended_resolve requires --cli-extended-wheel-sha256 with 64 lowercase hex digits" \
+             "(for latest: the published wheel's digest, so no unverified bytes can be installed)" >&2
+        return 2
+      }
+      echo "--build-arg CLI_EXTENDED_RESOLVE=$cli_extended_resolve"
+      echo "--build-arg CLI_EXTENDED_WHEEL_SHA256=$cli_extended_sha256"
+      echo "EXPECTED_SHA256=$cli_extended_sha256"
+      ;;
+    *)
+      echo "--cli-extended-resolve must be pinned, latest or local" >&2
+      return 2
+      ;;
+  esac
+}
+# <<< cli-extended pin block
+pin_lines="$(cli_extended_pin)" || exit 2
+expected_cli_extended_sha256=""
+while IFS= read -r pin_line; do
+  case "$pin_line" in
+    "") continue ;;
+    EXPECTED_SHA256=*) expected_cli_extended_sha256="${pin_line#EXPECTED_SHA256=}" ;;
+    "--build-arg "*) build_args+=(--build-arg "${pin_line#--build-arg }") ;;
+    *)
+      echo "internal error: unexpected cli-extended pin line '$pin_line'" >&2
       exit 2
-    }
-    [[ -z "$cli_extended_resolve" ]] || build_args+=(--build-arg "CLI_EXTENDED_RESOLVE=pinned")
-    expected_cli_extended_sha256="$(pinned_digest)"
-    ;;
-  latest|local)
-    [[ "$cli_extended_sha256" =~ ^[0-9a-f]{64}$ ]] || {
-      echo "--cli-extended-resolve $cli_extended_resolve requires --cli-extended-wheel-sha256 with 64 lowercase hex digits" \
-           "(for latest: the published wheel's digest, so no unverified bytes can be installed)" >&2
-      exit 2
-    }
-    build_args+=(--build-arg "CLI_EXTENDED_RESOLVE=$cli_extended_resolve")
-    build_args+=(--build-arg "CLI_EXTENDED_WHEEL_SHA256=$cli_extended_sha256")
-    expected_cli_extended_sha256="$cli_extended_sha256"
-    ;;
-  *)
-    echo "--cli-extended-resolve must be pinned, latest or local" >&2
-    exit 2
-    ;;
-esac
+      ;;
+  esac
+done <<< "$pin_lines"
 [[ "$expected_cli_extended_sha256" =~ ^[0-9a-f]{64}$ ]] || {
   echo "could not determine the expected cli-extended wheel digest" >&2
   exit 2
