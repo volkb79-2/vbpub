@@ -264,7 +264,12 @@ and the patch path disagree about what a 27.0.1 install is, and the disagreement
   (`/root/truenas-path-b-backups/truenas-path-b-gpt-20261222T190047Z-0c1d73c5.bin`), boot-pool untouched, no pool created.
 - `lane-path-b-provision-2.log` **PASS** — pool created and middleware-imported, verified ONLINE on `/dev/vda4`,
   and a **repeat invocation made no changes** (idempotency proven).
-- `api-rest-version.json` = `404: Not Found` — so the API step is **NOT** evidenced on this run.
+- `api-rest-version.json` = `404: Not Found` — **and this is NOT evidence the API was down.** The acceptance client
+  speaks to the **WebSocket** endpoint `/api/current` (`truenas_api_client.py` and
+  `golden-iso/step1-install-prepare-truenas.py` both build `wss://.../api/current`), so a plain HTTP GET to that
+  path returning 404 is the expected answer to a wrong-shaped request, not a reachability result. The guest is
+  gone, so the API step could not be re-probed: record it as **UNVERIFIED**, not as a failure. (Credited to
+  `vbpub-rollback`, who flagged that a negative result needs its own failure mode ruled out first.)
 
 ### What would close it
 
