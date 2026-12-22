@@ -38,9 +38,20 @@ All notable changes to debian-install-v2 are recorded here.
   verifies `/proc/swaps` through `swapon --show`, and exits non-zero naming
   the absent or still-inactive source. The unit is `RequiredBy=swap.target`;
   zero swap therefore makes `swap.target` dependency-failed rather than
-  looking healthy. On the reconstructed guest the fixed boot had all four
-  swaps active at monotonic `22.139702` and reached `swap.target` at
-  `22.178999`.
+  looking healthy.
+- **Boot proof (2026-12-15, `OVERALL PASS`): a real install from this tree,
+  booted from disk, came up with all four swap partitions ACTIVE — the
+  installer's own artefacts (`vbpub-swap-activate.service` enabled via
+  `swap.target.requires/`, the executable at the relocated `/usr/lib/vbpub/`),
+  both units `Result=success ExecMainStatus=0`, four `noauto` fstab rows, and
+  `swap.target` active. Reaching it needed a 20 GiB base disk (the stock cloud
+  image is 3 GiB with a 1919 MiB root, below the 10 GiB `preserve_root_size_gb`
+  floor) and `run_cpu_benchmark: false`, because the default benchmark runs
+  Geekbench under emulation and holds stage two open for tens of minutes.
+  *Measured precision: on that boot the kernel adds the swaps at 33–35 s and the
+  unit starts ~3 min later and VERIFIES them — `noauto` is what lets the fstab
+  rows activate promptly instead of the generated jobs expiring during
+  coldplug. The unit is the loud-failure path, not the first activator.*
 - `vbpub-min-free-floor.service` failed `203/EXEC` at monotonic
   `18.977072` because its script was under `/usr/local`, a separate btrfs
   subvolume in this layout. `usr-local.mount` became active at `27.199456`

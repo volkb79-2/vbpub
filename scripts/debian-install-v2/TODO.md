@@ -251,18 +251,24 @@ decision-point guard cannot be masked by the lower probe-boundary guard.
 **Not the same as IC-M1c:** this is independent of the mount-option item, and it is the first time
 `swap_policy: on` has ever been run on a btrfs root.
 
-## OPEN (IC-M1c, 2026-12-14): "the live mount reports `user_subvol_rm_allowed`" is not a check you can run
+## OPEN (IC-M1c, 2026-12-14; CORRECTED 2026-12-22): the live-mount check DOES work; the errno is the functional proof
 
 The IC-M1c milestone says its last evidence is that the live `/srv/cow` mount *reports*
 `user_subvol_rm_allowed`. **Measured on the acceptance run's own disk, that phrasing cannot be
 executed**, and three attempted oracles were tried and each was rejected by a positive/negative
 control rather than accepted on a plausible-looking green:
 
-1. **`/proc/mounts` does not carry it.** Mounting the same superblock *with* the option explicitly
-   still shows `rw,noatime,compress=zstd:1,ssd,discard=async,space_cache=v2,subvolid=267`.
-   `user_subvol_rm_allowed` is a superblock flag, and the kernel does not echo it per mount, so
-   `grep user_subvol_rm_allowed /proc/mounts` can never pass. Anyone who "verified" the milestone that
-   way got a green from a mount they never made.
+1. ~~**`/proc/mounts` does not carry it.**~~ **CORRECTED 2026-12-22 — this claim is FALSE, and it was
+   the entry's central premise.** `user_subvol_rm_allowed` **IS** echoed per mount by the kernel. Measured
+   on both hosts, not inferred: on r1002, `/proc/mounts` line 22 is
+   `/dev/vda4 /srv/cow btrfs rw,noatime,discard=async,space_cache=v2,user_subvol_rm_allowed,subvolid=5,subvol=/`
+   and `grep -c user_subvol_rm_allowed /proc/mounts` returns **1**; the devcontainer's own CoW mount
+   (`/dev/mapper/gstammtisch--vg-devcontainers--cow` on `/srv/mdt-cockpit-cow/vb`) carries it too.
+   `findmnt -o OPTIONS` — which `scripts/netcup/runner/provision-runner.sh:117` actually uses — returns it
+   as well, so **both production checks already work.** The original reading came from a mount that did
+   not have the option applied; the option being declared on a *row* is what puts it in that mount's
+   option string, which is precisely the fact the check is meant to establish. **Do not rewrite IC-M1c
+   around this premise.**
 2. **"An unprivileged user can delete a subvolume it created" is vacuous.** btrfs lets a subvolume's
    **owner** delete it regardless of the flag. The pre-fix disk (which has no `user_subvol_rm_allowed`
    in `/etc/fstab` at all) answers *CAN delete* to that test exactly as the post-fix disk does.
@@ -274,11 +280,12 @@ control rather than accepted on a plausible-looking green:
    a test keyed to "delete succeeded" would be red on a correct host.
 
 **So what CAN be asserted, and is what the acceptance run now records:** the option is present on the
-`/srv/cow` row of `/etc/fstab` — the durable, reviewable artifact — and the kernel's errno response
-demonstrates it takes effect (item 3). **`/proc/mounts` is the third thing in this product whose
-documented check is not its real check** (with the vfat UUID shape and the `stage2_done` contract),
-and IC-M1c should be rewritten to name the fstab row plus the errno differential, or to define the
-check as a `btrfs` operation run with full privilege on the host after first boot.
+`/srv/cow` row of `/etc/fstab` — the durable, reviewable artifact — **and it appears in the live mount's
+option string (`/proc/mounts` and `findmnt -o OPTIONS`), which is the direct check.** Keep the errno
+differential (item 3) as the *functional* proof that the flag reaches the kernel, and the owner
+create+delete as the capability exercise. **Item 1 is withdrawn: the kernel does echo it, so the
+"documented check is not its real check" conclusion does not follow.** (With the vfat UUID shape and the
+`stage2_done` contract there are still two such cases in this product, not three.)
 
 ### the VM run (operator ruling 2026-12-14, "test with user in VM"): PASSED both ways
 
