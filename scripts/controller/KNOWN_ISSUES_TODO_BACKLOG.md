@@ -5328,6 +5328,19 @@ the observer socket mounted and `RUN_GATE_PROFILE_SESSION` set. The daemon answe
 cgprofile↔run-gate contract mismatch, not a missing mount. Needs a ticket of its own once the shard fix
 gives a stable remote path to reproduce against (it was seen on the same broken runs).
 
+### Third surface — a SILENT-FOR-MINUTES lane trips a watchdog that reads ITS OWN timeout as a failure
+**Measured 2026-12-22 (the ciu peer hit it live on a HEALTHY lane; both halves verified in the tree):**
+- `assay/src/assay/runner.py:451-452` captures the lane child with `stdout=subprocess.PIPE,
+  stderr=subprocess.PIPE`, so a lane that prints nothing for minutes (a 22m05s shard baseline was the
+  measured case) produces NO console output the supervisor can watch.
+- `cmru/src/cmru/runner.py:24` `DEFAULT_NO_PROGRESS_TIMEOUT_SECONDS = 1800.0` — so any project step that
+  runs such a lane dies at 30 min with `[cmru] 'run-gate' produced no output for 1800s` →
+  `run-gate: interrupted before a closed result (exit status 143); verdict ERROR, exit 2`, on a PASSING
+  lane. cmru's KI-253 raised the bound for ciu's OWN gate but left this DEFAULT at 1800 s.
+- ciu fixed it in ITS config (`no_progress_timeout_seconds = 28800`, `73783c7ac`, CIU-259); the DEFAULT
+  and the assay capture are unchanged, so every other consumer is exposed. **File separately** (it is
+  cmru+assay's surface, not remote-gate's) once the shard path can reproduce it deterministically.
+
 ### Repro the peer gave (dry run, no host work)
 `CONTROLLER_REMOTE_DRYRUN=1 CONTROLLER_REMOTE_DRY_HOLD=1 scripts/controller/remote-gate.sh v1001 ciu ciu 06b5beecbd4d --base e7024877d -- --shard 2/8 --jobs 1`
 Peer's full record: `.controller-state/ciu/reports/R2-remote-shard-delivery-20261222.md`.
@@ -5337,5 +5350,5 @@ A DRY run whose rendered `args=` line shows `--shard` BEFORE run-gate's `--` (a 
 rendered job, not a live host), AND a real sharded run that reaches `R2 jobs: … mode=explicit` remotely
 where it currently exits 2.
 
-**Related:** RG-345 (run-gate's doc-vs-parser half). **Not** the same as CTL-150 (a finished remote run
-looking dead locally) — that is collection; this is delivery of the flag.
+**Related:** RG-345 was REFUTED, not filed (no run-gate defect; see above). **Not** the same as CTL-150
+(a finished remote run looking dead locally) — that is collection; this is delivery of the flag.
