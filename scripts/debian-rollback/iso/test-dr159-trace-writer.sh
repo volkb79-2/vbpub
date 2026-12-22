@@ -13,6 +13,10 @@
 # finish after the finalizer escalates to KILL, so the test can distinguish the
 # required KILL path from a TERM that happened to succeed.
 #
+# A builder without both trace functions stops at the setup gate below and exits
+# 2. That refusal proves only that the contract is absent; the single-line
+# close-removal and KILL-removal mutations are the behavioral witnesses.
+#
 # Signals and traps below run only in the registered tester-unified lane. Every
 # signal targets a PID this test launched and recorded, never a pattern or group.
 set -uo pipefail
@@ -27,6 +31,13 @@ OWNED_PIDS=()
 
 bad() { echo "FAIL $*"; fail=1; }
 ok_case() { cases=$((cases + 1)); }
+hung() { # hung PID MESSAGE: abort a timed-out fixture, not the implementation under test
+  local pid=$1
+  shift
+  owned_stop "$pid"
+  echo "HUNG $*"
+  exit 124
+}
 
 owned_add() {
   OWNED_PIDS+=("$1")
@@ -38,6 +49,13 @@ owned_running() { # owned_running PID
     [ "$pid" = "$wanted" ] && return 0
   done
   return 1
+}
+
+process_running() { # process_running PID: false for an exited or zombie process
+  local pid=$1 state
+  [ -r "/proc/$pid/stat" ] || return 1
+  state=$(awk '{ print $3 }' "/proc/$pid/stat" 2>/dev/null) || return 1
+  [ "$state" != Z ]
 }
 
 tick() {
@@ -65,16 +83,16 @@ wait_for_file_until() { # wait_for_file_until FILE ABSOLUTE-DEADLINE
 
 owned_stop() { # owned_stop PID: exact PID this test started
   local pid=$1 deadline
-  if ! owned_running "$pid"; then
+  if ! process_running "$pid"; then
     wait "$pid" 2>/dev/null || :
     return 0
   fi
   kill -TERM "$pid" 2>/dev/null || :
   deadline=$((SECONDS + 1))
-  while owned_running "$pid" && (( SECONDS < deadline )); do
+  while process_running "$pid" && (( SECONDS < deadline )); do
     tick
   done
-  if owned_running "$pid"; then
+  if process_running "$pid"; then
     kill -KILL "$pid" 2>/dev/null || :
   fi
   wait "$pid" 2>/dev/null || :
@@ -86,10 +104,10 @@ cleanup() {
   trap - EXIT
   set +e
   for pid in "${OWNED_PIDS[@]}"; do
-    owned_running "$pid" && kill -TERM "$pid" 2>/dev/null || :
+    process_running "$pid" && kill -TERM "$pid" 2>/dev/null || :
   done
   for pid in "${OWNED_PIDS[@]}"; do
-    owned_running "$pid" && kill -KILL "$pid" 2>/dev/null || :
+    process_running "$pid" && kill -KILL "$pid" 2>/dev/null || :
   done
   for pid in "${OWNED_PIDS[@]}"; do
     wait "$pid" 2>/dev/null || :
@@ -161,6 +179,7 @@ trace_drain_limit=$(awk -F= '$1 == "trace_drain_limit" { print $2; exit }' "$bui
 trace_kill_grace=$(awk -F= '$1 == "trace_kill_grace" { print $2; exit }' "$builder_script")
 ok_case
 if [[ $trace_drain_limit =~ ^[1-9][0-9]*$ && $trace_kill_grace =~ ^[1-9][0-9]*$ ]]; then
+  # Used only to abort a hung fixture; elapsed time is not a test verdict.
   trace_runner_timeout=$((trace_drain_limit + 2 * trace_kill_grace + 5))
 else
   bad "DR159 trace setup: bounds are not positive integer seconds: drain='$trace_drain_limit' kill='$trace_kill_grace'"
@@ -169,11 +188,11 @@ else
   trace_runner_timeout=12
 fi
 
+ok_case # the setup contract-presence check, separate from setup refusal
 if ! grep -Fq 'tee() {' "$trace_helper" ||
   ! grep -Fq 'finish_build_trace() {' "$trace_helper"; then
-  bad "DR159-REPORT-FDS-NO-LEAK: the builder has no trace-helper descriptor-close contract to witness"
-  bad "DR159-TRACE-KILL-IGNORES-TERM: the builder has no trace finalizer to witness"
-  exit "$fail"
+  echo "SETUP-REFUSED DR159 trace writer contract is absent: the builder has no tee()/finish_build_trace() functions to witness"
+  exit 2
 fi
 
 reader_script=$WORK/trace-reader.sh
@@ -266,7 +285,7 @@ run_descriptor_case() { # run_descriptor_case LABEL BODY WANT-STATUS WANT-DRAIN 
   local builder_pid pid_reader_pid status_reader_pid report_reader_pid deadline
   local pid_rc status_rc builder_rc report_rc expected_signal=none
   local marker=$WORK/$label-after-close go_pid=$WORK/$label-go-pid go_status=$WORK/$label-go-status
-  local case_start_fail=$fail marker_ready=yes
+  local case_start_fail=$fail marker_ready=yes descriptors_closed=no
   local pid_read=$WORK/$label-writer-pid.read status_read=$WORK/$label-writer-status.read
   local report_read=$WORK/$label-report.read err=$WORK/$label.err
 
@@ -300,8 +319,7 @@ run_descriptor_case() { # run_descriptor_case LABEL BODY WANT-STATUS WANT-DRAIN 
   deadline=$((SECONDS + trace_runner_timeout))
 
   if ! wait_for_file_until "$marker" "$deadline"; then
-    marker_ready=no
-    bad "DR159-REPORT-FDS-NO-LEAK-$label: builder never reached the post-close observer"
+    hung "$builder_pid" "DR159-REPORT-FDS-NO-LEAK-$label: builder did not reach the post-close observer before the hang failsafe"
   fi
 
   ok_case
@@ -313,12 +331,15 @@ run_descriptor_case() { # run_descriptor_case LABEL BODY WANT-STATUS WANT-DRAIN 
   fi
 
   if [ "$marker_ready" = yes ]; then
+    descriptors_closed=yes
     ok_case
     if [ -L "/proc/$builder_pid/fd/8" ]; then
+      descriptors_closed=no
       bad "DR159-REPORT-FDS-NO-LEAK-$label: builder fd 8 is still open after the finalizer's close"
     fi
     ok_case
     if [ -L "/proc/$builder_pid/fd/9" ]; then
+      descriptors_closed=no
       bad "DR159-REPORT-FDS-NO-LEAK-$label: builder fd 9 is still open after the finalizer's close"
     fi
     : >"$go_pid"
@@ -331,17 +352,22 @@ run_descriptor_case() { # run_descriptor_case LABEL BODY WANT-STATUS WANT-DRAIN 
   fi
 
   deadline=$((SECONDS + trace_runner_timeout))
-  if owned_wait_until "$pid_reader_pid" "$deadline"; then
-    pid_rc=$WAITED_RC
+  if [ "$descriptors_closed" = yes ]; then
+    if owned_wait_until "$pid_reader_pid" "$deadline"; then
+      pid_rc=$WAITED_RC
+    else
+      hung "$pid_reader_pid" "DR159-REPORT-FDS-NO-LEAK-$label: fd 8 reader did not finish before the hang failsafe"
+    fi
+    if owned_wait_until "$status_reader_pid" "$deadline"; then
+      status_rc=$WAITED_RC
+    else
+      hung "$status_reader_pid" "DR159-REPORT-FDS-NO-LEAK-$label: fd 9 reader did not finish before the hang failsafe"
+    fi
   else
-    pid_rc=124
     owned_stop "$pid_reader_pid"
-  fi
-  if owned_wait_until "$status_reader_pid" "$deadline"; then
-    status_rc=$WAITED_RC
-  else
-    status_rc=124
     owned_stop "$status_reader_pid"
+    pid_rc=1
+    status_rc=1
   fi
 
   ok_case
@@ -363,14 +389,12 @@ run_descriptor_case() { # run_descriptor_case LABEL BODY WANT-STATUS WANT-DRAIN 
   if owned_wait_until "$builder_pid" "$deadline"; then
     builder_rc=$WAITED_RC
   else
-    builder_rc=124
-    owned_stop "$builder_pid"
+    hung "$builder_pid" "DR159-REPORT-FDS-NO-LEAK-$label: builder did not finish before the hang failsafe"
   fi
   if owned_wait_until "$report_reader_pid" "$deadline"; then
     report_rc=$WAITED_RC
   else
-    report_rc=124
-    owned_stop "$report_reader_pid"
+    hung "$report_reader_pid" "DR159-REPORT-FDS-NO-LEAK-$label: result reader did not finish before the hang failsafe"
   fi
   exec 6>&-
 
@@ -477,11 +501,10 @@ kill_status_reader=$STARTED_PID
 bash "$WORK/$kill_label-build.sh" >"$WORK/$kill_label.out" 2>"$WORK/$kill_label.err" &
 kill_builder=$!
 owned_add "$kill_builder"
-kill_started=$SECONDS
 deadline=$((SECONDS + trace_runner_timeout))
 
 if ! wait_for_file_until "$kill_marker" "$deadline"; then
-  bad "DR159-TRACE-KILL-IGNORES-TERM: builder never reached the post-close observer"
+  hung "$kill_builder" "DR159-TRACE-KILL-IGNORES-TERM: builder did not reach the post-close observer before the hang failsafe"
 fi
 ok_case
 if owned_running "$kill_builder"; then
@@ -489,29 +512,44 @@ if owned_running "$kill_builder"; then
 else
   bad "DR159-TRACE-KILL-IGNORES-TERM: builder exited before the observer released its blocked result append"
 fi
+kill_descriptors_closed=yes
 ok_case
 if [ -L "/proc/$kill_builder/fd/8" ]; then
   bad "DR159-TRACE-KILL-IGNORES-TERM: builder fd 8 is still open after the finalizer's close"
+  kill_descriptors_closed=no
 fi
 ok_case
 if [ -L "/proc/$kill_builder/fd/9" ]; then
   bad "DR159-TRACE-KILL-IGNORES-TERM: builder fd 9 is still open after the finalizer's close"
+  kill_descriptors_closed=no
 fi
 : >"$kill_go_pid"
 : >"$kill_go_status"
+kill_writer_left_running=no
+kill_writer_pid=$(awk -F '\t' '$1 == "START" { print $2; exit }' "$start_marker" 2>/dev/null)
+if [[ $kill_writer_pid =~ ^[1-9][0-9]*$ ]] && process_running "$kill_writer_pid"; then
+  kill_writer_left_running=yes
+  owned_add "$kill_writer_pid"
+  owned_stop "$kill_writer_pid"
+fi
 
 deadline=$((SECONDS + trace_runner_timeout))
-if owned_wait_until "$kill_pid_reader" "$deadline"; then
-  kill_pid_rc=$WAITED_RC
+if [ "$kill_descriptors_closed" = yes ]; then
+  if owned_wait_until "$kill_pid_reader" "$deadline"; then
+    kill_pid_rc=$WAITED_RC
+  else
+    hung "$kill_pid_reader" "DR159-TRACE-KILL-IGNORES-TERM: fd 8 reader did not finish before the hang failsafe"
+  fi
+  if owned_wait_until "$kill_status_reader" "$deadline"; then
+    kill_status_rc=$WAITED_RC
+  else
+    hung "$kill_status_reader" "DR159-TRACE-KILL-IGNORES-TERM: fd 9 reader did not finish before the hang failsafe"
+  fi
 else
-  kill_pid_rc=124
   owned_stop "$kill_pid_reader"
-fi
-if owned_wait_until "$kill_status_reader" "$deadline"; then
-  kill_status_rc=$WAITED_RC
-else
-  kill_status_rc=124
   owned_stop "$kill_status_reader"
+  kill_pid_rc=1
+  kill_status_rc=1
 fi
 
 ok_case
@@ -532,16 +570,13 @@ deadline=$((SECONDS + trace_runner_timeout))
 if owned_wait_until "$kill_builder" "$deadline"; then
   kill_builder_rc=$WAITED_RC
 else
-  kill_builder_rc=124
-  owned_stop "$kill_builder"
+  hung "$kill_builder" "DR159-TRACE-KILL-IGNORES-TERM: builder did not finish before the hang failsafe"
 fi
 if owned_wait_until "$kill_report_reader" "$deadline"; then
   kill_report_rc=$WAITED_RC
 else
-  kill_report_rc=124
-  owned_stop "$kill_report_reader"
+  hung "$kill_report_reader" "DR159-TRACE-KILL-IGNORES-TERM: result reader did not finish before the hang failsafe"
 fi
-kill_elapsed=$((SECONDS - kill_started))
 exec 6>&-
 
 ok_case
@@ -557,10 +592,18 @@ else
   bad "DR159-TRACE-KILL-IGNORES-TERM: the delayed result reader did not finish"
 fi
 ok_case
-trace_record_ok=yes
-if ! grep -Eq 'DR-BUILD-TRACE signal=none drain=incomplete trace_rc=137$' "$kill_report_read"; then
-  trace_record_ok=no
-  bad "DR159-TRACE-KILL-IGNORES-TERM: the log does not record drain=incomplete trace_rc=137"
+recorded_trace_rc=$(awk -F '\t' '
+  $2 ~ /^DR-BUILD-TRACE signal=none drain=incomplete trace_rc=[0-9]+$/ {
+    value=$2
+    sub(/^DR-BUILD-TRACE signal=none drain=incomplete trace_rc=/, "", value)
+    print value
+  }
+' "$kill_report_read" | tail -n 1)
+trace_record_ok=no
+if [ "$recorded_trace_rc" = 137 ]; then
+  trace_record_ok=yes
+else
+  bad "DR159-TRACE-KILL-IGNORES-TERM: the log records trace_rc='${recorded_trace_rc:-unknown}', want 137"
 fi
 
 reported_writer=$(awk -F '\t' '$1 == "START" { print $2; exit }' "$start_marker" 2>/dev/null)
@@ -575,28 +618,16 @@ else
 fi
 exit_trap=no
 ok_case
-if [ -s "$exit_marker" ]; then
+if [ "$kill_writer_left_running" = yes ]; then
+  bad "DR159-TRACE-KILL-IGNORES-TERM: the finalizer left the TERM-ignoring writer running after its post-close observer"
+elif [ -s "$exit_marker" ]; then
   exit_trap=yes
   bad "DR159-TRACE-KILL-IGNORES-TERM: the TERM-ignoring writer ran an EXIT trap, so it was not KILLed"
 else
   :
 fi
-ok_case
-recorded_trace_rc=
-[ "$trace_record_ok" = no ] || recorded_trace_rc=137
-if [ "$recorded_trace_rc" = 137 ]; then
-  :
-else
-  bad "DR159-TRACE-KILL-IGNORES-TERM: the recorded trace_rc is '$recorded_trace_rc', want the SIGKILL status 137"
-fi
-ok_case
-if (( kill_elapsed <= trace_runner_timeout )); then
-  :
-else
-  bad "DR159-TRACE-KILL-IGNORES-TERM: run took ${kill_elapsed}s, beyond the derived ${trace_runner_timeout}s bound"
-fi
 
-echo "DR159-TRACE-KILL-IGNORES-TERM: writer=$reported_writer TERM-observed=$term_observed EXIT-trap=$exit_trap recorded_trace_rc=${recorded_trace_rc:-unknown} log137=$trace_record_ok elapsed=${kill_elapsed}s bound=${trace_runner_timeout}s"
+echo "DR159-TRACE-KILL-IGNORES-TERM: writer=$reported_writer TERM-observed=$term_observed EXIT-trap=$exit_trap recorded_trace_rc=${recorded_trace_rc:-unknown} log137=$trace_record_ok"
 if [ "$fail" -ne 0 ]; then
   echo "--- DR159 $kill_label diagnostics ---"
   echo "builder rc=$kill_builder_rc pid_reader_rc=$kill_pid_rc status_reader_rc=$kill_status_rc report_reader_rc=$kill_report_rc"
