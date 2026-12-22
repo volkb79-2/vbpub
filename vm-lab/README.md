@@ -84,12 +84,13 @@ vm-lab <verb> [options]
 
 `--state-dir` is required on every verb that takes it (all except `destroy`).
 `status` resolves the supplied directory and requires the container's
-`state-identity` label to match the identity of that resolved path. A missing
-directory, or one that belongs to another guest, is a hard error: `status`
-exits non-zero with `RunnerError` and emits no status JSON. The lifecycle verbs
-`stop`, `terminate-paused`, `force-stop` and `quit` perform the same identity
-check only when the container is running; a stopped container takes their
-existing early return instead.
+`state-identity` label to match the identity of that resolved path. It then
+refuses unless that path is a directory, before reading any disk field. A path
+that is missing or not a directory, or one that belongs to another guest, is a
+hard error: `status` exits non-zero with `RunnerError` and emits no status JSON.
+The lifecycle verbs `stop`, `terminate-paused`, `force-stop` and `quit` perform
+the same identity check only when the container is running; a stopped container
+takes their existing early return instead.
 
 ### Start one guest on a test host
 
