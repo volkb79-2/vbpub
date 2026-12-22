@@ -639,11 +639,18 @@ unmanaged, v2 records a named skip rather than inventing a snapshot.
 
 The bundle's `completionMarker` is `<state_dir>/customscript_done` and is written
 by the generated command's outermost launcher only after the bootstrap exits
-successfully. A stale copy is removed before the download, so failed inspection,
-fetching, installer execution, or outer cleanup cannot leave a false success.
+successfully. Its content is the bundle's random 32-hex `attemptToken`; consumers
+must compare that token instead of accepting a file by presence. This binds the
+success record to the bundle attempt when executions overlap or a retry's
+bootstrap never starts. A stale copy is removed before the download, so failed
+inspection, fetching, installer execution, or outer cleanup cannot leave a false
+success.
 The outer preflight also removes a stale `stage1_done` unless completed-install
-state or markers prove the prior install already finished; the installer repeats
-that removal after its own refusal check for direct callers.
+state or markers prove the prior install already finished. Its state predicate
+mirrors `StateStore.load`: corrupt data and every valid JSON value or schema the
+installer refuses are treated as completion evidence and preserve the marker;
+only state the installer accepts as valid and unfinished clears it. The installer
+repeats that removal after its own refusal check for direct callers.
 The stage-two unit does not read this file. Its resume condition is the separate
 in-guest `<state_dir>/stage1_done`, written after stage-two unit setup and
 configured reboot handling finish. For an automatic reboot the `systemd-run`

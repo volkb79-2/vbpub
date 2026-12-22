@@ -6,12 +6,14 @@ All notable changes to scripts/netcup are recorded here.
 
 ### Fixed
 - 2026-12-22: debian-install-v2 bundles now return
-  `<state_dir>/customscript_done` as `completionMarker`, written only after the
-  outer customScript's bootstrap exits successfully. It does not prove stage
-  one or stage two completed; the separate in-guest `<state_dir>/stage1_done`
-  remains the stage-two unit's resume condition. A live install whose declared
-  marker is not observed now exits 1 after monitoring instead of silently
-  returning success.
+  `<state_dir>/customscript_done` as `completionMarker` plus an `attemptToken`,
+  written into the marker only after the outer customScript's bootstrap exits
+  successfully. The monitor refuses a present marker carrying another attempt's
+  token, so an earlier failed attempt cannot consume a later attempt's success.
+  The marker does not prove stage one or stage two completed; the separate
+  in-guest `<state_dir>/stage1_done` remains the stage-two unit's resume
+  condition. A live install whose declared marker is not observed now exits 1
+  after monitoring instead of silently returning success.
   Ctrl-C during monitoring is also an unobserved marker and exits 1 while the
   task continues server-side; an interrupt with no declared marker keeps its
   prior exit 0 because there is no completion evidence to certify.

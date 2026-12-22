@@ -31,7 +31,7 @@ invocation = ["build-customscript", "--config", "install.json"]
 expected_exit_status = 0
 expected_stdout_contains = "customScript"
 expected_stderr_contains = ""
-effects = ["Reads the settings file; prints one JSON bundle (config, customScript, completionMarker)"]
+effects = ["Reads the settings file; prints one JSON bundle (config, customScript, completionMarker, attemptToken)"]
 test_ids = ["debian_install_v2/tests/test_cli_review_cases.py::test_config_file_source_is_read[build-customscript]"]
 
 [[cases]]

@@ -171,8 +171,12 @@ def validate_bundle(
             bundle = json.loads(bundle_bytes)
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise PreflightError(f"cannot read generated customScript bundle: {exc}") from exc
-        if not isinstance(bundle, dict) or set(bundle) != {"config", "customScript", "completionMarker"}:
-            raise PreflightError("customScript bundle must contain exactly config, customScript and completionMarker")
+        bundle_fields = {"config", "customScript", "completionMarker", "attemptToken"}
+        if not isinstance(bundle, dict) or set(bundle) != bundle_fields:
+            raise PreflightError(
+                "customScript bundle must contain exactly config, customScript, "
+                "completionMarker and attemptToken"
+            )
         if not isinstance(bundle["customScript"], str) or not bundle["customScript"].strip():
             raise PreflightError("customScript bundle has no non-empty customScript string")
         try:
@@ -196,6 +200,7 @@ def validate_bundle(
                 repo_branch=repo_branch,
                 controller_ssh_placeholder=True,
                 repo_commit=repo_commit,
+                attempt_token=bundle["attemptToken"],
             )
         except (ConfigError, TypeError, ValueError) as exc:
             raise PreflightError(f"cannot regenerate customScript bundle from source config: {exc}") from exc

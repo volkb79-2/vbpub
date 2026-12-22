@@ -301,7 +301,9 @@ customScript owns any remote key cleanup. If its JSON bundle declares a
 `completionMarker`, the Netcup monitor can wait for that marker before applying
 `--local-controller-key remove`; without one, the local key is kept. The marker
 must be written after the remote work it certifies has finished. For
-debian-install-v2 it is `<state_dir>/customscript_done`: it proves the outer
+debian-install-v2 it is `<state_dir>/customscript_done`, and the bundle's
+`attemptToken` must match the token written into that file. A file with another
+attempt's token is refused. The marker proves only that this bundle's outer
 customScript finished successfully, not that stage one or stage two completed.
 The separate in-guest `<state_dir>/stage1_done` is the stage-two unit's resume
 condition. If monitoring finishes without observing the declared marker, the
@@ -791,10 +793,11 @@ elsewhere. Build with `--controller-ssh-placeholder`. Also note
 `main`) and warns when the local checkout is on another branch; pass
 `--repo-branch` to test unmerged code.
 
-If the bundle declares `completionMarker`, the wizard carries it into task
-monitoring. The marker certifies the producer's customScript completion only;
-it is not a stage-two or full-install proof. For a file-driven target, provide
-the same generic contract explicitly, for example:
+If the bundle declares `completionMarker`, the wizard carries it and any
+`attemptToken` into task monitoring. A token-bound marker certifies only that
+the producer's matching customScript attempt completed; it is not a stage-two or
+full-install proof. For a file-driven target, provide the same generic marker
+contract explicitly, for example:
 
 ```bash
 ./install-host.py install --config target-host.jsonc \

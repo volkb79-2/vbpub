@@ -116,7 +116,7 @@ Either way it needs a witness: a caller writes `stage2_done` → the unit still 
 re-running against the `installed` checkpoint) produced a genuine stage two: the unit ran on the next boot
 and the disk gained `@cow`, a grown root and the `/srv/cow` row. So (a) is a workaround, not a fix.
 
-## IMPLEMENTED (DIV2-BL-31, 2026-12-22): the bundle advertises stage-one completion and an unobserved marker fails loudly
+## IMPLEMENTED (DIV2-BL-31, 2026-12-22): the bundle advertises customScript completion and an unobserved marker fails loudly
 
 **Implemented 2026-12-22.** The stage-two unit's in-guest resume condition is
 `STAGE1_COMPLETE_MARKER = "stage1_done"`. The caller-facing bundle instead
@@ -124,9 +124,11 @@ advertises `CUSTOMSCRIPT_COMPLETE_MARKER = "customscript_done"`, written by the
 generated command's outermost launcher after the bootstrap exits successfully.
 The Netcup preflight validates the bundle's regenerated `completionMarker`
 without reconstructing its path.
-`install-host.py` still uses `test -f` as its probe, but now exits 1 when the
-declared marker was not observed after monitoring. The local controller key is
-still retained on that path.
+`install-host.py` exits 1 when the declared marker was not observed after
+monitoring. Round 7 binds `customscript_done` to a random 32-hex `attemptToken`
+carried by the bundle and written into the file, and the receiver refuses a
+present marker carrying another attempt's token. The local controller key is
+still retained on every failure path.
 
 The actual consumer defect was the silent exit 0 plus a marker that did not
 certify the consumed work. `custom_script_completed` remains scoped to the
@@ -150,6 +152,14 @@ bootstrap can still fail. The generated command now owns a distinct
 after the child bootstrap exits 0. It also clears stale `stage1_done` evidence
 before its download unless completed-install state or markers are present; the
 installer repeats that clear after its refusal check for direct callers.
+
+**Round 7 closes attempt binding and malformed-state asymmetry.** A present
+`customscript_done` with the wrong token is refused immediately rather than
+waiting for timeout, so an earlier failed execution cannot consume a later
+attempt's success. The launcher's completed-install predicate now mirrors
+`StateStore.load`: only valid, installer-accepted, unfinished state clears
+`stage1_done`; non-object JSON, corrupt UTF-8/JSON, and unsupported schemas
+preserve it as refusal evidence.
 
 DIV2-BL-29's unit-side question is **not** closed here: a caller that separately
 writes `stage2_done` can still create the old false-green artifact. What this

@@ -83,6 +83,23 @@ def test_preflight_validates_config_bundle_offline_plan_and_sha256(tmp_path):
     assert checked.digest == preflight.sha256_file(bundle_path)
     assert checked.plan["plan_table"][0]["start"] == 2_500_608
     assert [row["number"] for row in checked.plan["plan_table"]] == list(range(3, 9))
+    assert checked.bundle["attemptToken"] == json.loads(
+        bundle_path.read_text(encoding="utf-8")
+    )["attemptToken"]
+
+
+def test_preflight_refuses_a_bundle_without_the_attempt_token(tmp_path):
+    preflight, config_path, bundle_path = _build_valid_inputs(tmp_path)
+    bundle = json.loads(bundle_path.read_text(encoding="utf-8"))
+    bundle.pop("attemptToken")
+    bundle_path.write_text(json.dumps(bundle) + "\n", encoding="utf-8")
+
+    with pytest.raises(preflight.PreflightError, match="attemptToken"):
+        preflight.validate_bundle(
+            "v1001", config_path, bundle_path,
+            disk_size="512GiB", root_start_sector=2_500_608, root_number=3,
+            repo_branch="main",
+        )
 
 
 def test_preflight_refuses_embedded_config_that_differs_from_validated_bundle(tmp_path):
@@ -124,6 +141,7 @@ def test_preflight_refuses_stale_payload_bundle_before_submit(tmp_path, key, val
         "config": stale,
         "customScript": "REPO_BRANCH=main VBPUB_CONFIG_EXTRA_JSON='" + json.dumps(stale) + "' python3 -c pass",
         "completionMarker": "/var/lib/vbpub/bootstrap/stage1_done",
+        "attemptToken": "a" * 32,
     }), encoding="utf-8")
 
     calls = []
@@ -421,7 +439,11 @@ def test_valid_but_different_source_bundle_config_is_refused(tmp_path):
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("REPO_BRANCH", "wrong-branch"), ("completionMarker", "/tmp/wrong-marker")],
+    [
+        ("REPO_BRANCH", "wrong-branch"),
+        ("completionMarker", "/tmp/wrong-marker"),
+        ("attemptToken", "b" * 32),
+    ],
 )
 def test_bundle_branch_and_completion_marker_are_bound_to_source(tmp_path, field, value):
     preflight, config_path, bundle_path = _build_valid_inputs(tmp_path)

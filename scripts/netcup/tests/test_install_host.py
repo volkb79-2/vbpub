@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import io
 import json
+import shlex
 import stat
 import subprocess
 import types
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -16,6 +18,9 @@ from cli_extended import CliFailure, CliOutput, CliRuntime, UsageError
 
 from case_harness import run_install_host
 from conftest import FakeHTTPResponse
+
+
+DEBIAN_PACKAGE_ROOT = Path(__file__).resolve().parents[2] / "debian-install-v2"
 
 
 # --- pure helpers --------------------------------------------------------
@@ -1619,6 +1624,94 @@ def test_controller_retention_rejects_invalid_local_value(install_host_mod):
         install_host_mod._validate_controller_retention(args)
 
 
+def test_foreign_attempt_marker_does_not_complete_an_earlier_failed_attempt(
+    install_host_mod, tmp_path, monkeypatch
+):
+    monkeypatch.syspath_prepend(str(DEBIAN_PACKAGE_ROOT))
+    from debian_install_v2.config import Config
+    from debian_install_v2.customscript import build_customscript_bundle
+
+    state_dir = tmp_path / "bootstrap"
+    state_dir.mkdir()
+    attempt_a = "a" * 32
+    attempt_b = "b" * 32
+    bundle_a = build_customscript_bundle(
+        Config(state_dir=str(state_dir), credential_mode="systemd"),
+        attempt_token=attempt_a,
+    )
+    bundle_b = build_customscript_bundle(
+        Config(state_dir=str(state_dir), credential_mode="systemd"),
+        attempt_token=attempt_b,
+    )
+
+    def launcher_source(bundle):
+        tokens = shlex.split(bundle["customScript"])
+        python_index = tokens.index("python3")
+        return tokens[python_index + 2]
+
+    class Response:
+        def __init__(self, source):
+            self.source = source
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return self.source
+
+    def execute(bundle, source):
+        monkeypatch.setattr(
+            urllib.request,
+            "urlopen",
+            lambda *_args, **_kwargs: Response(source),
+        )
+        with pytest.raises(SystemExit) as exit_info:
+            exec(compile(launcher_source(bundle), "<generated-bootstrap-launcher>", "exec"), {
+                "__name__": "__main__",
+                "__file__": "<generated-bootstrap-launcher>",
+            })
+        return exit_info.value.code
+
+    assert execute(bundle_a, b"raise SystemExit(1)") == 1
+    assert execute(bundle_b, b"pass") == 0
+    marker = Path(bundle_b["completionMarker"])
+    assert marker.read_text(encoding="utf-8") == attempt_b + "\n"
+
+    monkeypatch.setattr(install_host_mod, "_tcp_port_open", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(
+        install_host_mod,
+        "_build_ssh_cmd_base",
+        lambda *_args, **_kwargs: ["bash", "-c"],
+    )
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ValueError, match="does not contain this attempt's token"):
+        install_host_mod._wait_for_completion_marker(
+            host="host.example.test",
+            user="root",
+            identity_file=None,
+            poll_interval=1.0,
+            max_wait_seconds=1.0,
+            marker=str(marker),
+            monitor_log_path=tmp_path / "attempt-a-monitor.log",
+            completion_attempt_token=attempt_a,
+        )
+
+    install_host_mod._wait_for_completion_marker(
+        host="host.example.test",
+        user="root",
+        identity_file=None,
+        poll_interval=1.0,
+        max_wait_seconds=1.0,
+        marker=str(marker),
+        monitor_log_path=tmp_path / "attempt-b-monitor.log",
+        completion_attempt_token=attempt_b,
+    )
+
+
 def test_unobserved_stage1_marker_fails_the_install_command(
     install_host_mod, tmp_path, monkeypatch, capsys, fake_client
 ):
@@ -1811,21 +1904,48 @@ def test_load_custom_script_file_accepts_generator_bundle(install_host_mod, tmp_
         "config": {"schema_version": 1},
         "customScript": "echo install",
         "completionMarker": "/run/example/done",
+        "attemptToken": "a" * 32,
     }))
     assert install_host_mod._load_custom_script_file(str(path)) == (
         "echo install",
         "/run/example/done",
+        "a" * 32,
     )
 
 
 def test_load_custom_script_file_accepts_plain_command(install_host_mod, tmp_path):
     path = tmp_path / "customscript.sh"
     path.write_text("echo install\n")
-    assert install_host_mod._load_custom_script_file(str(path)) == ("echo install", None)
+    assert install_host_mod._load_custom_script_file(str(path)) == (
+        "echo install", None, None,
+    )
 
 
 def test_load_custom_script_file_rejects_invalid_marker(install_host_mod, tmp_path):
     path = tmp_path / "bundle.json"
     path.write_text(json.dumps({"customScript": "echo install", "completionMarker": "relative"}))
     with pytest.raises(CliFailure, match="absolute remote path"):
+        install_host_mod._load_custom_script_file(str(path))
+
+
+def test_load_custom_script_file_rejects_invalid_attempt_token(install_host_mod, tmp_path):
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps({
+        "customScript": "echo install",
+        "completionMarker": "/run/example/done",
+        "attemptToken": "not-a-token",
+    }))
+    with pytest.raises(CliFailure, match="32 hex characters"):
+        install_host_mod._load_custom_script_file(str(path))
+
+
+def test_v2_bundle_with_marker_requires_attempt_token(install_host_mod, tmp_path):
+    config = {"schema_version": 1}
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps({
+        "config": config,
+        "customScript": _v2_script(config),
+        "completionMarker": "/run/example/done",
+    }), encoding="utf-8")
+    with pytest.raises(CliFailure, match="presence-only marker cannot certify"):
         install_host_mod._load_custom_script_file(str(path))

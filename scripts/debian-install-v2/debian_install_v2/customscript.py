@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import shlex
 import subprocess
 import urllib.parse
@@ -21,6 +22,8 @@ BOOTSTRAP_URL_TEMPLATE = (
     "{branch}/scripts/debian-install-v2/bootstrap-remote.py"
 )
 CONTROLLER_SSH_PUBKEY_MARKER = "{{CONTROLLER_SSH_PUBKEY}}"
+ATTEMPT_TOKEN_HEX_DIGITS = 32
+_ATTEMPT_TOKEN_RE = re.compile(rf"[0-9a-f]{{{ATTEMPT_TOKEN_HEX_DIGITS}}}")
 
 
 def _validate_source(value: str, name: str, *, url: bool = True) -> str:
@@ -30,6 +33,18 @@ def _validate_source(value: str, name: str, *, url: bool = True) -> str:
     if url and not value.startswith("https://"):
         raise ValueError(f"{name} must be an https:// URL without whitespace")
     return value
+
+
+def _validate_attempt_token(value: str | None) -> str:
+    """Return a lower-case bundle attempt token, minting one when absent."""
+    if value is None:
+        return secrets.token_hex(ATTEMPT_TOKEN_HEX_DIGITS // 2)
+    token = str(value).strip().lower()
+    if not _ATTEMPT_TOKEN_RE.fullmatch(token):
+        raise ValueError(
+            f"attempt_token must be exactly {ATTEMPT_TOKEN_HEX_DIGITS} hex characters"
+        )
+    return token
 
 
 def validate_repo_commit(value: str | None) -> str | None:
@@ -65,6 +80,7 @@ def redact_url(url: str) -> str:
 def _bootstrap_launcher_source(
     bootstrap_url: str,
     completion_marker: str,
+    attempt_token: str,
     *,
     completed_install_marker: str = INSTALL_COMPLETE_MARKER,
 ) -> str:
@@ -74,11 +90,12 @@ def _bootstrap_launcher_source(
     propagates the fetch failure instead of returning the last command's status.
     This launcher is the advertised customScript's outermost layer: it clears
     stale completion evidence before the download and writes the replacement
-    marker only after the bootstrap exits successfully. A completed install
-    keeps its stage-one marker: the launcher preserves it whenever completed
-    state or a completed-install marker is present. No outer process remains to
-    do fallible work after the success-marker write except raising its final
-    exit status.
+    marker, containing this bundle's attempt token, only after the bootstrap
+    exits successfully. A completed install keeps its stage-one marker. The
+    launcher also preserves it for state that the installer's StateStore would
+    refuse; only a valid, accepted, unfinished manifest clears that marker. No
+    outer process remains to do fallible work after the success-marker write
+    except raising its final exit status.
     """
     return (
         # LT-F-r1002-03: first action, before the download can fail.
@@ -90,6 +107,7 @@ def _bootstrap_launcher_source(
         "    except OSError:\n"
         "        pass\n"
         f"marker = {completion_marker!r}\n"
+        f"attempt_token = {attempt_token!r}\n"
         "try:\n"
         "    os.unlink(marker)\n"
         "except FileNotFoundError:\n"
@@ -108,16 +126,26 @@ def _bootstrap_launcher_source(
         "def _stage1_is_completed_install_evidence():\n"
         "    if any(os.path.lexists(path) for path in (fixed_complete, stage2_done, sentinel)):\n"
         "        return True\n"
-        "    if not os.path.lexists(state_path):\n"
+        "    try:\n"
+        "        os.lstat(state_path)\n"
+        "    except FileNotFoundError:\n"
         "        return False\n"
+        "    except OSError:\n"
+        "        return True\n"
         "    try:\n"
         "        with open(state_path, encoding='utf-8') as handle:\n"
         "            state = json.load(handle)\n"
         "    except (OSError, UnicodeError, ValueError):\n"
         "        return True\n"
-        "    return isinstance(state, dict) and (\n"
-        "        state.get('phase') == 'done' or state.get('status') == 'success'\n"
-        "    )\n"
+        "    # Mirror StateStore.load: every manifest it would refuse is completed-\n"
+        "    # install evidence here, so a refusal cannot lose stage1_done.\n"
+        "    if not isinstance(state, dict):\n"
+        "        return True\n"
+        "    if state.get('schema_version') != 1 or not isinstance(state.get('config'), dict):\n"
+        "        return True\n"
+        "    if 'steps' in state and not isinstance(state['steps'], dict):\n"
+        "        return True\n"
+        "    return state.get('phase') == 'done' or state.get('status') == 'success'\n"
         "if not _stage1_is_completed_install_evidence():\n"
         "    try:\n"
         "        os.unlink(stage1_marker)\n"
@@ -150,6 +178,12 @@ def _bootstrap_launcher_source(
         "        )\n"
         "        return False\n"
         "    try:\n"
+        "        view = memoryview((attempt_token + '\\n').encode('utf-8'))\n"
+        "        while view:\n"
+        "            written = os.write(fd, view)\n"
+        "            if written <= 0:\n"
+        "                raise OSError('completion marker write made no progress')\n"
+        "            view = view[written:]\n"
         "        os.fsync(fd)\n"
         "    except OSError as exc:\n"
         "        try:\n"
@@ -253,16 +287,18 @@ def build_customscript_bundle(
     bootstrap_url: str | None = None,
     controller_ssh_placeholder: bool = False,
     repo_commit: str | None = None,
+    attempt_token: str | None = None,
 ) -> dict[str, Any]:
     """Return validated v2 settings and a paste-ready cloud-init command.
 
-    ``completionMarker`` is the path the customScript's caller may wait for. The
-    generated launcher clears it before its first network operation and writes
-    it only after the outermost bootstrap exits successfully. It therefore
-    proves the advertised customScript finished successfully, but proves
-    nothing about stage two. The separate in-guest ``stage1_done`` file remains
-    the stage-two unit's resume condition and may be written before the outer
-    process returns.
+    ``attemptToken`` identifies this generated bundle execution. The generated
+    launcher embeds it and writes it into ``completionMarker`` only after the
+    outermost bootstrap exits successfully, so a consumer can reject a marker
+    left by another attempt. ``completionMarker`` therefore proves the
+    advertised customScript with this token finished successfully, but proves
+    nothing about stage one or stage two. The separate in-guest ``stage1_done``
+    file remains the stage-two unit's resume condition and may be written before
+    the outer process returns.
 
     ``repo_commit`` pins the exact commit the host runs: the bootstrap URL names
     it and ``REPO_COMMIT`` makes bootstrap-remote.py fetch and verify that commit
@@ -276,6 +312,7 @@ def build_customscript_bundle(
     repo_url = _validate_source(repo_url, "repo_url").rstrip("/")
     repo_branch = _validate_source(repo_branch, "repo_branch", url=False)
     repo_commit = validate_repo_commit(repo_commit)
+    attempt_token = _validate_attempt_token(attempt_token)
     remote_url = resolve_bootstrap_url(
         repo_url=repo_url,
         repo_branch=repo_branch,
@@ -317,13 +354,16 @@ def build_customscript_bundle(
             *env_parts,
             "python3",
             "-c",
-            shlex.quote(_bootstrap_launcher_source(remote_url, completion_marker)),
+            shlex.quote(_bootstrap_launcher_source(
+                remote_url, completion_marker, attempt_token,
+            )),
         )
     )
     return {
         "config": config_data,
         "customScript": custom_script,
         "completionMarker": completion_marker,
+        "attemptToken": attempt_token,
     }
 
 
