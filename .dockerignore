@@ -129,9 +129,19 @@ libraries/worktree/tests
 # local `ciu.env`, and its `logs/` and `evidence/` output. Git ignores all three
 # (`ciu.env`, `**/logs/`, `**/evidence/`) and `.dockerignore` never consults
 # `.gitignore`, so `COPY ciu|cmru|assay|topos|nyxloom/` put the caller checkout's
-# copies into a published image's source tree (KI-252). None is a wheel or gate
-# input - docs/evidence documents are records, like the trove rule above, the
-# logs/ evidence/ names are output, and no wheel input uses any of these names.
+# copies into a published image's source tree (KI-252).
+# What each rule matches among COMMITTED files, measured 2026-12-22 against
+# `git ls-tree -r HEAD`: `**/ciu.env` 0 and `**/logs` 0 (only test modules NAMED
+# `test_ciu_env_*.py` match neither); `**/evidence` 190 (139 under
+# `assay/docs/evidence`, 51 under `cmru/docs/evidence`), excluded deliberately:
+# they are `docs/` records, not package data (`assay/pyproject.toml:54` packages
+# `src`, `analysis/src`, `../libraries/cowtree/src`; cmru packages only `src` plus
+# `../libraries/worktree/src`), and `assay/tools/replay_pilot.py:310` reads
+# `<worktree>/cmru/docs/evidence` from the BOUND worktree, never from the image,
+# so dropping them from the BUILD CONTEXT cannot change a wheel or a gate input.
+# tester-unified's whole-tree COPYs are the only root-context ones (`grep --include=Dockerfile`
+# finds just its 365-369 and nyxloomd's pyproject+src); cgprofile's `COPY docs/`
+# runs from cgprofile's own subdirectory context, which this file does not govern.
 **/ciu.env
 **/logs
 **/evidence
