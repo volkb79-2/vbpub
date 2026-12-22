@@ -83,6 +83,23 @@ def test_preflight_validates_config_bundle_offline_plan_and_sha256(tmp_path):
     assert checked.digest == preflight.sha256_file(bundle_path)
     assert checked.plan["plan_table"][0]["start"] == 2_500_608
     assert [row["number"] for row in checked.plan["plan_table"]] == list(range(3, 9))
+    assert checked.bundle["attemptToken"] == json.loads(
+        bundle_path.read_text(encoding="utf-8")
+    )["attemptToken"]
+
+
+def test_preflight_refuses_a_bundle_without_the_attempt_token(tmp_path):
+    preflight, config_path, bundle_path = _build_valid_inputs(tmp_path)
+    bundle = json.loads(bundle_path.read_text(encoding="utf-8"))
+    bundle.pop("attemptToken")
+    bundle_path.write_text(json.dumps(bundle) + "\n", encoding="utf-8")
+
+    with pytest.raises(preflight.PreflightError, match="attemptToken"):
+        preflight.validate_bundle(
+            "v1001", config_path, bundle_path,
+            disk_size="512GiB", root_start_sector=2_500_608, root_number=3,
+            repo_branch="main",
+        )
 
 
 def test_preflight_refuses_embedded_config_that_differs_from_validated_bundle(tmp_path):
@@ -123,7 +140,8 @@ def test_preflight_refuses_stale_payload_bundle_before_submit(tmp_path, key, val
     stale_bundle_path.write_text(json.dumps({
         "config": stale,
         "customScript": "REPO_BRANCH=main VBPUB_CONFIG_EXTRA_JSON='" + json.dumps(stale) + "' python3 -c pass",
-        "completionMarker": "/var/lib/vbpub/bootstrap/stage2_done",
+        "completionMarker": "/var/lib/vbpub/bootstrap/stage1_done",
+        "attemptToken": "a" * 32,
     }), encoding="utf-8")
 
     calls = []
@@ -317,16 +335,30 @@ def _expected_payload(preflight, bundle_path, host="v1001", ssh_key_ids=(31415,)
     }
 
 
-def _wizard_summary(payload):
+def _materialize_test_script(script, attempt_token):
+    package_root = NETCUP_DIR.parent / "debian-install-v2"
+    sys.path.insert(0, str(package_root))
+    try:
+        from debian_install_v2.customscript import materialize_customscript_attempt
+
+        return materialize_customscript_attempt(
+            script, attempt_token=attempt_token
+        )[0]
+    finally:
+        sys.path.remove(str(package_root))
+
+
+def _wizard_summary(payload, *, attempt_token="d" * 32):
     """Mimic the REAL wizard summary: customScript redacted + digest line."""
     import hashlib
 
-    script = payload["customScript"]
+    script = _materialize_test_script(payload["customScript"], attempt_token)
     sent = _fake_sent_script(script)
     shown = dict(payload, customScript=f"***REDACTED customScript (len={len(script)})***")
     return (
         "INSTALLATION PARAMETERS SUMMARY\n"
         + json.dumps(shown, indent=2) + "\n"
+        + f"[payload] completion attempt token={attempt_token}\n"
         + f"[payload] customScript sha256={hashlib.sha256(script.encode()).hexdigest()} len={len(script)}\n"
         + "[payload] sent customScript (placeholders expanded) "
         + f"sha256={hashlib.sha256(sent.encode()).hexdigest()} len={len(sent)}\n"
@@ -421,7 +453,11 @@ def test_valid_but_different_source_bundle_config_is_refused(tmp_path):
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("REPO_BRANCH", "wrong-branch"), ("completionMarker", "/tmp/wrong-marker")],
+    [
+        ("REPO_BRANCH", "wrong-branch"),
+        ("completionMarker", "/tmp/wrong-marker"),
+        ("attemptToken", "b" * 32),
+    ],
 )
 def test_bundle_branch_and_completion_marker_are_bound_to_source(tmp_path, field, value):
     preflight, config_path, bundle_path = _build_valid_inputs(tmp_path)
@@ -523,11 +559,78 @@ def test_wizard_argv_uses_explicit_ssh_key_ids_and_reviewed_commit_hash(tmp_path
     preflight = _load_preflight()
     argv = preflight._wizard_argv(
         "v1001", tmp_path / "bundle.json", tmp_path / "run",
+        completion_marker="/var/lib/vbpub/bootstrap/stage1_done",
         ssh_key_ids=[31415, 27182], dry_run=False,
     )
     assert argv.count("--ssh-key-id") == 2
     assert argv[argv.index("--ssh-key-id") + 1] == "31415"
     assert argv[argv.index("--ssh-key-id", argv.index("--ssh-key-id") + 1) + 1] == "27182"
+
+
+def test_wizard_argv_default_completion_marker_matches_customscript_producer_bundle():
+    preflight = _load_preflight()
+    package_root = NETCUP_DIR.parent / "debian-install-v2"
+    sys.path.insert(0, str(package_root))
+    try:
+        from debian_install_v2.config import Config
+        from debian_install_v2.customscript import build_customscript_bundle
+        from debian_install_v2.templates import CUSTOMSCRIPT_COMPLETE_MARKER
+    finally:
+        sys.path.remove(str(package_root))
+
+    expected_marker = f"{Config().state_dir}/{CUSTOMSCRIPT_COMPLETE_MARKER}"
+    default_marker = preflight._wizard_argv.__kwdefaults__["completion_marker"]
+    assert default_marker == expected_marker
+    assert default_marker == build_customscript_bundle(Config())["completionMarker"]
+
+
+def test_run_reinstall_passes_the_bundle_nondefault_completion_marker(tmp_path):
+    preflight, config_path, _bundle_path = _build_valid_inputs(tmp_path)
+    config_data = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    config_data["state_dir"] = "/var/lib/custom-state"
+    custom_config_path = tmp_path / "custom-state.json"
+    custom_config_path.write_text(json.dumps(config_data), encoding="utf-8")
+
+    package_root = NETCUP_DIR.parent / "debian-install-v2"
+    sys.path.insert(0, str(package_root))
+    try:
+        from debian_install_v2.config import load_config
+        from debian_install_v2.customscript import build_customscript_bundle
+    finally:
+        sys.path.remove(str(package_root))
+    config = load_config(str(custom_config_path))
+    bundle_path = tmp_path / "custom-state-bundle.json"
+    bundle_path.write_text(
+        json.dumps(build_customscript_bundle(
+            config,
+            repo_branch="main",
+            controller_ssh_placeholder=True,
+            repo_commit=PIN,
+        )) + "\n",
+        encoding="utf-8",
+    )
+    bundle_marker = json.loads(bundle_path.read_text(encoding="utf-8"))["completionMarker"]
+    runner, base_popen = _successful_run_helpers(preflight, bundle_path)
+    wizard_calls = []
+
+    def record_popen(argv, **kwargs):
+        wizard_calls.append(argv)
+        return base_popen(argv, **kwargs)
+
+    result = preflight.run_reinstall(
+        "v1001", custom_config_path, bundle_path,
+        disk_size="512GiB", root_start_sector=2_500_608, root_number=3,
+        run_dir=tmp_path / "run", runner=runner, popen_factory=record_popen,
+        ssh_key_ids=[31415],
+        expected_bundle_sha256=preflight.sha256_file(bundle_path),
+        expected_commit=PIN, commit_lookup=lambda branch: PIN,
+    )
+
+    assert result == 0
+    assert len(wizard_calls) == 2
+    assert bundle_marker == "/var/lib/custom-state/customscript_done"
+    for argv in wizard_calls:
+        assert argv[argv.index("--completion-marker") + 1] == bundle_marker
 
 
 def test_wizard_stream_logs_task_id_immediately_and_interrupt_prints_follow_up(tmp_path, capsys):

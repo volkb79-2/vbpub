@@ -395,10 +395,27 @@ Use the exact full commit printed by `build-customscript` and approved by the
 operator for `REVIEWED_MAIN_COMMIT`; the wrapper compares it with the current
 remote commit for `main`. `ACCOUNT_SSH_KEY_ID` is the explicitly selected key
 ID from the authenticated Netcup account. The dry-run prints `REMOTE_COMMIT=`
-and `BUNDLE_SHA256=`. Inspect `reinstall.log`, confirm the API/SSH identity and
-image ID `128`, and review the parsed wizard payload. Record the exact
-`BUNDLE_SHA256` as `HOST_REVIEWED_BUNDLE_SHA256`; the dry-run records `EXIT=0` and
-does not submit the install.
+and `BUNDLE_SHA256=`. It also consumes one fresh attempt token printed as
+`[payload] completion attempt token=...` and checks the materialized loaded and
+sent script digests. The saved bundle stays an anchor-bearing template, so
+re-running it produces another token without changing `BUNDLE_SHA256`. Inspect
+`reinstall.log`, confirm the API/SSH identity and image ID `128`, and review the
+parsed wizard payload. Record the exact `BUNDLE_SHA256` as
+`HOST_REVIEWED_BUNDLE_SHA256`; the dry-run records `EXIT=0` and does not submit
+the install.
+
+If a token-bound submission receives Netcup's `409 server.lock.error`, do not
+attach this run's new token to the older live task. The command refuses reattach,
+keeps the local controller key, and makes checking the existing task the
+prerequisite to any new submission: query
+`GET /api/v1/tasks?serverId=<server-id>&limit=50` (the presence-only reattach
+path's task list), identify the running or most recently finished image-install
+task, and inspect its final state. If it is still running, wait for it to
+finish. If it succeeded, the host is already installed and there is nothing to
+rerun. If it failed and the host is uninstalled, a new install is appropriate;
+if either fact is not established, do not resubmit. A marker configured without
+`attemptToken` is presence-only and keeps the legacy best-effort reattach
+behavior.
 
 After the maintenance window is approved, repeat the same preflight with
 `--yes`, the recorded hash, commit, and SSH-key ID. The wrapper repeats all

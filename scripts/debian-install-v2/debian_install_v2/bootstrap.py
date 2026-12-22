@@ -325,6 +325,10 @@ def _install(args: Any, runtime: Any) -> int:
     # just stage one. Host inspection and the plan preview used to sit
     # outside it, so an invalid-but-parseable config died silently.
     with installer.failure_guard("stage1"):
+        # A completed-install refusal must preserve every marker. For a genuine
+        # fresh attempt, clear stale stage-one evidence before inspection or
+        # plan resolution can fail.
+        installer.prepare_fresh_install()
         installer.inspect()
         plan = installer.show_plan()
     if not actions.dry_run:

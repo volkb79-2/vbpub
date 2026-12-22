@@ -5,6 +5,37 @@ All notable changes to scripts/netcup are recorded here.
 ## [Unreleased]
 
 ### Fixed
+- 2026-12-22: a `409 server.lock.error` response to an attempt-token-bound
+  install now refuses to reattach to the existing task. The provider task list
+  does not preserve the running task's launch token, so monitoring with the
+  rejected request's new token could report a successful foreign task as
+  unobserved. The refusal tells the operator not to rerun blindly: query
+  `GET /api/v1/tasks?serverId=<server-id>&limit=50`, identify the running or
+  most recently finished image-install task for that server, and check its final
+  state. If it is still running, wait for it to finish. If it finished
+  successfully, the host is already installed and there is nothing to rerun;
+  only if it failed and the host is uninstalled should a new install be
+  submitted. If either fact is not established, do not resubmit. Presence-only
+  markers retain best-effort reattach. The README's `attemptToken` example now
+  uses a validator-accepted 32-hex value and shows that presence-only markers
+  omit the key.
+- 2026-12-22: debian-install-v2 bundles now return
+  `<state_dir>/customscript_done` as `completionMarker` plus an all-zero
+  `attemptToken` replacement anchor. Netcup materializes one fresh 32-hex token
+  immediately before every wizard, file-driven, or direct payload submission,
+  substitutes it into the generated launcher, and monitors with that token. A
+  saved bundle re-run therefore carries a different token; a round-7 bundle's
+  old random token is also replaced. A file-driven Debian-v2 marker without an
+  anchor is refused, marker metadata is stripped from the provider request, and
+  the monitor refuses a present marker carrying another attempt's token, so an
+  earlier failed attempt cannot consume a later attempt's success.
+  The marker does not prove stage one or stage two completed; the separate
+  in-guest `<state_dir>/stage1_done` remains the stage-two unit's resume
+  condition. A live install whose declared marker is not observed now exits 1
+  after monitoring instead of silently returning success.
+  Ctrl-C during monitoring is also an unobserved marker and exits 1 while the
+  task continues server-side; an interrupt with no declared marker keeps its
+  prior exit 0 because there is no completion evidence to certify.
 - `remote-gate.py`'s `verdict_of()` answers only for the lane it was ASKED about. The old body returned the
   last verdict line in the log whatever lane it named, because it accepted a `lane` argument and never read
   it: a lane log that also carried another lane's verdict line (a seeded store, a spliced lane, a shared log,

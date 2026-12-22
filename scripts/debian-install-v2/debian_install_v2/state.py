@@ -57,7 +57,7 @@ class StateStore:
             raise StateError(f"state manifest does not exist: {self.path}")
         try:
             state = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise StateError(f"cannot load state manifest: {exc}") from exc
         if not isinstance(state, dict):
             raise StateError("state manifest root must be a JSON object")

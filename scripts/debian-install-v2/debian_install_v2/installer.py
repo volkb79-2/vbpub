@@ -78,6 +78,7 @@ from .templates import (
     REBOOT_CHECK_TIMER,
     ROOT_SHRINK_BUILD_HOOK,
     ROOT_SHRINK_LOCAL_PREMOUNT_HOOK,
+    STAGE1_COMPLETE_MARKER,
     STAGE2_INSTALLER_COMPLETE_SENTINEL,
     STAGE2_SERVICE,
     SWAP_ACTIVATE_SCRIPT,
@@ -1091,11 +1092,16 @@ class Installer:
 
     def install(self) -> None:
         with self.failure_guard("stage1"):
-            self._refuse_completed_install()
+            self.prepare_fresh_install()
             # LT-F-r1002-03: before state init / plan code that can fail early
             # (stage1 repeats it; it is idempotent).
             self._secure_bootstrap_files()
             self._install_guarded()
+
+    def prepare_fresh_install(self) -> None:
+        """Refuse a completed host, then discard stale stage-one resume evidence."""
+        self._refuse_completed_install()
+        self._remove_stage1_complete_marker()
 
     def _refuse_completed_install(self) -> None:
         """Prevent a replayed cloud-init seed from starting a second disk install."""
@@ -1233,8 +1239,8 @@ class Installer:
                 self.state.save(status="success", phase="done")
                 if not self.actions.dry_run:
                     self._completion_marker.touch(mode=0o600)
-                    # The unit keys its retry guard on this separate sentinel.
-                    # stage2_done remains the caller-facing completion marker.
+                    # The unit keys its retry guard on this separate sentinel;
+                    # stage2_done remains a compatibility marker for legacy pollers.
                     self._stage2_installer_sentinel.touch(mode=0o600)
             # The host-setup snapshot is the last change to the OS state.
             # Only NOW, after the marker external pollers watch for already
@@ -6596,6 +6602,10 @@ MaxFileSec=1month
         )
 
     def _install_stage2(self) -> None:
+        marker = Path(self.config.state_dir) / STAGE1_COMPLETE_MARKER
+        # A retry in the same state directory must not reuse stale evidence.
+        if not self.actions.dry_run:
+            marker.unlink(missing_ok=True)
         python = shutil.which("python3") or "/usr/bin/python3"
         # installer.py lives at .../debian-install-v2/debian_install_v2/
         # installer.py, so parents[1] is the install directory: it holds the
@@ -6680,8 +6690,9 @@ MaxFileSec=1month
         self.actions.write_file(env_file, env, 0o600)
         service = STAGE2_SERVICE.format(
             state_dir=self.config.state_dir,
+            stage1_complete_marker=STAGE1_COMPLETE_MARKER,
             installer_complete_sentinel=STAGE2_INSTALLER_COMPLETE_SENTINEL,
-            completion_marker=f"{self.config.state_dir}/stage2_done",
+            stage2_done_marker=f"{self.config.state_dir}/stage2_done",
             env_file=env_file,
             python=python,
             entrypoint=entrypoint,
@@ -6698,12 +6709,40 @@ MaxFileSec=1month
         )
         self.actions.write_file(f"/etc/systemd/system/{FAILED_UNIT_NAME}", failed_service)
         self.actions.write_file("/etc/systemd/system/vbpub-bootstrap-stage2.service", service)
-        marker = Path(self.config.state_dir) / "stage1_done"
-        if not self.actions.dry_run:
-            marker.touch(mode=0o600)
         self._run(["/usr/bin/systemctl", "daemon-reload"], "reload stage2 unit")
         self._run(["/usr/bin/systemctl", "enable", "vbpub-bootstrap-stage2.service"], "enable stage2 unit")
-        self._mark_step("stage2_unit", "success", f"{self.config.stage2_output}; {credential_note}")
+        try:
+            self._mark_step("stage2_unit", "success", f"{self.config.stage2_output}; {credential_note}")
+        except BaseException:
+            self._remove_stage1_complete_marker_after_failure()
+            raise
+
+    def _remove_stage1_complete_marker(self) -> None:
+        if self.actions.dry_run:
+            return
+        (Path(self.config.state_dir) / STAGE1_COMPLETE_MARKER).unlink(missing_ok=True)
+
+    def _remove_stage1_complete_marker_after_failure(self) -> None:
+        try:
+            self._remove_stage1_complete_marker()
+        except OSError as exc:
+            _LOG.warning("could not remove the stage1 completion marker after failure: %s", exc)
+
+    def _install_stage2_and_reboot(self) -> None:
+        """Finish stage one, writing the marker only after reboot handling succeeds."""
+        try:
+            self._install_stage2()
+            self._reboot()
+            # _reboot() returns only after it either verified an active delayed
+            # reboot timer or intentionally deferred the reboot. In the deferred
+            # configuration it scheduled nothing by design: stage two waits for
+            # a manual resume, and this marker is that resume condition. Only
+            # now has stage-one setup plus configured reboot handling succeeded.
+            if not self.actions.dry_run:
+                (Path(self.config.state_dir) / STAGE1_COMPLETE_MARKER).touch(mode=0o600)
+        except BaseException:
+            self._remove_stage1_complete_marker_after_failure()
+            raise
 
     def _mark_step(self, name: str, status: str, detail: str = "") -> None:
         """Record a step, and - only when telegram_verbose_progress is on -
@@ -6811,6 +6850,9 @@ MaxFileSec=1month
     #: cleanly and cloud-init can report completion first. This constant
     #: mirrors v1's own default delay.
     _REBOOT_DELAY_SECONDS = 60
+    _REBOOT_TIMER_UNIT_RE = re.compile(
+        r"Running timer as unit: (?P<unit>[A-Za-z0-9_.@:-]+\.timer)"
+    )
 
     def _reboot(self) -> None:
         if self.config.never_reboot or not self.config.auto_reboot_after_stage1:
@@ -6849,7 +6891,7 @@ MaxFileSec=1month
         # bash/sh outright), so systemd-run -- a single, non-shell argv,
         # allowlisted like any other command -- is the idiomatic
         # equivalent here.
-        self._run(
+        scheduled = self._run(
             [
                 "/usr/bin/systemd-run",
                 "--on-active", str(self._REBOOT_DELAY_SECONDS),
@@ -6857,6 +6899,19 @@ MaxFileSec=1month
             ],
             "schedule delayed reboot into stage2 (avoids stranding the provider's cloud-init tracking)",
             dangerous=True,
+        )
+        if self.actions.dry_run and not scheduled:
+            # A dry run launched no transient unit, so there is nothing to inspect.
+            return
+        timer_units = set(self._REBOOT_TIMER_UNIT_RE.findall(scheduled))
+        if len(timer_units) != 1:
+            raise ActionError(
+                "systemd-run did not report exactly one transient delayed-reboot timer"
+            )
+        timer_unit = timer_units.pop()
+        self._run(
+            ["/usr/bin/systemctl", "is-active", timer_unit],
+            f"verify delayed reboot timer {timer_unit} is active",
         )
 
     def _configure_controller_ssh_key(self) -> None:
@@ -7014,6 +7069,9 @@ MaxFileSec=1month
                 _LOG.warning("could not chmod 0600 %s: %s", path, exc)
 
     def _stage1(self) -> None:
+        if not self.actions.dry_run:
+            # A retry must not inherit the previous run's stage-one evidence.
+            (Path(self.config.state_dir) / STAGE1_COMPLETE_MARKER).unlink(missing_ok=True)
         self._secure_bootstrap_files()
         self._configure_persistent_ssh_keys()
         self._configure_controller_ssh_key()
@@ -7045,8 +7103,7 @@ MaxFileSec=1month
         if self._is_btrfs_root():
             self._mark_btrfs_stage1_layout_skips()
             self._configure_control_plane_memory_min()
-            self._install_stage2()
-            self._reboot()
+            self._install_stage2_and_reboot()
             return
         # First validate any root shrink while the old swap backing is still
         # present. In particular, do not let deleting a swapfile lower the
@@ -7075,8 +7132,7 @@ MaxFileSec=1month
         self._configure_root_cap_boot_guards()
         self._plan_root_shrink(root_shrink_plan)
         self._configure_control_plane_memory_min()
-        self._install_stage2()
-        self._reboot()
+        self._install_stage2_and_reboot()
 
     def _mark_btrfs_stage1_layout_skips(self) -> None:
         """Record the one stage-one layout step a btrfs root cannot do.
@@ -7468,7 +7524,7 @@ MaxFileSec=1month
         # must not be confused.
         if not self.actions.dry_run:
             self._completion_marker.touch(mode=0o600)
-            # The unit keys its retry guard on this separate sentinel.
-            # stage2_done remains the caller-facing completion marker.
+            # The unit keys its retry guard on this separate sentinel;
+            # stage2_done remains a compatibility marker for legacy pollers.
             self._stage2_installer_sentinel.touch(mode=0o600)
         self._snapshot_host_setup_once()
