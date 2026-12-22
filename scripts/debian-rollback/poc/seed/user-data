@@ -12,7 +12,7 @@ write_files:
     permissions: "0755"
     content: |
       #!/bin/bash
-      exec > >(tee /dev/ttyS0 /var/log/dr-build.log) 2>&1
+      exec > >(tee /dev/ttyS0 /var/log/dr-build.log >/dev/null) 2>&1
       set -x
       mkdir -p /mnt/seed && mount -o ro /dev/sr0 /mnt/seed
       uname -r; modprobe btrfs; grep -w btrfs /proc/filesystems || { echo "DR-BUILD-FAIL no-btrfs"; exit 1; }

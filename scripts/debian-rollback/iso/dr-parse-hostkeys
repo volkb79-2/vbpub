@@ -14,7 +14,10 @@
 # line or exactly one journal console prefix followed by that bare line. The prefix is `[ <seconds>] dr-autoinstall[<pid>]: `,
 # which is what an unattended ISO install writes: its unit runs with StandardOutput=journal+console (iso/config-hook), so
 # journald puts that in front of every installer line on the console and in the recorded serial log (kernel, systemd and
-# getty lines do not carry it). Exit 0 on success and 2 on a usage error, otherwise 1 with nothing on stdout when:
+# getty lines do not carry it). The NoCloud builder path does not use that prefix: poc/seed/user-data makes tee write one
+# bare copy to /dev/ttyS0 and one to /var/log/dr-build.log, then discards tee's inherited stdout, so cloud-init cannot
+# add a second, `cloud-init[...]`-prefixed console copy. Exit 0 on success and 2 on a usage error, otherwise 1 with
+# nothing on stdout when:
 #   * a line containing DR-AUTOINSTALL-HOSTKEY is something other than the bare line or exactly one console prefix in front
 #     of it (kernel text appended to it, another identifier, a doubled prefix, text in front of it, a line cut before the
 #     key field),

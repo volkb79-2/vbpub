@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Offline test of iso/dr-parse-hostkeys: it turns the console host-key markers of an install into the pins stored beside
 # a base image. One line of input becomes `<type> <base64>`; anything that cannot be pinned fails with nothing printed.
+# It also pins the builder stdio contract that determines whether the NoCloud path has a second, journal-prefixed copy.
 #
 # The input is text (a serial log or the installer's stdout), so no disk, no guest and no mount is involved.
 set -uo pipefail
@@ -156,6 +157,11 @@ good_ed() { printf '%s %s %s\n' "$header" ssh-ed25519 "$ED_KEY"; }
 fails other-identifier "$WORK/other-identifier.out" 'does not match the line rule'
 {
   good_ed
+  printf '[ %s] cloud-init[4242]: %s ssh-rsa %s\n' '1097.958299' "$header" "$RSA_KEY"
+} >"$WORK/cloud-init-identifier.out"
+fails cloud-init-identifier "$WORK/cloud-init-identifier.out" 'does not match the line rule'
+{
+  good_ed
   printf '%s dr-autoinstall-x[12]: %s ssh-rsa %s\n' "$STAMP" "$header" "$RSA_KEY"
 } >"$WORK/other-identifier-similar.out"
 fails other-identifier-lookalike "$WORK/other-identifier-similar.out" 'does not match the line rule'
@@ -270,6 +276,35 @@ ok_case
 ok_case
 ! grep -Fq 'SyslogIdentifier=' "$HOOK" \
   || bad "iso/config-hook sets SyslogIdentifier=, which replaces the basename the parser's prefix carries"
+
+# --- the NoCloud builder is a different stdio path, not another accepted identifier. build-seed.sh stages user-data
+# unchanged; its builder script sends stdout/stderr through tee, which writes one bare serial copy and one log copy and
+# discards its inherited stdout. Cloud-init therefore receives no second stream to prefix and forward to the console.
+TEST_HERE=$HERE
+DR159_STAGE=$WORK/dr159-seed
+(
+  # shellcheck disable=SC1091  # the source is resolved from this test's own location
+  source "$TEST_HERE/../poc/build-seed.sh"
+  stage_seed "$DR159_STAGE" grub "$TEST_HERE/../files" >"$WORK/dr159-stage.out" 2>"$WORK/dr159-stage.err"
+)
+rc=$?
+ok_case
+[ "$rc" = 0 ] || bad "DR-159 seed staging failed with rc=$rc: $(tr '\n' ' ' <"$WORK/dr159-stage.err")"
+ok_case
+if [ ! -f "$DR159_STAGE/user-data" ]; then
+  bad "DR-159 build-seed.sh staged no user-data"
+else
+  ok_case
+  cmp -s "$TEST_HERE/../poc/seed/user-data" "$DR159_STAGE/user-data" \
+    || bad "DR-159 build-seed.sh does not stage user-data unchanged"
+  exec_line='      exec > >(tee /dev/ttyS0 /var/log/dr-build.log >/dev/null) 2>&1'
+  ok_case
+  [ "$(grep -Fxc -- "$exec_line" "$DR159_STAGE/user-data")" = 1 ] \
+    || bad "DR-159 rendered builder does not give tee exactly one serial/log pair while discarding its inherited stdout"
+  ok_case
+  [ "$(grep -Fc -- 'tee /dev/ttyS0' "$DR159_STAGE/user-data")" = 1 ] \
+    || bad "DR-159 rendered builder does not have exactly one tee to /dev/ttyS0"
+fi
 
 [ "$fail" = 0 ] && echo "test-dr-parse-hostkeys: OK ($cases cases)"
 exit "$fail"
