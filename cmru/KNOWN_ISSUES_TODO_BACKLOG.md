@@ -5910,7 +5910,7 @@ step, not a drive-by — and it is not a reason to hand-pin again.
 
 ## KI-251 - tester-unified's suite has TWO environment-dependent reds that reproduce on an unmodified HEAD
 
-**Status:** OPEN (2026-12-18). Both found while bumping the cli-extended pin; **neither is caused by
+**Status:** FIXED (2026-12-22; commits `8e45ae1c5`, `508615b26`, `9a2b2851b`). Both found while bumping the cli-extended pin; **neither is caused by
 that change** — proven by running both tests against the unmodified `HEAD` checkout, where they fail
 identically. Filed because a substrate tree's suite must be trusted before it is used to judge a
 substrate change, and at 2 failed / 579 passed it cannot be read as "the pin is bad".
@@ -5950,11 +5950,31 @@ environment dependence, because it is invisible in CI and red locally.
 `artifacts/` and (b) a local, gitignored `cmru/ciu.env` present — i.e. the two conditions that
 make them fail today.
 
+**Resolution (2026-12-22).** Defect 2 **is** KI-252: the accounting test was right about Docker and
+wrong about nothing, so it was left untouched and the BUILD CONTEXT was fixed (see KI-252). Defect 1
+is fixed in two parts: the scan no longer enters the trees that hold output rather than policy
+(`artifacts/` joins `.worktrees`, `.run-gate`, `fixtures`, `node_modules` in
+`_RUN_GATE_CONFIG_SCAN_EXCLUDED_PARTS`), and `_run_gate_config_host_environment_users` turns a read or
+parse failure into a `ValueError` that NAMES the file. Both are needed: the exclusion alone leaves the
+next genuinely broken live config path-less, the naming alone leaves the scan parsing an archive.
+
+**Witnesses.** New `test_run_gate_config_scan_excludes_archived_output_trees_but_keeps_real_configs`
+and `test_run_gate_config_parse_failure_names_the_file`; mutants run against them — dropping
+`"artifacts"` from the exclusion set → 1 failed, replacing the named `ValueError` with the bare
+`tomllib` pass-through → 1 failed. Removing the KI-252 `.dockerignore` rules with a local
+`cmru/ciu.env` present → 8 failed, which is defect 2 red again.
+
+**Close condition, measured.** With an archived invalid `run-gate.toml` under `artifacts/` (19 bytes of
+`not valid TOML = =`) AND a local gitignored `cmru/ciu.env` (plus `cmru/logs/` and `cmru/evidence/`
+files) created in the checkout: `590 passed in 116.51s`, `PYTEST_RC=0`. With those scratch conditions
+removed: `590 passed in 107.70s`, `PYTEST_RC=0`. Both runs captured to a file, never read through a
+pipe. The scratch files were deleted afterwards; they were created only to prove the close condition.
+
 ---
 
 ## KI-252 - the tester-unified image SHIPS the checkout's gitignored local files (4 `ciu.env`, 87 release logs, 20 evidence files)
 
-**Status:** OPEN (2026-12-18). Found while checking whether KI-251's defect 2 was a test artefact.
+**Status:** FIXED (2026-12-22; commits `8e45ae1c5`, `9a2b2851b`). Found while checking whether KI-251's defect 2 was a test artefact.
 **It is not.** Measured inside a real built image, not inferred from the Dockerfile text.
 
 **CORRECTION TO KI-251 DEFECT 2.** KI-251 called it "the worst kind of environment dependence …
@@ -6032,3 +6052,46 @@ same ignore rules — verified by building, not by reading the Dockerfile.
 
 **Not mine to fix:** I am the cmru project controller; `tester-unified/Dockerfile` and
 `.dockerignore` are shipped substrate and go to a job.
+
+**Resolution (2026-12-22).** The fix is the `.dockerignore` one (option a): the class rules
+`**/ciu.env`, `**/logs`, `**/evidence`, beside the existing `**/artifacts` precedent. The five
+whole-tree COPYs were NOT narrowed — the rule is the class, not a per-file list, so a file that does
+not exist yet is excluded too.
+
+**Proven by building, not by reading the Dockerfile.** `tester-unified:ki252-proof` was built
+2026-12-22T15:12Z (`--no-cache`, `--base-image tester-base:local`, `--run-gate-published latest`)
+with a scratch copy of exactly the leaked classes present in the checkout (`cmru/ciu.env`,
+`cmru/logs/scratch.log`, `cmru/evidence/scratch.md`):
+
+```
+docker run --rm --entrypoint=/bin/sh tester-unified:ki252-proof -c \
+  'find /src -name ciu.env; echo "---"; for d in logs evidence; do echo "/src/cmru/$d files=$(find /src/cmru/$d -type f 2>/dev/null | wc -l)"; done'
+---
+/src/cmru/logs files=0
+/src/cmru/evidence files=0
+```
+
+`find /src -path '*evidence*'` finds only three committed modules (`nyxloom/product_evidence.py`,
+`assay/tools/pilot_r2_evidence.py`, `assay_analysis/evidence.py`), and `/src/cmru` holds 152 files
+against 311 in the leaking `local` image — the 110-file difference was the gitignored classes. The
+in-image byproducts named above are untouched and still carry the build's mtime.
+
+**Committed files the rules also hide, and why that is safe (corrected 2026-12-22).** The first
+comment claimed "none is a wheel or gate input" without measuring the committed side. Measured
+against `git ls-tree -r HEAD` as the delta the three rules add beside the whitelist: `**/ciu.env` →
+0 committed paths, `**/logs` → 0, `**/evidence` → **190** (139 under `assay/docs/` — its
+`docs/evidence` plus the `docs/rust-r0` and `docs/rust-r3a` evidence trees — and 51 under
+`cmru/docs/evidence`). Those are `docs/` records, not package data
+(`assay/pyproject.toml:54` packages `src`, `analysis/src`, `../libraries/cowtree/src`; cmru packages
+`src` plus `../libraries/worktree/src`), and `assay/tools/replay_pilot.py:310` reads
+`<worktree>/cmru/docs/evidence` from the BOUND worktree via `PYTHONPATH`, never from `/src`. So the
+exclusion cannot change a wheel or a gate input. Checked for other root-context consumers:
+`grep --include=Dockerfile` finds the whole-tree roots only in `tester-unified/Dockerfile:365-369`
+(`nyxloomd` copies its pyproject and `src` only), and `cgprofile/Dockerfile:82`'s `COPY docs/` runs
+from cgprofile's own subdirectory context, which this file does not govern.
+
+**The accounting was already `.dockerignore`-aware on both sides** (measured, not assumed):
+`_expected_context_copy_destinations` (`tests/test_tester_unified_image.py:2380`, whose
+`_copy_source_context_entries` call is at `:2393`) and `_copy_spec_outputs` (`:2514`, through
+`_cached_default_copy_source_context_entries` at `:2532`), so one context fix reconciles the pair and
+no test change was needed. The published image stays clean for the same reason plus the new rule.
