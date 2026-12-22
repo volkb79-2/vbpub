@@ -21,6 +21,28 @@ the technical detail below it.
 
 ## [Unreleased]
 
+### Fixed
+- **CIU-234 — the helper-thread capture branch and its `/proc` reap are DELETED.**
+  `procutil.run_cmd(capture=True)` runs `procio.run_capture` on the MAIN thread again,
+  with the reason written beside the call. cli-extended 0.8.1's `_SignalScope.__enter__`
+  installs handlers from the main thread only, and on that thread it takes over only a
+  DEFAULT disposition — so a caller's own raising SIGTERM handler SURVIVES (CLI-EXT-51)
+  and `run_capture`'s own exception arm reaps the child group before the exception
+  propagates. That is exactly what CIU-232's workaround stood in for on a worker thread,
+  and 0.8.1 is the gate image on both gate hosts, so the workaround is gone along with
+  everything that only it read: `_caller_has_python_signal_handler`/`_CALLER_SIGNALS`,
+  `_thread_child_pids` (CIU's `/proc/self/task/<tid>/children` poll) and its two call
+  sites, `_join_recording_the_child_group`, `_terminate_the_interrupted_capture_group`,
+  `_group_is_alive`, `_signal_group`, the two interrupted-capture grace constants, and
+  the `os`/`signal`/`threading`/`time` imports. Its unit tests went with the functions
+  they tested. The "10 ms poll" residual dies with the reap: procio reaps the `Popen` it
+  supervises itself, so there is no poll left to miss a short-lived child. The witness
+  keeps one arm per statement in SPEC S8.1b — a caller's raising handler survives and the
+  leader-plus-grandchild group is gone, SIGTERM to a real ciu process exits 143 with no
+  survivor, a `KeyboardInterrupt` mid-capture leaves no child, the no-handler case still
+  reaps on the default disposition — plus one structural arm recording that the capture
+  happens on the main thread.
+
 ### Documentation
 - **CIU-245 — `expose_env` was documented as a container-env escape hatch; it is
   a compose-process interpolation variable (PKG-18).** `docs/CIU.md` introduced
@@ -63,8 +85,17 @@ the technical detail below it.
   honest and a downgrade below the renderer/procio floor still fails it.
 
 ### Adoption / Migration Notes
-- Safe to ignore: docs and tests only, no CIU behaviour changes. Nothing a
-  consumer types is affected; `expose_env` keeps its S4.19 meaning.
+- **CIU-234: no action needed.** Nothing a consumer types changes: your own
+  SIGTERM/SIGHUP handler still survives a captured call, SIGTERM to ciu still ends it as
+  a step (exit 143) with no surviving child group, and the interrupted child group is
+  still killed. What moved is WHERE the capture runs — `run_cmd`'s own choice, not yours:
+  the main thread, because procio's signal scope only installs there. The one thing you
+  can no longer observe is the old workaround's limit: a child that forked and exited
+  between two polls of CIU's `/proc` scan could be missed, and that scan no longer
+  exists.
+- The Documentation and Testing notes above are safe to ignore: docs and tests
+  only, no CIU behaviour changes. Nothing a consumer types is affected;
+  `expose_env` keeps its S4.19 meaning.
 
 <!-- cmru: release history -->
 
