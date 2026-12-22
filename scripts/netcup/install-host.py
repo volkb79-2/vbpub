@@ -1339,21 +1339,36 @@ def monitor_task(
             last_progress = progress
 
         if state in ("FINISHED", "ERROR", "CANCELED", "ROLLBACK"):
-            if state == "FINISHED" and ssh_host and completion_marker:
-                try:
-                    _wait_for_completion_marker(
-                        host=ssh_host,
-                        user=ssh_user,
-                        identity_file=ssh_identity_file,
-                        poll_interval=poll_interval,
-                        max_wait_seconds=completion_wait_seconds,
-                        marker=completion_marker,
-                        monitor_log_path=monitor_log_path,
-                    )
-                    task["custom_script_completed"] = True
-                except Exception as exc:
+            if completion_marker:
+                if state == "FINISHED" and ssh_host:
+                    try:
+                        _wait_for_completion_marker(
+                            host=ssh_host,
+                            user=ssh_user,
+                            identity_file=ssh_identity_file,
+                            poll_interval=poll_interval,
+                            max_wait_seconds=completion_wait_seconds,
+                            marker=completion_marker,
+                            monitor_log_path=monitor_log_path,
+                        )
+                        task["custom_script_completed"] = True
+                    except Exception as exc:
+                        task["custom_script_completed"] = False
+                        task["custom_script_completion_error"] = str(exc)
+                        task["custom_script_completion_marker"] = completion_marker
+                elif state == "FINISHED":
                     task["custom_script_completed"] = False
-                    task["custom_script_completion_error"] = str(exc)
+                    task["custom_script_completion_error"] = (
+                        "no SSH host was available to observe the declared "
+                        "customScript completion marker"
+                    )
+                    task["custom_script_completion_marker"] = completion_marker
+                else:
+                    task["custom_script_completed"] = False
+                    task["custom_script_completion_error"] = (
+                        f"task ended in state {state}; the declared customScript "
+                        "completion marker was not observed"
+                    )
                     task["custom_script_completion_marker"] = completion_marker
             if follower:
                 follower.stop()
@@ -2067,6 +2082,7 @@ def install_from_payload(
                     completion_wait_seconds=getattr(args, "completion_wait_seconds", 1800.0),
                 )
                 _apply_local_controller_retention(getattr(args, "ssh_identity_file", None), task_result)
+                _enforce_custom_script_completion(task_result)
     except HTTPStatusError as exc:
         raise CliFailure(_http_failure_message(exc)) from exc
 
@@ -2261,12 +2277,15 @@ def _apply_local_controller_retention(
 
 def _enforce_custom_script_completion(task: Optional[Dict[str, Any]]) -> None:
     """Fail the command when a declared customScript marker was not observed."""
-    if not isinstance(task, dict) or "custom_script_completion_error" not in task:
+    if not isinstance(task, dict):
         return
-    error = str(task.get("custom_script_completion_error"))
-    marker = task.get("custom_script_completion_marker") or "declared customScript marker"
+    marker = task.get("custom_script_completion_marker")
+    if marker is None or task.get("custom_script_completed") is True:
+        return
+    error = str(task.get("custom_script_completion_error") or "")
+    reason = error or "no completion observation error was recorded"
     raise CliFailure(
-        f"customScript completion marker {marker!r} was not observed: {error}",
+        f"customScript completion marker {marker!r} was not observed: {reason}",
         exit_code=1,
     )
 

@@ -2368,6 +2368,48 @@ def test_stage2_unit_guard_is_not_the_caller_marker(tmp_path):
     assert f"ConditionPathExists=!{state_dir}/stage2_done" not in unit
 
 
+@pytest.mark.parametrize(
+    "failing_command",
+    [
+        ("/usr/bin/systemctl", "daemon-reload"),
+        ("/usr/bin/systemctl", "enable", "vbpub-bootstrap-stage2.service"),
+    ],
+    ids=("daemon-reload", "enable"),
+)
+def test_stage_one_setup_failure_leaves_no_stage1_done_marker(
+    tmp_path, failing_command,
+):
+    actions = BoundaryActions(
+        errors={failing_command: ActionError("stage2 unit setup failed")},
+    )
+    installer = _btrfs_installer(tmp_path, actions=actions)
+    marker = Path(installer.config.state_dir) / "stage1_done"
+    marker.touch()
+
+    with pytest.raises(ActionError, match="stage2 unit setup failed"):
+        installer._install_stage2()
+
+    assert not marker.exists()
+
+
+def test_reboot_scheduling_failure_removes_stage1_done_marker(tmp_path):
+    reboot_argv = (
+        "/usr/bin/systemd-run",
+        "--on-active", "60",
+        "--", "/usr/bin/systemctl", "reboot",
+    )
+    actions = BoundaryActions(
+        errors={reboot_argv: ActionError("reboot scheduling failed")},
+    )
+    installer = _btrfs_installer(tmp_path, actions=actions)
+    marker = Path(installer.config.state_dir) / "stage1_done"
+
+    with pytest.raises(ActionError, match="reboot scheduling failed"):
+        installer._install_stage2_and_reboot()
+
+    assert not marker.exists()
+
+
 def test_bundle_completion_marker_is_the_stage_one_unit_condition(tmp_path):
     actions = BoundaryActions()
     installer = _btrfs_installer(tmp_path, actions=actions)
@@ -2382,6 +2424,8 @@ def test_bundle_completion_marker_is_the_stage_one_unit_condition(tmp_path):
     expected_marker = f"{installer.config.state_dir}/{STAGE1_COMPLETE_MARKER}"
     assert bundle["completionMarker"] == expected_marker
     assert stage_one_condition == f"ConditionPathExists={bundle['completionMarker']}"
+    assert Path(bundle["completionMarker"]).exists()
+    assert Path(bundle["completionMarker"]).name == "stage1_done"
 
 
 def test_stage_two_unit_full_render_is_golden(tmp_path):

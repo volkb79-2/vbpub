@@ -61,9 +61,9 @@ Netcup only expands the provider-neutral
 `completionMarker`. A marker is usable because its producer writes it after the
 remote work it certifies has finished; a file that also controls whether that
 work runs is not a completion marker. Debian-v2 declares `stage1_done`, which
-proves its stage-one customScript finished immediately before the stage-two
-reboot and proves nothing about stage two. A plain image install can therefore
-complete without any temporary controller key.
+proves its stage-one customScript finished and its reboot was scheduled or
+explicitly deferred; it proves nothing about stage two. A plain image install
+can therefore complete without any temporary controller key.
 
 ## Generated target and source selection
 

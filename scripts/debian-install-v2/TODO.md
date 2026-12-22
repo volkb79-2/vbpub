@@ -118,18 +118,19 @@ and the disk gained `@cow`, a grown root and the `/srv/cow` row. So (a) is a wor
 ## IMPLEMENTED (DIV2-BL-31, 2026-12-22): the bundle advertises stage-one completion and an unobserved marker fails loudly
 
 **Implemented 2026-12-22.** `STAGE1_COMPLETE_MARKER = "stage1_done"` is now the
-single producer/consumer constant. `build_customscript_bundle` advertises
+single producer constant. `build_customscript_bundle` advertises
 `<state_dir>/stage1_done`, the installer writes and renders the stage-two unit
-from that same constant, and the Netcup preflight validates the same value.
+from that same constant, and the Netcup preflight validates the bundle's
+regenerated `completionMarker` without reconstructing its path.
 `install-host.py` still uses `test -f` as its probe, but now exits 1 when the
 declared marker was not observed after monitoring. The local controller key is
 still retained on that path.
 
 The actual consumer defect was the silent exit 0 plus a marker that did not
-certify the consumed work — not a field that reported installation success:
-`custom_script_completed` has only the conservative local-key-retention
-consumer, and no output field meant "install complete". Tracking an unobserved
-marker changes the command status, not that field's meaning.
+certify the consumed work. `custom_script_completed` remains scoped to the
+declared customScript marker, not full installation success; every enforced
+command site retains the local key before failing on that field. Tracking an
+unobserved marker changes the command status, not that field's meaning.
 
 DIV2-BL-29's unit-side question is **not** closed here: a caller that separately
 writes `stage2_done` can still create the old false-green artifact. What this
