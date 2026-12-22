@@ -6,7 +6,7 @@ host-policy items are shared by all profiles and therefore name TrueNAS, the
 first consumer: the registry of known guest labels (`KNOWN_VM_LABELS`) and the
 historical admission lock filename. A consumer project either calls this
 module's CLI (`vm-lab`, or `vm-lab/vm-lab` from a bare checkout; sizing on the command
-line) or defines its own profile front, the way `scripts/truenas/tcg_vm.py` does.
+line) or defines its own profile front, the way `truenas/unchained/tcg_vm.py` does.
 
 The VM runs in its own Docker container so TCG CPU use and guest memory do not
 consume the interactive devcontainer's cgroup. The launcher refuses to start
