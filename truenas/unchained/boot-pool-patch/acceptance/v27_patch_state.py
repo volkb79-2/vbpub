@@ -9,6 +9,7 @@ from typing import Mapping
 
 RC1_VERSION = "27.0.0-RC.1"
 NIGHTLY_VERSION = "27.0.0-MASTER+20261029-173417"
+POINT_VERSION = "27.0.1"
 RC1_BUNDLE_SHA256 = "9d96a3ae5603f33f470cf23929b5f3857a48b85d7055da76060a58bc0a6d0409"
 RC1_PREVIOUS_BUNDLE_SHA256 = "25e55abdad935ad3757bf86cdda21a4c41eb72172f4dbec1457a890dad02ed2a"
 RC1_PRIOR_BUNDLE_SHA256 = "23e7667f4893f26f4861b17edc20e73f00ae2f8b797f9ff95cde446af1f25de1"
@@ -28,6 +29,7 @@ class V27Adapter:
 
 _ADAPTERS = {
     RC1_VERSION: V27Adapter(version=RC1_VERSION, directory="v27"),
+    POINT_VERSION: V27Adapter(version=POINT_VERSION, directory="v27.0.1"),
     NIGHTLY_VERSION: V27Adapter(
         version=NIGHTLY_VERSION,
         directory="v27-nightly-20261029",

@@ -24,7 +24,11 @@ consumer that finds the contract unmet must fall back to a private copy. Nothing
 4. **GC** (host side, optional but expected): remove a key only when it is idle longer than the host's idle time, `LOCK_EX|LOCK_NB` on `.lease` succeeds,
    and no process's `/proc/*/mountinfo` holds it (a bind of `<key>/...`, or an overlay `lowerdir=`/`upperdir=`/`workdir=` naming it). Remove stale
    `<key>.tmp-*` (older than an hour) when `.locks/<key>` is free. Any doubt keeps the entry: an unreadable process entry that is not gone or a zombie, a `.lease` or
-   lock that is not a regular file, or any error on one entry keeps that entry and the pass goes on. Without a GC the area only fills until the operator clears it;
+   lock that is not a regular file, or any error on one entry keeps that entry and the pass goes on. A missing `.lease`
+   pathname is **not** proof of zero holders: a lessee can still hold its flock on the now-unlinked inode, so a key with a
+   valid `COMPLETE` and no `.lease` is doubt and is kept (the shipped `mdt-cockpit/host-setup/mdt_tree_cache.py` still maps
+   that case to unleased; tracked as mdt-cockpit MDT-121). An unreadable `COMPLETE` is likewise indeterminate: keep the key
+   and say so. Without a GC the area only fills until the operator clears it;
    there is no pressure eviction, a full cache stays full until keys age out, and consumers then copy privately.
 5. **Upper area** (optional, for per-worker overlays): a second tmpfs with the same flags; per-lane directories `<token>/w<k>/{u,w}`, created and removed by
    the placing tool. Absent means: no overlay slots, copy instead. The upper area has **no per-lane limit**: it is one shared tmpfs, so one lane that fills it

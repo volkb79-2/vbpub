@@ -2265,3 +2265,22 @@ assert the lock is free before it starts the next subtest.
 
 **Do not.** Do not paper over it with a retry or a longer timeout; a release that hits it must record it
 here, not silently pass.
+
+## MDT-121 - the host tree-cache GC reads a missing `.lease` pathname as "nobody holds it" (2026-12-22)
+
+`host-setup/mdt_tree_cache.py:514-524` maps a missing `.lease` path to `-1` ("unleased") and
+`:618-635` then continues to removal, so a key can be deleted while a lessee still holds its
+flock on the **unlinked** inode (an unlink removes the pathname, not the lock). `HOST-CONTRACT.md`
+item 4 now states the rule: a missing pathname is not proof of zero holders, and a key with a
+valid `COMPLETE` and no `.lease` is doubt and must be kept.
+
+**Scope.** Found by the silent-degradation audit
+(`SILENT-DEGRADE-AUDIT.md` F4) as the host-side mirror of the cowtree defect; cowtree's own
+`cache.gc` was fixed in the F3/F4/F5/F8 change set (see `libraries/cowtree/CHANGES.md`),
+this file was deliberately left alone there.
+
+**Closes when.** `_try_exclusive` reports a named "missing pathname, indeterminate" state for a
+key with a valid `COMPLETE`, `gc_cache` keeps that key with a log line naming it, and a
+test keeps an open lease descriptor on the unlinked inode while calling `gc_cache` (the
+existing `tests/test_tree_cache.py:572-579` only shows link count zero; it never runs GC
+against the active descriptor).

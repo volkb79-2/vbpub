@@ -11,11 +11,13 @@ before running them.
 ## Supported-build policy
 
 The exact-build registry is [`supported-builds.json`](../supported-builds.json).
-Its current scope is v27 RC.1, v27 RC.2/GA/27.0.x as each exact build passes
-registration, one rolling v27 nightly as the pre-RC.2 bridge, and one rolling
-v28 base equal to the latest registered nightly. The current registered
-nightlies are `27.0.0-MASTER+20261029-173417` and
-`28.0.0-MASTER+20261029-175210`. Check the registry and
+Its current scope is v27 RC.1, the exact v27 point release `27.0.1`, v27 RC.2
+and later `27.0.x` builds as each exact build passes registration, one rolling
+v27 nightly as the pre-RC.2 bridge, and one rolling v28 base equal to the
+latest registered nightly. The current registered nightlies are
+`27.0.0-MASTER+20261029-173417` and `28.0.0-MASTER+20261029-175210`. `27.0.1`
+is registered from source and build evidence alone; its live install,
+update/reapply and API/UI acceptance has not run. Check the registry and
 [`ACCEPTANCE-RESULTS.md`](../../docs/ACCEPTANCE-RESULTS.md) before applying.
 A feed entry is only a candidate; exact source hashes, zero-fuzz hunks, and
 acceptance must pass before registration.
@@ -82,6 +84,7 @@ The proof command for the current registry is:
 python3 truenas/unchained/boot-pool-patch/scripts/prove_series_equivalence.py \
   --stock-root '27.0.0-RC.1=/path/to/truenas-stock-roots/27.0.0-RC.1' \
   --stock-root '27.0.0-MASTER+20261029-173417=/path/to/truenas-stock-roots/27.0.0-MASTER+20261029-173417' \
+  --stock-root '27.0.1=/path/to/truenas-stock-roots/27.0.1' \
   --stock-root '28.0.0-MASTER+20261029-175210=/path/to/truenas-stock-roots/28.0.0-MASTER+20261029-175210'
 ```
 
@@ -188,6 +191,28 @@ python3 boot-pool-patch/acceptance/accept.py \
   --steps plant,update,verify,api
 python3 boot-pool-patch/acceptance/accept.py matrix
 ```
+
+### Choose the acceptance lock path
+
+By default, `accept.py` serializes host-touching acceptance with
+`/home/vscode/vbpub-release-program-20261027/v1001.lock`. When that program
+directory has moved, use either the environment:
+
+```bash
+export TRUENAS_ACCEPT_LOCK_PATH="$CONTROLLER_HOME/v1001.lock"
+python3 boot-pool-patch/acceptance/accept.py matrix
+```
+
+or an explicit one-run override:
+
+```bash
+python3 boot-pool-patch/acceptance/accept.py \
+  --lock-path "$CONTROLLER_HOME/v1001.lock" matrix
+```
+
+The `--lock-path` value wins over the environment. Unset both to retain the
+historical program-directory default. All concurrent runs for the same
+disposable host must select the same lock file.
 
 The command takes `--start-state` and `--patched-target`; `--steps` selects
 `plant`, `update`, `verify`, `ui`, and `api`. Closed start-state values are

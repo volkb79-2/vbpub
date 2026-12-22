@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "id": "v27-27.0.1",
+  "release_version": "27.0.1",
+  "experimental": true,
+  "source_bundle": "truenas/unchained/boot-pool-patch/v27.0.1 plus truenas/unchained/boot-pool-patch/shared",
+  "target_hash_manifest": "targets.sha256",
+  "patches": [
+    "middleware.patch",
+    "storage.patch",
+    "libvirt.patch",
+    "boot-mount.patch",
+    "ui-pools.patch",
+    "zvol-blocksize.patch"
+  ],
+  "helper_files": {
+    "virtualization_support.py": "middlewared/plugins/vm/virtualization_support.py",
+    "boot_pool_user_data.py": "middlewared/plugins/boot_pool_user_data.py"
+  }
+}

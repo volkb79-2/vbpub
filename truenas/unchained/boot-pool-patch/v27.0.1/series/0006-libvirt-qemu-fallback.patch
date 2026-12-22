@@ -1,0 +1,40 @@
+From a9b57a64916e453169c267857ea88c2b1cd224c4 Mon Sep 17 00:00:00 2001
+From: TrueNAS Patch Series <patchseries@vbpub.invalid>
+Date: Fri, 30 Oct 2026 00:00:00 +0000
+Subject: [PATCH] Generate QEMU domains when KVM is unavailable
+
+Select QEMU domain XML only when KVM is unavailable, preserving KVM behavior otherwise.
+
+Change-Id: libvirt-qemu-fallback
+Capability: tcg-virtualization
+Role: plumbing
+Risk: medium
+Requires: tcg-virtualization-api
+Forwarded: not-needed
+---
+ truenas_pylibvirt/domain/vm/xml.py | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/truenas_pylibvirt/domain/vm/xml.py b/truenas_pylibvirt/domain/vm/xml.py
+index b415a76acf63b83d17de4bdf5ceeff4691785b2d..9752342aa3d74c81d87f05b39770ae17ed11887b 100644
+--- a/truenas_pylibvirt/domain/vm/xml.py
++++ b/truenas_pylibvirt/domain/vm/xml.py
+@@ -8,6 +8,7 @@
+ from ...xml import xml_element
+ from ..base.xml import BaseDomainXmlGenerator
+ from .configuration import VmBootloader, VmCpuMode, VmVideoModel
++from ...utils import kvm_supported
+ from ...utils.cpu import get_cpu_model_choices
+ from ...utils.ovmf import get_ovmf_vars_file
+ 
+@@ -20,7 +21,7 @@
+     domain: VmDomain
+ 
+     def _type(self) -> str:
+-        return "kvm"
++        return "kvm" if kvm_supported() else "qemu"
+ 
+     def _os_xml(self) -> ElementTree.Element:
+         hvm_attributes = {}
+-- 
+2.55.0

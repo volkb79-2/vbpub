@@ -376,6 +376,31 @@ a failed identity clean and strand resources.
 A markerless managed CIU record with no runtime identity is record-only and
 skips `clean`.
 
+When the checkout is a DEREGISTERED LEFTOVER — Git no longer registers it, so
+the directory stays on disk with a dangling `.git` pointer — the same
+identity-clean seam decides whether CIU may delete it (CIU-183). With both
+consents (`--discard-protected-state BRANCH --discard-changes BRANCH`) CIU
+runs `ciu clean` by the instance id recorded in the exact shared workspace
+record against that instance's physical checkout, then releases the record's
+lease, then deletes the path. It refuses, and leaves the checkout on disk,
+when the record does not prove a managed instance, when it carries no instance
+id, when the primary/exact identity cannot be resolved, when the clean exits
+non-zero, or when the clean could not run at all. `--force` does not override
+any of those refusals. Predict it first:
+
+```console
+$ ciu worktree rm pkg-under-test --dry-run --discard-protected-state pkg-under-test --discard-changes pkg-under-test
+dry run: would adopt and finish leftover /work/repo/.worktrees/pkg-under-test
+branch: pkg-under-test (kept-leftover)
+would clean by identity first: ciu clean --root-folder /work/repo --identity abc123 --expected-checkout /work/repo/.worktrees/pkg-under-test
+nothing was changed
+```
+
+The same dry run on an unnameable leftover prints
+`would stop before removal: the shared record for 'pkg-under-test' does not
+prove a managed CIU instance owns this leftover; ...` and the JSON document
+carries the same prediction under `resource_cleanup`.
+
 A committed `ciu.global.defaults.toml.j2` marks a CIU root; a native stack is
 marked by its `ciu.defaults.toml.j2`. A global-only root may also contain an
 install override, but it owns no stack to clean. For example:

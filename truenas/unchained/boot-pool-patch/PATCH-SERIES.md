@@ -6,23 +6,23 @@ The exact-build registry remains `supported-builds.json`. Each registered build 
 
 ## Capabilities
 
-| Capability | 27.0.0-MASTER+20261029-173417 | 27.0.0-RC.1 | 28.0.0-MASTER+20261029-175210 |
-| --- | --- | --- | --- |
-| boot-pool-mount | 1 change (+181/-1) | 1 change (+181/-1) | 1 change (+8/-1) |
-| boot-pool-user-data | 1 change (+187/-6) | 1 change (+189/-7) | 1 change (+182/-5) |
-| container-storage | 1 change (+81/-24) | 1 change (+81/-24) | 1 change (+89/-32) |
-| reserved-partition-pool | 2 changes (+82/-3) | 2 changes (+82/-3) | 1 change (+83/-2) |
-| storage-boundary | 1 change (+52/-24) | 1 change (+52/-24) | 1 change (+18/-5) |
-| tcg-virtualization | 2 changes (+8/-8) | 2 changes (+8/-8) | 1 change (+8/-9) |
-| zvol-layout | 1 change (+5/-1) | 1 change (+5/-1) | — |
+| Capability | 27.0.0-MASTER+20261029-173417 | 27.0.0-RC.1 | 27.0.1 | 28.0.0-MASTER+20261029-175210 |
+| --- | --- | --- | --- | --- |
+| boot-pool-mount | 1 change (+181/-1) | 1 change (+181/-1) | 1 change (+181/-1) | 1 change (+8/-1) |
+| boot-pool-user-data | 1 change (+187/-6) | 1 change (+189/-7) | 1 change (+189/-7) | 1 change (+182/-5) |
+| container-storage | 1 change (+81/-24) | 1 change (+81/-24) | 1 change (+83/-24) | 1 change (+89/-32) |
+| reserved-partition-pool | 2 changes (+82/-3) | 2 changes (+82/-3) | 2 changes (+82/-3) | 1 change (+83/-2) |
+| storage-boundary | 1 change (+52/-24) | 1 change (+52/-24) | 1 change (+52/-24) | 1 change (+18/-5) |
+| tcg-virtualization | 2 changes (+8/-8) | 2 changes (+8/-8) | 2 changes (+8/-8) | 1 change (+8/-9) |
+| zvol-layout | 1 change (+5/-1) | 1 change (+5/-1) | 1 change (+5/-1) | — |
 
 ## Roles
 
-| Role | 27.0.0-MASTER+20261029-173417 | 27.0.0-RC.1 | 28.0.0-MASTER+20261029-175210 |
-| --- | --- | --- | --- |
-| enable | 3 changes (+274/-14) | 3 changes (+276/-15) | 3 changes (+273/-16) |
-| guard | 2 changes (+53/-25) | 2 changes (+53/-25) | 1 change (+18/-5) |
-| plumbing | 4 changes (+269/-28) | 4 changes (+269/-28) | 2 changes (+97/-33) |
+| Role | 27.0.0-MASTER+20261029-173417 | 27.0.0-RC.1 | 27.0.1 | 28.0.0-MASTER+20261029-175210 |
+| --- | --- | --- | --- | --- |
+| enable | 3 changes (+274/-14) | 3 changes (+276/-15) | 3 changes (+276/-15) | 3 changes (+273/-16) |
+| guard | 2 changes (+53/-25) | 2 changes (+53/-25) | 2 changes (+53/-25) | 1 change (+18/-5) |
+| plumbing | 4 changes (+269/-28) | 4 changes (+269/-28) | 4 changes (+271/-28) | 2 changes (+97/-33) |
 
 ## Change outline
 
@@ -46,6 +46,20 @@ The exact-build registry remains `supported-builds.json`. Each registered build 
 |---|---|---|---|---|---|---|---:|---:|
 | `0001-path-a-dataset-api.patch` | `path-a-dataset-api` | `boot-pool-user-data` | `enable` | `high` | none | `middlewared/async_validators.py`, `middlewared/plugins/pool_/dataset.py`, `middlewared/plugins/pool_/dataset_query_utils.py` | 17 | +189/-7 |
 | `0002-container-user-data-storage.patch` | `container-user-data-storage` | `container-storage` | `plumbing` | `medium` | `path-a-dataset-api` | `middlewared/plugins/container/container.py`, `middlewared/plugins/container/dataset.py`, `middlewared/plugins/container/image.py`, `middlewared/plugins/container/lifecycle.py`, `middlewared/plugins/container/utils.py` | 15 | +81/-24 |
+| `0003-workload-storage-path-guards.patch` | `workload-storage-path-guards` | `storage-boundary` | `guard` | `high` | `path-a-dataset-api` | `middlewared/plugins/vm/vm_devices.py`, `middlewared/plugins/zfs/utils.py`, `middlewared/utils/libvirt/storage_devices.py` | 8 | +52/-24 |
+| `0004-boot-pool-user-data-mount.patch` | `boot-pool-user-data-mount` | `boot-pool-mount` | `plumbing` | `high` | `path-a-dataset-api` | `middlewared/plugins/pool_/import_pool.py` | 3 | +181/-1 |
+| `0005-tcg-virtualization-api.patch` | `tcg-virtualization-api` | `tcg-virtualization` | `enable` | `medium` | none | `middlewared/plugins/vm/info.py` | 4 | +6/-6 |
+| `0006-libvirt-qemu-fallback.patch` | `libvirt-qemu-fallback` | `tcg-virtualization` | `plumbing` | `medium` | `tcg-virtualization-api` | `truenas_pylibvirt/domain/vm/xml.py` | 2 | +2/-2 |
+| `0007-path-b-boot-attach-guard.patch` | `path-b-boot-attach-guard` | `reserved-partition-pool` | `guard` | `high` | none | `middlewared/plugins/boot.py` | 1 | +1/-1 |
+| `0008-boot-storage-pool-ui.patch` | `boot-storage-pool-ui` | `reserved-partition-pool` | `enable` | `high` | `path-a-dataset-api` | `middlewared/plugins/disk_/availability.py`, `middlewared/plugins/pool_/export.py`, `middlewared/plugins/pool_/pool.py` | 6 | +81/-2 |
+| `0009-boot-pool-zvol-default.patch` | `boot-pool-zvol-default` | `zvol-layout` | `plumbing` | `low` | `path-a-dataset-api` | `middlewared/plugins/pool_/dataset_info.py` | 1 | +5/-1 |
+
+### `27.0.1`
+
+| Patch | Change-Id | Capability | Role | Risk | Requires | Files | Hunks | Diffstat |
+|---|---|---|---|---|---|---|---:|---:|
+| `0001-path-a-dataset-api.patch` | `path-a-dataset-api` | `boot-pool-user-data` | `enable` | `high` | none | `middlewared/async_validators.py`, `middlewared/plugins/pool_/dataset.py`, `middlewared/plugins/pool_/dataset_query_utils.py` | 17 | +189/-7 |
+| `0002-container-user-data-storage.patch` | `container-user-data-storage` | `container-storage` | `plumbing` | `medium` | `path-a-dataset-api` | `middlewared/plugins/container/container.py`, `middlewared/plugins/container/dataset.py`, `middlewared/plugins/container/image.py`, `middlewared/plugins/container/lifecycle.py`, `middlewared/plugins/container/utils.py` | 15 | +83/-24 |
 | `0003-workload-storage-path-guards.patch` | `workload-storage-path-guards` | `storage-boundary` | `guard` | `high` | `path-a-dataset-api` | `middlewared/plugins/vm/vm_devices.py`, `middlewared/plugins/zfs/utils.py`, `middlewared/utils/libvirt/storage_devices.py` | 8 | +52/-24 |
 | `0004-boot-pool-user-data-mount.patch` | `boot-pool-user-data-mount` | `boot-pool-mount` | `plumbing` | `high` | `path-a-dataset-api` | `middlewared/plugins/pool_/import_pool.py` | 3 | +181/-1 |
 | `0005-tcg-virtualization-api.patch` | `tcg-virtualization-api` | `tcg-virtualization` | `enable` | `medium` | none | `middlewared/plugins/vm/info.py` | 4 | +6/-6 |
