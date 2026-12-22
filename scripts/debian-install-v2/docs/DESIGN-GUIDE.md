@@ -637,6 +637,13 @@ caller-written marker beside stage-one's running state run stage two,
 including its snapshot once. When the command is absent or the root is
 unmanaged, v2 records a named skip rather than inventing a snapshot.
 
+The bundle's stage-one `completionMarker` has its own narrower meaning: fresh
+stage one first removes stale evidence, then writes it only after stage-two unit
+setup and configured reboot handling finish. For an automatic reboot the
+`systemd-run` timer unit named on stdout must also be active; an explicitly
+deferred reboot leaves the marker as the manual-resume condition. Resume never
+clears this marker, so a deferred host can still enter stage two.
+
 For C4's rollback-to-the-pre-v2-initial-state boundary, v2's marker and saved
 done state are inside `/var/lib` and therefore roll back with the OS state.
 The unchanged install guard cannot prevent a replay there; only C4's deletion

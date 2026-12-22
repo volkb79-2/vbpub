@@ -61,9 +61,10 @@ Netcup only expands the provider-neutral
 `completionMarker`. A marker is usable because its producer writes it after the
 remote work it certifies has finished; a file that also controls whether that
 work runs is not a completion marker. Debian-v2 declares `stage1_done`, which
-proves its stage-one customScript finished and its reboot was scheduled or
-explicitly deferred; it proves nothing about stage two. A plain image install
-can therefore complete without any temporary controller key.
+proves its stage-one setup finished and configured reboot handling succeeded
+(an active delayed timer or an explicit defer); it proves nothing about stage
+two. A plain image install can therefore complete without any temporary
+controller key.
 
 ## Generated target and source selection
 
@@ -179,6 +180,12 @@ operator can inspect the host. The marker's meaning is still the producer's:
 Debian-v2's `stage1_done` does not prove stage two ran. Without the marker, the
 key remains for diagnosis and reuse. The remote key policy is not a Netcup
 concern.
+
+Ctrl-C is not a terminal provider state, so it cannot supply a completion
+verdict. When a marker was declared, the monitor records it as unobserved and
+the command exits 1 even though the server-side task continues; this is the
+loud-failure rule applied to the only remaining early return. A marker-less
+interrupt has no completion evidence to certify and keeps its prior exit 0.
 
 `netcup.toml` is the one API endpoint configuration source. `install-host.toml`
 contains installer/SSH policy only, and `monitor-task.toml` contains

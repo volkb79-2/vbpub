@@ -531,7 +531,7 @@ def test_wizard_argv_uses_explicit_ssh_key_ids_and_reviewed_commit_hash(tmp_path
     assert argv[argv.index("--ssh-key-id", argv.index("--ssh-key-id") + 1) + 1] == "27182"
 
 
-def test_wizard_argv_passes_the_validated_nondefault_completion_marker(tmp_path):
+def test_run_reinstall_passes_the_bundle_nondefault_completion_marker(tmp_path):
     preflight, config_path, _bundle_path = _build_valid_inputs(tmp_path)
     config_data = json.loads(Path(config_path).read_text(encoding="utf-8"))
     config_data["state_dir"] = "/var/lib/custom-state"
@@ -556,19 +556,28 @@ def test_wizard_argv_passes_the_validated_nondefault_completion_marker(tmp_path)
         )) + "\n",
         encoding="utf-8",
     )
-    checked = preflight.validate_bundle(
+    bundle_marker = json.loads(bundle_path.read_text(encoding="utf-8"))["completionMarker"]
+    runner, base_popen = _successful_run_helpers(preflight, bundle_path)
+    wizard_calls = []
+
+    def record_popen(argv, **kwargs):
+        wizard_calls.append(argv)
+        return base_popen(argv, **kwargs)
+
+    result = preflight.run_reinstall(
         "v1001", custom_config_path, bundle_path,
         disk_size="512GiB", root_start_sector=2_500_608, root_number=3,
-        repo_branch="main",
-    )
-    argv = preflight._wizard_argv(
-        "v1001", bundle_path, tmp_path / "run",
-        completion_marker=checked.bundle["completionMarker"],
-        ssh_key_ids=[31415], dry_run=False,
+        run_dir=tmp_path / "run", runner=runner, popen_factory=record_popen,
+        ssh_key_ids=[31415],
+        expected_bundle_sha256=preflight.sha256_file(bundle_path),
+        expected_commit=PIN, commit_lookup=lambda branch: PIN,
     )
 
-    assert argv[argv.index("--completion-marker") + 1] == checked.bundle["completionMarker"]
-    assert checked.bundle["completionMarker"] == "/var/lib/custom-state/stage1_done"
+    assert result == 0
+    assert len(wizard_calls) == 2
+    assert bundle_marker == "/var/lib/custom-state/stage1_done"
+    for argv in wizard_calls:
+        assert argv[argv.index("--completion-marker") + 1] == bundle_marker
 
 
 def test_wizard_stream_logs_task_id_immediately_and_interrupt_prints_follow_up(tmp_path, capsys):

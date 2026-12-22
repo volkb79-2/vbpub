@@ -1741,6 +1741,63 @@ def test_completion_enforcement_uses_the_observed_flag(install_host_mod):
         })
 
 
+def test_interrupted_monitor_records_unobserved_marker_and_fails(
+    install_host_mod, tmp_path, monkeypatch, fake_client,
+):
+    marker = str(tmp_path / "bootstrap" / "stage1_done")
+    (tmp_path / "bootstrap").mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    def interrupt(_seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(install_host_mod.time, "sleep", interrupt)
+    client = fake_client(get_responses=[{"state": "RUNNING"}], allow=("get",))
+
+    interrupted = install_host_mod.monitor_task(
+        client,
+        "task-1",
+        poll_interval=1.0,
+        ssh_host=None,
+        attach_custom_script=False,
+        completion_marker=marker,
+    )
+
+    assert interrupted["custom_script_completed"] is False
+    assert interrupted["custom_script_completion_marker"] == marker
+    assert "interrupted before the completion marker was observed" in (
+        interrupted["custom_script_completion_error"]
+    )
+    with pytest.raises(CliFailure) as exc_info:
+        install_host_mod._enforce_custom_script_completion(interrupted)
+    assert exc_info.value.exit_code == 1
+
+
+def test_interrupted_monitor_without_marker_keeps_the_legacy_return(
+    install_host_mod, tmp_path, monkeypatch, fake_client,
+):
+    monkeypatch.chdir(tmp_path)
+
+    def interrupt(_seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(install_host_mod.time, "sleep", interrupt)
+    client = fake_client(get_responses=[{"state": "RUNNING"}], allow=("get",))
+
+    interrupted = install_host_mod.monitor_task(
+        client,
+        "task-1",
+        poll_interval=1.0,
+        ssh_host=None,
+        attach_custom_script=False,
+        completion_marker=None,
+    )
+
+    assert "custom_script_completion_error" not in interrupted
+    assert "custom_script_completion_marker" not in interrupted
+    install_host_mod._enforce_custom_script_completion(interrupted)
+
+
 def test_parse_args_exposes_only_long_help(install_host_mod, monkeypatch, capsys):
     assert install_host_mod.main(["--help"]) == 0
     help_out = capsys.readouterr().out

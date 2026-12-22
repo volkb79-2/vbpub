@@ -132,6 +132,14 @@ declared customScript marker, not full installation success; every enforced
 command site retains the local key before failing on that field. Tracking an
 unobserved marker changes the command status, not that field's meaning.
 
+**Round 3 closes the remaining evidence holes.** A fresh stage one clears a
+previous run's `stage1_done` before its first fallible step, so a failed early
+retry cannot expose stale evidence. An automatic reboot keeps the marker only
+when the transient timer named by `systemd-run` is active; a non-active timer
+raises and removes it. A monitoring interrupt with a declared marker records the
+marker as unobserved and exits 1, while a marker-less interrupt keeps its prior
+return.
+
 DIV2-BL-29's unit-side question is **not** closed here: a caller that separately
 writes `stage2_done` can still create the old false-green artifact. What this
 ticket closes is that trigger in every bundle in this tree, because no

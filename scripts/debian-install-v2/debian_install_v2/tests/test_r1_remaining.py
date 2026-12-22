@@ -515,9 +515,15 @@ def test_reboot_real(tmp_path):
     reboot_argv = (
         "/usr/bin/systemd-run", "--on-active", "60", "--", "/usr/bin/systemctl", "reboot",
     )
-    installer.actions.outputs[reboot_argv] = ""
+    timer_unit = "run-r1234567890abcdef.timer"
+    verify_argv = ("/usr/bin/systemctl", "is-active", timer_unit)
+    installer.actions.outputs[reboot_argv] = (
+        f"Running timer as unit: {timer_unit}\n"
+    )
+    installer.actions.outputs[verify_argv] = "active\n"
     installer._reboot()
     assert any(a.argv == reboot_argv for a in installer.actions.planned)
+    assert any(a.argv == verify_argv for a in installer.actions.planned)
     # the old synchronous call must never recur
     assert not any(a.argv == ("/usr/bin/systemctl", "reboot") for a in installer.actions.planned)
 

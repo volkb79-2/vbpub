@@ -1387,6 +1387,13 @@ def monitor_task(
             print("\nInterrupted; task continues server-side.")
             if follower:
                 follower.stop()
+            if completion_marker:
+                task["custom_script_completed"] = False
+                task["custom_script_completion_error"] = (
+                    "task monitoring was interrupted before the completion marker "
+                    "was observed"
+                )
+                task["custom_script_completion_marker"] = completion_marker
             return task
 
 

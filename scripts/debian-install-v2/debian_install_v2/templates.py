@@ -1226,10 +1226,11 @@ blockdev --rereadpt "$DISK" 2>/dev/null || true
 STAGE2_INSTALLER_COMPLETE_SENTINEL = "stage2_installer_complete"
 
 # Left in place by the installer at the end of stage one on both filesystem
-# paths, after stage-two unit setup and a successful reboot-scheduling step. A
-# deferred reboot leaves it as the manual stage-two resume condition. This is
-# the bundle's advertised completionMarker: it proves the customScript finished
-# and proves nothing about whether stage two ran.
+# paths, after stage-two unit setup and configured reboot handling: an automatic
+# delayed reboot leaves it only after its transient timer was observed active,
+# while an explicit defer leaves it as the manual stage-two resume condition.
+# This is the bundle's advertised completionMarker: it proves stage-one setup and
+# reboot handling succeeded, and proves nothing about whether stage two ran.
 STAGE1_COMPLETE_MARKER = "stage1_done"
 
 STAGE2_SERVICE = """\
