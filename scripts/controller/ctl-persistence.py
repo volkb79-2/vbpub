@@ -286,6 +286,83 @@ def apply_moves(plan_path: Path, state_path: Path, planned: dict[str, Any]) -> d
     return archives
 
 
+def archive_bodies(text: str) -> list[str]:
+    """Every heading TEXT a STATE archive's own move headers declare, in archive order.
+
+    THE ARCHIVE'S OWN CLAIM is the positive control CTL-153 needs: a header is written by
+    `plan_moves` at the moment the body lands (a `# section` line naming the heading), so the
+    headings named here are exactly the bodies the archive holds. Matching on the heading TEXT —
+    the identifier the caller names and a stub restates — rather than on bytes-in-common: a byte
+    heuristic cannot prove anything about a file that also carries `ctl compact` rotations.
+    """
+    return re.findall(r"^# section `(.+?)` moved out of ", text, re.MULTILINE)
+
+
+def stub_pattern(heading: str) -> re.Pattern[str]:
+    """The WHOLE section a `--move` leaves behind: its `## ` heading, its one-line pointer, and the
+    separator `pointer_replacement` authored after it — so a release deletes exactly what a move
+    wrote and never a byte more.
+
+    THE SEPARATOR HAS TWO SHAPES and both are real: `pointer_replacement` writes `"\\n" + "\\n"` when
+    anything follows the stub and merely `"\\n"` when it is the LAST section in the file. A pattern
+    demanding the blank line would refuse to release the tail stub — the newest-section case, which
+    is precisely where a compacting controller accumulates them. Measured: a three-stub fixture
+    released two and refused the third for this reason.
+    """
+    return re.compile(
+        r"^## " + re.escape(heading) + r"\n\nPointer: moved to [^\n]*\n(?:\n|$)",
+        re.MULTILINE)
+
+
+def plan_release(state_path: Path, state_archive: Path) -> dict[str, Any]:
+    """Name every pointer stub whose body the archive PROVABLY holds, and refuse if one is not.
+
+    THE BOUNDARY THE OPERATOR DREW (DECISION-2026-12-22-state-is-judgement-not-quota, point 2): the
+    tool acts mechanically ONLY where obsolescence is provable. A pointer stub qualifies because
+    its body already exists in the archive — the live bytes are a duplicate pointer, so deleting
+    them loses nothing. A stub whose body the archive does NOT name is the opposite case: removing
+    it would delete the only route to text that exists nowhere else. That is a CONTROLLER
+    judgement, and this verb refuses rather than guessing.
+    """
+    if not state_path.is_file():
+        raise Refusal(f"--release names nothing: {state_path} does not exist")
+    state_text = read_text(state_path, "state file")
+    archive_text = read_text(state_archive, "state archive") if state_archive.is_file() else ""
+    bodies = archive_bodies(archive_text)
+    releasable: list[dict[str, Any]] = []
+    unprovable: list[str] = []
+    for part in state_sections(state_text):
+        heading = section_heading_text(part["text"])
+        body = part["text"][len(heading) + 4:]          # after `## <heading>` and its newline
+        if not body.lstrip().startswith("Pointer: moved to "):
+            continue                                    # not a stub: a live section, untouched
+        if heading in bodies:
+            releasable.append({"heading": heading, "bytes": len(part["text"].encode())})
+        else:
+            unprovable.append(heading)
+    if unprovable:
+        named = "; ".join(repr(name) for name in unprovable)
+        raise Refusal(
+            f"--release cannot prove {len(unprovable)} stub(s) are archived: {named}. "
+            f"{state_archive.name} names {len(bodies)} moved section(s) and none of them is "
+            "this one. Releasing would delete the only pointer to text the archive does not hold — "
+            "which sections of STATE.md are obsolete is a CONTROLLER judgement, not a mechanical "
+            "one (docs/design/agctl/DECISION-2026-12-22-state-is-judgement-not-quota.md). "
+            "Restore the body to the archive, or keep the stub and decide by hand.")
+    return {"state_text": state_text, "released": releasable}
+
+
+def apply_release(state_path: Path, planned: dict[str, Any]) -> str:
+    """The released text: each provable stub's whole section removed, everything else byte-identical."""
+    text = planned["state_text"]
+    for entry in planned["released"]:
+        text, removed = stub_pattern(entry["heading"]).subn("", text, count=1)
+        if removed != 1:                            # a refusal, not a silent no-op: the file moved
+            raise Refusal(f"--release could not remove the stub for {entry['heading']!r}: the "
+                          "section is no longer the exact shape a `--move` writes")
+    return text
+
+
 def geometry_entries(role: str, has_decisions: bool, plan_path: Path, state_path: Path,
                      handoff_path: Path, decisions_path: Path) -> tuple[
                          list[tuple[str, str, str, int]], list[str]]:
@@ -349,6 +426,11 @@ def build_parser() -> argparse.ArgumentParser:
                         help="name a disposition and APPLY it: plan:<KEY> (a top-level plan block) or "
                              "state:<HEADING TEXT> (a '## ' state section). Repeatable; one call "
                              "applies them all. The controller names, this tool executes")
+    parser.add_argument("--release", action="store_true",
+                        help="remove every pointer stub whose body is PROVABLY in the state archive "
+                             "(the stub a --move leaves behind, which otherwise costs its bytes "
+                             "forever). A stub whose body the archive does not name is a REFUSAL: "
+                             "what to keep is the controller's judgement, not this tool's")
     parser.add_argument("--plan-only", action="store_true",
                         help="resolve and report the moves but write NOTHING (the preview form)")
     parser.add_argument("--defaults", default=str(DEFAULTS), metavar="PATH",
@@ -382,7 +464,7 @@ def main(argv: list[str] | None = None) -> int:
                            ("--handoff", handoff_path), ("DECISIONS.md", decisions_path)):
             if path.is_symlink():
                 raise Refusal(f"refusing a symlink for {name}: {path}")
-        if args.move and not os.access(base, os.W_OK):
+        if (args.move or args.release) and not os.access(base, os.W_OK):
             raise Refusal(f"the directory holding these files is not writable: {base}")
         entries, absent = geometry_entries(role, has_decisions, plan_path, state_path,
                                            handoff_path, decisions_path)
@@ -391,6 +473,8 @@ def main(argv: list[str] | None = None) -> int:
         report["absent_files"] = absent
         moves_report: list[dict[str, Any]] = []
         archives: dict[str, int] = {}
+        released_report: list[str] = []
+        remaining_stubs: list[str] = []
         if args.move:
             planned = plan_moves(plan_path, state_path, args.move, plan_archive, state_archive)
             if not args.plan_only:
@@ -404,6 +488,32 @@ def main(argv: list[str] | None = None) -> int:
             report["after_files"] = ctl_compact.geometry_report(role, has_decisions,
                                                                  after_entries)["files"]
             report["after_absent_files"] = after_absent
+        if args.release:
+            # RELEASE runs after MOVE in the same call so a controller can move a section and shed
+            # the stub's predecessor in ONE claim: the archive is written by the move, and the new
+            # stub it leaves is measured against the archive that now holds it.
+            release_plan = plan_release(state_path, state_archive)
+            released_report = [entry["heading"] for entry in release_plan["released"]]
+            released_text = apply_release(state_path, release_plan)
+            if not args.plan_only and release_plan["released"]:
+                with ctl_compact.claimed(base):
+                    write_atomic(state_path, released_text)
+            # THE STATE THE CALL LEAVES BEHIND, measured from the text that WOULD be written — not
+            # from the file it has not written yet. A preview that reported the PRE-release file
+            # named every released stub as "remaining", which reads as a failed release; and the
+            # geometry a controller takes the disposition FROM is the geometry after it.
+            remaining_stubs = [section_heading_text(part["text"])
+                               for part in state_sections(released_text)
+                               if part["text"][len(section_heading_text(part["text"])) + 4:]
+                               .lstrip().startswith("Pointer: moved to ")]
+            report["after_files"] = ctl_compact.geometry_report(
+                role, has_decisions,
+                [(kind, str(path),
+                 label,
+                 len(released_text.encode()) if Path(path) == state_path else size)
+                 for kind, path, label, size in
+                 geometry_entries(role, has_decisions, plan_path, state_path, handoff_path,
+                                  decisions_path)[0]])["files"]
         result = {
             "schema": "agctl-persistence/1",
             "state_dir": str(state_dir),
@@ -422,6 +532,13 @@ def main(argv: list[str] | None = None) -> int:
             "inside_declared_outside_effective": report["inside_declared_outside_effective"],
             "unknown_caps": report["unknown_caps"],
             "moves": moves_report,
+            # CTL-153: the RELEASE. `released` is what left (headings, not a count, because a
+            # count is a proxy for the truth), and `remaining_stubs` is what is still a stub after
+            # the call — a release that reports a clean sweep it did not make is the vacuous form
+            # this witness exists to refuse.
+            "release": bool(args.release),
+            "released": released_report,
+            "remaining_stubs": remaining_stubs,
             "archives": archives,
             "defaults": str(args.defaults),
         }

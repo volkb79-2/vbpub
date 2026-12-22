@@ -101,6 +101,14 @@ CAP_SECTION8=${RESUME_READ_CAP_SECTION8:?RESUME_READ_CAP_SECTION8 is not set: it
 CAP_DECISIONS=${RESUME_READ_CAP_DECISIONS:?RESUME_READ_CAP_DECISIONS is not set: it comes from scripts/controller/.env.controller}
 CAP_GIT=${RESUME_READ_CAP_GIT:?RESUME_READ_CAP_GIT is not set: it comes from scripts/controller/.env.controller}
 CAP_STATE=${RESUME_READ_CAP_STATE:?RESUME_READ_CAP_STATE is not set: it comes from scripts/controller/.env.controller}
+
+# The one PROVABLE relief a controller can take when STATE is over its cap (CTL-153/CTL-156). It is
+# stated, not prescribed: the tool knows that a pointer stub whose body is in the archive is removable,
+# and it knows NOTHING about which of a controller's own sections are obsolete. The operator's binding
+# rule (docs/design/agctl/DECISION-2026-12-22-state-is-judgement-not-quota.md) is that the second
+# question is the CONTROLLER's; the old advice here ("shorten it to what the next session needs")
+# presented a mechanical edit as the required course, which is the thing that was rejected.
+STATE_RELIEF_SENTENCE='Only ONE relief is mechanical: "ctl persistence --release" removes pointer stubs whose bodies are provably in the archive. Which of your own sections to retire is YOUR judgement, not a byte count --- move one with "ctl persistence --move", or keep them.'
 CAP_SUCCESSOR=${RESUME_READ_CAP_SUCCESSOR:?RESUME_READ_CAP_SUCCESSOR is not set: it comes from scripts/controller/.env.controller}
 CAP_HEADINGS=${RESUME_READ_CAP_HEADINGS:?RESUME_READ_CAP_HEADINGS is not set: it comes from scripts/controller/.env.controller}
 # Decisions are NOT state: a binding decision outlives the STATE section it was written in, so it
@@ -241,6 +249,135 @@ whole_file() {
   if [[ -r $1 ]]; then cat -- "$1" > "$TMP"; emit "$1" "$2" "$3"; else missing "$1" "$2"; fi
 }
 
+# state_body_direction <file>: WHICH END of a STATE.md is the NEWEST, derived from the FILE.
+#
+# THE DEFECT THIS EXISTS FOR (CTL-156): `ctl compact`'s `append_state_section` writes the newest
+# section at the END, while `whole_file` served STATE as a HEAD slice -- so over cap a successor got
+# the OLDEST entries and lost the newest, which is exactly where the goal, the in-flight identifiers
+# and the next action live. Reproduced: a 7-section fixture served 1-5 and omitted 6-7.
+#
+# WHY THE DIRECTION IS DERIVED RATHER THAN FIXED: two authoring styles live in this estate. A
+# `ctl compact` STATE is chronological with newest LAST; a hand-curated one legitimately keeps a
+# standing `## GOAL STATUS` / `## OPEN OPERATOR DECISIONS` block at the TOP with its log below. A
+# blind tail slice would cut exactly that standing block, and a blind head slice cuts the goal. So:
+#
+#   1. If the `## ` headings carry a comparable timestamp, the END holding the MAXIMUM is the newest
+#      end -- that is the file stating its own direction, and it wins over any positional guess.
+#   2. Otherwise fall back to the ordering the file EXHIBITS: a file whose headings read as newer
+#      toward the bottom is served from the bottom. When neither holds, the head is served (the
+#      shape every other slice in this reader uses) and the notice says so.
+#
+# Prints one of: `tail` (newest is at the END), `head` (newest is at the TOP), `standing` (a standing
+# block at the top must be kept AND the newest log entries are wanted -- both ends are served).
+state_body_direction() {
+  local file=$1 stamps first last
+  # The FIRST comparable timestamp on each `## ` heading, in file order (`-` where a heading carries
+  # none). An unreadable file yields no stamps and therefore serves the head, the shape every other
+  # slice in this reader uses.
+  stamps=$(awk '
+    /^## / {
+      if (match($0, /[12][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]/)) {
+        print substr($0, RSTART, RLENGTH)
+      } else {
+        print "-"                     # a heading with no timestamp is not comparable
+      }
+    }' "$file" 2>/dev/null)
+  # A STANDING BLOCK at the top: a heading whose body is not a date-stamped log entry and which sits
+  # above the first dated one. It must be served whatever end the log runs from.
+  local standing=0
+  first=$(printf '%s\n' "$stamps" | awk 'NF && $0 != "-" { print; exit }')
+  last=$(printf '%s\n' "$stamps" | awk 'NF && $0 != "-" { v=$0 } END { print v }')
+  if [[ -z $first || -z $last ]]; then printf 'head'; return; fi
+  # The FIRST undated heading above the first dated one is a standing block: hand-curated STATES put
+  # `## GOAL STATUS` there, and the log below it runs from oldest to newest.
+  if [[ $(printf '%s\n' "$stamps" | awk 'NF && $0 == "-" { n++ } END { print n+0 }') -gt 0 ]]; then
+    local first_dated_index undated_before
+    first_dated_index=$(printf '%s\n' "$stamps" | awk 'NF && $0 != "-" { print NR; exit }')
+    undated_before=$(printf '%s\n' "$stamps" | awk -v u="$first_dated_index" 'NR < u && NF && $0 == "-" { n++ } END { print n+0 }')
+    (( undated_before > 0 )) && standing=1
+  fi
+  # Every case that is NOT "the newest is at the END" serves the TOP: newest-FIRST authoring (the
+  # top IS the newest) and a single dated section or all-equal stamps (nothing to choose from) both
+  # land there. A previous draft spelled these as two branches printing the same word, which mutation
+  # testing exposed as an EQUIVALENT mutant -- removing one changed no test, because both said `head`.
+  if [[ $last > $first ]]; then
+    (( standing )) && { printf 'standing'; return; }
+    printf 'tail'
+    return
+  fi
+  printf 'head'
+}
+
+# state_slice <path> <cap>: serve STATE.md by the direction the FILE declares, and SAY which end it
+# served. Every branch prints the same header + cap notice, so a caller cannot tell a direction fix
+# from a style change except by the sentence that names the end.
+state_slice() {
+  local file=$1 cap=$2 dir bytes pct
+  if [[ ! -r $file ]]; then missing "$file" "STATE"; return; fi
+  cat -- "$file" > "$TMP"
+  bytes=$(wc -c < "$TMP"); bytes=${bytes//[[:space:]]/}
+  if (( bytes <= cap )); then emit "$file" "STATE" "$cap"; return; fi
+  dir=$(state_body_direction "$file")
+  case $dir in
+    tail)
+      pct=$(( ((bytes - cap) * 100 + bytes / 2) / bytes ))
+      printf 'WARN STATE.md is %s B, cap %s B: the file is CHRONOLOGICAL (newest at the END), so the reader served the NEWEST end and omitted the OLDEST %s B (%s%%).\n' \
+        "$bytes" "$cap" "$((bytes - cap))" "$pct"
+      printf 'WARN    What to do: this is a CONTROLLER judgement. %s\n' "$STATE_RELIEF_SENTENCE"
+      printf '== %s [STATE -- served the NEWEST end (%s), omitted the OLDEST %s B] (%s B, cap %s B) ==\n' \
+        "$file" "$dir" "$((bytes - cap))" "$bytes" "$cap"
+      # The OLDEST headings the reader is about to cut, named in a header ABOVE the body, so the
+      # reader does not have to reach a footer to learn that history exists.
+      local omitted
+      omitted=$(head -c "$((bytes - cap + 1))" -- "$TMP" | awk '
+        /^## / { n = length($0) > 48 ? substr($0, 1, 47) "..." : $0; out = out (c++ ? ", " : "") "\"" n "\"" }
+        END { printf "%s", out }')
+      [[ -n $omitted ]] && printf 'WARN    the omitted OLDEST end begins: %s\n' "$omitted"
+      printf '[... TRUNCATED: the OLDEST %s B of this %s B slice are omitted (cap %s B); read the file for them ...]\n' \
+        "$((bytes - cap))" "$bytes" "$cap"
+      tail -c "$cap" -- "$TMP"
+      printf '\n[... TRUNCATED: %s B omitted above the NEWEST %s B (cap); read the file for the rest ...]\n' \
+        "$((bytes - cap))" "$cap"
+      ;;
+    standing)
+      # BOTH ENDS: the standing block at the TOP is the brief; the newest log entries at the END are
+      # the recent work. Serving only one of them loses a different half of what a successor needs.
+      local head_cap tail_cap
+      head_cap=$(( cap / 3 ))
+      tail_cap=$(( cap - head_cap ))
+      printf 'WARN STATE.md is %s B, cap %s B: the file is HAND-CURATED (a standing block at the TOP, the log newest at the END), so the reader served BOTH ends and omitted the middle %s B.\n' \
+        "$bytes" "$cap" "$((bytes - cap))"
+      printf 'WARN    What to do: this is a CONTROLLER judgement. %s\n' "$STATE_RELIEF_SENTENCE"
+      printf '== %s [STATE -- served the standing header AND the NEWEST log end, omitted the middle %s B] (%s B, cap %s B) ==\n' \
+        "$file" "$((bytes - cap))" "$bytes" "$cap"
+      printf '[... TRUNCATED: the standing header, %s B of %s (cap) ...]\n' "$head_cap" "$bytes"
+      head -c "$head_cap" -- "$TMP"
+      printf '\n[... TRUNCATED: the middle %s B are omitted ...]\n' "$((bytes - cap))"
+      tail -c "$tail_cap" -- "$TMP"
+      printf '\n[... TRUNCATED: %s B omitted between the header and the newest entries ...]\n' "$((bytes - cap))"
+      ;;
+    *)
+      # HEAD: either the file is authoring newest-FIRST (the top IS the newest) or it carries no
+      # dated headings at all, so there is nothing to derive from. Both serve the top, and both say
+      # so -- the sentence is the same, the reason differs, and a successor deserves the reason.
+      pct=$(( (cap * 100 + bytes / 2) / bytes ))
+      if [[ $dir == head ]]; then
+        printf 'WARN STATE.md is %s B, cap %s B: the file is NEWEST-FIRST (the top IS the newest), so the reader served the NEWEST end (head) and omitted the OLDEST %s B (%s%%).\n' \
+          "$bytes" "$cap" "$((bytes - cap))" "$pct"
+      else
+        printf 'WARN STATE.md is %s B, cap %s B: no dated headings told the reader which end is newest, so it served the TOP and omitted %s B (%s%%).\n' \
+          "$bytes" "$cap" "$((bytes - cap))" "$pct"
+      fi
+      printf 'WARN    What to do: this is a CONTROLLER judgement. %s\n' "$STATE_RELIEF_SENTENCE"
+      printf '== %s [STATE -- served the NEWEST end (%s), omitted %s B] (%s B, cap %s B) ==\n' \
+        "$file" "$dir" "$((bytes - cap))" "$bytes" "$cap"
+      head -c "$cap" -- "$TMP"
+      printf '\n[... TRUNCATED: %s B omitted after the served end (cap); read the file for the rest ...]\n' \
+        "$((bytes - cap))"
+      ;;
+  esac
+}
+
 # plan_slice <role> <state>: the role's OWN plan file, at the path ONE derivation returns
 # (`hooks/ctx-hooks.py plan-path <role>`, the same function the forced-yield hook uses to decide
 # which plan file this role may WRITE). The plan is git-ignored state, so an absent file is a
@@ -308,17 +445,12 @@ git_slices() {
   emit "$REPO" "worktree count (git worktree list)" 16
 }
 
-# state_oversize <state.md> <cap>: one line when the file is bigger than its share, so its owner keeps
-# STATE.md current-only instead of relying on the truncation marker (review M3).
-state_oversize() {
-  local file=$1 cap=$2 bytes
-  [[ -r $file ]] || return 0
-  bytes=$(wc -c < "$file")
-  bytes=${bytes//[[:space:]]/}
-  if (( bytes > cap )); then
-    printf 'WARN STATE.md is %s B, cap %s B: shorten it to what the next session needs\n' "$bytes" "$cap"
-  fi
-}
+# `state_oversize` is GONE (CTL-156). Its one job -- the over-cap WARN -- moved INTO `state_slice`,
+# because the warning must name the end the reader served and cannot be written by a function that
+# never sees the direction. Deleting it rather than leaving it is deliberate: a dead function still
+# carries its advice, and the advice it carried ("shorten it to what the next session needs") is
+# exactly the mechanical instruction the operator rejected. The doctrine now lives in the one place
+# that prints it.
 
 read_main() {
   local state=$1
@@ -373,8 +505,10 @@ read_topic() {
   mapfile -t caps < <(fit_caps "$CAP_STATE" "$CAP_PLAN" "$CAP_BLOCK" "$CAP_UPDATES" "$CAP_SUCCESSOR" "$CAP_PRIME" "$CAP_HEADINGS" "$CAP_SECTION8" "$decision_cap")
   CAP_STATE=${caps[0]} CAP_PLAN=${caps[1]} CAP_BLOCK=${caps[2]} CAP_UPDATES=${caps[3]} CAP_SUCCESSOR=${caps[4]}
   CAP_PRIME=${caps[5]} CAP_HEADINGS=${caps[6]} CAP_SECTION8=${caps[7]} CAP_DECISION_FILE=${caps[8]}
-  state_oversize "$base/STATE.md" "$CAP_STATE"
-  whole_file "$base/STATE.md" "STATE" "$CAP_STATE"
+  # STATE is served by the DIRECTION THE FILE DECLARES (CTL-156), not by a fixed end: see
+  # `state_body_direction`. `state_slice` prints the same header and cap notice every other slice
+  # does, and states in that header which end it served and what it omitted.
+  state_slice "$base/STATE.md" "$CAP_STATE"
   # The plan is the anchor AGENTS.md names for a controller, so it is printed for a project
   # role as well as for main -- at the path DERIVED for this role, which is beside its own
   # STATE.md and never main's `<state>/../plan.yaml` (AGC-43).

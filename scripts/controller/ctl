@@ -46,6 +46,16 @@
 #                                  is no size heuristic and no bulk form (`--plan-only` previews).
 #                                  STATE moves append to STATE-archive.md, the file `ctl compact`
 #                                  rotates into; a plan move archives beside the plan file.
+#   persistence --release          REMOVE every pointer stub whose body is provably in the state
+#                                  archive (the stub `--move` leaves costs its bytes forever). A
+#                                  stub whose body the archive does not name is a REFUSAL naming it:
+#                                  what STATE keeps is the controller's judgement (CTL-153).
+#   handoff --block-file <PATH>    PREPEND one '## RESUME HERE #N' block atomically, WITHOUT
+#                                  compacting a pane or rotating STATE (CTL-157). A skipped or
+#                                  repeated number is refused, an already-applied payload is refused
+#                                  with its evidence, and the receipt echoes the ENUMERATED
+#                                  sequence. `--check` reports the enumeration and refuses a hole.
+#                                  Never hand-assemble a handoff with `tail -n +2`.
 #   relaunch                       record a request for THIS session to be replaced on a
 #                                  new route (AGC-26): a marker, never an exit or a launch
 #   relaunch-run <marker>          the DETACHED helper that CARRIES the request out (idle
@@ -222,6 +232,7 @@ case $verb in
     esac ;;
   decisions) run ctl-decisions.py "$@" ;;
   persistence) run ctl-persistence.py "$@" ;;
+  handoff) run ctl-handoff.py "$@" ;;
   relaunch)
     # AGC-26: records a REQUEST for this session to be replaced on a new route. It exits
     # nothing and launches nothing (the helper does that, from the marker), so it is safe to
