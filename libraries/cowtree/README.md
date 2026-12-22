@@ -196,7 +196,9 @@ cowtree cache survey|gc|verify --root D [--allow-non-tmpfs]
   chmod caveat below applies). `verify(key)` re-hashes the tree and raises
   `tree-invalid` on drift. `survey`, `verify` and `require_complete` are
   read-only: they never create `.locks` or anything else, so they work on a
-  root the caller cannot write.
+  root the caller cannot write. A `COMPLETE` marker that exists but cannot
+  be read is a `backend` failure (exit 6) naming the marker and the OS
+  error; only a genuinely absent or malformed marker means "not published".
 - **Key collisions.** Keys are chosen by the caller; `ensure` trusts them. Use
   a collision-resistant hash (at least 128 bits) over everything that decides
   the content. For a guard, pass `identity="<hash inputs or source revision>"`:
@@ -237,7 +239,12 @@ cowtree cache survey|gc|verify --root D [--allow-non-tmpfs]
   still be a tmpfs (below); scratch and incomplete keys are removed; a key
   whose `<key>/.lease` cannot be locked `LOCK_EX|LOCK_NB` has a live lessee and
   is kept (a lease that is not a regular file keeps it too, and the lock is
-  held until the key is gone); a key idle below the threshold is kept; a key
+  held until the key is gone); a published key whose `.lease` pathname is
+  gone is kept as well, because a lessee can still hold its flock on the
+  now-unlinked inode and a missing pathname is not proof of zero holders;
+  a key whose `COMPLETE` cannot be read is kept, and its result names
+  `COMPLETE` and the OS error (an unreadable marker is indeterminate, not
+  an incomplete build); a key idle below the threshold is kept; a key
   named by **any process's** `/proc/<pid>/mountinfo` row (a bind of it or
   below, or an overlay `lowerdir=`/`upperdir=`/`workdir=`) is kept, and so is
   every key when some process's mountinfo cannot be read; anything else is

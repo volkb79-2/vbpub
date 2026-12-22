@@ -780,12 +780,23 @@ def test_gc_keeps_a_key_whose_lease_is_not_a_regular_file(tmp_path):
     assert cache.survey()[0]["leased"] is None
 
 
-def test_gc_removes_a_key_without_a_lease_file_like_the_host_gc(tmp_path):
+def test_gc_keeps_a_published_key_whose_lease_pathname_was_unlinked(tmp_path):
+    """A lessee keeps its flock on the unlinked inode, so a missing ``.lease`` pathname is not proof of zero
+    holders: GC must keep the key rather than delete a tree that is in use."""
     cache = _root(tmp_path)
     cache.ensure(KEY, _build)
-    os.unlink(_key_file(cache, KEY, LEASE))
-    assert [i.status for i in cache.gc(0)] == ["removed"]
-
+    lease = _key_file(cache, KEY, LEASE)
+    descriptor = os.open(lease, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_SH)
+        os.unlink(lease)
+        assert os.fstat(descriptor).st_nlink == 0  # the lock survives, the pathname does not
+        items = cache.gc(0)
+        assert [(i.name, i.status) for i in items] == [(KEY, "kept")], items
+        assert ".lease" in items[0].detail and KEY in items[0].detail
+        assert os.path.isdir(cache.tree_path(KEY))
+    finally:
+        os.close(descriptor)
 
 def test_probe_lease_edges(tmp_path, monkeypatch):
     cache = _root(tmp_path)
@@ -831,6 +842,21 @@ def test_gc_removes_incomplete_key(tmp_path):
     cache = _root(tmp_path)
     os.mkdir(cache.key_path(KEY))
     assert [(i.name, i.status) for i in cache.gc(0)] == [(KEY, "removed")]
+
+
+def test_gc_keeps_a_key_whose_complete_marker_cannot_be_read(tmp_path):
+    """An unreadable ``COMPLETE`` is indeterminate, not unpublished: the key must never become GC-eligible."""
+    cache = _root(tmp_path)
+    cache.ensure(KEY, _build)
+    marker = _key_file(cache, KEY, "COMPLETE")
+    os.unlink(marker)
+    os.mkdir(marker)  # open() -> EISDIR: an OS read error, neither an absent nor a malformed marker
+    items = cache.gc(0)
+    assert [(i.name, i.status) for i in items] == [(KEY, "kept")], items
+    assert "COMPLETE" in items[0].detail and "Is a directory" in items[0].detail
+    assert os.path.isdir(cache.tree_path(KEY))
+    with pytest.raises(BackendFailed, match="COMPLETE"):
+        cache.require_complete(KEY)
 
 
 def test_gc_is_exclusive(tmp_path):
