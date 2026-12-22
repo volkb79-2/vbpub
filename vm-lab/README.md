@@ -89,6 +89,9 @@ vm-lab creates the directory-owned regular file
 random 32-byte nonce. Its Docker label is versioned: `v2:` followed by a
 SHA-256 over a fixed domain and that nonce. Pathname, device and inode are not
 part of the durable identity, because an inode may be reused after deletion.
+Every start path that may create that nonce first confirms that this exact
+container name is absent with a container-scoped Docker inspect. A confirmed
+container or an indeterminate inspect refuses before the nonce is written.
 The nonce is read through the descriptor, not by reopening the supplied
 pathname. Disk entries are inspected relative to the same descriptor, and the
 running QMP probe connects through

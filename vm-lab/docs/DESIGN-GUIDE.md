@@ -130,6 +130,15 @@ the supplied path exactly once with `O_RDONLY|O_DIRECTORY|O_CLOEXEC`; the nonce
 file is opened relative to that descriptor and its SHA-256 domain-separated
 v2 label is compared with the container's state label.
 
+The order matters on the create paths. Before writing a nonce, vm-lab checks
+the exact name with `docker inspect --type container`. Confirmed presence, an
+unreachable daemon, or any other unrecognised nonzero result refuses the start;
+only Docker's exact typed absence diagnostic permits the state mutation. The
+same result is reused later in the start sequence rather than reclassified.
+Failed-start cleanup likewise treats only that typed absence as confirmed:
+unknown state attempts `docker kill`/`docker rm` and reports the inspect
+diagnostic instead of claiming the guest is absent.
+
 Why not hash the pathname and `st_dev`/`st_ino`: the allocator may hand the same
 coordinates to a replacement directory at the same pathname after deletion.
 A state-owned nonce survives a rename of the same logical state and does not

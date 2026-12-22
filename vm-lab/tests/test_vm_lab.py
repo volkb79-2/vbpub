@@ -1132,7 +1132,7 @@ def test_force_stop_reports_an_already_stopped_guest_and_does_nothing(monkeypatc
 
 
 class _FakeInspect:
-    """A docker inspect result object with the two fields cleanup_failed_start reads."""
+    """A docker inspect result object with the fields cleanup_failed_start reads."""
 
     def __init__(self, returncode: int, stdout: str, stderr: str = "") -> None:
         self.returncode = returncode
