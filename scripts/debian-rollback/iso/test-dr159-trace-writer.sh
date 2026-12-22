@@ -1,0 +1,499 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016 # generated fixtures intentionally preserve runtime shell expressions
+# Round-4 witnesses for the NoCloud builder's asynchronous trace writer.
+#
+# The builder reports its exact `tee` PID over fd 8 and that writer's final status
+# over fd 9. These tests make ordinary process exit indistinguishable from an FD
+# leak: after both descriptors are closed, the builder blocks while appending its
+# result to an unread report FIFO. The fd readers must therefore reach EOF while
+# the builder is still alive. Removing the explicit close leaves the readers and
+# the builder blocked until the test's bound expires.
+#
+# The second witness uses a writer that traps TERM and keeps running. It can only
+# finish after the finalizer escalates to KILL, so the test can distinguish the
+# required KILL path from a TERM that happened to succeed.
+#
+# Signals and traps below run only in the registered tester-unified lane. Every
+# signal targets a PID this test launched and recorded, never a pattern or group.
+set -uo pipefail
+export LC_ALL=C
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORK=$(mktemp -d)
+fail=0
+cases=0
+WAITED_RC=0
+TEST_TICK_FD=6
+OWNED_PIDS=()
+
+bad() { echo "FAIL $*"; fail=1; }
+ok_case() { cases=$((cases + 1)); }
+
+owned_add() {
+  OWNED_PIDS+=("$1")
+}
+
+owned_running() { # owned_running PID
+  local wanted=$1 pid
+  for pid in $(jobs -pr); do
+    [ "$pid" = "$wanted" ] && return 0
+  done
+  return 1
+}
+
+tick() {
+  IFS= read -r -t 0.1 -u "$TEST_TICK_FD" _ 2>/dev/null || :
+}
+
+owned_wait_until() { # owned_wait_until PID ABSOLUTE-DEADLINE; sets WAITED_RC
+  local pid=$1 deadline=$2
+  while owned_running "$pid"; do
+    (( SECONDS < deadline )) || return 124
+    tick
+  done
+  wait "$pid"
+  WAITED_RC=$?
+  return 0
+}
+
+owned_stop() { # owned_stop PID: exact PID this test started
+  local pid=$1 deadline
+  if ! owned_running "$pid"; then
+    wait "$pid" 2>/dev/null || :
+    return 0
+  fi
+  kill -TERM "$pid" 2>/dev/null || :
+  deadline=$((SECONDS + 1))
+  while owned_running "$pid" && (( SECONDS < deadline )); do
+    tick
+  done
+  if owned_running "$pid"; then
+    kill -KILL "$pid" 2>/dev/null || :
+  fi
+  wait "$pid" 2>/dev/null || :
+}
+
+# shellcheck disable=SC2329 # invoked indirectly through the EXIT trap
+cleanup() {
+  local pid
+  trap - EXIT
+  set +e
+  for pid in "${OWNED_PIDS[@]}"; do
+    owned_running "$pid" && kill -TERM "$pid" 2>/dev/null || :
+  done
+  for pid in "${OWNED_PIDS[@]}"; do
+    owned_running "$pid" && kill -KILL "$pid" 2>/dev/null || :
+  done
+  for pid in "${OWNED_PIDS[@]}"; do
+    wait "$pid" 2>/dev/null || :
+  done
+  exec 6>&- 2>/dev/null || :
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+TEST_HERE=$HERE
+DR159_STAGE=$WORK/dr159-seed
+(
+  # shellcheck disable=SC1091 # resolved from this test's own checkout
+  source "$TEST_HERE/../poc/build-seed.sh"
+  stage_seed "$DR159_STAGE" grub "$TEST_HERE/../files" >"$WORK/stage.out" 2>"$WORK/stage.err"
+)
+rc=$?
+ok_case
+[ "$rc" = 0 ] || bad "DR159 trace setup: seed staging failed with rc=$rc: $(tr '\n' ' ' <"$WORK/stage.err")"
+
+builder_script=$WORK/dr-build.sh
+if [ -f "$DR159_STAGE/user-data" ]; then
+  awk '
+    /^  - path: \/usr\/local\/sbin\/dr-build\.sh$/ { found=1; next }
+    found && /^    content: \|$/ { content=1; next }
+    content {
+      if (substr($0, 1, 6) != "      ") exit
+      print substr($0, 7)
+    }
+  ' "$DR159_STAGE/user-data" >"$builder_script"
+fi
+ok_case
+[ -s "$builder_script" ] || bad "DR159 trace setup: staged user-data has no embedded builder"
+
+trace_helper=$WORK/trace-helpers.sh
+: >"$trace_helper"
+if [ -s "$builder_script" ]; then
+  for trace_function in tee finish_build_signal finish_build_trace; do
+    awk -v signature="$trace_function() {" '
+      $0 == signature { copy=1 }
+      copy { print }
+      copy && /^}$/ { exit }
+    ' "$builder_script" >>"$trace_helper"
+  done
+fi
+
+trace_drain_limit=$(awk -F= '$1 == "trace_drain_limit" { print $2; exit }' "$builder_script")
+trace_kill_grace=$(awk -F= '$1 == "trace_kill_grace" { print $2; exit }' "$builder_script")
+ok_case
+if [[ $trace_drain_limit =~ ^[1-9][0-9]*$ && $trace_kill_grace =~ ^[1-9][0-9]*$ ]]; then
+  trace_runner_timeout=$((trace_drain_limit + 2 * trace_kill_grace + 5))
+else
+  bad "DR159 trace setup: bounds are not positive integer seconds: drain='$trace_drain_limit' kill='$trace_kill_grace'"
+  trace_drain_limit=5
+  trace_kill_grace=1
+  trace_runner_timeout=12
+fi
+
+if ! grep -Fq 'tee() {' "$trace_helper" ||
+  ! grep -Fq 'finish_build_trace() {' "$trace_helper"; then
+  bad "DR159-REPORT-FDS-NO-LEAK: the builder has no trace-helper descriptor-close contract to witness"
+  bad "DR159-TRACE-KILL-IGNORES-TERM: the builder has no trace finalizer to witness"
+  exit "$fail"
+fi
+
+reader_script=$WORK/trace-reader.sh
+{
+  printf '%s\n' '#!/usr/bin/env bash' 'set -uo pipefail' 'export LC_ALL=C'
+  # shellcheck disable=SC2016 # these expressions expand in the generated reader
+  printf '%s\n' \
+    'feed=$1 output=$2 ready=$3' \
+    ': >"$output"' \
+    'exec 3<"$feed"' \
+    '[ "$ready" = - ] || : >"$ready"' \
+    'while IFS= read -r line <&3; do' \
+    '  printf "%s\t%s\n" "$EPOCHREALTIME" "$line" >>"$output"' \
+    'done' \
+    'printf "%s\t__EOF__\n" "$EPOCHREALTIME" >>"$output"'
+} >"$reader_script"
+
+fake_helper=$WORK/trace-helpers-fake.sh
+sed 's#/usr/bin/tee#"$trace_tee_bin"#g' "$trace_helper" >"$fake_helper"
+
+reader_has_eof() { # reader_has_eof FILE
+  awk -F '\t' '$2 == "__EOF__" { found=1 } END { exit !found }' "$1"
+}
+
+start_reader() { # start_reader FEED OUTPUT READY; sets STARTED_PID
+  bash "$reader_script" "$1" "$2" "$3" &
+  STARTED_PID=$!
+  owned_add "$STARTED_PID"
+}
+
+read_reader_value() { # read_reader_value FILE: the first payload line after its timestamp
+  awk -F '\t' 'NR == 1 { print $2; exit }' "$1"
+}
+
+write_runner() { # write_runner LABEL SERIAL WRITER-LOG REPORT-FIFO HELPER BODY
+  local label=$1 serial_path=$2 writer_log=$3 report_fifo=$4 helper=$5 body_type=$6
+  local runner=$WORK/$label-build.sh runner_state=$WORK/$label-state
+  rm -rf "$runner_state"
+  mkdir -p "$runner_state"
+  mkfifo "$runner_state/writer-pid" "$runner_state/writer-status"
+  {
+    printf '%s\n' '#!/usr/bin/env bash'
+    printf 'source %q\n' "$helper"
+    printf 'trace_drain_limit=%q trace_kill_grace=%q trace_report_log=%q\n' \
+      "$trace_drain_limit" "$trace_kill_grace" "$report_fifo"
+    printf 'trace_tee_bin=%q\n' "$WORK/dr159-term-ignoring-writer.sh"
+    printf 'trace_pid_fifo=%q trace_status_fifo=%q\n' \
+      "$runner_state/writer-pid" "$runner_state/writer-status"
+    printf 'trace_pid_reader_ready=%q trace_status_reader_ready=%q\n' \
+      "$WORK/$label-writer-pid.ready" "$WORK/$label-writer-status.ready"
+    printf 'trace_test_tick=%q\n' "$WORK/$label-tick"
+    # shellcheck disable=SC2016 # these expressions expand in the generated runner
+    printf '%s\n' \
+      'exec 8<>"$trace_pid_fifo" 9<>"$trace_status_fifo"' \
+      'exec 6<>"$trace_test_tick"' \
+      'rm -f "$trace_test_tick"' \
+      'while [ ! -e "$trace_pid_reader_ready" ] || [ ! -e "$trace_status_reader_ready" ]; do' \
+      '  IFS= read -r -t 0.1 -u 6 _ || :' \
+      'done' \
+      'rm -f "$trace_pid_fifo" "$trace_status_fifo"' \
+      'rmdir "${trace_pid_fifo%/*}"' \
+      'exec 6>&-' \
+      'build_signal=' \
+      'build_signal_status=0'
+    printf 'exec > >(tee %q %q >/dev/null) 2>&1\n' "$serial_path" "$writer_log"
+    printf '%s\n' \
+      'tee_pid=$!' \
+      'trap finish_build_trace EXIT' \
+      "trap 'finish_build_signal TERM 15' TERM" \
+      "trap 'finish_build_signal INT 2' INT" \
+      "trap 'finish_build_signal HUP 1' HUP" \
+      'echo DR159-TRACE-PROBE'
+    case "$body_type" in
+      success) printf '%s\n' 'exit 0' ;;
+      exit-7) printf '%s\n' 'exit 7' ;;
+      set-e) printf '%s\n' 'set -e' 'false' ;;
+      signal) printf '%s\n' 'kill -TERM "$BASHPID"' ;;
+      *) bad "DR159 trace internal error: unknown body '$body_type'" ;;
+    esac
+  } >"$runner"
+}
+
+run_descriptor_case() { # run_descriptor_case LABEL BODY WANT-STATUS WANT-DRAIN BLOCKED-SERIAL
+  local label=$1 body_type=$2 want_status=$3 want_drain=$4 blocked_serial=$5
+  local case_dir=$WORK/$label serial_path writer_log report_fifo tick_path
+  local builder_pid pid_reader_pid status_reader_pid report_reader_pid deadline
+  local pid_rc status_rc builder_rc report_rc expected_signal=none
+  local pid_read=$WORK/$label-writer-pid.read status_read=$WORK/$label-writer-status.read
+  local report_read=$WORK/$label-report.read err=$WORK/$label.err
+
+  mkdir -p "$case_dir"
+  serial_path=$case_dir/serial
+  writer_log=$case_dir/build.log
+  report_fifo=$case_dir/report.fifo
+  tick_path=$case_dir/tick
+  mkfifo "$report_fifo" "$tick_path"
+  : >"$writer_log"
+  if [ "$blocked_serial" = yes ]; then
+    mkfifo "$serial_path"
+  else
+    : >"$serial_path"
+  fi
+  rm -f "$pid_read" "$status_read" "$report_read" \
+    "$WORK/$label-writer-pid.ready" "$WORK/$label-writer-status.ready"
+
+  exec 6<>"$tick_path"
+  write_runner "$label" "$serial_path" "$writer_log" "$report_fifo" "$trace_helper" "$body_type"
+  start_reader "$WORK/$label-state/writer-pid" "$pid_read" "$WORK/$label-writer-pid.ready"
+  pid_reader_pid=$STARTED_PID
+  start_reader "$WORK/$label-state/writer-status" "$status_read" "$WORK/$label-writer-status.ready"
+  status_reader_pid=$STARTED_PID
+
+  bash "$WORK/$label-build.sh" >"$WORK/$label.out" 2>"$err" &
+  builder_pid=$!
+  owned_add "$builder_pid"
+  deadline=$((SECONDS + trace_runner_timeout))
+
+  if owned_wait_until "$pid_reader_pid" "$deadline"; then
+    pid_rc=$WAITED_RC
+  else
+    pid_rc=124
+    owned_stop "$pid_reader_pid"
+  fi
+  if owned_wait_until "$status_reader_pid" "$deadline"; then
+    status_rc=$WAITED_RC
+  else
+    status_rc=124
+    owned_stop "$status_reader_pid"
+  fi
+
+  ok_case
+  if [ "$pid_rc" -eq 0 ] && reader_has_eof "$pid_read"; then
+    :
+  else
+    bad "DR159-REPORT-FDS-NO-LEAK-$label: fd 8 did not reach EOF (reader rc=$pid_rc)"
+  fi
+  ok_case
+  if [ "$status_rc" -eq 0 ] && reader_has_eof "$status_read"; then
+    :
+  else
+    bad "DR159-REPORT-FDS-NO-LEAK-$label: fd 9 did not reach EOF (reader rc=$status_rc)"
+  fi
+
+  ok_case
+  if owned_running "$builder_pid"; then
+    :
+  else
+    bad "DR159-REPORT-FDS-NO-LEAK-$label: builder exited before the observer released its blocked result append"
+  fi
+
+  start_reader "$report_fifo" "$report_read" -
+  report_reader_pid=$STARTED_PID
+  deadline=$((SECONDS + trace_runner_timeout))
+  if owned_wait_until "$builder_pid" "$deadline"; then
+    builder_rc=$WAITED_RC
+  else
+    builder_rc=124
+    owned_stop "$builder_pid"
+  fi
+  if owned_wait_until "$report_reader_pid" "$deadline"; then
+    report_rc=$WAITED_RC
+  else
+    report_rc=124
+    owned_stop "$report_reader_pid"
+  fi
+  exec 6>&-
+
+  ok_case
+  if [ "$builder_rc" = "$want_status" ]; then
+    :
+  else
+    bad "DR159-REPORT-FDS-NO-LEAK-$label: rc=$builder_rc, want $want_status ($(tr '\n' ' ' <"$err"))"
+  fi
+  ok_case
+  if [ "$report_rc" -eq 0 ] && reader_has_eof "$report_read"; then
+    :
+  else
+    bad "DR159-REPORT-FDS-NO-LEAK-$label: the delayed result reader did not finish"
+  fi
+
+  [ "$body_type" != signal ] || expected_signal=TERM
+  ok_case
+  if [ "$want_drain" = complete ]; then
+    grep -Eq "DR-BUILD-TRACE signal=$expected_signal drain=complete trace_rc=0$" "$report_read" \
+      || bad "DR159-REPORT-FDS-NO-LEAK-$label: the completed drain was not recorded"
+  else
+    grep -Eq "DR-BUILD-TRACE signal=$expected_signal drain=incomplete trace_rc=(137|143)$" "$report_read" \
+      || bad "DR159-REPORT-FDS-NO-LEAK-$label: the incomplete drain was not recorded"
+  fi
+
+  ok_case
+  if [ "$want_drain" = complete ]; then
+    grep -Fqx DR159-TRACE-PROBE "$writer_log" \
+      || bad "DR159-REPORT-FDS-NO-LEAK-$label: the completed writer lost the probe"
+  else
+    ! grep -Fqx DR159-TRACE-PROBE "$writer_log" \
+      || bad "DR159-REPORT-FDS-NO-LEAK-$label: a blocked writer nevertheless delivered the probe"
+  fi
+}
+
+run_descriptor_case dr159-report-fds-success success 0 complete no
+run_descriptor_case dr159-report-fds-exit-7 exit-7 7 complete no
+run_descriptor_case dr159-report-fds-set-e set-e 1 complete no
+run_descriptor_case dr159-report-fds-signal signal 143 complete no
+run_descriptor_case dr159-report-fds-incomplete-ordinary success 1 incomplete yes
+run_descriptor_case dr159-report-fds-incomplete-signal signal 143 incomplete yes
+
+term_writer=$WORK/dr159-term-ignoring-writer.sh
+term_marker=$WORK/kill-term.marker
+exit_marker=$WORK/kill-exit.marker
+hold_fifo=$WORK/kill-writer.hold
+mkfifo "$hold_fifo"
+{
+  printf '%s\n' '#!/usr/bin/env bash' 'set -uo pipefail' 'export LC_ALL=C'
+  # shellcheck disable=SC2016 # these expressions expand in the generated writer
+  printf 'term_marker=%q\nexit_marker=%q\nhold_fifo=%q\n' \
+    "$term_marker" "$exit_marker" "$hold_fifo"
+  printf '%s\n' \
+    'trap '\''printf "TERM\t%s\t%s\n" "$BASHPID" "$EPOCHREALTIME" >>"$term_marker"'\'' TERM' \
+    'trap '\''printf "EXIT\t%s\t%s\n" "$BASHPID" "$EPOCHREALTIME" >>"$exit_marker"'\'' EXIT' \
+    'exec 3<>"$hold_fifo"' \
+    'while :; do' \
+    '  IFS= read -r -t 3600 -u 3 _ || :' \
+    'done'
+} >"$term_writer"
+
+kill_label=dr159-trace-kill-ignores-term
+kill_case=$WORK/$kill_label
+kill_serial=$kill_case/serial
+kill_writer_log=$kill_case/build.log
+kill_report=$kill_case/report.fifo
+kill_tick=$kill_case/tick
+kill_pid_read=$WORK/$kill_label-writer-pid.read
+kill_status_read=$WORK/$kill_label-writer-status.read
+kill_report_read=$WORK/$kill_label-report.read
+mkdir -p "$kill_case"
+mkfifo "$kill_report" "$kill_tick"
+: >"$kill_serial"
+: >"$kill_writer_log"
+rm -f "$kill_pid_read" "$kill_status_read" "$kill_report_read" \
+  "$WORK/$kill_label-writer-pid.ready" "$WORK/$kill_label-writer-status.ready" \
+  "$term_marker" "$exit_marker"
+
+exec 6<>"$kill_tick"
+write_runner "$kill_label" "$kill_serial" "$kill_writer_log" "$kill_report" "$fake_helper" success
+start_reader "$WORK/$kill_label-state/writer-pid" "$kill_pid_read" "$WORK/$kill_label-writer-pid.ready"
+kill_pid_reader=$STARTED_PID
+start_reader "$WORK/$kill_label-state/writer-status" "$kill_status_read" "$WORK/$kill_label-writer-status.ready"
+kill_status_reader=$STARTED_PID
+bash "$WORK/$kill_label-build.sh" >"$WORK/$kill_label.out" 2>"$WORK/$kill_label.err" &
+kill_builder=$!
+owned_add "$kill_builder"
+kill_started=$SECONDS
+deadline=$((SECONDS + trace_runner_timeout))
+
+if owned_wait_until "$kill_pid_reader" "$deadline"; then
+  kill_pid_rc=$WAITED_RC
+else
+  kill_pid_rc=124
+  owned_stop "$kill_pid_reader"
+fi
+if owned_wait_until "$kill_status_reader" "$deadline"; then
+  kill_status_rc=$WAITED_RC
+else
+  kill_status_rc=124
+  owned_stop "$kill_status_reader"
+fi
+
+ok_case
+if [ "$kill_pid_rc" -eq 0 ] && reader_has_eof "$kill_pid_read"; then
+  :
+else
+  bad "DR159-TRACE-KILL-IGNORES-TERM: fd 8 did not reach EOF (reader rc=$kill_pid_rc)"
+fi
+ok_case
+if [ "$kill_status_rc" -eq 0 ] && reader_has_eof "$kill_status_read"; then
+  :
+else
+  bad "DR159-TRACE-KILL-IGNORES-TERM: fd 9 did not reach EOF (reader rc=$kill_status_rc)"
+fi
+ok_case
+if owned_running "$kill_builder"; then
+  :
+else
+  bad "DR159-TRACE-KILL-IGNORES-TERM: builder exited before the observer released its blocked result append"
+fi
+
+start_reader "$kill_report" "$kill_report_read" -
+kill_report_reader=$STARTED_PID
+deadline=$((SECONDS + trace_runner_timeout))
+if owned_wait_until "$kill_builder" "$deadline"; then
+  kill_builder_rc=$WAITED_RC
+else
+  kill_builder_rc=124
+  owned_stop "$kill_builder"
+fi
+if owned_wait_until "$kill_report_reader" "$deadline"; then
+  kill_report_rc=$WAITED_RC
+else
+  kill_report_rc=124
+  owned_stop "$kill_report_reader"
+fi
+kill_elapsed=$((SECONDS - kill_started))
+exec 6>&-
+
+ok_case
+if [ "$kill_builder_rc" = 1 ]; then
+  :
+else
+  bad "DR159-TRACE-KILL-IGNORES-TERM: rc=$kill_builder_rc, want 1 after an incomplete KILL drain"
+fi
+ok_case
+if [ "$kill_report_rc" -eq 0 ] && reader_has_eof "$kill_report_read"; then
+  :
+else
+  bad "DR159-TRACE-KILL-IGNORES-TERM: the delayed result reader did not finish"
+fi
+ok_case
+grep -Eq 'DR-BUILD-TRACE signal=none drain=incomplete trace_rc=137$' "$kill_report_read" \
+  || bad "DR159-TRACE-KILL-IGNORES-TERM: the log does not record drain=incomplete trace_rc=137"
+
+reported_writer=$(read_reader_value "$kill_pid_read")
+term_pid=$(awk -F '\t' '$1 == "TERM" { print $2; exit }' "$term_marker" 2>/dev/null)
+ok_case
+if [[ $reported_writer =~ ^[1-9][0-9]*$ && $reported_writer = "$term_pid" ]]; then
+  :
+else
+  bad "DR159-TRACE-KILL-IGNORES-TERM: TERM did not reach the exact reported writer PID (reported='$reported_writer' term='$term_pid')"
+fi
+ok_case
+if [ -s "$exit_marker" ]; then
+  bad "DR159-TRACE-KILL-IGNORES-TERM: the TERM-ignoring writer ran an EXIT trap, so it was not KILLed"
+else
+  :
+fi
+ok_case
+status_payload=$(awk -F '\t' '$2 != "__EOF__" { print $2; found=1 } END { exit !found }' "$kill_status_read")
+if [ "$status_payload" = 137 ]; then
+  :
+else
+  bad "DR159-TRACE-KILL-IGNORES-TERM: writer-status reports '$status_payload', want the SIGKILL status 137"
+fi
+ok_case
+if (( kill_elapsed <= trace_runner_timeout )); then
+  :
+else
+  bad "DR159-TRACE-KILL-IGNORES-TERM: run took ${kill_elapsed}s, beyond the derived ${trace_runner_timeout}s bound"
+fi
+
+echo "DR159-TRACE-KILL-IGNORES-TERM: writer=$reported_writer TERM-observed=yes EXIT-trap=no status=137 elapsed=${kill_elapsed}s bound=${trace_runner_timeout}s"
+[ "$fail" = 0 ] && echo "test-dr159-trace-writer: OK ($cases cases)"
+exit "$fail"

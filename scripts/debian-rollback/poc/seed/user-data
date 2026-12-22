@@ -14,6 +14,8 @@ write_files:
       #!/bin/bash
       # The trace writer is asynchronous. Ordinary exit and TERM/INT/HUP converge on one
       # finalizer, which closes the pipe and receives the writer's result over inherited FDs.
+      # It closes the reporting FDs before recording the result, so a slow result destination
+      # cannot keep the writer-report FIFOs open.
       # Output streamed throughout the build, so five seconds is ample for the residual
       # serial backlog while keeping a blocked writer from delaying sync; poweroff forever.
       # A timed-out drain is reported as incomplete and fails the build; one second is the
@@ -91,9 +93,9 @@ write_files:
             fi
           fi
         fi
+        exec 8>&- 9>&-
         printf 'DR-BUILD-TRACE signal=%s drain=%s trace_rc=%s\n' \
           "${build_signal:-none}" "$trace_state" "$trace_rc" >>"$trace_report_log" 2>/dev/null || :
-        exec 8>&- 9>&-
         if [ "$build_rc" -eq 0 ] &&
           { [ "$trace_state" != complete ] || [ "$trace_rc" -ne 0 ]; }; then
           build_rc=1
