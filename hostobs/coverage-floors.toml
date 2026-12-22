@@ -10,6 +10,12 @@
 # floor may only be returned to the bootstrap value by deleting the crate. `serve` takes the
 # stricter of its two P-hostobs-12 move donors, `proto` (which owned the hub), rather than
 # `bins/probe`'s 90%/85%; its first post-move measurement was 98.49% line / 98.50% region.
+# The line percentages above divide every instrumented line, and inline `#[cfg(test)]`
+# test code is instrumented too (measured 2026-12-13: 46.4 % of the eight judged
+# source roots' 80,259 lines), so a crate at its line floor is a bound on
+# product-plus-test lines, not a claim about product code (HOB-136; a product-only
+# measure is a separate decision).
+
 [crates."crates/act"]
 line = 90.0
 region = 85.0

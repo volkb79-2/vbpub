@@ -4,8 +4,13 @@
 usage:
   remote-gate run <host|auto> <worktree-of-any-git-repo> <lane> [--project-dir DIR] [--repo NAME] [--base REF] [--name N] [--detach]
               [--wait-psi SECONDS] [--mem-need-mb MIB] [--mem-floor-mb MIB] [--wait-mem SECONDS] [--out-dir DIR]
-              [--collect-store REL]... [--seed-store LOCALDIR=REL]... [--store-max-mib MIB] [-- extra run-gate args...]
+              [--collect-store REL]... [--seed-store LOCALDIR=REL]... [--store-max-mib MIB] [-- extra lane args...]
   remote-gate status|logs|collect|cancel <id> [--out-dir DIR]
+
+The `-- extra lane args...` words reach run-gate AFTER its own end-of-options marker, so they address the LANE
+(`--shard K/N`, `--merge-shards`, a command lane's own flags) and not run-gate's option parser. ONE marker is enough:
+a leading `--` in the pass-through is stripped (`lane_extra`), so the older two-marker spelling means the same thing.
+run-gate's own options are this command's named options, never the pass-through.
 
 The host table (ssh argv, provider identity check, guard, cockpit name) lives in a gitignored JSON file
 (`--hosts-file`, $REMOTE_GATE_HOSTS or ~/.config/remote-gate/hosts.json); see remote-gate-hosts.example.json.
@@ -32,11 +37,22 @@ from typing import Callable, Optional, Sequence
 
 ALLOWED_HOSTS = ("r1002", "v1001")  # hard allowlist: no other host is ever contacted
 PSI_LIMIT = 25.0
+# The OPERATOR stop line for memory (ruling 2026-11-27, CTL-62): block NEW starts at `full avg60
+# >= 10`. It is a separate constant from PSI_LIMIT on purpose; the two resources were ruled on
+# separately, on different dates, and one shared number would silently re-rule the other.
+MEMORY_PSI_STOP = 10.0
+# AGC-55: the host job writes a heartbeat every JOB_HEARTBEAT_S seconds, and the wrapper reads it as the liveness signal
+# of a run the caller cannot otherwise tell apart from a wedged one (run-gate prints nothing for an hour on a suite
+# lane). One small atomic write per interval; the loop is a child of the job and is killed by its EXIT trap.
+JOB_HEARTBEAT_S = 10
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40,64}$")
 DEFAULT_OUT = "/home/vscode/vbpub-release-program-20261027/remote-gates"
 DEFAULT_HOSTS = os.path.expanduser("~/.config/remote-gate/hosts.json")
 VERDICT_RE = re.compile(r"lane '?([A-Za-z0-9_.:-]+)'? verdict ([A-Z_]+)")
+# A sharded run's own verdict lines are named `<lane>.shard<K>of<N>`; scripts/controller/remote-gate.sh
+# accepts exactly those for the lane asked for, and `verdict_of` must not throw them away.
+SHARD_SUFFIX_RE = re.compile(r"^[0-9]+of[0-9]+$")
 CHECKOUT_LINE_RE = re.compile(
     r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z "
     r"checkout \S+ at ([0-9a-f]{40,64})$",
@@ -298,8 +314,16 @@ def remote(ctx: Ctx, host: Host, script: str, stdin_path: Optional[str] = None, 
 
 
 def psi_of(ctx: Ctx, host: Host) -> tuple:
-    """(cpu some avg10, memory some avg10, io full avg10). CPU PSI is a stall measure, not utilisation: it only ranks hosts."""
-    r = remote(ctx, host, "{ awk '/^some/ {sub(\"avg10=\",\"\",$2); print $2}' /proc/pressure/cpu /proc/pressure/memory; "
+    """(cpu some avg10, memory FULL avg60, io full avg10). CPU PSI is a stall measure, not utilisation: it only ranks hosts.
+
+    The memory figure is the OPERATOR stop line's own number, not `some avg10` (CTL-62, operator
+    ruling 2026-11-27): admission blocks on memory `full avg60 >= 10`, because avg10 spikes are
+    noise on this host -- the game server is protected by memory.min, so a transient stall costs
+    only our own work. Reading `some avg10` here while the on-host job blocked on `full avg60`
+    would make the controller's choice and the host's refusal disagree about the same question.
+    """
+    r = remote(ctx, host, "{ awk '/^some/ {sub(\"avg10=\",\"\",$2); print $2}' /proc/pressure/cpu; "
+                          "awk '/^full/ {sub(\"avg60=\",\"\",$3); print $3}' /proc/pressure/memory; "
                           "awk '/^full/ {sub(\"avg10=\",\"\",$2); print $2}' /proc/pressure/io; }", timeout=60)
     vals = r.out.split()
     if r.rc != 0 or len(vals) != 3:
@@ -319,12 +343,13 @@ def choose_host(ctx: Ctx, wanted: str) -> Host:
         host = ctx.hosts[name]
         identity(ctx, host)
         cpu, mem, io = psi_of(ctx, host)
-        rows.append(f"{name} mem_some={mem} io_full={io} cpu_some={cpu}")
-        # refusal signals are memory some / io full only (operator 2026-11-04b); CPU PSI just prefers the less busy host
-        if max(mem, io) <= PSI_LIMIT and (best is None or cpu < best[0]):
+        rows.append(f"{name} mem_full_avg60={mem} io_full={io} cpu_some={cpu}")
+        # Refusal signals: memory FULL avg60 >= 10 (operator 2026-11-27, CTL-62) and io full avg10
+        # over PSI_LIMIT (no ruling supersedes that one). CPU PSI only prefers the less busy host.
+        if mem < MEMORY_PSI_STOP and io <= PSI_LIMIT and (best is None or cpu < best[0]):
             best = (cpu, host)
     if best is None:
-        raise GateError(f"refusing: every test host is above {PSI_LIMIT:g} on memory PSI some avg10 or io PSI full avg10 ({'; '.join(rows)}); retry when quiet", 75)
+        raise GateError(f"refusing: every test host is at or above memory PSI full avg60 {MEMORY_PSI_STOP:g}, or above io PSI full avg10 {PSI_LIMIT:g} ({'; '.join(rows)}); retry when quiet", 75)
     ctx.say(f"host auto -> {best[1].name} ({'; '.join(rows)})")
     return best[1]
 
@@ -701,6 +726,21 @@ rc=70
 @@PREREQ_FUNCS@@
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
 printf '%s\n' "$$" > "$D/pid"
+# AGC-55 liveness: `<utc> phase=<phase> pid=<job pid>` every JOB_HEARTBEAT_S seconds, atomically replaced, so a caller
+# reading this run's record can tell a WORKING job from a WEDGED one without out-of-band access. The phase is the job's
+# own next step, so a heartbeat that keeps arriving while nothing else changes still says WHERE it is.
+PHASE_FILE=$D/phase
+printf '%s\n' starting > "$PHASE_FILE"
+hb_pid=
+beat() {
+  local phase
+  phase=$(cat "$PHASE_FILE" 2>/dev/null || echo starting)
+  printf '%s phase=%s pid=%s\n' "$(date -u +%FT%TZ)" "$phase" "$$" > "$D/.heartbeat.tmp" \
+    && mv -f -- "$D/.heartbeat.tmp" "$D/heartbeat"
+}
+heartbeat_loop() { while :; do beat; sleep @@JOB_HEARTBEAT_S@@; done; }
+heartbeat_loop &
+hb_pid=$!
 # shellcheck disable=SC2329  # invoked from the TERM trap
 cancel_lane() {
   docker exec -u vscode "$COCKPIT" sh -c 'test -s "$1" && kill -TERM "$(cat "$1")"' sh "$PIDF" 2>/dev/null || true
@@ -711,6 +751,7 @@ finish() {
   # nothing may interrupt the cleanup (a TERM here would leave containers, the checkout and an unwritten rc behind): the
   # handler below sees this flag and does nothing but report the cancel
   FINISHING=1
+  if [[ -n $hb_pid ]]; then kill "$hb_pid" 2>/dev/null; wait "$hb_pid" 2>/dev/null; fi
   rm -f -- "$D/pid"
   log "cleanup: lane containers of this run, then the throwaway checkout"
   # Only after the lane started, and only containers whose inspect data references THIS run's unique checkout
@@ -900,8 +941,14 @@ log "memory admission ok (waited ${waited}s): ${MEM_LAST}"
 fi
 args=("$LANE")
 [[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")
-args+=("${EXTRA[@]}")
+if (( ${#EXTRA[@]} )); then args+=(-- "${EXTRA[@]}"); fi
+# The marker above is run-gate's end-of-options separator, and it belongs to the LANE's flags: `--shard K/N` written in
+# run-gate's own option position is consumed by run-gate and refused ("--shard ... are assay-only; lane 'r2' has kind
+# 'command'"). run-gate splits its argv at the FIRST `--` and hands the rest to the lane, so this ONE insertion is what
+# makes a single caller `--` deliver a lane-level flag (AGC-54). A separator the caller supplied was already removed by
+# lane_extra(). (The three lines above stay contiguous: tests/mutate-sources.py replaces them as ONE block.)
 log "run-gate ${args[*]} (cwd $CKIN/$PROJ, run-gate $RG_VER)"
+printf '%s\n' lane > "$PHASE_FILE"
 LANE_STARTED=1
 docker exec -u vscode -w "$CKIN/$PROJ" -e RUN_GATE_TESTER_UNIFIED_IMAGE="$IMAGE" -e RUN_GATE_ALLOW_MAIN_CHECKOUT=1 -e ASSAY_GATE_HOST_REPO_ROOT="$HOME/checkouts/$REPO" -e RUN_GATE_PROFILE=off "${ENVX[@]}" \
   "$COCKPIT" sh -c 'echo $$ > "$1"; b=$2; shift 2; d=${b%/*}; PATH=${d:-/}:$PATH; exec nice -n 19 "$b" "$@"' sh "$PIDF" "$RG_BIN" "${args[@]}" > "$D/lane.log" 2>&1 9>&- &
@@ -917,6 +964,7 @@ fi
 # drive the same shell code through bash's measured interrupted-wait sequence.
 wait "$lanepid"
 rc=$?
+printf '%s\n' collecting > "$PHASE_FILE"
 if (( rc > 128 )); then
   lane_wait_deadline=$(( STORE_CANCEL_STOP_CAP_S > 0 ? SECONDS + STORE_CANCEL_STOP_CAP_S : 0 ))
   lane_wait_polled=0
@@ -959,8 +1007,25 @@ SEEN=()
 RG_BIN=
 RG_VER=
 COCKPIT_UP=0
-# stop signals: memory some avg10 and io full avg10 only; CPU PSI is a stall measure, not utilisation (operator 2026-11-04b)
-psi_high() { awk -v lim="$PSI_LIMIT" 'FNR==1 {n++} (n==1 && /^some/) || (n==2 && /^full/) {sub("avg10=","",$2); if ($2+0 > lim) f=1} END {exit !f}' /proc/pressure/memory /proc/pressure/io; }
+# stop signals: memory FULL avg60 and io full avg10; CPU PSI is a stall measure, not utilisation.
+# OPERATOR RULING 2026-11-27 (CTL-62): the memory stop line is `full avg60 >= 10`, which REPLACES
+# the `full avg10 >= 3` this ticket was filed against, and also replaces the older `some avg10`
+# rule it inherited from 2026-11-04b. avg10 spikes are ignored deliberately -- the game server on
+# this host is protected by memory.min, so transient pressure costs only our own work, and acting
+# on a spike refuses work that would have run. io keeps `full avg10` at PSI_LIMIT: no operator
+# ruling supersedes it, and inventing one here would be the unmeasured default this kit refuses.
+psi_high() {
+  awk -v lim="$PSI_LIMIT" '
+    FNR == 1 { file++ }
+    file == 1 && /^full/ {          # /proc/pressure/memory: the OPERATOR stop line, full avg60 >= 10
+      sub("avg60=", "", $3); if ($3 + 0 >= 10) f = 1
+    }
+    file == 2 && /^full/ {          # /proc/pressure/io: unchanged, full avg10 > PSI_LIMIT
+      sub("avg10=", "", $2); if ($2 + 0 > lim) f = 1
+    }
+    END { exit !f }
+  ' /proc/pressure/memory /proc/pressure/io
+}
 # Live memory admission (overcommit and paging are by design, so there is no static ceiling): a lane may start when the host's
 # MemAvailable minus the lane's expected peak still leaves the control-plane floor. The expected peak is capped so that one lane
 # bigger than RAM can always run ALONE (MemTotal - 2 x floor); it then pages by design instead of waiting forever.
@@ -1063,14 +1128,28 @@ def substitute(template: str, sub: dict) -> str:
     return re.sub(r"@@([A-Z_]+)@@", lambda m: sub.get(m.group(1), m.group(0)), template)
 
 
+def lane_extra(extra: Sequence[str]) -> list:
+    """The LANE's own flags, with every caller-supplied end-of-options separator removed.
+
+    The rendered job inserts run-gate's `--` exactly once, in front of EXTRA (AGC-54). A caller who types the documented
+    ONE marker (`... -- --shard 2/8`) and a caller who types the older two-marker workaround (`... -- --base X --
+    --shard 2/8`) must therefore reach run-gate as the SAME argv, not one with a doubled separator: drop every leading
+    `--` here and let the job re-insert the single marker. Idempotent, so calling it twice changes nothing."""
+    words = list(extra)
+    while words and words[0] == "--":
+        words.pop(0)
+    return words
+
+
 def render_job(host: Host, name: str, st: dict, lane: str, proj: str, seed: str, psi_wait: int, extra: Sequence[str],
                repo: str = "vbpub", prof: Optional[RepoProfile] = None, mem_need_mb: int = 0, mem_floor_mb: int = 1024,
                mem_wait: int = 900, mem_settle: int = 20, collect_stores: Sequence[str] = (), store_max_mib: int = STORE_MAX_MIB, seed_stores: Sequence[str] = ()) -> str:
     prof = prof or host.profile(repo)
+    extra = lane_extra(extra)  # the job, not the caller, inserts run-gate's `--` (AGC-54)
     sub = {"NAME": name, "SHORT": st["sha"][:12], "PROJ": shlex.quote(proj), "LANE": shlex.quote(lane), "REPO": shlex.quote(repo),
            "SHA": st["sha"], "BASE": st["base"] or "''", "MAIN": st.get("main") or "''", "SEED": shlex.quote(seed), "PSI_LIMIT": f"{PSI_LIMIT:g}",
            "PSI_WAIT": str(int(psi_wait)), "MEM_NEED_MB": str(int(mem_need_mb)), "MEM_FLOOR_MB": str(int(mem_floor_mb)),
-           "MEM_WAIT": str(int(mem_wait)), "MEM_SETTLE": str(int(mem_settle)), "TAGS": "\n".join(f"{c} {n}" for c, n in st.get("tags", [])),
+           "MEM_WAIT": str(int(mem_wait)), "MEM_SETTLE": str(int(mem_settle)), "JOB_HEARTBEAT_S": str(JOB_HEARTBEAT_S), "TAGS": "\n".join(f"{c} {n}" for c, n in st.get("tags", [])),
            "EXTRA": " ".join(shlex.quote(a) for a in extra), "STORES": " ".join(shlex.quote(x) for x in collect_stores), "SEEDS": " ".join(shlex.quote(x) for x in seed_stores),
            "STORE_MAX_BYTES": str(int(store_max_mib) * 1024 * 1024),
            "STORE_CANCEL_STOP_CAP_S": str(int(STORE_CANCEL_STOP_CAP_S)), "STORE_CANCEL_PACK_CAP_S": str(int(STORE_CANCEL_PACK_CAP_S)),
@@ -1217,6 +1296,9 @@ def cmd_run(ctx: Ctx, a: argparse.Namespace) -> int:
     if not 1 <= a.store_max_mib < 10 ** 7:
         raise GateError(f"--store-max-mib must be a positive number of MiB below 10^7, got {a.store_max_mib}")
     st = local_state(ctx, a.worktree, a.base)
+    # the pass-through, normalised once here: the rendered job re-inserts run-gate's single `--` (AGC-54), and the run
+    # record must show the words that really reached the lane, not the spelling the caller happened to use
+    extra = lane_extra(a.extra)
     stores = list(dict.fromkeys(normalise_store_rel(x, st["top"]) for x in a.collect_store))  # refused here, before a host is contacted
     seeds = [parse_seed(x, st["top"], a.store_max_mib) for x in a.seed_store]
     if len({r for _, r in seeds}) != len(seeds):
@@ -1258,7 +1340,7 @@ def cmd_run(ctx: Ctx, a: argparse.Namespace) -> int:
         if got != [want]:
             raise GateError(f"{host.name}: bundle checksum mismatch after upload", 3)
     upload_seeds(ctx, host, run_dir, rgd, seeds)
-    job = render_job(host, name, st, lane, proj, seed or "", a.wait_psi, a.extra, repo, prof,
+    job = render_job(host, name, st, lane, proj, seed or "", a.wait_psi, extra, repo, prof,
                      a.mem_need_mb, a.mem_floor_mb, a.wait_mem, collect_stores=stores, store_max_mib=a.store_max_mib,
                      seed_stores=[r for _, r in seeds])
     job_path = run_dir / "job.sh"
@@ -1268,7 +1350,7 @@ def cmd_run(ctx: Ctx, a: argparse.Namespace) -> int:
         raise GateError(f"{host.name}: job upload failed: {r.err.strip()[:200]}", 3)
     meta = {"name": name, "host": host.name, "repo": repo, "run_gate": rg_bin, "lane": lane, "project_dir": proj, "sha": st["sha"], "base": st["base"],
             "seed_checkout": seed, "bundle": need_bundle, "started_utc": ctx.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "remote_dir": rgd, "extra": list(a.extra), "collect_store": stores, "store_max_mib": a.store_max_mib, "seed_store": [r for _, r in seeds]}
+            "remote_dir": rgd, "extra": extra, "collect_store": stores, "store_max_mib": a.store_max_mib, "seed_store": [r for _, r in seeds]}
     (run_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
     if need_bundle:
         os.unlink(bundle)
@@ -1331,9 +1413,32 @@ def follow(ctx: Ctx, host: Host, meta: dict, run_dir: Path, poll: float) -> int:
     return collect(ctx, host, meta, run_dir)
 
 
+def names_lane(line_lane: str, lane: str) -> bool:
+    """True when a verdict line's lane is this lane, or this lane's own shard (`<lane>.shard<K>of<N>`)."""
+    if line_lane == lane:
+        return True
+    prefix = lane + ".shard"
+    return line_lane.startswith(prefix) and bool(SHARD_SUFFIX_RE.match(line_lane[len(prefix):]))
+
+
 def verdict_of(text: str, lane: str) -> str:
-    found = VERDICT_RE.findall(text)
-    return found[-1][1] if found else "UNKNOWN"
+    """The verdict that belongs to `lane` -- UNKNOWN when the log carries none for it.
+
+    The old body returned `found[-1]`: the LAST verdict line in the file, whatever lane it named. A
+    lane log that also carried another lane's line therefore certified that other lane's verdict as
+    this one's (NC-68; a seeded store, a spliced lane, a shared log, a sub-lane). Only lines naming
+    the requested lane count now, and a foreign lane's verdict is never a fallback for a missing one.
+
+    Several lines for the SAME lane keep their last-wins reading, deliberately. The pre-existing test
+    pins it, and the controller wrapper's own parse (`scripts/controller/remote-gate.sh:928-951`) also
+    takes the last line it accepts -- a lane's verdict or one of its `<lane>.shard<K>of<N>` names -- so
+    the two surfaces agree instead of diverging. The alternatives are not this change's to pick:
+    refusing a log that holds more than one line for this lane would turn a run into UNKNOWN, and
+    worst-among-lines would override the reading the wrapper already acts on. NC-86 records the false
+    PASS that a multi-shard lane.log could still produce under this rule.
+    """
+    found = [v for (line_lane, v) in VERDICT_RE.findall(text) if names_lane(line_lane, lane)]
+    return found[-1] if found else "UNKNOWN"
 
 
 def job_binds_sha(job_log: str, sha: str) -> bool:
@@ -1454,7 +1559,20 @@ def collect(ctx: Ctx, host: Host, meta: dict, run_dir: Path) -> int:
         raise GateError(
             f"run {name}: lane {meta['lane']} reported PASS but job.log does not bind checkout to {meta['sha']}", 3)
     reason = reason_of(lane_log, job_log, verdict, rc)
-    result = {"lane": meta["lane"], "verdict": verdict, "exit_code": rc}
+    # THE RECORD CARRIES THE BINDING (CTL-118). Until now the PASS check above ran and its OUTCOME was
+    # then thrown away: `result` was built without a sha, so a reader could not tell a binding that
+    # passed from one that never ran. Measured live on 2026-12-14, twice, on runs that PASSED:
+    # `result.json` was exactly {"lane", "verdict", "exit_code"}. `meta["sha"]` is the REQUESTED sha
+    # and the check above proved the job checked that exact commit out, so recording it here states
+    # what was VERIFIED, not what was asked for.
+    # `binding` says WHICH fact `sha` is: "verified" only when the PASS check above passed (the job's
+    # own checkout line matched), else "requested" (what was asked for; unproven). A single field
+    # cannot be honest both ways, and a reader that treats an unverified sha as bound is exactly the
+    # false-PASS hazard this entry is about.
+    bound = verdict == "PASS" and job_binds_sha(job_log, meta["sha"])
+    result = {"lane": meta["lane"], "verdict": verdict, "exit_code": rc,
+              "sha": meta["sha"], "project_dir": meta.get("project_dir", ""),
+              "binding": "verified" if bound else "requested"}
     if reason:
         result["reason"] = reason
     (run_dir / "result.json").write_text(json.dumps(result) + "\n")
@@ -1551,7 +1669,7 @@ def parser() -> argparse.ArgumentParser:
                    help="repeatable: upload this local directory (regular files and directories only; tar + sha256) and unpack it at REL of the run's own host checkout after the checkout is prepared and before the lane starts, replacing what is there (never tracked files). Any failure ends the run as exit 78 (STORE_SEED_FAILED), never a lane FAIL; the bound is --store-max-mib")
     r.add_argument("--store-max-mib", type=int, default=STORE_MAX_MIB, help=f"bound on the uncompressed tar bytes of each --collect-store directory (default {STORE_MAX_MIB})")
     r.add_argument("--poll", type=float, default=20)
-    r.add_argument("extra", nargs="*", help="after `--`: extra run-gate arguments")
+    r.add_argument("extra", nargs="*", help="after `--`: the LANE's own argv -- to run-gate these arrive after its end-of-options marker, so they are not run-gate options")
     for n in ("status", "logs", "collect", "cancel"):
         s = sub.add_parser(n, help="stop a run, keeping its --collect-store store" if n == "cancel" else None)
         s.add_argument("id")

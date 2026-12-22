@@ -1,0 +1,4 @@
+{"type":"user","sessionId":"synthetic-claude-stripped","message":{"role":"user","content":"redacted"}}
+{"type":"assistant","sessionId":"synthetic-claude-stripped","message":{"role":"assistant","model":"synthetic-claude-model","content":"redacted","usage":{"input_tokens":12,"cache_read_input_tokens":8,"cache_creation_input_tokens":0,"output_tokens":2}}}
+{"type":"attachment","sessionId":"synthetic-claude-stripped","attachment":{"content":"redacted"}}
+{"type":"api-request","sessionId":"synthetic-claude-stripped","request":"redacted"}

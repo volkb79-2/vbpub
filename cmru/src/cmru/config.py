@@ -421,6 +421,8 @@ class ProjectS2Config:
     record_step: str = ""  # optional rigor-record step (C-1); empty = inert
     runtime_kind: str = "none"
     versions: Mapping[str, object] = field(default_factory=dict)
+    auto_install: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    remote_rollout: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -706,6 +708,36 @@ def _parse_artifacts(name: str, raw: dict) -> List[str]:
     if unknown:
         _error(f"project.{name}.artifacts: unknown {unknown}; valid: {sorted(_VALID_ARTIFACTS)}")
     return artifacts
+
+
+def _parse_rollout_destinations(
+    name: str, raw: dict, table: str, artifacts: List[str],
+) -> Mapping[str, tuple[str, ...]]:
+    """Strict project-local post-transaction destinations; empty means disabled."""
+    if table not in raw:
+        return {}
+    value = raw[table]
+    where = f"project.{name}.{table}"
+    if not isinstance(value, dict):
+        _error(f"{where} must be a table")
+    _reject_unknown(value, {"after_build", "after_release"}, where)
+    if "bundle" in artifacts:
+        _error(f"{where}: bundle artifact is not supported for destinations {value!r}")
+    if table == "auto_install" and artifacts != ["wheel"]:
+        _error(f"{where}: venv: destination {value!r} requires a wheel-only artifact declaration")
+    scheme = "venv" if table == "auto_install" else "dc-rollout"
+    parsed: dict[str, tuple[str, ...]] = {}
+    for boundary in ("after_build", "after_release"):
+        entries = _string_list(value.get(boundary, []), f"{where}.{boundary}")
+        if len(entries) > 1:
+            _error(f"{where}.{boundary}: at most one destination is allowed: {entries}")
+        for destination in entries:
+            prefix = f"{scheme}:"
+            path = destination[len(prefix):] if destination.startswith(prefix) else ""
+            if not path or not Path(path).is_absolute() or any(ch in path for ch in "\0\n\r"):
+                _error(f"{where}.{boundary}: invalid destination {destination!r}; expected {scheme}:<absolute path>")
+        parsed[boundary] = tuple(entries)
+    return parsed
 
 
 def _parse_installer(name: str, raw: dict) -> InstallerConfig:
@@ -1504,7 +1536,7 @@ def _parse_project_document(
         project_raw,
         {"id", "description", "template_revision", "prefix", "artifacts", "scm_dist", "version",
          "release", "installer", "variants", "tool_dependencies",
-         "wheel_pyprojects"},
+         "wheel_pyprojects", "auto_install", "remote_rollout"},
         "project",
     )
     name = _require(project_raw, "id", "project")
@@ -1520,6 +1552,8 @@ def _parse_project_document(
     if not isinstance(prefix, str) or not prefix.strip():
         _error("project.prefix must be a non-empty string")
     artifacts = _parse_artifacts(name, project_raw)
+    auto_install = _parse_rollout_destinations(name, project_raw, "auto_install", artifacts)
+    remote_rollout = _parse_rollout_destinations(name, project_raw, "remote_rollout", artifacts)
     template_revision = project_raw.get("template_revision")
     if template_revision is not None and (
         not isinstance(template_revision, int) or template_revision < 1
@@ -1621,6 +1655,8 @@ def _parse_project_document(
             record_step=record_step,
             runtime_kind=runtime_kind,
             versions=versions,
+            auto_install=auto_install,
+            remote_rollout=remote_rollout,
         ),
         github,
         targets,

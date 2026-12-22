@@ -568,7 +568,7 @@ export TNT_LIVE_UPDATE_TARGET_VERSION='<exact v27 nightly version from system up
 flock -w 3600 "$TNT_LIVE_HOST_LOCK" run-gate live-update
 ```
 
-Next, install the v27 patch using the existing `scripts/truenas/boot-pool-patch` CLI's `live-v27-patch` lane and its
+Next, install the v27 patch using the existing `truenas/unchained/boot-pool-patch` CLI's `live-v27-patch` lane and its
 documented install or `reapply-after-update` action. Do not reproduce the patch. The fresh install refuses a host
 with an existing `boot-disk-data` pool, `boot-pool/user-data` root, patch marker, container, or VM; use the
 companion's recovery action only when its exact stale-record guards apply. Run that command under the same `flock`
@@ -597,7 +597,7 @@ flock -w 3600 "$TNT_LIVE_HOST_LOCK" run-gate live-update
 ```
 
 The companion patch consumer instructions are maintained in the `truenas-restore-iso` worktree at
-`scripts/truenas/boot-pool-patch/docs/CONSUMERS.md`; its patch operation remains outside tnt. Keep the gate output for
+`truenas/unchained/boot-pool-patch/docs/CONSUMERS.md`; its patch operation remains outside tnt. Keep the gate output for
 the three phases. The lane intentionally leaves its namespaced data-pool fixtures for inspection; the approved
 pristine-snapshot restore can remove them after acceptance. Full inputs and report fields are in
 [live-test details](LIVE-TESTING.md#update-survival-acceptance).

@@ -81,13 +81,13 @@ def test_linked_bake_preview_captures_text_and_checks_status_explicitly(
         observed["kwargs"] = kwargs
         return _result(stdout=preview)
 
-    monkeypatch.setattr(cli.subprocess, "run", run)
+    monkeypatch.setattr(cli.procutil, "run_cmd", run)
     monkeypatch.setattr(cli.subprocess, "call", lambda _argv: 0)
 
     assert cli._bake(["app"]) == 0
     assert observed == {
         "argv": ["docker", "buildx", "bake", "app", "--print"],
-        "kwargs": {"capture_output": True, "text": True, "check": False},
+        "kwargs": {"timeout": cli._BAKE_PREVIEW_TIMEOUT_SECONDS},
     }
 
 

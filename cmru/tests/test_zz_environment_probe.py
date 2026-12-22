@@ -59,3 +59,33 @@ def test_zz_no_internal_name_or_pythonunbuffered_leaked_from_any_earlier_test():
         if conftest.SESSION_START_ENVIRON.get(key) != value
     }
     assert not leaked, f"an earlier test leaked into the process environment: {leaked}"
+
+
+# ── the same hygiene for SIGNAL DISPOSITIONS (KI-251's suite, measured 2026-12-22) ────────────
+# The installer tests ``exec`` the rendered ``get.py``, whose module body calls
+# ``signal.signal(SIGINT|SIGTERM, _cleanup_on_signal)``. Because ``exec`` runs it in THIS process,
+# that handler outlives the test, and ``cli_extended.procio._SignalScope`` deliberately never
+# replaces a caller's handler (CLI-EXT-51) — so any later test asserting a takeover failed with
+# ``<function _cleanup_on_signal at ...> is not <function ...>``. It reproduced in the full suite
+# only, in BOTH this devcontainer and the gate container, and cost cmru 8.2.2's release gate.
+# ``conftest._restore_signal_dispositions`` is the fix; this is its witness pair.
+
+
+def test_a_test_that_installs_a_handler_does_not_leak_it_to_the_next():
+    """RED before the autouse restore: this handler would reach the next test."""
+    import signal as _signal
+
+    _signal.signal(_signal.SIGTERM, lambda _signum, _frame: None)
+
+
+def test_zz_no_test_is_left_with_a_foreign_signal_handler():
+    """The session-start baseline must still hold: nothing else installed a handler."""
+    import signal as _signal
+
+    for signum in (conftest._PROCESS_SIGNAL_DISPOSITIONS):
+        observed = _signal.getsignal(signum)
+        baseline = conftest.SESSION_START_SIGNAL_DISPOSITIONS[signum]
+        assert observed is baseline, (
+            f"{getattr(signum, 'name', signum)} is {observed!r}, but the session started with "
+            f"{baseline!r}: an earlier test leaked a signal handler"
+        )

@@ -47,6 +47,8 @@ files=(
   "$SCRIPT_DIR/../skills-sync.sh"
   "$SCRIPT_DIR/../h-claude-new.sh"
   "$SCRIPT_DIR/../h-claude-compact.sh"
+  "$SCRIPT_DIR/../h-claude-job.sh"
+  "$SCRIPT_DIR/../h-claude-review.sh"
   "$SCRIPT_DIR/../pi-compact-resume.sh"
   "$SCRIPT_DIR/../pi-new-resume.sh"
   "$SCRIPT_DIR/../resume-lib.sh"
@@ -62,15 +64,24 @@ files=(
   "$SCRIPT_DIR/test-ctl-status.sh"
   "$SCRIPT_DIR/test-ctl-limits.sh"
   "$SCRIPT_DIR/test-job-check.sh"
+  "$SCRIPT_DIR/test-claude-job.sh"
   "$SCRIPT_DIR/test-wrappers.sh"
   "$SCRIPT_DIR/test-pi-impl.sh"
   "$SCRIPT_DIR/test-pi-rpc.sh"
   "$SCRIPT_DIR/test-pi-ctl.sh"
+  "$SCRIPT_DIR/test-pi-route-override.sh"
+  "$SCRIPT_DIR/test-route-relaunch.sh"
+  "$SCRIPT_DIR/test-ctl-restart-check.sh"
+  "$SCRIPT_DIR/test-route-resolve.sh"
+  "$SCRIPT_DIR/test-ctl-relaunch.sh"
+  "$SCRIPT_DIR/test-ctl-relaunch-run.sh"
   "$SCRIPT_DIR/test-pi-ctl-send.sh"
   "$SCRIPT_DIR/test-pi-pidns.sh"
   "$SCRIPT_DIR/test-pi-review.sh"
+  "$SCRIPT_DIR/test-review-adjudication.sh"
   "$SCRIPT_DIR/test-hardening-tools.sh"
   "$SCRIPT_DIR/test-gate-slots.sh"
+  "$SCRIPT_DIR/test-gate-occupancy.sh"
   "$SCRIPT_DIR/test-ctx-hooks.sh"
   "$SCRIPT_DIR/test-mutations.sh"
   "$SCRIPT_DIR/test-skills-sync.sh"
@@ -86,13 +97,18 @@ files=(
   "$SCRIPT_DIR/test-resume-read.sh"
   "$SCRIPT_DIR/test-ctl-keepalive.sh"
   "$SCRIPT_DIR/test-ctl.sh"
+  "$SCRIPT_DIR/test-ctl-pane.sh"
+  "$SCRIPT_DIR/test-ctl-session-dir.sh"
   "$SCRIPT_DIR/../ctl"
+  "$SCRIPT_DIR/../claude-window.sh"
+  "$SCRIPT_DIR/../build-deploy-tree.sh"
   "$SCRIPT_DIR/test-config-centralized.sh"
+  "$SCRIPT_DIR/test-build-deploy-tree.sh"
   "$SCRIPT_DIR/run-suite.sh"
   "$queue_test"
 )
 for file in "${files[@]}"; do bash -n "$file" || exit $?; done
-for file in "$SCRIPT_DIR/../dev_profile.py" "$SCRIPT_DIR/../pi-pidns-bash" "$SCRIPT_DIR/../pi-rpc-driver.py" "$SCRIPT_DIR/../pi-auth-reseed.py" "$SCRIPT_DIR/test_dev.py" "$SCRIPT_DIR/mutate-sources.py"; do
+for file in "$SCRIPT_DIR/../dev_profile.py" "$SCRIPT_DIR/../pi-pidns-bash" "$SCRIPT_DIR/../pi-rpc-driver.py" "$SCRIPT_DIR/../pi-auth-reseed.py" "$SCRIPT_DIR/test_dev.py" "$SCRIPT_DIR/../ctl-compact.py" "$SCRIPT_DIR/../ctl-decisions.py" "$SCRIPT_DIR/../ctl-state-prune.py" "$SCRIPT_DIR/../ctl-persistence.py" "$SCRIPT_DIR/mutate-sources.py"; do
   python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$file" || exit $?
 done
 for file in "$SCRIPT_DIR/../pi-ctl/core.mjs" "$SCRIPT_DIR/../pi-ctl/extension.mjs" "$SCRIPT_DIR/../pi-ctl/bridge.mjs" "$SCRIPT_DIR/../pi-ctl/test-core.mjs" "$SCRIPT_DIR/../pi-ctx-extension.js" "$SCRIPT_DIR/../pi-ctx-note-extension.js" "$SCRIPT_DIR/test-pi-ctx.mjs" "$SCRIPT_DIR/test-pi-ctx-note.mjs"; do
@@ -106,6 +122,21 @@ fi
 # the generic remote dev tool: fakes only (no host, docker or ssh); first so a break shows in a minute, not after the long suites
 : "${TESTER_VENV:?run-suite.sh runs in the tester-unified gate container, which sets TESTER_VENV}"
 "$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider "$SCRIPT_DIR/test_dev.py" || exit $?
+# `ctl compact` is the one verb that writes a successor's history, so its mechanical half is
+# judged on every run, next to the other pure-reader checks.
+"$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-compact.py" || exit $?
+# `ctl persistence` is the operator's own ask (AGC-71/T2): a named block moves WHOLE into an archive
+# in ONE call, and nothing refuses on a byte count. Registered beside ctl-compact's because the two
+# surfaces judge the same cap from opposite sides (the receipt reports it, the verb disposes by it).
+"$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-persistence.py" || exit $?
+# ctl decisions' own half: the disposition report, the one-entry rotation and the refusals that
+# leave both files byte-identical. Registered beside ctl compact's, because the two surfaces judge
+# the same guarantee from opposite sides (the report must not act, the verb must not guess).
+"$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-decisions.py" || exit $?
+# The doctrine manifest (AGC-42): "which prompt file is authoritative" must be a lookup, not a
+# reading. It is a pure file-consistency check over the wrappers, so it costs almost nothing and
+# catches a wrapper that starts appending a file nobody declared -- the drift README prose had.
+"$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider "$SCRIPT_DIR/test-doctrine-manifest.py" || exit $?
 # The RPC transport runs right after the generic dev tool: it is the newest pi
 # start path, and a broken driver would otherwise show up only after the long
 # suites of the other tools have already run.
@@ -113,10 +144,17 @@ bash "$SCRIPT_DIR/test-pi-rpc.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-status.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-limits.sh" || exit $?
 bash "$SCRIPT_DIR/test-job-check.sh" || exit $?
+bash "$SCRIPT_DIR/test-claude-job.sh" || exit $?
 bash "$SCRIPT_DIR/test-codex-parity.sh" || exit $?
 bash "$SCRIPT_DIR/test-wrappers.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-impl.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-ctl.sh" || exit $?
+bash "$SCRIPT_DIR/test-pi-route-override.sh" || exit $?
+bash "$SCRIPT_DIR/test-route-relaunch.sh" || exit $?
+bash "$SCRIPT_DIR/test-ctl-restart-check.sh" || exit $?
+bash "$SCRIPT_DIR/test-route-resolve.sh" || exit $?
+bash "$SCRIPT_DIR/test-ctl-relaunch.sh" || exit $?
+bash "$SCRIPT_DIR/test-ctl-relaunch-run.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-ctl-send.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-pidns.sh" || exit $?
 node --test --test-timeout=60000 --test-reporter=tap "$SCRIPT_DIR/test-pi-ctx.mjs" "$SCRIPT_DIR/test-pi-ctx-note.mjs" || exit $?
@@ -124,8 +162,16 @@ bash "$SCRIPT_DIR/test-pi-review.sh" || exit $?
 bash "$SCRIPT_DIR/test-controller-config.sh" || exit $?
 bash "$SCRIPT_DIR/test-hardening-tools.sh" || exit $?
 bash "$SCRIPT_DIR/test-gate-slots.sh" || exit $?
+# AGC-56: remote-gate admission occupancy is read from the flock plus the holder record, never from an
+# mtime; `ctl gate-slots` forwards that read. Registered here so it cannot regress silently.
+bash "$SCRIPT_DIR/test-gate-occupancy.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctx-hooks.sh" || exit $?
 bash "$SCRIPT_DIR/test-skills-sync.sh" || exit $?
+# The DEPLOY half (PLAN-2026-12-PRODUCT.md §4b/§5): it builds a tree and holds it to
+# the five path resolvers a flattened or split layout would break. Registered here for
+# the same reason test-ctl-pane.sh is -- a deployment script with no lane is a script
+# whose next edit can stage an unusable tree and nothing says so.
+bash "$SCRIPT_DIR/test-build-deploy-tree.sh" || exit $?
 bash "$SCRIPT_DIR/test-remote-gate.sh" || exit $?
 bash "$SCRIPT_DIR/test-chain-run.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-doctor.sh" || exit $?
@@ -137,6 +183,28 @@ bash "$SCRIPT_DIR/test-compact-resume.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-resume-helpers.sh" || exit $?
 bash "$SCRIPT_DIR/test-resume-read.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-keepalive.sh" || exit $?
+# AGC-19's pane contract and AGC-30's session-directory containment. BOTH were
+# written and never registered here until 2026-12-15: `test-ctl-pane.sh` shipped in
+# 96d9cd1e2 and ran in NO lane (its only PASS line before this came from running it
+# by hand), and `test-ctl-session-dir.sh` did not exist. A test the lane never runs
+# is a test that can regress silently -- which is exactly how `ctl-pane.sh`'s inline
+# config defaults reached a lane that failed on them months of edits later.
+bash "$SCRIPT_DIR/test-ctl-pane.sh" || exit $?
+bash "$SCRIPT_DIR/test-ctl-session-dir.sh" || exit $?
+# For the same reason: `test-claude-window.sh` ran in NO lane until 2026-12-16 (its only PASS
+# lines came from running it by hand), and CTL-127's pane-forwarding witness lives there. A
+# witness the lane never runs is a witness that can regress silently.
+bash "$SCRIPT_DIR/test-claude-window.sh" || exit $?
+# AGC-76: the SAME class, one file over. `test-codex-steer.sh` measured four real pane frames
+# (codex 0.169.1, 2026-12-14) against a FAKE tmux -- no server, no codex, no network -- and has
+# been on disk ever since, run by NOTHING. Its PASS line was therefore a line nobody executed.
+bash "$SCRIPT_DIR/test-codex-steer.sh" || exit $?
+# AGC-76 third instance, found by the SET witness below rather than by the review: this test passes
+# and has no exclusion reason, and was also run by nothing.
+bash "$SCRIPT_DIR/test-ctl-new.sh" || exit $?
+# And the SET witness, LAST of this group: it asserts every test file above is executed by this
+# suite or carries a documented exclusion, so the class cannot recur silently.
+bash "$SCRIPT_DIR/test-suite-coverage.sh" || exit $?
 # last, because it scans every file above: a config default this change swept out
 # cannot be reported by a check that ran before the sweep.
 bash "$SCRIPT_DIR/test-ctl.sh" || exit $?

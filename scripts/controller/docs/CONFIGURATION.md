@@ -80,8 +80,7 @@ that derives it or validates it elsewhere:
 
 This is shell-assignment syntax PARSED (not sourced as a script) by
 `controller_load_config` (`scripts/controller/lib.sh`) in every controller tool:
-one `NAME=value` per line; a value is expanded with `eval`, so a substitution
-such as `A=$(cmd)` still runs. A line that is not a blank, comment, or
+one `NAME=value` per line. A line that is not a blank, comment, or
 `NAME=value` assignment is REFUSED with its leading token and line number, and
 an assignment whose value expansion fails is refused under its key; neither is
 skipped. `$'...'` ANSI-C quoting remains supported, so a newline inside a value
@@ -91,6 +90,25 @@ naming the `mv`; the new name wins when both exist, and
 `CONTROLLER_CONFIG_HOST_FILE` replaces the search entirely. `ctl-doctor.sh`
 preflights the same assignments-only shape, but the loader itself now enforces
 it for every caller.
+
+### The expansion grammar (AGC-30 finding 9)
+
+**SUPPORTED in a value:** parameter expansion (`$NAME`, `${NAME}`, and the usual
+bash operators) over variables set EARLIER in the same load, and command
+substitution (`$(...)`) or backticks. **A single-quoted value is LITERAL** and is
+never expanded. Anything else — a heredoc, a redirect, a background `&`, a
+pipeline or a `;` command list outside a substitution — is REFUSED with its
+file, line and key, because the alternative is `eval`ing it. A substitution that
+FAILS is refused too; before this a silently-failing `$(...; false)` was carried
+as an empty value and the load reported success. FAILURE REPORTS NAME THE FILE,
+LINE AND KEY and never repeat the substituted command's own diagnostic, which
+may be the very value that must not appear in a read-only report.
+
+**A substitution is a command the file asks to run**, so a read-only load
+(`ctl-doctor.sh`) still executes it. That is the price of supporting command
+substitution at all and the reason this file is host-owned and never committed;
+the alternative (an inert loader) would change what every existing host file
+means.
 Set the selected
 Codex profile directories, shared Codex session database, controller checkout,
 OpenCode command if needed, chosen CMRU engine venv, and provider token-file
@@ -122,9 +140,9 @@ Useful settings:
 | `PI_CODING_AGENT_DIR` | pi's own agent dir (credentials, settings, sessions). A readiness probe MUST set it: `PI_CODING_AGENT_DIR=~/.pi-codex-<account> pi auth check --provider openai-codex`. A probe with `HOME=` answers `credentials_not_configured` for a healthy account, which reads exactly like a dead route. `pi-impl.sh` sets it per subscription route; `pi-review.sh` selects the account. A stale copy after `codex login` is re-seeded with `scripts/controller/pi-auth-reseed.py --from-codex-home <codex-home> --pi-account <account>` (dry-run first; it prints no token). |
 | `PI_CTL_PIDNS` | `on` or `off`: whether a model-facing bash runs under `pi-pidns-bash`'s bwrap (`--unshare-pid`, ephemeral /tmp, masked Docker socket). **Defaults to `off`** in `.env.controller` (operator 2026-12-05): the sandbox is right for a model shell and wrong for a controller that must reach a tmux pane it owns. The one value decides the controller pane AND the implementer path (`pi-impl.sh`); only `on`/`off` are accepted and anything else refuses the launch, so a typo cannot move the boundary. The pi-ctl **monitor** path still carries its own wrapper (`pi-ctl/core.mjs` `PI_CTL_PIDNS_WRAPPER`); whether it joins this switch is an open operator question (CTL-109). |
 | `E021_SOFT` / `E021_HARD` | The implementer's yield thresholds. Their DEFAULT is `context-policy.json`'s `soft_tokens`/`hard_tokens` (read by BOTH `pi-impl.sh` and `pi-ctx-extension.js`, so what the agent is TOLD and what the harness ENFORCES cannot disagree). Currently `220000`/`252000`: the soft threshold moved from 120000 (operator 2026-12-05) because an early yield is a LOSS for deepseek — measured, `agctl/docs/CONTEXT-ECONOMICS.md`. A caller may override both; they are validated at launch. |
-| `PI_TRANSPORT` | `print` (default, also when unset or empty) or `rpc`. `rpc` starts `pi-rpc-driver.py` instead of `pi -p --mode json -- <prompt>`: only the start of the argv changes, and a live run then accepts `state`, `steer`, `abort` and `compact` through `pi-run-ctl.sh`. A non-empty caller value beats `controller.local.env`, restored exactly like `PI_THINKING`; any other value is refused with exit 2 before the run name is claimed, and so is a missing or unreadable `pi-rpc-driver.py` beside the script. |
+| `PI_TRANSPORT` | `rpc` (**the estate default**, set in `.env.controller`) or `print`. Two different defaults must not be confused: **unset or empty still means `print`** in `pi-impl.sh` (a checkout that has no `pi-rpc-driver.py` must still launch), while **this estate ships `rpc`** explicitly. `rpc` starts `pi-rpc-driver.py` instead of `pi -p --mode json -- <prompt>`: only the start of the argv changes, and a live run then accepts `state`, `steer`, `abort` and `compact` through `pi-run-ctl.sh`. `print` is DEPRECATED for dispatches and must be named explicitly: the run it starts cannot be steered at all, so a dispatch needing one mid-flight correction has to be abandoned and re-run (AGC-50). A non-empty caller value beats `controller.local.env`, restored exactly like `PI_THINKING`; any other value is refused with exit 2 before the run name is claimed, and so is a missing or unreadable `pi-rpc-driver.py` beside the script. |
 | `PI_RUN_CTL_FROM` | Default sender recorded in a command queued by `pi-run-ctl.sh`; defaults to `controller` and is overridden per call by `--from <name>`. The name must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. |
-| `PI_RUN_MODE` | `implementer` (default) or `review`. Implementer bash and user `!`/`!!` commands run through the fixed PID namespace extension; extension discovery is disabled and worktree settings cannot replace it. Review mode puts the read-only set from `pi-review-argv` in the wrapper's own argv, refuses a `PI_EXTRA_ARGS` that would widen it, appends `review-prompt-rules.md` to every prompt and records `<runs-dir>/<run>.mode` plus `<runs-dir>/session-modes/<session-id>` (before pi on resume, after pi returns on a first launch). A resume requires an exact id in a session-mode record, `.thread`, or the bounded 64 KiB head of a run `.jsonl`; matching review mode or review material remains sticky across run names, including while a first review is running. Forced name reuse persists the old session mode before retiring its `.thread` and `.jsonl`, and refuses if that mode cannot be established. A caller implementer request on a recorded review is refused. Session records are monotonic. A value supplied only by `controller.local.env` is a default for launches that name none, never a request against a record. |
+| `PI_RUN_MODE` | `implementer` (default) or `review`. Implementer bash and user `!`/`!!` commands run through the fixed PID namespace extension; extension discovery is disabled and worktree settings cannot replace it. Review mode puts the read-only set from `pi-review-argv` in the wrapper's own argv, refuses a `PI_EXTRA_ARGS` that would widen it, appends `review-prompt-rules.md` to every prompt and records `<runs-dir>/<run>.mode` plus `<runs-dir>/session-modes/<session-id>` (before pi on resume, after pi returns on a first launch). A resume requires an exact id in a session-mode record, `.thread`, or the bounded 64 KiB head of a run `.jsonl`; matching review mode or review material remains sticky across run names, including while a first review is running. Forced name reuse persists the old session mode before retiring its `.thread` and `.jsonl`, and refuses if that mode cannot be established. A caller implementer request on a recorded review is refused. Session records are monotonic. A value supplied only by `controller.local.env` is a default for launches that name none, never a request against a record. **One-release alias of `AGENT_ROLE`** (AGC-10): `agent_role` reads it, so `PI_RUN_MODE=review` and `AGENT_ROLE=reviewer` are the same launch. The review argv it selects is `--no-extensions --no-mcp` only — the tool narrowing is reversed (2026-12-13). |
 | `PI_EXTRA_ARGS` | Extra pi argv elements, one per line. Refused for the launch contract `pi-impl.sh` owns. Extension load/disable spellings are classified once and refused in both modes: implementer mode must keep its fixed namespace extension, and review mode cannot enable extensions; review mode also refuses every extra element because its argv owns the tool selection. An explicitly exported empty value suppresses a `controller.local.env` value; unset allows that local value to be used. |
 | `CONTROLLER_OD_PREFER_EXPIRING` | Set to `1` to prefer the available Open Design account with the soonest recorded `window_end_epoch`; defaults to `0`. |
 | `CONTROLLER_OD_UNKNOWN_BLOCK_SECONDS` | Positive integer seconds to block an account when a 402 has no parseable reset time; defaults to `21600` (6 hours). |
@@ -152,10 +170,11 @@ Useful settings:
 | `CONTROLLER_REMOTE_PYTHON` | Interpreter for the weight calculation and `remote-gate.py`; needs `tomllib` (Python 3.11+). Defaults to `python3`. |
 | `CONTROLLER_REMOTE_GATE_WORKROOT` | Directory of the per-run throwaway worktree of `remote-gate.sh` (default `$CONTROLLER_HOME/remote-gate-work`). Set it outside every IDE workspace folder, for example `/tmp/ctl-remote-gate-work`; a relative value is made absolute. After a hard stop the worktree directory may remain: remove it with `git -C <repo> worktree remove --force <path>`; after a reboot or `/tmp` clear (directory gone) run `git -C <repo> worktree prune`. |
 | `CONTROLLER_REMOTE_GATE_PY`, `CONTROLLER_REMOTE_GATE_PY_REF` | Explicit `remote-gate.py` path, or the git ref (default `origin/main`) its `scripts/netcup/runner/remote-gate.py` is snapshotted from into `$CONTROLLER_HOME/tools/`. The runner never comes from the commit under test. |
-| `CONTROLLER_REMOTE_SLOTS`, `CONTROLLER_REMOTE_BUDGET_MB` | Slot model: `slots` flock slots (1..8, default 4) of `budget / slots` MiB each (default budget 5120, the gate slice's MemoryHigh). Keep one value for every caller of one host. Stop using the old program-dir tool before using this one; the controller replaces the old script with a shim. |
-| `CONTROLLER_REMOTE_WEIGHTS_FILE` | Measured-peak table (default `$CONTROLLER_HOME/remote-gate-weights.tsv`, sample `remote-gate-weights.tsv.example`). |
+| `CONTROLLER_REMOTE_SLOTS`, `CONTROLLER_REMOTE_BUDGET_MB`, `CONTROLLER_REMOTE_CPUS` | The slot model, host-owned on every decision: `slots` flock slots (1..8, default 4) of `budget / slots` MiB each (default budget 5120, the gate slice's MemoryHigh) and `cpus / slots` cores each. `CONTROLLER_REMOTE_CPUS` (default 8) is the host's own core count; it is REQUIRED for admission and refused by name when it cannot hold one core per slot. A lane takes `max(memory slots, cpu slots)`. Keep one value for every caller of one host. Stop using the old program-dir tool before using this one; the controller replaces the old script with a shim. |
+| `CONTROLLER_REMOTE_WEIGHTS_FILE` | Measured-peak table (default `$CONTROLLER_HOME/remote-gate-weights.tsv`, sample `remote-gate-weights.tsv.example`). A row is `<project-dir>:<lane>`, the lane's measured peak MiB, and an optional third column of measured CPU cores. |
+| `CONTROLLER_REMOTE_HEARTBEAT_S`, `CONTROLLER_REMOTE_HEARTBEAT_STALL_READS`, `CONTROLLER_REMOTE_HEARTBEAT_MAX_READS` | Liveness of a remote run (AGC-55), all required: seconds between reads of the host job's `heartbeat` (default 60; the job itself writes one every 10 s), how many consecutive UNCHANGED reads mean `stalled` (default 3, a positive whole number) and a hard cap on reads (default 360, about 6 h at the shipped cadence). Reads, never seconds, decide a stall, so no verdict depends on host speed. The record is `$CONTROLLER_HOME/remote-gate-liveness/<run>.heartbeat`. |
 | `CONTROLLER_REMOTE_WEIGHT_MB`, `CONTROLLER_REMOTE_SLOT_WAIT_S`, `CONTROLLER_REMOTE_WAIT_PSI`, `CONTROLLER_REMOTE_REPO_NAME`, `CONTROLLER_REMOTE_OUT` | Forced lane weight in MiB; seconds to wait for slots (default 7200, then exit 75); seconds the host job may wait for PSI (default 120); repository name on the host (default `vbpub`, this repository; never derived from the checkout directory name); result directory (default `$CONTROLLER_HOME/remote-gates`). |
-| `CONTROLLER_REMOTE_DRYRUN`, `CONTROLLER_REMOTE_DRY_HOLD` | Non-empty `CONTROLLER_REMOTE_DRYRUN` stops after slot admission (nothing is sent to the host); `CONTROLLER_REMOTE_DRY_HOLD` seconds to keep the slots, for a contention check. |
+| `CONTROLLER_REMOTE_DRYRUN`, `CONTROLLER_REMOTE_DRY_HOLD` | Non-empty `CONTROLLER_REMOTE_DRYRUN` stops after slot admission (nothing is sent to the host) and prints, besides the slot line, the resolved pass-through as `remote-gate.sh: EXTRA [<word>]...` and the run-gate argv it produces as `remote-gate.sh: run-gate argv: <lane> [<--base> <sha>] [<--> <extra...>]` (AGC-54: a wrong pass-through is visible in two seconds, not after a six-shard launch fails); `CONTROLLER_REMOTE_DRY_HOLD` seconds to keep the slots, for a contention check. |
 | `CONTROLLER_GATE_RUN_SCRIPT`, `CONTROLLER_REMOTE_GATE_SCRIPT` | Test injection for `chain-run.sh`: the launcher used for plain lanes and for `remote:<lane>` lanes. Default: `gate-run.sh` / `remote-gate.sh` next to `chain-run.sh`. A chain's logs and marker go to `CONTROLLER_LOGS_DIR`. |
 | `CONTROLLER_BACKUP_DIR` | Required by `ctl-state-backup.sh`: absolute directory for the state archives; must lie outside every git work tree. Keep it on a different volume than the state. |
 | `CONTROLLER_INIT_READONLY` | Set to `1` by `ctl-doctor.sh` only: `controller_init` then creates no directory and keeps the spelling of one that does not exist. `CONTROLLER_HOME_CONFIGURED`, `CONTROLLER_LOGS_DIR_CONFIGURED`, `CONTROLLER_RUNS_DIR_CONFIGURED` are exported by `controller_init` and hold the paths before symlinks are resolved (read by the doctor; never set them). |
@@ -164,13 +183,15 @@ Useful settings:
 | `CTX_HANDOFF_FILE` | The controller handover file (stale-state warning, read order, PreCompact note); defaults to `<state dir>/HANDOFF.md`. |
 | `CTX_INFORM_AT`, `CTX_URGE_AT`, `CTX_FORCE_AT` | Controller thresholds in tokens; defaults `200000`, `250000`, `300000`. Below INFORM the controller persists and plans a voluntary stop; from INFORM (stronger from URGE) it is asked to write the handover and launch `compact-resume.sh` detached; from FORCE `pre-tool-use` denies all but the handover writes and that launch, after the grace. An invalid or non-positive value uses the default. `CTX_SOFT_CONTROLLER` / `CTX_CONTROLLER_SOFT` are gone. |
 | `CTX_FORCE_GRACE` | Tool calls that still pass once FORCE is reached; default `5`; `0` denies at once. |
-| `RESUME_READ_TOTAL` (`resume-read.sh`) | Output budget in bytes the per-slice caps are scaled to fit; default `26500` (the Bash tool persists output above about 30,000 chars). `0` disables the scaling. |
+| `RESUME_READ_TOTAL` (`resume-read.sh`) | Output budget in bytes the per-slice caps are scaled to fit; default `28000` (the Bash tool persists output above about 30,000 chars). `0` disables the scaling. |
 | `RESUME_READ_CAP_<SLICE>` (`resume-read.sh`) | Per-slice byte caps (`PRIME`, `BLOCK`, `UPDATES`, `SECTION8`, `DECISIONS`, `GIT`, `STATE`, `SUCCESSOR`, `HEADINGS`); defaults sum to the budget for each role. |
 | `CTX_SOFT_AGENT` | Agent soft threshold in tokens; default `200000`. Below it an agent gets only the context marker; from it, finish or return PARTIAL with a handoff report. |
 | `CTX_HOOK_ROLE` | `agent` or `controller`: the live hook's name for the session-kind override (`--session-kind` and `CTX_SESSION_KIND` win). |
 | `CTX_EXTRACT_CMD` | The extract command `hooks/ctx-hooks.py` runs; defaults to `nyxloom-harness` on `PATH`. |
-| `CTX_READBACK_BUDGET_TOKENS` | Readback budget for a controller session; defaults to `30000` (a spawned session's controller passes a smaller flag or this variable). |
-| `CTX_READBACK_TAIL_PROSE_TOKENS` | Recent-prose tail of the readback; defaults to `10000`. Passed as `--tail-prose-tokens` only when the INSTALLED extract's `--help` lists that option (the 0.13.0 does not); otherwise it is left out and named in the record's `dropped` list. |
+| `CTX_READBACK_BUDGET_TOKENS` | Readback budget for a controller session. Its DEFAULT is `context-policy.json`'s `controller.readback_budget_tokens` (`30000`), so an override is only the env var; a spawned session's controller passes a smaller flag or this variable. |
+| `CTX_READBACK_TAIL_PROSE_TOKENS` | Recent-prose tail of the readback; its default is `context-policy.json`'s `controller.readback_tail_prose_tokens` (`10000`). Passed as `--tail-prose-tokens` only when the INSTALLED extract's `--help` lists that option (the 0.13.0 does not); otherwise it is left out and named in the record's `dropped` list. |
+| `CTX_ESTATE_BATCH_SECONDS` | The estate digest's batch bucket, in seconds. Its DEFAULT is `context-policy.json`'s `controller.estate_batch_seconds` (`180`), read by `hooks/ctx-hooks.py` through `_controller_value`; the variable is the caller's override. The bucket is also the collector's refresh slice, so the digest's detection latency is at most one bucket. |
+| `CTX_ESTATE_CMD` | The collector argv the PostToolUse hook runs (AGC-52). Its DEFAULT is DERIVED: `agctl estate --digest` from `PATH`. A hook test or a wrapper points it elsewhere; an absent collector is reported as `ESTATE FAILED`, never as silence. |
 | `CTX_READBACK_GOAL_FILE` | Optional file pinning the readback's goal anchor instead of the session's first prompt. Same probe rule as the tail: `--goal-file` is passed only when the installed extract lists it, else it is `dropped`. |
 | `CTX_READBACK_GOAL_PROMPT` | `1` adds the session's first prompt as the goal anchor (`--goal-prompt`); implied by `CTX_SESSION_KIND=spawned`; a controller does not get it unless set. `CTX_READBACK_GOAL_FILE` wins. `--goal-prompt` follows the same probe rule as the other two. |
 | `CTX_READBACK_REDACT_PATTERNS` | Regexes, one per line, forwarded to the extract as `--redact-pattern` (the flag `--redact-pattern` is repeatable too). A matching paragraph is replaced in the whole readback, tail included. The hook shows `<REGEX>` in every command it logs, stores or prints. When patterns are configured it also withholds the extract's error text from its records (nyxloom 0.13.0 prints an invalid pattern there) and rewrites the readback's `[redacted paragraph -- matched ...` placeholder lines to `[redacted paragraph]` (0.13.0 names the matching pattern there). A readback built by hand is not rewritten, so never put a literal secret into a pattern. An invalid regex makes the extract refuse, so the build fails closed. |
@@ -189,7 +210,8 @@ full old-literal → key → line mapping.
 
 | Key | Default | Script that used to carry it inline |
 |---|---|---|
-| `CODEX_RUN_MODE` | `implementer` | `codex-impl.sh` |
+| `AGENT_ROLE` | `implementer` | `lib.sh` `agent_role()` — the cross-harness role (AGC-10) |
+| `CODEX_RUN_MODE` | `implementer` | `codex-impl.sh` (one-release alias of `AGENT_ROLE`) |
 | `CONTROLLER_RUN_FORCE` | `0` | `codex-impl.sh`, `pi-impl.sh` |
 | `OPENCODE_COMMAND`, `OPENCODE_PROVIDER` | `opencode`, `opendesign_github2` | `opencode-impl.sh` |
 | `PI_CTL_BIN`, `PI_CTL_STARTUP_TIMEOUT_SECONDS` | `pi`, `30` | `pi-ctl-launch.sh` |
@@ -203,7 +225,7 @@ full old-literal → key → line mapping.
 | `CONTROLLER_GATE_PSI_WAIT_S` | `1800` | `gate-run.sh` |
 | `CONTROLLER_REMOTE_PYTHON`, `_SLOTS`, `_BUDGET_MB`, `_SLOT_WAIT_S`, `_DRY_HOLD`, `_GATE_PY_REF`, `_REPO_NAME`, `_WAIT_PSI` | `python3`, `4`, `5120`, `7200`, `0`, `origin/main`, `vbpub`, `120` | `remote-gate.sh` |
 | `RELEASE_PSI_LIMIT`, `RELEASE_PSI_POLL_SECONDS`, `BUILDX_BUILDER` | `25`, `20`, `default` | `release-from-wt.sh` |
-| `RESUME_READ_PROGRAM`, `RESUME_READ_TOTAL`, `RESUME_READ_CAP_<SLICE>` | `PROGRAM-2026-11-24`, `26500`, the nine caps | `resume-read.sh` (which now loads this configuration too) |
+| `RESUME_READ_PROGRAM`, `RESUME_READ_TOTAL`, `RESUME_READ_CAP_<SLICE>` | `PROGRAM-2026-11-24`, `28000`, the caps | `resume-read.sh` (which now loads this configuration too) |
 | `AGENT_DEV_HOST`, `AGENT_DEV_WAIT_S` | `v1001`, `900` | `dev` |
 | `CONTROLLER_OD_PREFER_EXPIRING` | `0` | `opendesign-accounts.py` |
 
@@ -214,14 +236,14 @@ did not agree with; it now reads the policy through `controller_policy_threshold
 And `CONTROLLER_GATE_SLOTS`/`RUN_GATE_PROFILE` stay OUT of this file, as the list
 above says: both are read through a named accessor in `lib.sh` instead.
 
-## `context-policy.json` (pi implementer context signals)
+## `context-policy.json` (controller and pi policy)
 
 Committed beside `pi-impl.sh`, not under `$CONTROLLER_HOME`. The extension
 reads it at every implementer launch. A missing or unreadable file refuses the
 launch. `pi-impl.sh` validates the two THRESHOLDS (`soft_tokens`/`hard_tokens`
 when `E021_SOFT`/`E021_HARD` are unset) before the claim, and its rendered
-block uses those values; the rest of the policy is checked only inside pi: an
-invalid other field or a bad variable fails the run there, it ends `ERROR`, the
+block uses those values; pi-only fields are checked inside pi: an
+invalid pi field or bad variable fails that run there, it ends `ERROR`, the
 reason is in `<run>.err`, and the run name is used up (`CONTROLLER_RUN_FORCE=1`
 retires its records). No text in `texts.how` may name `{how}`.
 
@@ -234,6 +256,25 @@ retires its records). No text in `texts.how` may name `{how}`.
 | `hard_grace_calls` | Tool calls that still run after the forced yield begins; default `8`. |
 | `hard_max_blocked` | Blocked calls tolerated after the grace before the run is ended; default `8`. |
 | `texts` | The note texts. Fields: `{used} {window} {soft} {hard} {left} {run} {prime} {how}`. `blocked` and `blocked_repeat` must start with `[context] Blocked`, which `pi-impl.sh` reads to classify `CONTEXT-BLOCKED`. |
+
+`controller.keepalive.observed` is keyed by exact provider and `requestedModel`.
+Each entry supplies `observed_safe_ping_age_seconds`,
+`response_anchor_margin_seconds` and `window_seconds`; eligible response ages
+are `[observed age - margin - window, observed age - margin)`. A real assistant
+record carries NO `provider` field, so the reader looks up that exact entry only
+when the record names a provider, and otherwise resolves by `requestedModel`
+with exactly ONE provider claiming that model; zero claimants and two claimants
+are both `unknown` (ambiguity is refused, never guessed) and the watcher does
+not arm. The transcript's `promptCacheRequested` remains a separate requested
+lower bound and is never
+used as the observed age. The measured Open Design DeepSeek entry is 6900 s
+safe age minus 300 s response margin with a 600 s window (6000-6600 s, 100-110
+minutes). Anthropic model entries use 3600/60/240 s: configured policy whose
+numbers currently preserve the prior 3300-3540 s window, not a constant the
+script holds. Missing provider/model observations stay `unknown` and do not
+fall back to a one-hour window. The script retains the operator's named
+110/100-minute DeepSeek values as provenance, and the controller suite asserts
+that the policy-derived endpoints agree.
 
 ## `hosts.local.json`
 

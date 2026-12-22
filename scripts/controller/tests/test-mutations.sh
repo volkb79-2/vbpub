@@ -13,7 +13,7 @@ unset PI_TEST_FOCUS
 unset PI_CTL_CORE_MODULE
 unset CONTROLLER_OD_STATE CONTROLLER_OD_PREFER_EXPIRING CONTROLLER_OD_UNKNOWN_BLOCK_SECONDS OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2
 unset CONTROLLER_OD_ACCOUNTS_SCRIPT OPENCODE_COMMAND OPENCODE_MODEL OPENCODE_PROVIDER OPENCODE_IMPL_SCRIPT
-unset PI_IMPL_SCRIPT PI_PIDNS_WORKER_SCRIPT PI_PIDNS_WRAPPER_SCRIPT
+unset PI_IMPL_SCRIPT PI_PIDNS_WORKER_SCRIPT PI_PIDNS_WRAPPER_SCRIPT CODEX_REVIEW_SCRIPT
 # The pi seams pi-review.sh exports for its own child, and the review budget: an
 # ambient PI_EXTRA_ARGS (exactly what a review launcher exports) would refuse or
 # widen every launch these mutants are judged through.
@@ -34,7 +34,7 @@ if ! CONTROLLER_TEST_PARALLEL_OD_STARTS=0 bash "$SCRIPT_DIR/test-wrappers.sh" > 
   exit 1
 fi
 echo 'PASS unmutated wrapper tests before wrapper mutation checks'
-for baseline in test-job-check.sh test-hardening-tools.sh test-controller-config.sh test-gate-slots.sh test-pi-impl.sh test-pi-pidns.sh test-pi-review.sh test-pi-ctl.sh test-pi-ctl-send.sh; do
+for baseline in test-job-check.sh test-hardening-tools.sh test-controller-config.sh test-gate-slots.sh test-pi-impl.sh test-pi-pidns.sh test-pi-review.sh test-pi-ctl.sh test-pi-ctl-send.sh test-review-adjudication.sh; do
   if ! bash "$SCRIPT_DIR/$baseline" > "$ROOT/${baseline%.sh}-unmutated.log" 2>&1; then
     cat "$ROOT/${baseline%.sh}-unmutated.log" >&2
     echo "FAIL: unmutated $baseline must pass before its mutants are judged" >&2
@@ -72,6 +72,11 @@ expect_killed compact-resume-no-changed-receipt \
 expect_killed compact-resume-no-session-id-check \
   env COMPACT_RESUME_SCRIPT="$ROOT/mutants/scripts/controller/compact-resume-no-session-id-check" \
     bash "$SCRIPT_DIR/test-compact-resume.sh"
+# A6: the socket seam lives in resume-lib.sh, which the wrapper sources from its own
+# directory, so this mutant is a VARIANT DIRECTORY addressed as its compact-resume.sh.
+expect_killed resume-lib-socket-ignored \
+  env COMPACT_RESUME_SCRIPT="$ROOT/mutants-resume-socket-ignored/scripts/controller/compact-resume.sh" \
+    bash "$SCRIPT_DIR/test-compact-resume.sh"
 expect_killed compact-receipt-any-source \
   env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/compact-receipt-any-source" \
     bash "$SCRIPT_DIR/test-ctx-hooks.sh"
@@ -89,10 +94,81 @@ for pi_review_mutant in \
     env PI_REVIEW_SCRIPT="$ROOT/mutants/scripts/controller/$pi_review_mutant/pi-review.sh" \
       bash "$SCRIPT_DIR/test-pi-review.sh"
 done
+# Unit 4's A4: the SHARED adjudication helpers live in lib.sh, so their mutants
+# are judged by the lib-level test that names the behaviour (test-pi-review.sh
+# exercises them only through a wrapper, which would not kill a lib mutant that
+# the wrapper never reaches).
+for review_adjudication_mutant in \
+  review-adjudication-foreign-any-trailer review-adjudication-verdict-overwrites \
+  review-adjudicate-any-outcome-clean review-adjudicate-no-foreign review-trailer-drift; do
+  expect_killed "$review_adjudication_mutant" \
+    env LIB_SCRIPT="$ROOT/mutants/scripts/controller/$review_adjudication_mutant.sh" \
+      bash "$SCRIPT_DIR/test-review-adjudication.sh"
+done
+# Step 5: REVIEW-FIXED-TREE must never join the red list.
+expect_killed job-check-fixed-tree-red \
+  env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-fixed-tree-red.sh" bash "$SCRIPT_DIR/test-job-check.sh"
+expect_killed ctl-status-fixed-tree-red \
+  env CTL_STATUS_SCRIPT="$ROOT/mutants/scripts/controller/ctl-status-fixed-tree-red.sh" bash "$SCRIPT_DIR/test-ctl-status.sh"
+# ADJUDICATION-SKIPPED: the wrapper must SAY it, and each of the three readers
+# must SHOW it. A silent wrapper leaves the launch unexplained; a silent reader
+# leaves an unverified review reading as a clean run.
+expect_killed review-adjudication-skip-silent \
+  env CODEX_REVIEW_SCRIPT="$ROOT/mutants/scripts/controller/review-adjudication-skip-silent/review-adjudication-skip-silent.sh" \
+    bash "$SCRIPT_DIR/test-ctl-limits.sh"
+expect_killed job-check-adjudication-skip-silent \
+  env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-adjudication-skip-silent.sh" \
+    bash "$SCRIPT_DIR/test-job-check.sh"
+expect_killed ctl-status-adjudication-skip-silent \
+  env CTL_STATUS_SCRIPT="$ROOT/mutants/scripts/controller/ctl-status-adjudication-skip-silent.sh" \
+    bash "$SCRIPT_DIR/test-ctl-status.sh"
+expect_killed job-status-adjudication-skip-silent \
+  env JOB_STATUS_SCRIPT="$ROOT/mutants/scripts/controller/job-status-adjudication-skip-silent.sh" \
+    bash "$SCRIPT_DIR/test-pi-review.sh"
 expect_killed ctl-infra-attention-threshold \
   env CTL_STATUS_SCRIPT="$ROOT/mutants/scripts/controller/ctl-status-infra.sh" bash "$SCRIPT_DIR/test-ctl-status.sh"
 expect_killed ctl-pause-newer-than-pass \
   env CTL_STATUS_SCRIPT="$ROOT/mutants/scripts/controller/ctl-status-flag.sh" bash "$SCRIPT_DIR/test-ctl-status.sh"
+# AGC-31: the two defects the AGC-20 wiring shipped with. Judged through the test's
+# CTL_RESTART_CHECK_SCRIPT seam, so the mutant is the SUBJECT rather than the real file.
+expect_killed route-relaunch-hardcoded-quit \
+  env ROUTE_RELAUNCH_SCRIPT="$ROOT/mutants/scripts/controller/route-relaunch-hardcoded-quit.sh" bash "$SCRIPT_DIR/test-route-relaunch.sh"
+expect_killed ctl-restart-check-drop-last-candidate \
+  env CTL_RESTART_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/ctl-restart-check-drop-last-candidate.sh" bash "$SCRIPT_DIR/test-ctl-restart-check.sh"
+expect_killed ctl-restart-check-apply-any-route \
+  env CTL_RESTART_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/ctl-restart-check-apply-any-route.sh" bash "$SCRIPT_DIR/test-ctl-restart-check.sh"
+# AGC-31: the resolver, and the join that must hand its tuple to the executor. Each mutant is
+# judged through its test's OWN subject seam, so the mutant is what is measured.
+expect_killed route-resolve-guess-provider \
+  env ROUTE_RESOLVE_SCRIPT="$ROOT/mutants/scripts/controller/route-resolve-guess-provider.sh" bash "$SCRIPT_DIR/test-route-resolve.sh"
+expect_killed ctl-restart-check-drop-resolved-tuple \
+  env CTL_RESTART_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/ctl-restart-check-drop-resolved-tuple.sh" bash "$SCRIPT_DIR/test-ctl-restart-check.sh"
+# AGC-26 want 2: the helper that CARRIES the request out. Judged through its own subject seam.
+expect_killed ctl-relaunch-run-compact-idle-bar \
+  env CTL_RELAUNCH_RUN_SCRIPT="$ROOT/mutants/scripts/controller/ctl-relaunch-run-compact-idle-bar.py" bash "$SCRIPT_DIR/test-ctl-relaunch-run.sh"
+expect_killed ctl-relaunch-run-hardcoded-quit \
+  env CTL_RELAUNCH_RUN_SCRIPT="$ROOT/mutants/scripts/controller/ctl-relaunch-run-hardcoded-quit.py" bash "$SCRIPT_DIR/test-ctl-relaunch-run.sh"
+# AGC-32: the SUBSCRIPTION account's selector must survive all three links of the join --
+# resolve (the guard), forward (route-relaunch.sh), hand over (ctl-restart-check.sh).
+expect_killed ctl-restart-check-drops-agent-dir \
+  env CTL_RESTART_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/ctl-restart-check-drops-agent-dir.sh" bash "$SCRIPT_DIR/test-ctl-restart-check.sh"
+expect_killed route-relaunch-drops-agent-dir \
+  env ROUTE_RELAUNCH_SCRIPT="$ROOT/mutants/scripts/controller/route-relaunch-drops-agent-dir.sh" bash "$SCRIPT_DIR/test-route-relaunch.sh"
+expect_killed route-resolve-relative-agent-home \
+  env ROUTE_RESOLVE_SCRIPT="$ROOT/mutants/scripts/controller/route-resolve-relative-agent-home.sh" bash "$SCRIPT_DIR/test-route-resolve.sh"
+# The pane must RUN the harness the marker names, and a pi request must be WRITABLE at all:
+# both are measured defects of 2026-12-15, not hypotheticals.
+expect_killed ctl-relaunch-run-any-harness-in-any-pane \
+  env CTL_RELAUNCH_RUN_SCRIPT="$ROOT/mutants/scripts/controller/ctl-relaunch-run-any-harness-in-any-pane.py" bash "$SCRIPT_DIR/test-ctl-relaunch-run.sh"
+expect_killed ctl-relaunch-claude-preflight-for-pi \
+  env CTL_RELAUNCH_SCRIPT="$ROOT/mutants/scripts/controller/ctl-relaunch-claude-preflight-for-pi.py" bash "$SCRIPT_DIR/test-ctl-relaunch.sh"
+expect_killed ctl-relaunch-arm-not-detached \
+  env CTL_RELAUNCH_SCRIPT="$ROOT/mutants/scripts/controller/ctl-relaunch-arm-not-detached.py" bash "$SCRIPT_DIR/test-ctl-relaunch.sh"
+# AGC-32: the launcher must PUT the agent directory in the PANE env, or the subscription
+# account is silently not selected.
+expect_killed pi-ctl-launch-drops-agent-dir \
+  env PI_CTL_LAUNCH_SCRIPT="$ROOT/mutants/scripts/controller/pi-ctl-launch-drops-agent-dir/pi-ctl-launch-drops-agent-dir.sh" \
+      PI_CTL_REPO_ROOT="$REPO_ROOT" bash "$SCRIPT_DIR/test-pi-ctl.sh"
 expect_killed job-empty-final-message-detector \
   env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-empty-final.sh" bash "$SCRIPT_DIR/test-job-check.sh"
 expect_killed job-tool-call-case-detection \
@@ -103,6 +179,10 @@ expect_killed job-gate-evidence-binding \
   env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-gate-binding.sh" bash "$SCRIPT_DIR/test-job-check.sh"
 expect_killed job-gate-final-verdict \
   env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-gate-final-verdict.sh" bash "$SCRIPT_DIR/test-job-check.sh"
+expect_killed job-gate-lane-binding \
+  env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-gate-lane-binding.sh" bash "$SCRIPT_DIR/test-job-check.sh"
+expect_killed job-gate-project-binding \
+  env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-gate-project-binding.sh" bash "$SCRIPT_DIR/test-job-check.sh"
 expect_killed job-report-head-binding \
   env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-report-head.sh" bash "$SCRIPT_DIR/test-job-check.sh"
 expect_killed job-reasoning-end-classification \
@@ -238,6 +318,8 @@ expect_killed docs-rules-stale-last-text \
   env RULES_SOURCE="$ROOT/mutants/scripts/controller/RULES-stale-last-text.md" bash "$SCRIPT_DIR/test-wrappers.sh"
 expect_killed opencode-default-provider \
   env OPENCODE_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/opencode-default-provider.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
+expect_killed opencode-name-unclaimed \
+  env OPENCODE_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/opencode-name-unclaimed.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
 for pi_case in \
   pi-prompt-absolute:prompt-absolute pi-worktree-exists:worktree-exists \
   pi-session-id-guard:session-id pi-mode-guard:mode pi-run-name-guard:run-name \
@@ -557,6 +639,8 @@ expect_killed usage-retry-dated-parser \
   env CONTROLLER_LIB_SCRIPT="$ROOT/mutants/scripts/controller/usage-retry-time-only-lib.sh" bash "$SCRIPT_DIR/test-hardening-tools.sh"
 expect_killed build-readback-budget-minimum \
   env BUILD_READBACK_SCRIPT="$ROOT/mutants/scripts/controller/build-readback-budget-minimum.py" bash "$SCRIPT_DIR/test-hardening-tools.sh"
+expect_killed ctx-hooks-readback-budget-literal \
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/hooks/ctx-hooks-readback-budget-literal.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 expect_killed ctx-hooks-unknown-tail-option \
   env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-unknown-tail-option.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 expect_killed ctx-hooks-error-uses-help-tail \
@@ -668,7 +752,7 @@ for gate_run_profile_mutant in default override; do
   expect_killed "gate-run-profile-$gate_run_profile_mutant" \
     env GATE_RUN_SCRIPT="$ROOT/mutants/scripts/controller/gate-run-profile-$gate_run_profile_mutant.sh" bash "$SCRIPT_DIR/test-hardening-tools.sh"
 done
-for remote_gate_mutant in identity allow-list project-dir-guard slot-roundup weight-min oom-delta budget-verdict verdict-anchor verdict-shard commit-binding commit-binding-unanchored slot-descriptors base-forward api-override runner-ref base-passthrough base-twice \
+for remote_gate_mutant in identity allow-list project-dir-guard slot-roundup weight-min oom-delta oom-slice-attribution oom-lane-local-ignored oom-any-cgroup-event verdict-anchor verdict-shard commit-binding commit-binding-unanchored slot-descriptors base-forward api-override runner-ref base-passthrough base-twice \
                           name-truncates-pid private-out-dir \
                           api-switch-ignored api-switch-lax \
                           old-env-silent old-env-one-dropped old-env-py-name old-env-dry-hold weights-unreadable-silent weights-missing-warns repo-name-default snapshot-fixed-name snapshot-leftover; do

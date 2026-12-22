@@ -5,17 +5,67 @@
 # to the script that already implements it (nothing changes behaviour here).
 #
 # usage: ctl [-H|--harness pi|codex|claude|opencode] <verb> [args...]
+# `-H` is a ctl-level flag and MUST precede the verb, e.g. `ctl -H claude start ...`.
 #
 # verbs:
-#   start    -H pi|codex|claude    start (or resume) a controller/window
-#   resume   -H pi                 resume the role's recorded session
-#   restart  -H pi|claude --compact|--new
+#   new      <project> --account LABEL
+#                                  create STATE.md from the shipped skeleton and print the exact launch line
+#   start    (with -H pi|codex|claude) start (or resume) a controller/window (opencode is REFUSED; see `ctl harness`)
+#   resume   (with -H pi|claude) resume the role's recorded session (claude takes the id)
+#   restart  (with -H pi|claude) --compact|--new
 #                                  replace a pane's context (compact retains jobs,
 #                                  new is a clean slate)
-#   job      -H pi|codex|opencode  run an implementation job to completion
-#   review   -H pi|codex           run a review to completion
+#   job      (with -H pi|codex|opencode|claude) run an implementation job to completion
+#   review   (with -H pi|codex|claude) run a review to completion
+#
+# EVERY VERB also takes `-r|--role implementer|reviewer|series-reviewer`, the
+# cross-harness role (AGC-10). It is exported as AGENT_ROLE and the harness
+# launchers resolve it through `agent_role`, so `-r reviewer` means the same
+# thing on pi, codex and claude. `review` defaults to reviewer and `job` to
+# implementer, so the flag is only needed for `series-reviewer`.
+#   compact                        ONE call for the whole self-compaction path (claude pane)
+#   state                          persistence-file operations (currently prune STATE.md)
+#   state prune                    plan or atomically apply caller-selected STATE.md sections
+#   decisions                      the decision file's lifecycle (AGC-60): print the disposition
+#                                  report for one state directory — KEEP / FOLD-CANDIDATE / RETIRE per
+#                                  entry, from the entry's own lines, never from age — and write
+#                                  nothing. The cap is ADVISORY: nothing acts on a byte count.
+#   decisions archive <ID>         rotate exactly ONE retire-class entry, whole and losslessly, into
+#                                  DECISIONS-archive.md and leave a pointer naming it. The
+#                                  CONTROLLER picks the id; there is no bulk form and no --retired.
+#                                  `ctl compact` reports the same dispositions in its receipt.
+#   persistence                    the pre-compaction READ GEOMETRY of every persistence file a
+#                                  successor's read slices (plan.yaml, STATE.md, the NEWEST handoff
+#                                  block, DECISIONS.md): bytes, the DECLARED and the EFFECTIVE cap,
+#                                  the share served and the bytes omitted. Report only, and the cap
+#                                  is ADVISORY: nothing here refuses a write on a byte count.
+#   persistence --move plan:<KEY> --move 'state:<HEADING TEXT>'
+#                                  MOVE a controller-named block WHOLE into an archive beside the
+#                                  file and leave a pointer that names it, in ONE call, planned and
+#                                  applied as one operation. The CONTROLLER picks what leaves - there
+#                                  is no size heuristic and no bulk form (`--plan-only` previews).
+#                                  STATE moves append to STATE-archive.md, the file `ctl compact`
+#                                  rotates into; a plan move archives beside the plan file.
+#   relaunch                       record a request for THIS session to be replaced on a
+#                                  new route (AGC-26): a marker, never an exit or a launch
+#   relaunch-run <marker>          the DETACHED helper that CARRIES the request out (idle
+#                                  boundary -> the harness's OWN exit verb -> pane_dead ->
+#                                  respawn with the marker's route). Launch it with
+#                                  setsid nohup, never from the session it is about.
 #   send                           queue one peer message into a pi inbox
+#   steer  <pane> <file>           deliver text into a RUNNING pane, on ANY harness
+#                                  (AGC-19: the mechanism is the pane, not the harness)
+#   pane   <send|send-text|read|wait-idle|exists> <pane> [arg]
+#                                  the harness-neutral pane contract itself; `read` prints
+#                                  the visible screen, `wait-idle` waits for it to stop moving.
+#                                  NOT a message bus, and it does not prove the harness
+#                                  SUBMITTED a paste -- a busy composer can hold one.
+#   wait-pane <pane> [SECS]        shorthand for `pane wait-idle`
 #   status                         read-only controller snapshot
+#   gate-slots [host]              READ-ONLY remote-gate admission occupancy: per slot HELD (with the
+#                                  holder's pid, run, weight and start) or FREE, `STALE-RECORD` when a
+#                                  record survives a free flock. Pass-through to
+#                                  `remote-gate.sh status --occupancy`; it takes no lock.
 #   config                         which configuration layers are read
 #   accounts                       account label -> provider -> home
 #   models                         the provider's model catalog
@@ -40,9 +90,15 @@ refuse() { # $1 = message, $2 = remedy
 }
 
 harness=pi
+role=''
 while (($#)); do
   case $1 in
     -H|--harness) harness=${2:-}; [[ -n $harness ]] || refuse 'the -H|--harness flag needs a harness name'; shift 2 ;;
+    # The ROLE is a cross-harness fact (AGC-10), so `ctl` asks for it once
+    # instead of making every caller learn which harness spells it how. An
+    # explicit `-r` wins; `AGENT_ROLE` in the caller's environment is the
+    # fallback the launchers already read for themselves.
+    -r|--role) role=${2:-}; [[ -n $role ]] || refuse 'the -r|--role flag needs a role'; shift 2 ;;
     -h|--help|help) usage; exit 0 ;;
     --) shift; break ;;
     *) break ;;
@@ -50,33 +106,83 @@ while (($#)); do
 done
 verb=${1:-help}
 shift || true
+# A role named here is exported as `AGENT_ROLE`, the one name every launcher
+# resolves through `agent_role`. The launchers still accept their own alias, so
+# an operator who has not migrated is not broken by this existing.
+if [[ -n $role ]]; then
+  # Validate HERE, so a typo dies at the operator's own entry point instead of
+  # reaching a launcher and starting under whatever its default happens to be.
+  # This is a CLOSED vocabulary, not a second implementation of `agent_role`'s
+  # precedence: `ctl` does not source lib.sh (line 3 says why), so it cannot
+  # call that resolver, and duplicating its origin logic here would be the
+  # CTL-126 hazard. The launchers still resolve the exported value themselves.
+  case $role in
+    implementer | reviewer | review | series-reviewer) ;;
+    *)
+      refuse "ctl: -r|--role must be implementer, reviewer or series-reviewer (got '$role')" \
+        'these are the roles every harness resolves through AGENT_ROLE'
+      ;;
+  esac
+  # `review` is the older spelling of `reviewer`; export the canonical one so a
+  # reader of the child's environment sees a single vocabulary.
+  [[ $role != review ]] || role=reviewer
+  export AGENT_ROLE=$role
+fi
 
 run() { # $1 = script name in this directory; remaining = its argv
   local script=$1; shift
   [[ -x $SELF_DIR/$script || -r $SELF_DIR/$script ]] || refuse "the backend $script is missing" 'reinstall the controller kit'
-  exec bash "$SELF_DIR/$script" "$@"
+  # A backend's INTERPRETER is its own: a .py backend run through bash is a syntax error that
+  # reads as a broken tool. Every other backend stays a bash script, unchanged.
+  case $script in
+    *.py) exec python3 "$SELF_DIR/$script" "$@" ;;
+    *) exec bash "$SELF_DIR/$script" "$@" ;;
+  esac
 }
 
 case $verb in
+  new) run ctl-new.py "$@" ;;
   start)
     case $harness in
       pi) run pi-ctl-launch.sh "$@" ;;
       codex) run codex-tmux.sh "$@" ;;
-      claude)
-        command -v claude-od >/dev/null 2>&1 || refuse 'claude-od is not on PATH' 'install the claude-od launcher or use -H pi'
-        exec claude-od "$@" ;;
+      # A claude "start" is a NEW (or resumed) session in its OWN detached tmux window in the
+      # caller's session - never an exec into the caller's shell, which left no pane to resume,
+      # read or restart (operator, 2026-12-14: "it automatically opens in a new window. this is
+      # valuable, should be default").
+      claude) run claude-window.sh "$@" ;;
       opencode) refuse 'there is no pane starter for opencode' 'use: ctl job -H opencode …' ;;
       *) refuse "unknown harness: $harness" 'use pi, codex, claude or opencode' ;;
     esac ;;
   resume)
     case $harness in
       pi) run pi-ctl-launch.sh "$@" ;;
-      *) refuse "resume is implemented for pi only (pi-ctl-launch resumes a recorded role)" 'use: ctl start -H codex …' ;;
+      claude) run claude-window.sh --resume "$@" ;;
+      *) refuse "resume is implemented for pi (a recorded role) and claude (--resume <session id>)" 'use: ctl start -H codex …' ;;
     esac ;;
   restart)
     mode='' args=()
     for arg in "$@"; do
-      case $arg in --compact|--new) mode=${arg#--} ;; *) args+=("$arg") ;; esac
+      case $arg in
+        --compact|--new)
+          # AGC-80: the two modes differ in whether background jobs survive, and a loop that
+          # OVERWRITES `mode` makes the last flag win silently -- `--compact --new` reads as
+          # "compact THEN new" and does the opposite of what it says. The rest of this case arm
+          # refuses conflicting input three times, so silently accepting it here was the exception.
+          if [[ -n $mode && $mode != "${arg#--}" ]]; then
+            # Name BOTH, and name what the discarded one would have done: a refusal that only says
+            # "conflict" leaves the caller guessing which half of their intent was thrown away.
+            if [[ ${arg#--} == new ]]; then
+              refuse "restart was given --$mode AND --new; they are mutually exclusive" \
+                'a repeated flag is harmless, but --new would silently have won and DISCARDED the background jobs --compact keeps'
+            else
+              refuse "restart was given --$mode AND --compact; they are mutually exclusive" \
+                'a repeated flag is harmless, but --compact would silently have won and KEPT the background jobs --new discards'
+            fi
+          fi
+          mode=${arg#--} ;;
+        *) args+=("$arg") ;;
+      esac
     done
     [[ -n $mode ]] || refuse 'restart needs --compact (keep background jobs) or --new (clean slate)' \
       'pi: ctl restart -H pi --compact <pane> <guidance> <prompt> <log>'
@@ -91,17 +197,55 @@ case $verb in
     case $harness in
       pi) run pi-impl.sh "$@" ;;
       codex) run codex-impl.sh "$@" ;;
-      opencode) run opencode-impl.sh "$@" ;;
-      *) refuse "unknown harness: $harness" 'use pi, codex or opencode' ;;
+      # REMOVED IN THIS MILESTONE (AGC-21 record §16.2, operator). AGC-29: this arm used to
+      # `run opencode-impl.sh`, which contradicted the removal decision silently, and the
+      # `harness` table BELOW derived from these arms so table and code agreed while both
+      # were wrong. The refusal names what DOES work. The launcher files stay on disk: the
+      # decision is dated and reversible, and deleting them would erase the record of it.
+      opencode) refuse 'opencode support is REMOVED in this milestone' 'use: ctl job -H pi|codex|claude …' ;;
+      claude) run h-claude-job.sh "$@" ;;
+      *) refuse "unknown harness: $harness" 'use pi, codex, opencode or claude' ;;
     esac ;;
   review)
     case $harness in
       pi) run pi-review.sh "$@" ;;
       codex) run codex-review.sh "$@" ;;
-      *) refuse "review is implemented for pi and codex" 'use: ctl review -H pi …' ;;
+      claude) run h-claude-review.sh "$@" ;;
+      *) refuse "review is implemented for pi, codex and claude" 'use: ctl review -H pi …' ;;
     esac ;;
+  compact) run ctl-compact.py "$@" ;;
+  state)
+    subverb=${1:-}; shift || true
+    case $subverb in
+      prune) run ctl-state-prune.py "$@" ;;
+      *) refuse "unknown state operation: ${subverb:-<missing>}" 'use: ctl state prune --help' ;;
+    esac ;;
+  decisions) run ctl-decisions.py "$@" ;;
+  persistence) run ctl-persistence.py "$@" ;;
+  relaunch)
+    # AGC-26: records a REQUEST for this session to be replaced on a new route. It exits
+    # nothing and launches nothing (the helper does that, from the marker), so it is safe to
+    # call from inside the session it is about -- which is the whole point.
+    run ctl-relaunch.py "$@" ;;
+  relaunch-run)
+    # The DETACHED helper that CARRIES a request out: idle boundary -> the harness's own exit
+    # verb -> pane_dead -> respawn with the marker's route. It must be launched DETACHED
+    # (`setsid nohup ctl relaunch-run <marker> &`), never from the session it is about: that
+    # session is the one about to exit.
+    run ctl-relaunch-run.py "$@" ;;
   send) run pi-ctl-send.sh "$@" ;;
+  steer)
+    # EVERY harness, because the mechanism is the PANE, not the harness (AGC-19).
+    # `codex-tmux.sh --steer` keeps its own stricter receipt for codex; this arm
+    # no longer routes through it, so a Codex caller that wants the receipt asks
+    # for it by name instead of getting it only for one harness.
+    run ctl-pane.sh send "$@" ;;
+  pane) run ctl-pane.sh "$@" ;;
+  wait-pane) shift; run ctl-pane.sh wait-idle "$@" ;;
   status) run ctl-status.sh "$@" ;;
+  # Pure pass-through, like every verb here: the READ lives in remote-gate.sh (it needs the slot geometry and
+  # the record format, which ctl does not know), and this arm only forwards the arguments unchanged.
+  gate-slots) run remote-gate.sh status --occupancy "$@" ;;
   models) run codex-models.sh "$@" ;;
   doctor) run ctl-doctor.sh "$@" ;;
   accounts)
@@ -130,11 +274,15 @@ case $verb in
     fi
     printf 'caller environment: wins over both\n' ;;
   harness)
+    # THIS TABLE IS A COPY OF THE `case $verb` ARMS BELOW and has lied once
+    # (claude printed `job -  review -` while `ctl:106`/`ctl:113` dispatch both).
+    # tests/test-ctl.sh derives every row from the dispatcher arms, so an edit to
+    # one and not the other is a failing witness rather than a false promise.
     printf 'harness   pane   resume   job   review   restart\n'
     printf 'pi        yes    yes      yes   yes      compact|new\n'
     printf 'codex     yes    no       yes   yes      -\n'
-    printf 'claude    yes    no       -     -        compact|new\n'
-    printf 'opencode  no     -        yes   -        -\n' ;;
+    printf 'claude    yes    yes      yes   yes      compact|new\n'
+    printf 'opencode  no     -        -     -        -\n' ;;
   help) usage; exit 0 ;;
   *) printf 'ctl: unknown verb: %s\n' "$verb" >&2; usage >&2; exit 2 ;;
 esac

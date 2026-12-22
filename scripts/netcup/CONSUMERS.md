@@ -148,7 +148,7 @@ Start the restore with the confirmed server ID and ISO path:
 
 ```bash
 ./install-restore-iso.py start 804027 \
-  --iso ../truenas/golden-iso/artifacts/truenas-27-unattended-restore.iso \
+  --iso ../../truenas/unchained/golden-iso/artifacts/truenas-27-unattended-restore.iso \
   --yes
 ./install-restore-iso.py status 804027
 ```
@@ -169,13 +169,13 @@ and verify SSH plus the boot pool:
   --restore-complete \
   --ssh-host <host> \
   --ssh-host-key-alias '[<host-address>]:2223' \
-  --ssh-identity-file "$(../../libraries/cowtree/repo-path vm-lab --project scripts/truenas)/golden-source-27-20GiB/root_ed25519" \
-  --ssh-known-hosts "$(../../libraries/cowtree/repo-path vm-lab --project scripts/truenas)/golden-source-27-20GiB/restore-known_hosts" \
+  --ssh-identity-file "$(../../libraries/cowtree/repo-path vm-lab --project truenas/unchained)/golden-source-27-20GiB/root_ed25519" \
+  --ssh-known-hosts "$(../../libraries/cowtree/repo-path vm-lab --project truenas/unchained)/golden-source-27-20GiB/restore-known_hosts" \
   --yes
 ```
 
-(The golden-source VM is owned by `scripts/truenas`; its `vm-lab` folder is the repo path resolver's answer, the plain
-`scripts/truenas/vm-lab/` or a CoW subvolume, so the commands ask the resolver instead of naming a folder.)
+(The golden-source VM is owned by `truenas/unchained`; its `vm-lab` folder is the repo path resolver's answer, the plain
+`truenas/unchained/vm-lab/` or a CoW subvolume, so the commands ask the resolver instead of naming a folder.)
 
 `--restore-complete` is a required operator assertion. The tool does not infer
 completion from a reboot, a running server, or guest-side `CDROMEJECT`; that
@@ -190,7 +190,7 @@ baked-in secrets (admin password hash, API key, root key, SSH host keys,
 identity, TLS certificate). Name the ISO `...-<8-hex capture ID>.iso`; `start`
 and `finish` then print the ID of the matching `...-<id>.secrets.toml` sidecar,
 and `finish` ends with a pointer to the rotation checklist in
-[golden-iso/README.md](../truenas/golden-iso/README.md#secrets-baked-into-a-golden-iso--what-to-change-after-a-restore).
+[golden-iso/README.md](../../truenas/unchained/golden-iso/README.md#secrets-baked-into-a-golden-iso--what-to-change-after-a-restore).
 Rotate before the host is exposed.
 
 If the ISO did not send its completion notification, do not use `finish` to
@@ -204,8 +204,8 @@ uncertified:
   --state-file .state/restore-804027-v5.json \
   --try-disk-boot \
   --ssh-host <host> \
-  --ssh-identity-file "$(<checkout>/libraries/cowtree/repo-path vm-lab --project scripts/truenas)/golden-source-27-20GiB/root_ed25519" \
-  --ssh-known-hosts "$(<checkout>/libraries/cowtree/repo-path vm-lab --project scripts/truenas)/golden-source-27-20GiB/restore-known_hosts" \
+  --ssh-identity-file "$(<checkout>/libraries/cowtree/repo-path vm-lab --project truenas/unchained)/golden-source-27-20GiB/root_ed25519" \
+  --ssh-known-hosts "$(<checkout>/libraries/cowtree/repo-path vm-lab --project truenas/unchained)/golden-source-27-20GiB/restore-known_hosts" \
   --yes
 ```
 
@@ -228,7 +228,7 @@ For the TrueNAS unattended relaxed ISO, generate the image with
 
 ```bash
 ./install-restore-iso.py install 804027 \
-  --iso ../truenas/vanilla-iso-patcher/artifacts/TrueNAS-27-unattended-relaxed.iso \
+  --iso ../../truenas/unchained/vanilla-iso-patcher/artifacts/TrueNAS-27-unattended-relaxed.iso \
   --state-file <temp-path> \
   --yes
 ```
@@ -453,7 +453,7 @@ process execution behind an injectable `Runner` (tests: `tests/test_remote_gate.
 ```bash
 remote-gate run <<host>|<host>|auto> <worktree-path-of-any-git-repo> <lane> [--project-dir DIR] [--repo NAME] [--base REF]
             [--name ID] [--detach] [--wait-psi SECONDS] [--mem-need-mb MIB] [--mem-floor-mb MIB] [--wait-mem SECONDS]
-            [--out-dir DIR] [-- extra run-gate args]
+            [--out-dir DIR] [-- extra lane args]
 remote-gate status|logs [-f] [--lane-log]|collect|cancel <id>
 ```
 
@@ -488,14 +488,17 @@ cockpit. The argv regression is in `tests/test_runner_scripts.py`.
   skipped by `git cat-file`); release tags of the repository (`*-v<digits>`, e.g. `dstdns-v0.1.0`, `run-gate-v25.0.2`) ride along as before.
 - **Run.** A detached host job (`run-job rg-<id>`, `~/rg/<id>/` and `~/jobs/rg-<id>/{job.log,EXIT}`) waits until memory PSI some and io PSI full are <= 25 (CPU PSI is ignored)
   (`--wait-psi`, default 900 s, else exit 75, verdict `PSI_REFUSED`), then admits the lane against LIVE memory (see below), then runs
-  `nice -n 19 <run-gate> <lane> [--base SHA] [extra]` in the
+  `nice -n 19 <run-gate> <lane> [--base SHA] [-- extra...]` in the
   `mdt-cockpit-runner` container from the project dir (default: the worktree path's own subdirectory; pass `--project-dir .` for a repo
   whose `run-gate.toml` is at its root) with `RUN_GATE_ALLOW_MAIN_CHECKOUT=1` and `ASSAY_GATE_HOST_REPO_ROOT=~/checkouts/<repo>` (the host
   path behind the cockpit's `/workspaces/<repo>`, which assay's tester-unified lane cannot derive from `docker inspect` here) (the checkout is
   a throwaway clone) and `RUN_GATE_TESTER_UNIFIED_IMAGE` (the host's `image`, default `tester-unified:local`, or the repo profile's `tester_image`).
   `<run-gate>` is the first in-cockpit run-gate that meets the repo's version floor (see "Per-repo prerequisites"); its directory is put first on `PATH`.
   The caller follows it, or `--detach` returns at once; the job survives the caller (`status`, `logs -f`, `collect` later).
-  `--base SHA` is placed before any pass-through `--` separator; extra run-gate arguments remain after that separator in caller order.
+  `--base SHA` is placed before run-gate's end-of-options marker; the `extra` words follow that separator in caller order, so
+  they address the LANE (its own flags such as `--shard K/N`) and not run-gate's option parser. One `--` in the caller's
+  pass-through is enough: every leading `--` is stripped (`lane_extra`), so the older `... -- --base X -- --shard K/N`
+  spelling means the same thing and NOT a doubled separator (AGC-54).
 - **Memory admission (live, no static ceiling).** After the PSI wait the job reads this host's own `/proc/meminfo` and starts the
   lane only when `MemAvailable - expected peak >= --mem-floor-mb` (default 1024 MiB of headroom for the control plane).
   `--mem-need-mb` is the lane's expected peak in MiB (the controller's admission weight). **Its default `0` declares no

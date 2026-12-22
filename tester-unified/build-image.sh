@@ -94,6 +94,7 @@ if [[ -n "$run_gate_published" ]]; then
     exit 2
   }
 fi
+: "${base_image:=tester-base:local}"
 if [[ -n "$base_image" ]]; then
   build_args+=(--build-arg "TESTER_UNIFIED_BASE_IMAGE=$base_image")
   expected_base_image="$base_image"
@@ -146,11 +147,6 @@ esac
   exit 2
 }
 
-if [[ -z "$cgroup_parent" ]]; then
-  echo "CGROUP_PARENT_DEV_GATES or --cgroup-parent is required; refusing an ungoverned image build" >&2
-  exit 2
-fi
-
 # Resolve every tester-gate prerequisite once, after argument validation but before
 # downloads or a rebuild, so one invocation reports all missing inputs.
 # cmru release inherits these from the estate config; a direct developer build exports
@@ -174,7 +170,6 @@ if (( ${#missing_inputs[@]} )); then
   echo "set them from cmru.orchestration.toml (or --help names the matching options); refusing before download or build" >&2
   exit 2
 fi
-: "${base_image:=tester-base:local}"
 if (( base_image_explicit )); then
   preflight_image="$base_image"
 else

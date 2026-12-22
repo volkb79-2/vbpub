@@ -30,7 +30,7 @@ from vm_lab.text import (
 
 REPO = Path(__file__).resolve().parents[2]
 SURFACE = REPO / "libraries" / "vmscreen" / "docs" / "cli-surface.json"
-TRUENAS_FRONT = REPO / "scripts" / "truenas" / "tcg_vm.py"
+TRUENAS_FRONT = REPO / "truenas" / "unchained" / "tcg_vm.py"
 
 
 # --- fakes --------------------------------------------------------------------

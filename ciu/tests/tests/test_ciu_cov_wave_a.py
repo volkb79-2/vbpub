@@ -179,6 +179,9 @@ def test_bootstrap_env_init_propagates_managed_verification_failure(monkeypatch,
 
     def drifted(*args, **kwargs):
         assert kwargs["verify_managed_instance"] is True
+        # CIU-162: `bootstrap_env_init` passes `plan_only=report_only`
+        # (workspace_env.py:2812); this call asks no report, so False.
+        assert kwargs["plan_only"] is False
         raise workspace_env.ManagedRuntimeVerificationError("[S16] identity drifted")
 
     monkeypatch.setattr(workspace_env, "ensure_workspace_network", drifted)

@@ -1,0 +1,1 @@
+{"type":"assistant","sessionId":"synthetic-tool-result-marker","message":{"role":"assistant","model":"synthetic-claude-model","content":[{"type":"tool_result","content":"AGCTL_STATE v1 ready"}],"usage":{"input_tokens":1,"output_tokens":1}}}

@@ -14,7 +14,11 @@ from debian_install_v2 import installer as installer_mod
 from debian_install_v2.actions import HostActions
 from debian_install_v2.bootstrap import main
 from debian_install_v2.config import Config, ConfigError, load_config
-from debian_install_v2.installer import Installer, SWAP_TYPE_GUID
+from debian_install_v2.installer import (
+    STAGE2_INSTALLER_COMPLETE_SENTINEL,
+    Installer,
+    SWAP_TYPE_GUID,
+)
 from debian_install_v2.state import StateError, StateStore
 from debian_install_v2.tests.test_fake_integration import FakeHostActions
 
@@ -161,6 +165,10 @@ def test_disable_stage2_real_marker(tmp_path):
     installer = make_installer(tmp_path, dry_run=False)
     installer.disable_stage2()
     assert (Path(installer.config.state_dir) / "stage2_done").exists()
+    assert (
+        Path(installer.config.state_dir)
+        / STAGE2_INSTALLER_COMPLETE_SENTINEL
+    ).exists()
 
 
 def test_configure_apt_real_backup_and_policy(tmp_path, monkeypatch):
@@ -455,7 +463,7 @@ def test_activate_swap_partitions_real(tmp_path):
         installer.actions.outputs[("/usr/sbin/swapon", "-p", "10", p)] = ""
     installer._activate_swap_partitions()
     fstab = installer.actions.files["/etc/fstab"].decode()
-    assert fstab.count(" none swap sw,pri=10,discard=once,nofail,x-systemd.device-timeout=5s 0 0") == 4
+    assert fstab.count(" none swap sw,pri=10,discard=once,nofail,noauto 0 0") == 4
     # Regression, 2026-09-08: confirmed live against real Debian 13 trixie
     # (`which partx` / `which blkid` / `which swapon` on v1001.vxxu.de) --
     # partx lives at /usr/bin/partx (not /usr/sbin), while blkid and swapon

@@ -8,10 +8,22 @@ unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CO
 unset PI_ROUTE PI_MODEL PI_THINKING PI_SESSION_DIR PI_LIVE
 unset OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2 CONTROLLER_OD_STATE
 unset PI_EXTRA_ARGS PI_REVIEW_MAX_SECONDS PI_REVIEW_MAX_STREAM_BYTES PI_REVIEW_POLL_SECONDS PI_REVIEW_KILL_WAIT_SECONDS
+# THE FIXTURE OWNS THE TRANSPORT. The launcher resolves `.env.controller` beside
+# itself (the repo's, or a mutation variant's), which ships `PI_TRANSPORT=rpc`
+# (AGC-50), while this fake `pi` speaks only the print stream: an un-named launch
+# would deadlock in the rpc driver. A caller export is the highest layer, so this
+# suite decides the transport itself instead of inheriting a shipped default
+# (AGC-57). rpc argv/record cases live in test-pi-rpc.sh, whose fake answers
+# JSON-RPC.
+export PI_TRANSPORT=print
 # The run mode is the wrapper's own switch (review vs implementer) and the
 # launcher always exports it for its own child: an ambient value must not decide
 # what the DIRECT pi-impl.sh launches below run under.
-unset PI_RUN_MODE
+unset PI_RUN_MODE PI_REVIEW_WRAPPER
+# A harness that exports AGENT_ROLE (a pi run does, as AGENT_ROLE=implementer)
+# makes every PI_RUN_MODE=review launch refuse with "two different roles", so
+# this check unsets it like the other ambient selectors (AGC-57).
+unset AGENT_ROLE
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 SRC=${PI_REVIEW_SCRIPT:-$SCRIPT_DIR/../pi-review.sh}
 # The three .done readers are judged here on the marker the launcher itself
@@ -20,7 +32,17 @@ JOB_STATUS=${JOB_STATUS_SCRIPT:-$SCRIPT_DIR/../job-status.sh}
 JOB_CHECK=${JOB_CHECK_SCRIPT:-$SCRIPT_DIR/../job-check.sh}
 CTL_STATUS=${CTL_STATUS_SCRIPT:-$SCRIPT_DIR/../ctl-status.sh}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-pi-review-test.XXXXXX")
-cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
+# Per-check cleanup, run before the root is removed. A check that starts a
+# background process MUST register its kill here: `fail` exits the script, and a
+# surviving child inherits the caller's stdout and holds the pipe open, so the
+# suite would HANG instead of failing (measured on the receipt check's owner).
+cleanup_steps=()
+add_cleanup() { cleanup_steps+=("$1"); }
+cleanup() {
+  local step
+  for step in "${cleanup_steps[@]}"; do eval "$step" || true; done
+  [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"
+}
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 contains() { grep -qF -- "$2" "$1" || fail "$3 (missing: $2)"; }
@@ -125,6 +147,12 @@ case ${FAKE_PI_ACTION:-none} in
     git -C "$FAKE_PI_WORKTREE" update-index --assume-unchanged -- tracked.txt
     ;;
   exclude) printf 'hidden.txt\n' >> "$FAKE_PI_EXCLUDE" ;;
+  assert-review-paths)
+    [[ -d ${FAKE_REVIEW_MATERIAL_PATH:?} && -f ${FAKE_REVIEW_RECEIPT_PATH:?} ]] || exit 93
+    state=$(head -n 1 "$FAKE_REVIEW_RECEIPT_PATH") || exit 93
+    [[ $state == STATE=PENDING ]] || exit 93
+    printf 'material=directory receipt=file state=%s\n' "$state" > "${FAKE_REVIEW_ASSERTION:?}"
+    ;;
   slow) sleep "${FAKE_PI_SLOW_SECONDS:-2}" ;;
   *) echo "unknown FAKE_PI_ACTION=${FAKE_PI_ACTION}" >&2; exit 1 ;;
 esac
@@ -151,6 +179,8 @@ launch() {
       PI_EXTRA_ARGS="${PI_EXTRA_ARGS_TEST:-}" \
     FAKE_PI_REPORT="$report" \
     FAKE_PI_ACTION="$action" FAKE_PI_EDIT="$WORKTREE/tracked.txt" \
+    FAKE_REVIEW_MATERIAL_PATH="$RUNS/$run.review-d" FAKE_REVIEW_RECEIPT_PATH="$RUNS/$run.review" \
+    FAKE_REVIEW_ASSERTION="$ROOT/$run.paths" \
     FAKE_PI_SLOW_SECONDS="${FAKE_PI_SLOW_SECONDS_TEST:-${FAKE_PI_SLOW_SECONDS:-2}}" \
     FAKE_PI_UNTRACKED="${FAKE_PI_UNTRACKED_TEST:-$WORKTREE/untracked.txt}" FAKE_PI_WORKTREE="$WORKTREE" \
     FAKE_PI_UNTRACKED_DIR="$WORKTREE/scratch" \
@@ -271,9 +301,19 @@ check_other_account_for_github2() {
 
 # M2: pi-review.sh sets only PI_ROUTE and PI_REPORT -- it names NO thinking
 # level -- so a review whose controller.local.env names none runs at the
-# pi-impl.sh default `high`, the same as an implementer (rule of 2026-11-29,
-# P-plat-CTX item 2). The shared fixture pins PI_THINKING="max", which would
-# hide this, so this case swaps the file out and restores it afterwards.
+# committed default thinking level (`high` today, the same as an implementer;
+# rule of 2026-11-29, P-plat-CTX item 2). The shared fixture pins
+# PI_THINKING="max", which would hide this, so this case swaps the file out and
+# restores it afterwards.
+#
+# The expectation is READ from the launcher's own `.env.controller` rather than
+# pinned as a literal: `high` is a shipped default, and a case about precedence
+# must not turn red when estate policy moves a default that has nothing to do
+# with the mechanism it tests (AGC-57: the AGC-50 transport flip did exactly
+# that to two other files).
+REVIEW_DIR=$(cd -- "$(dirname -- "$SRC")" && pwd -P)
+COMMITTED_THINKING=$(awk -F= '$1 == "PI_THINKING" { print substr($0, length("PI_THINKING") + 2); exit }' "$REVIEW_DIR/.env.controller")
+[[ -n $COMMITTED_THINKING ]] || fail "$REVIEW_DIR/.env.controller does not name PI_THINKING"
 check_default_thinking_without_local_env() {
   local env_file=$CONTROLLER_ROOT/controller.local.env saved=$ROOT/controller.local.env.saved rc=0
   cp -- "$env_file" "$saved"
@@ -288,11 +328,11 @@ ENV
     cat "$ROOT/rev-default-thinking.launch.log" >&2
     fail "a review without a local PI_THINKING exited $rc"
   fi
-  argv_has '--thinking high' 'a review with no local PI_THINKING runs at the high default'
+  argv_has "--thinking $COMMITTED_THINKING" 'a review with no local PI_THINKING runs at the committed default thinking level'
   # argv_has() reports failure by calling fail, which exits the run, so it can
   # never be negated with `!`: a matching argv must be checked directly here.
-  [[ $(last_argv) != *'--thinking max'* ]] \
-    || fail "a review with no local PI_THINKING does not run at max (argv: $(last_argv))"
+  [[ $COMMITTED_THINKING == max || $(last_argv) != *'--thinking max'* ]] \
+    || fail "a review with no local PI_THINKING still runs at max (argv: $(last_argv))"
 }
 
 # An automatic implementer route records the account only on its session
@@ -481,18 +521,25 @@ argv0_elements() {
 }
 assert_review_argv0() {
   local i model thinking session_dir prompt_arg
-  local -a permitted_review=(--tools 'read,grep,find,ls' --exclude-tools 'mcp__*' --no-extensions --no-mcp) expected=()
+  # `--no-extensions --no-mcp` only: the tool narrowing is REVERSED (AGC-10,
+  # operator 2026-12-13), so a review carries the implementer tool set and the
+  # read-only rule lives in the appended paragraph, not in the argv.
+  local -a permitted_review=(--no-extensions --no-mcp) expected=()
   argv0_elements
-  if (( ${#ARGV0[@]} != 17 )); then
-    fail "review argv has ${#ARGV0[@]} elements, expected 17 (${ARGV0[*]})"
+  if (( ${#ARGV0[@]} != 13 )); then
+    fail "review argv has ${#ARGV0[@]} elements, expected 13 (${ARGV0[*]})"
   fi
+  for i in "${ARGV0[@]}"; do
+    [[ $i != --tools && $i != 'read,grep,find,ls' ]] \
+      || fail "review argv narrows pi's tools again ($i); a role is a prompt, not a sandbox"
+  done
   [[ ${ARGV0[0]} == -p && ${ARGV0[1]} == --mode && ${ARGV0[2]} == json && ${ARGV0[3]} == --model \
-    && ${ARGV0[5]} == --thinking && ${ARGV0[7]} == --session-dir && ${ARGV0[15]} == -- ]] \
+    && ${ARGV0[5]} == --thinking && ${ARGV0[7]} == --session-dir && ${ARGV0[11]} == -- ]] \
     || fail "review argv base or prompt separator is not in the permitted position (${ARGV0[*]})"
   model=${ARGV0[4]}
   thinking=${ARGV0[6]}
   session_dir=${ARGV0[8]}
-  prompt_arg=${ARGV0[16]}
+  prompt_arg=${ARGV0[12]}
   expected=(-p --mode json --model "$model" --thinking "$thinking" --session-dir "$session_dir" \
     "${permitted_review[@]}" -- "$prompt_arg")
   if (( ${#ARGV0[@]} != ${#expected[@]} )); then
@@ -504,24 +551,32 @@ assert_review_argv0() {
   done
 }
 
-# pi's docs: the default tools are read, bash, edit and write, and `--tools` REPLACES
-# the selection. A review must therefore name the whole read-only set as one
-# element and must not name a shell or a writer anywhere in its argv.
+# A review used to launch with `--tools read,grep,find,ls`. That narrowing is
+# REVERSED (AGC-10, operator 2026-12-13: a role is a prompt, never a sandbox),
+# so what this case now witnesses is the ABSENCE of it: the reviewer gets
+# pi's own tool set, and the argv carries only the extension switches.
 check_read_only_tool_set() {
   local rc=0
   launch rev-toolset none --implementer-run impl-volker || rc=$?
   if (( rc != 0 )); then
     cat "$ROOT/rev-toolset.launch.log" >&2
-    fail "a review with the read-only tool set exited $rc"
+    fail "a review launch exited $rc"
   fi
   assert_review_argv0
+  # The rule is still a rule -- it just lives in the prompt now, and this is the
+  # witness that the prompt carries it.
+  contains "$PI_PROMPT_LOG" 'You may fix small things yourself' \
+    'the review prompt states the write authority the operator granted'
+  contains "$PI_PROMPT_LOG" 'You may run things' \
+    'the review prompt grants the execution the retired ban forbade'
 }
 
-# The launcher no longer exports the read-only list: it sets pi-impl.sh's REVIEW
-# mode and lets the wrapper own the argv. A caller's own PI_EXTRA_ARGS therefore
-# cannot widen the review, and it cannot narrow it either -- review mode refuses
-# a seam that adds anything, so the launcher clears it instead of replacing it
-# with a second copy of the list.
+# The launcher no longer exports a tool list: it sets pi-impl.sh's REVIEW mode
+# and lets the wrapper own the argv. A caller's own PI_EXTRA_ARGS therefore
+# cannot widen the review -- review mode refuses a seam that adds anything, so
+# the launcher clears it. This case stays load-bearing AFTER the reversal: the
+# reviewer now has a real tool set, so a caller-injected `--tools` is the thing
+# that must still not arrive.
 check_caller_extra_args_replaced() {
   local rc=0
   local PI_EXTRA_ARGS_TEST=$'--tools\nbash,read'
@@ -532,7 +587,7 @@ check_caller_extra_args_replaced() {
   fi
   assert_review_argv0
   contains "$ROOT/rev-extrawide.launch.log" 'run mode review' \
-    'the review is launched in pi-impl.sh review mode, which owns the tool set'
+    'the review is launched in pi-impl.sh review mode, which owns the argv'
   [[ $(cat "$RUNS/rev-extrawide.mode") == review ]] \
     || fail 'a review launch did not record its mode beside the implementer records'
 }
@@ -866,19 +921,16 @@ check_non_success_classes_not_persisted() {
   [[ ! -e $REPORTS/rev-usage-limit.md ]] || fail 'a usage-limited review wrote a report'
 }
 
-# M2: <run>.review/ is rendered before pi-impl refuses a reused run name, so a
-# retry with the same name would rewrite the earlier invocation's before-state
-# and then refuse to launch. The refusal must come first, and the evidence must
-# survive byte for byte.
+# M2: material is per run name. A retry with the same name must refuse before
+# rewriting the earlier invocation's before-state; that evidence must survive
+# byte for byte.
 check_earlier_material_not_rewritten() {
   local rc=0 before_sha
   launch rev-material none --account volker || rc=$?
   (( rc == 0 )) || fail "the first review of a name exited $rc"
-  before_sha=$(git hash-object -- "$RUNS/rev-material.review/before-state.txt")
-  # A retry of the same RUN NAME, with a fresh report path at the wrapper's
-  # level: the name has evidence, so pi-impl would refuse it, and the material
-  # must not be rewritten before that happens. That earlier before-state is the
-  # thing the refusal is about, so it is read after the retry.
+  before_sha=$(git hash-object -- "$RUNS/rev-material.review-d/before-state.txt")
+  # A retry of the same RUN NAME with a fresh report path must be refused by
+  # the wrapper's existing-material check before it rewrites that before-state.
   rc=0
   PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" CONTROLLER_OD_STATE="$STATE" PI_LIVE=0 \
     FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
@@ -887,14 +939,14 @@ check_earlier_material_not_rewritten() {
   (( rc == 2 )) || fail "a retry over an earlier review's material exited $rc, expected 2"
   contains "$ROOT/rev-material-retry.launch.log" 'an earlier review of this name already recorded its before-state' \
     'the earlier before-state is what refused the retry'
-  [[ $(git hash-object -- "$RUNS/rev-material.review/before-state.txt") == "$before_sha" ]] \
+  [[ $(git hash-object -- "$RUNS/rev-material.review-d/before-state.txt") == "$before_sha" ]] \
     || fail 'a refused retry rewrote the earlier review before-state'
   [[ ! -e $REPORTS/rev-material-retry.md ]] || fail 'a refused retry wrote a report'
 }
 
 # The malformed-budget refusal must come BEFORE the material is rendered: it
 # used to run after `prepare_review_material`, so a `PI_REVIEW_MAX_SECONDS=soon`
-# typo wrote a fresh `<run>.review/before-state.txt` and then refused -- leaving
+# typo wrote a fresh `<run>.review-d/before-state.txt` and then refused -- leaving
 # evidence of a launch that never happened.
 check_budget_refusal_before_material() {
   local before rc=0
@@ -904,7 +956,7 @@ check_budget_refusal_before_material() {
   contains "$ROOT/rev-budget-order.launch.log" 'PI_REVIEW_MAX_SECONDS must be a non-negative integer' \
     'the malformed value is what refused'
   [[ $(pi_invocations) == "$before" ]] || fail 'a review started with a malformed budget'
-  [[ ! -e $RUNS/rev-budget-order.review/before-state.txt ]] \
+  [[ ! -e $RUNS/rev-budget-order.review-d/before-state.txt ]] \
     || fail 'the malformed-budget refusal rendered a before-state before refusing'
 }
 
@@ -1025,6 +1077,331 @@ check_report_appeared_before_write() {
 # same class: exit 2 with REVIEW-NO-REPORT in the marker. Here `cp` is the step
 # that fails -- a PATH shim refuses it -- which is the other of the two
 # post-launch branch bodies and leaves a success-class PI_IMPL marker behind.
+# The skip word must reach the third reader too. job-status is the liveness
+# read a controller uses most, and an unverified review that reads there as a
+# plain FINISHED EXIT=0 is exactly the silence this unit exists to close.
+check_adjudication_skip_visible() {
+  local out=$ROOT/rev-skip-readers
+  printf 'EXIT=0 OUTCOME=SUCCESS\nADJUDICATION-SKIPPED\n' > "$RUNS/rev-skip.done"
+  printf 'deepseek-pi-volker\n' > "$RUNS/rev-skip.route"
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_STATUS" rev-skip > "$out.status" 2>&1 \
+    || { cat "$out.status" >&2; fail 'job-status failed on an unadjudicated review'; }
+  grep -qF 'rev-skip: FINISHED EXIT=0 OUTCOME=SUCCESS (not adjudicated' "$out.status" \
+    || { cat "$out.status" >&2; fail 'job-status did not say the review was not adjudicated'; }
+  # It is a NOTE: not a red class, and not a reason for job-check to fail the run.
+  ! grep -qF 'rev-skip: FINISHED REVIEW-' "$out.status" \
+    || fail 'job-status turned an unadjudicated review into a red review class'
+}
+
+# AGC-30 #4: the child's `.done` is NOT the review's completion. The child job
+# wrapper writes `EXIT=0 OUTCOME=SUCCESS` the moment the reviewer settles, but
+# the wrapper adjudicates only after that, so a poll taken in the window reads a
+# clean finish for a review that is about to be refused. The review owner's
+# receipt (`<run>.review`) is the fix, and the point of the witness is that the
+# SAME marker answers DIFFERENTLY depending on whether the receipt is there --
+# a check that only ran with the receipt present would pass on a tree where the
+# readers never consult it at all.
+check_review_receipt_window() {
+  local out=$ROOT/rev-window name=rev-window
+  # The owner the receipt names MUST be killed however this check ends. `fail`
+  # exits the whole script, and a surviving `sleep` holds the caller's pipe open
+  # so `tail` never sees EOF -- measured: an earlier draft hung a suite run this
+  # way. So the owner is owned by a variable and cleaned by the EXIT trap, not by
+  # the happy path alone.
+  receipt_owner=''
+  # shellcheck disable=SC2016 # the step is a STRING evaluated at cleanup time, not now
+  add_cleanup 'if [[ -n ${receipt_owner} ]]; then kill "$receipt_owner" 2>/dev/null || true; fi'
+  # The child settled and its marker reads exactly like a clean review.
+  printf 'EXIT=0 OUTCOME=SUCCESS\n' > "$RUNS/$name.done"
+  printf 'deepseek-pi-volker\n' > "$RUNS/$name.route"
+  rm -f "$RUNS/$name.review"
+
+  # 1. WITHOUT the receipt: the run is finished. This is the behaviour the
+  # pre-fix tree had in the window too, so asserting it keeps the witness
+  # honest -- the fix must NOT make an adjudicated review read as running.
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_STATUS" "$name" > "$out.status.plain" 2>&1 \
+    || { cat "$out.status.plain" >&2; fail 'job-status failed on a settled review'; }
+  grep -qF "$name: FINISHED EXIT=0 OUTCOME=SUCCESS" "$out.status.plain" \
+    || { cat "$out.status.plain" >&2; fail 'a review with no receipt must read as finished'; }
+
+  # 2. WITH the receipt: NOT adjudicated, and the owner's claim is named. A
+  # live owner is used deliberately -- a dead pid would be `orphaned`, and the
+  # `pending` word is what a controller polls during the run.
+  sleep 300 & receipt_owner=$!
+  local owner=$receipt_owner ticks
+  ticks=$(awk '{print $22}' "/proc/$owner/stat" 2>/dev/null || printf '')
+  printf 'STATE=PENDING\nOWNER_PID=%s\nOWNER_START_TICKS=%s\nWHAT=worktree=%s head=deadbeef\n' \
+    "$owner" "$ticks" "$WORKTREE" > "$RUNS/$name.review"
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_STATUS" "$name" > "$out.status.pending" 2>&1 \
+    || { cat "$out.status.pending" >&2; fail 'job-status failed on a review whose owner is adjudicating'; }
+  grep -qF "$name: REVIEW-NOT-ADJUDICATED (the review is still running" "$out.status.pending" \
+    || { cat "$out.status.pending" >&2; fail 'job-status read a pending review as finished'; }
+  grep -qF 'FINISHED' "$out.status.pending" \
+    && fail 'job-status still printed FINISHED while the review was un-adjudicated'
+
+  # 3. The other two readers agree, and job-check calls it RED: a verdict nobody
+  # published is not a review this checker may pass.
+  # ctl-status lists a row per `.jsonl` stream, newest 20 only, so the name must
+  # HAVE a stream to be listed at all (this check's first draft asserted a row
+  # that was never printed, which reads identically to the bug it was hunting).
+  : > "$RUNS/$name.jsonl"
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$CTL_STATUS" > "$out.status.ctl" 2>&1 \
+    || { cat "$out.status.ctl" >&2; fail 'ctl-status failed on a pending review'; }
+  grep -qF "$name route=deepseek-pi-volker REVIEW-NOT-ADJUDICATED" "$out.status.ctl" \
+    || { cat "$out.status.ctl" >&2; fail 'ctl-status read a pending review as a settled one'; }
+
+  local jc_rc=0
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_CHECK" "$name" "$WORKTREE" deepseek-pi-volker \
+    > "$out.status.check" 2>&1 || jc_rc=$?
+  (( jc_rc != 0 )) || { cat "$out.status.check" >&2; fail 'job-check passed a review nobody adjudicated'; }
+  grep -qF 'REVIEW-NOT-ADJUDICATED' "$out.status.check" \
+    || { cat "$out.status.check" >&2; fail 'job-check did not name the un-adjudicated review'; }
+
+  # 4. An owner that is GONE reads as orphaned, not as still running: the receipt
+  # alone must not make a dead review look alive forever.
+  printf 'STATE=PENDING\nOWNER_PID=999999\nOWNER_START_TICKS=1\n' > "$RUNS/$name.review"
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_STATUS" "$name" > "$out.status.orphan" 2>&1 \
+    || { cat "$out.status.orphan" >&2; fail 'job-status failed on an orphaned receipt'; }
+  grep -qF "$name: REVIEW-NOT-ADJUDICATED (the review owner is gone" "$out.status.orphan" \
+    || { cat "$out.status.orphan" >&2; fail 'job-status did not distinguish a dead owner from a live one'; }
+
+  kill "$owner" 2>/dev/null || true
+  receipt_owner=''
+  rm -f "$RUNS/$name.review" "$RUNS/$name.done" "$RUNS/$name.route" "$RUNS/$name.jsonl"
+  return 0
+}
+
+check_review_material_symlink_refused_before_write() {
+  local name=review-material-symlink target=$ROOT/review-material-target rc=0 before
+  clean_worktree
+  mkdir -p -- "$target"
+  ln -s -- "$target" "$RUNS/$name.review-d" || fail 'could not create the review material symlink fixture'
+  before=$(pi_invocations)
+  launch "$name" none --account volker || rc=$?
+  [[ -z $(find "$target" -mindepth 1 -maxdepth 1 -print -quit) ]] \
+    || fail 'review material was written through the symlink into its target'
+  (( rc == 2 )) || fail "a review material symlink exited $rc, expected refusal 2"
+  contains "$ROOT/$name.launch.log" 'review material path is a symlink' \
+    'the shared classifier refuses the material symlink before rendering'
+  [[ -L $RUNS/$name.review-d ]] || fail 'the refused material symlink was replaced'
+  [[ $(pi_invocations) == "$before" ]] || fail 'pi launched before the material symlink refusal'
+
+  local linked_before=review-before-state-symlink
+  mkdir -p -- "$RUNS/$linked_before.review-d"
+  ln -s -- "$ROOT/no-before-state-target" "$RUNS/$linked_before.review-d/before-state.txt" \
+    || fail 'could not create the dangling before-state fixture'
+  rc=0
+  launch "$linked_before" none --account volker || rc=$?
+  (( rc == 2 )) || fail "a dangling before-state link exited $rc, expected refusal 2"
+  [[ -L $RUNS/$linked_before.review-d/before-state.txt && ! -e $ROOT/no-before-state-target ]] \
+    || fail 'review rendering followed a dangling before-state link'
+
+  # THE CHILD-SYMLINK CASE (BLOCKING, measured 2026-12-16). The root-path check
+  # above cannot see an entry INSIDE an accepted directory, and the renderer
+  # writes with ordinary redirections, which follow a child link. A planted
+  # `commits.txt` pointing at a file outside the runs directory had the render
+  # truncate that file. The refusal is now "not empty": a partial render is
+  # never resumed in place.
+  local child_name=review-material-child-symlink sentinel=$ROOT/review-child-sentinel
+  printf 'sentinel text that must survive\n' > "$sentinel"
+  mkdir -p -- "$RUNS/$child_name.review-d"
+  ln -s -- "$sentinel" "$RUNS/$child_name.review-d/commits.txt" \
+    || fail 'could not construct the child-symlink material fixture'
+  before=$(pi_invocations)
+  rc=0
+  launch "$child_name" none --account volker || rc=$?
+  contains "$sentinel" 'sentinel text that must survive' \
+    'review rendering did not write through a child symlink inside the material directory'
+  (( rc == 2 )) || fail "a non-empty material directory exited $rc, expected refusal 2"
+  contains "$ROOT/$child_name.launch.log" 'review material directory is not empty' \
+    'the wrapper refuses a non-empty pre-existing material directory'
+  [[ $(pi_invocations) == "$before" ]] || fail 'pi launched despite a non-empty material directory'
+}
+
+check_review_material_and_receipt_are_distinct() {
+  local name=review-paths-distinct material=$RUNS/review-paths-distinct.review-d
+  clean_worktree
+  if ! launch "$name" assert-review-paths --account volker; then
+    cat "$ROOT/$name.launch.log" >&2
+    fail 'the fake pi did not observe review material and receipt together'
+  fi
+  [[ -d $material && -f $material/before-state.txt ]] \
+    || fail 'the review material directory was not rendered at .review-d'
+  contains "$ROOT/$name.paths" 'material=directory receipt=file state=STATE=PENDING' \
+    'the launch only proceeds when .review-d material and the .review receipt coexist'
+  [[ ! -e $RUNS/$name.review ]] || fail 'the successful wrapper did not clear its receipt'
+}
+
+check_a_failed_claim_refuses_the_launch() {
+  local name=review-claim-fails receipt=$RUNS/review-claim-fails.review rc=0
+  clean_worktree
+  rm -rf -- "$receipt" "$RUNS/$name.review-d" "$RUNS/$name.done" "$RUNS/$name.jsonl"
+  mkdir -p -- "$receipt"
+  if launch "$name" none --account volker; then
+    fail 'a review launched despite the receipt spelling being a directory'
+  else
+    rc=$?
+  fi
+  (( rc == 2 )) || fail "a failed receipt claim exited $rc, expected 2"
+  contains "$ROOT/$name.launch.log" "cannot claim the review receipt $receipt; nothing was launched" \
+    'a failed claim names its path and refuses before launch'
+  [[ ! -e $RUNS/$name.done && ! -e $RUNS/$name.jsonl ]] \
+    || fail 'a failed receipt claim left child run records'
+  [[ ! -e $RUNS/$name.review-d && ! -L $RUNS/$name.review-d ]] \
+    || fail 'a failed receipt claim left rendered review material behind'
+}
+
+check_a_legacy_material_dir_is_a_loud_anomaly() {
+  local name=legacy-material-anomaly receipt=$RUNS/legacy-material-anomaly.review rc=0
+  clean_worktree
+  mkdir -p -- "$receipt"
+  printf 'head=legacy\n' > "$receipt/before-state.txt"
+  printf 'EXIT=0 OUTCOME=SUCCESS\n' > "$RUNS/$name.done"
+  printf 'deepseek-pi-volker\n' > "$RUNS/$name.route"
+  printf '%s\n' "$WORKTREE" > "$RUNS/$name.wt"
+  : > "$RUNS/$name.jsonl"
+
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_STATUS" "$name" \
+    > "$ROOT/$name.job-status" 2>&1 || fail 'job-status failed on a legacy material directory'
+  contains "$ROOT/$name.job-status" "$name: REVIEW-RECEIPT-ANOMALY ($receipt exists" \
+    'job-status reports the path-specific non-file anomaly'
+  lacks "$ROOT/$name.job-status" 'FINISHED' 'job-status does not call the legacy directory finished'
+  lacks "$ROOT/$name.job-status" 'pending' 'job-status does not mistake the legacy directory for a pending receipt'
+
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" CONTROLLER_REPO="$WORKTREE" \
+    "$CTL_STATUS" > "$ROOT/$name.ctl-status" 2>&1 \
+    || fail 'ctl-status failed on a legacy material directory'
+  contains "$ROOT/$name.ctl-status" "$name route=deepseek-pi-volker REVIEW-RECEIPT-ANOMALY ($receipt exists" \
+    'ctl-status reports the path-specific non-file anomaly'
+  lacks "$ROOT/$name.ctl-status" 'FINISHED' 'ctl-status does not call the legacy directory finished'
+  lacks "$ROOT/$name.ctl-status" 'pending' 'ctl-status does not mistake the legacy directory for a pending receipt'
+
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" \
+    "$JOB_CHECK" "$name" "$WORKTREE" deepseek-pi-volker > "$ROOT/$name.job-check" 2>&1 || rc=$?
+  (( rc != 0 )) || fail 'job-check passed a legacy directory at the receipt spelling'
+  contains "$ROOT/$name.job-check" "REVIEW-RECEIPT-ANOMALY: $receipt exists" \
+    'job-check raises a path-specific red anomaly'
+  lacks "$ROOT/$name.job-check" 'pending' 'job-check does not mistake the legacy directory for a pending receipt'
+  lacks "$ROOT/$name.job-check" 'FINISHED' 'job-check does not call the legacy directory finished'
+}
+
+check_dangling_receipt_symlink_is_anomaly_in_all_readers() {
+  local name=dangling-review-receipt receipt=$RUNS/dangling-review-receipt.review rc=0
+  clean_worktree
+  rm -f -- "$receipt" "$RUNS/$name.done" "$RUNS/$name.route" "$RUNS/$name.jsonl"
+  ln -s -- "$ROOT/no-such-review-receipt-target" "$receipt" \
+    || fail 'could not construct the dangling receipt symlink fixture'
+  printf 'EXIT=0 OUTCOME=SUCCESS\n' > "$RUNS/$name.done"
+  printf 'deepseek-pi-volker\n' > "$RUNS/$name.route"
+  : > "$RUNS/$name.jsonl"
+
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_STATUS" "$name" \
+    > "$ROOT/$name.job-status" 2>&1 || fail 'job-status failed on a dangling receipt symlink'
+  contains "$ROOT/$name.job-status" "$name: REVIEW-RECEIPT-ANOMALY ($receipt exists" \
+    'job-status catches a dangling receipt link before a successful .done'
+  lacks "$ROOT/$name.job-status" 'FINISHED' 'job-status does not call a dangling-receipt run finished'
+
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" CONTROLLER_REPO="$WORKTREE" \
+    "$CTL_STATUS" > "$ROOT/$name.ctl-status" 2>&1 \
+    || fail 'ctl-status failed on a dangling receipt symlink'
+  contains "$ROOT/$name.ctl-status" "$name route=deepseek-pi-volker REVIEW-RECEIPT-ANOMALY ($receipt" \
+    'ctl-status catches a dangling receipt link before a successful .done'
+  lacks "$ROOT/$name.ctl-status" 'FINISHED' 'ctl-status does not call a dangling-receipt run finished'
+
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" \
+    "$JOB_CHECK" "$name" "$WORKTREE" deepseek-pi-volker > "$ROOT/$name.job-check" 2>&1 || rc=$?
+  (( rc != 0 )) || fail 'job-check passed a dangling receipt symlink with successful .done'
+  contains "$ROOT/$name.job-check" "REVIEW-RECEIPT-ANOMALY: $receipt is a symlink" \
+    'job-check catches a dangling receipt link as an anomaly'
+  lacks "$ROOT/$name.job-check" 'JOB-CHECK: GREEN' \
+    'job-check cannot certify a dangling-receipt run green'
+}
+
+# A dangling MATERIAL link is the SECOND spelling of the same disagreement, and
+# it was live: `job-status`, `ctl-status` and `job-check` all looked at `.review`
+# alone while agctl reported `material=anomaly`, so one successful `.done` plus
+# a dangling `.review-d` link read FINISHED EXIT=0 OUTCOME=SUCCESS in the shell
+# and `agctl=active material=anomaly` in Python (measured 2026-12-16, AGC-38
+# re-review finding 2). The receipt here is ABSENT on purpose: the material path
+# is the ONLY evidence, so a reader that never looks at it has nothing else to
+# fall back on.
+check_dangling_material_symlink_is_anomaly_in_all_readers() {
+  local name=dangling-review-material material=$RUNS/dangling-review-material.review-d rc=0
+  clean_worktree
+  rm -f -- "$material" "$RUNS/$name.review" "$RUNS/$name.done" "$RUNS/$name.route" "$RUNS/$name.jsonl"
+  ln -s -- "$ROOT/no-such-review-material-target" "$material" \
+    || fail 'could not construct the dangling material symlink fixture'
+  printf 'EXIT=0 OUTCOME=SUCCESS\n' > "$RUNS/$name.done"
+  printf 'deepseek-pi-volker\n' > "$RUNS/$name.route"
+  : > "$RUNS/$name.jsonl"
+
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_STATUS" "$name" \
+    > "$ROOT/$name.job-status" 2>&1 || fail 'job-status failed on a dangling material symlink'
+  contains "$ROOT/$name.job-status" "$name: REVIEW-MATERIAL-ANOMALY ($material" \
+    'job-status catches a dangling material link before a successful .done'
+  lacks "$ROOT/$name.job-status" 'FINISHED' 'job-status does not call a dangling-material run finished'
+
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" CONTROLLER_REPO="$WORKTREE" \
+    "$CTL_STATUS" > "$ROOT/$name.ctl-status" 2>&1 \
+    || fail 'ctl-status failed on a dangling material symlink'
+  contains "$ROOT/$name.ctl-status" "$name route=deepseek-pi-volker REVIEW-MATERIAL-ANOMALY ($material" \
+    'ctl-status catches a dangling material link before a successful .done'
+  lacks "$ROOT/$name.ctl-status" 'FINISHED' 'ctl-status does not call a dangling-material run finished'
+
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" \
+    "$JOB_CHECK" "$name" "$WORKTREE" deepseek-pi-volker > "$ROOT/$name.job-check" 2>&1 || rc=$?
+  (( rc != 0 )) || fail 'job-check passed a dangling material symlink with successful .done'
+  contains "$ROOT/$name.job-check" "REVIEW-MATERIAL-ANOMALY: $material is a symlink" \
+    'job-check catches a dangling material link as an anomaly'
+  lacks "$ROOT/$name.job-check" 'JOB-CHECK: GREEN' \
+    'job-check cannot certify a dangling-material run green'
+}
+
+check_forcereuse_with_a_stale_receipt() {
+  local name=forcereuse-stale-receipt old_session=old-review-session archive rc=0
+  clean_worktree
+  mkdir -p -- "$RUNS/$name.review-d" "$RUNS/session-modes"
+  printf 'head=old-review\n' > "$RUNS/$name.review-d/before-state.txt"
+  printf 'STATE=PENDING\nOWNER_PID=999999\nOWNER_START_TICKS=1\nWHAT=old review\n' \
+    > "$RUNS/$name.review"
+  printf 'EXIT=0 OUTCOME=SUCCESS\n' > "$RUNS/$name.done"
+  printf '%s\n' "$WORKTREE" > "$RUNS/$name.wt"
+  printf 'deepseek-pi-volker\n' > "$RUNS/$name.route"
+  printf '%s\n' "$old_session" > "$RUNS/$name.thread"
+  printf 'review\n' > "$RUNS/$name.mode"
+  printf '{"type":"session","id":"%s"}\n' "$old_session" > "$RUNS/$name.jsonl"
+
+  if PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      PI_CTL_PIDNS=off CONTROLLER_RUN_FORCE=1 CONTROLLER_OD_STATE="$ROOT/$name-state.json" PI_LIVE=0 \
+      FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+      FAKE_PI_SESSION_ID=forcereuse-replacement-session FAKE_PI_RC=0 FAKE_PI_ACTION=none \
+      "$SCRIPT_DIR/../pi-impl.sh" "$WORKTREE" "$PROMPT" "$name" \
+      > "$ROOT/$name.launch.log" 2>&1 < /dev/null; then
+    :
+  else
+    rc=$?
+    cat "$ROOT/$name.launch.log" >&2
+    fail "forced reuse with a stale receipt exited $rc"
+  fi
+  archive=$(find "$RUNS/retired/$name" -mindepth 1 -maxdepth 1 -type d -print -quit)
+  [[ -n $archive ]] || fail 'forcereuse did not create a retired archive'
+  [[ -f $archive/$name.review && -f $archive/$name.review-d/before-state.txt ]] \
+    || fail 'forcereuse did not archive both the stale receipt and material directory'
+  [[ ! -e $RUNS/$name.review && ! -e $RUNS/$name.review-d ]] \
+    || fail 'forcereuse left old review evidence attached to the new run name'
+  [[ $(cat "$RUNS/session-modes/$old_session") == review ]] \
+    || fail 'forcereuse did not preserve the retired review session mode'
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_STATUS" "$name" \
+    > "$ROOT/$name.status" 2>&1 || fail 'job-status failed after forced reuse'
+  contains "$ROOT/$name.status" "$name: FINISHED EXIT=0 OUTCOME=SUCCESS" \
+    'the replacement run is not blocked by the retired receipt'
+  lacks "$ROOT/$name.status" 'REVIEW-NOT-ADJUDICATED' \
+    'a stale receipt is not left to mark the replacement un-adjudicated'
+  # Before AGC-38, inspect_review_material looked at the receipt spelling and
+  # refused this FILE as unreadable material; leaving it unarchived would also
+  # make job-status keep reporting the replacement as not adjudicated.
+}
+
 check_report_write_failure_flagged() {
   local rc=0 shim=$ROOT/cp-shim real_cp
   clean_worktree
@@ -1102,6 +1479,56 @@ check_other_account_for_codex_github2() {
     || fail 'a Codex deepseek-github2 implementation was not reviewed on volker'
 }
 
+# AGC-47: a ChatGPT-SUBSCRIPTION implementer names its account in its own `.route`, exactly as
+# `h-pi-job.sh` derives it. Before this, both of these fell to the thread fallback -- a lookup that
+# CANNOT succeed for a subscription route -- and refused with "no Open Design account is recorded"
+# about a record that names it plainly. The reviewer is the OTHER subscription.
+printf 'openai-codex-volker\n' > "$RUNS/impl-sub-volker.route"
+printf 'openai-codex-github2\n' > "$RUNS/impl-sub-github2.route"
+# The launch these witnesses reach is a real subscription launch, so each subscription's agent
+# dir must be seeded exactly as test-pi-impl seeds it: an `auth.json` (presence is what the
+# launcher checks) and a `settings.json` naming the model the run should record.
+for sub in volker github2; do
+  mkdir -p "$HOME_ROOT/.pi-codex-$sub"
+  printf '{"openai-codex":{"type":"oauth","access":"x","refresh":"y","expires":0,"accountId":"acct"}}\n' \
+    > "$HOME_ROOT/.pi-codex-$sub/auth.json"
+  printf '{"defaultModel":"gpt-6-luna","defaultProvider":"openai-codex","defaultThinkingLevel":"xhigh"}\n' \
+    > "$HOME_ROOT/.pi-codex-$sub/settings.json"
+done
+
+check_other_subscription_for_sub_volker() {
+  local rc=0
+  launch rev-sub-volker none --implementer-run impl-sub-volker || rc=$?
+  (( rc == 0 )) || { cat "$ROOT/rev-sub-volker.launch.log" >&2; fail "an openai-codex-volker implementer exited $rc, expected a review on github2"; }
+  [[ $(cat "$RUNS/rev-sub-volker.route") == openai-codex-github2 ]] \
+    || fail "an openai-codex-volker implementation was not reviewed on the github2 subscription"
+  contains "$ROOT/rev-sub-volker.launch.log" "reviewing on the other subscription 'openai-codex-github2'" \
+    'the wrapper SAYS it chose the other subscription rather than consulting a thread map'
+  lacks "$ROOT/rev-sub-volker.launch.log" 'no Open Design account is recorded' \
+    'a subscription route is not refused as a missing Open Design account'
+}
+
+check_other_subscription_for_sub_github2() {
+  local rc=0
+  launch rev-sub-github2 none --implementer-run impl-sub-github2 || rc=$?
+  (( rc == 0 )) || { cat "$ROOT/rev-sub-github2.launch.log" >&2; fail "an openai-codex-github2 implementer exited $rc, expected a review on volker"; }
+  [[ $(cat "$RUNS/rev-sub-github2.route") == openai-codex-volker ]] \
+    || fail "an openai-codex-github2 implementation was not reviewed on the volker subscription"
+}
+
+# The non-subscription refusal must now say what is TRUE: a route naming neither an Open Design
+# account nor a subscription is a different fact from a thread that carries none (AGC-47 defect 2).
+check_nonaccount_route_message_says_which() {
+  local before rc=0
+  before=$(pi_invocations)
+  launch refused-luna-msg none --implementer-run impl-luna || rc=$?
+  (( rc == 2 )) || fail "a route naming no account exited $rc, expected 2"
+  contains "$ROOT/refused-luna-msg.launch.log" \
+    'this route names neither an Open Design account nor a ChatGPT subscription' \
+    'the refusal distinguishes a route that names no account from a thread that carries none'
+  [[ $(pi_invocations) == "$before" ]] || fail 'a review started on a route naming no account'
+}
+
 # A lookup that FAILED is not a lookup that found nothing: an unreadable account
 # state refuses with the failure wording, never with "no account is recorded".
 check_lookup_failed_branch() {
@@ -1147,12 +1574,13 @@ check_pi_rc_passthrough() {
 
 check_docs() {
   local readme=$SCRIPT_DIR/../README.md changes=$SCRIPT_DIR/../CHANGES.md
-  local agents=$SCRIPT_DIR/../../../AGENTS.md
+  local design=$SCRIPT_DIR/../docs/DESIGN-GUIDE.md consumers=$SCRIPT_DIR/../docs/CONSUMERS.md
+  local runs_source=$SCRIPT_DIR/../../../agctl/src/agctl/runs.py agents=$SCRIPT_DIR/../../../AGENTS.md
   contains "$readme" 'pi-review.sh' 'README names the pi review launcher'
   contains "$readme" 'REVIEW-MODIFIED-TREE' 'README documents the modified-tree flag'
   # shellcheck disable=SC2016 # the backticked route row is the literal README text
   contains "$readme" '| `deepseek-pi-<other>` | `pi-review.sh` |' 'README keeps the pi review route row'
-  contains "$readme" '--tools read,grep,find,ls' 'README names the reviewer tool set it enforces'
+  contains "$readme" 'a role is a prompt, not a sandbox' 'README states the role-is-a-prompt rule for reviews'
   contains "$readme" 'PI_REVIEW_MAX_SECONDS' 'README names the wall-clock budget'
   contains "$readme" 'PI_REVIEW_MAX_STREAM_BYTES' 'README names the stream budget'
   contains "$readme" 'REVIEW-BUDGET' 'README documents the budget verdict'
@@ -1161,7 +1589,39 @@ check_docs() {
   contains "$readme" 'default **7200**' 'README states the raised wall-clock default'
   contains "$readme" 'not confined to' 'README says the read tool is not confined to the worktree'
   contains "$readme" 'means exactly one thing' 'README states what exit 0 means for a review'
-  contains "$readme" '<run>.review/before-state.txt' 'README names the persisted before-state'
+  contains "$readme" '<run>.review-d/before-state.txt' 'README names the persisted review material before-state'
+  contains "$readme" '<runs-dir>/<run>.review-d/' 'README names the separate review material directory'
+  contains "$readme" 'legacy' 'README documents legacy .review/ material compatibility'
+  contains "$readme" 'including dangling links' 'README documents dangling receipt symlink anomalies'
+  contains "$readme" 'why-the-review-receipt-and-material-have-distinct-paths' \
+    'README links the receipt/material design rationale'
+  contains "$design" '#### Why the review receipt and material have distinct paths' \
+    'DESIGN-GUIDE documents the receipt/material decision'
+  # shellcheck disable=SC2016 # the backticked path in the quoted text is the DOCUMENT's literal
+  contains "$design" 'legacy `<run>.review/` material directory' \
+    'DESIGN-GUIDE documents legacy material as review-mode evidence'
+  contains "$design" 'ambient environment flag cannot' \
+    'DESIGN-GUIDE explains why callers cannot forge wrapper ownership'
+  contains "$consumers" 'scripts/controller/job-status.sh pi-review-run' \
+    'CONSUMERS gives a copyable command for checking review receipt state'
+  # shellcheck disable=SC2016 # the backticked path in the quoted text is the DOCUMENT's literal
+  contains "$consumers" 'legacy `<run>.review/` directory' \
+    'CONSUMERS documents legacy material compatibility'
+  contains "$runs_source" 'def _review_path_kind(path: Path)' \
+    'runs.py classifies review path shapes before scanning records'
+  contains "$runs_source" 'mode = path.lstat().st_mode' \
+    'runs.py detects dangling review links without following them'
+  contains "$runs_source" 'review_receipt_kind' \
+    'runs.py exposes its review receipt and legacy-material classes'
+  contains "$SCRIPT_DIR/../job-check.sh" 'agctl also classifies review path shapes' \
+    'job-check documents the shared review path classification'
+  contains "$SCRIPT_DIR/../job-status.sh" 'BOTH spellings are read here now' \
+    'job-status documents that it classifies both review path spellings'
+  contains "$SCRIPT_DIR/../job-status.sh" 'REVIEW-MATERIAL-ANOMALY' \
+    'job-status names the material anomaly it now reports'
+  contains "$SCRIPT_DIR/../ctl-status.sh" 'agctl classifies both review path spellings' \
+    'ctl-status documents the shared review path classification'
+  contains "$changes" 'Review material and receipt have distinct paths' 'CHANGES records AGC-38'
   contains "$readme" 'ls-files -s -v' 'README lists the index-flag comparison'
   contains "$readme" 'info/exclude' 'README lists the exclude comparison'
   contains "$readme" 'untracked files' 'README lists the untracked-content comparison'
@@ -1192,12 +1652,33 @@ check_docs() {
   contains "$agents" 'pi-review.sh' 'AGENTS.md names the pi review launcher'
 }
 
+case ${PI_REVIEW_TEST_FOCUS:-} in
+  material-path-symlink)
+    check_review_material_symlink_refused_before_write
+    echo 'PASS pi-review focused material-path symlink refusal'
+    exit 0
+    ;;
+  material-receipt)
+    check_review_material_and_receipt_are_distinct
+    echo 'PASS pi-review focused receipt/material coexistence'
+    exit 0
+    ;;
+  material-readers)
+    check_dangling_material_symlink_is_anomaly_in_all_readers
+    echo 'PASS pi-review focused dangling-material reader agreement'
+    exit 0
+    ;;
+esac
+
 check_other_account_for_volker
 check_other_account_for_github2
 check_default_thinking_without_local_env
 check_other_account_from_thread
 check_other_account_for_codex_volker
 check_other_account_for_codex_github2
+check_other_subscription_for_sub_volker
+check_other_subscription_for_sub_github2
+check_nonaccount_route_message_says_which
 check_lookup_failed_branch
 check_account_pin_stderr_note
 check_pi_rc_passthrough
@@ -1242,6 +1723,15 @@ check_budget_stop_verifies_group
 check_report_symlink_inside_worktree_refused
 check_report_appeared_before_write
 check_report_write_failure_flagged
+check_adjudication_skip_visible
+check_review_receipt_window
+check_review_material_symlink_refused_before_write
+check_review_material_and_receipt_are_distinct
+check_a_failed_claim_refuses_the_launch
+check_a_legacy_material_dir_is_a_loud_anomaly
+check_dangling_receipt_symlink_is_anomaly_in_all_readers
+check_dangling_material_symlink_is_anomaly_in_all_readers
+check_forcereuse_with_a_stale_receipt
 check_budget_stop_records_form
 check_docs
 
@@ -1287,7 +1777,7 @@ check_review_base() {
     cat "$ROOT/$run.launch.log" >&2
     fail 'an explicit --base review launch failed'
   fi
-  local material=$CONTROLLER_ROOT/runs/$run.review
+  local material=$CONTROLLER_ROOT/runs/$run.review-d
   [[ -f $material/base.txt ]] || fail 'the review base was not recorded with the material'
   grep -qxF "base=$first" "$material/base.txt" \
     || fail 'the recorded base is not the --base the caller passed'
@@ -1327,7 +1817,7 @@ check_review_base() {
     cat "$ROOT/$run3.launch.log" >&2
     fail 'a review with a derivable default base failed'
   fi
-  local material3=$CONTROLLER_ROOT/runs/$run3.review
+  local material3=$CONTROLLER_ROOT/runs/$run3.review-d
   [[ -f $material3/base.txt ]] || fail 'the default review base was not recorded'
   grep -qxF "base=$second" "$material3/base.txt" \
     || fail "the default base is not the branch upstream merge base (got: $(cat "$material3/base.txt"))"
@@ -1353,7 +1843,7 @@ check_review_base() {
     cat "$ROOT/$run3b.launch.log" >&2
     fail 'the no-upstream fallback review launch failed'
   fi
-  grep -qxF 'base_source=origin/main-fallback' "$CONTROLLER_ROOT/runs/$run3b.review/base.txt" \
+  grep -qxF 'base_source=origin/main-fallback' "$CONTROLLER_ROOT/runs/$run3b.review-d/base.txt" \
     || fail 'a merge-base fallback is not recorded as origin/main-fallback'
 
   # (c) An --base that is not a commit refuses, and never falls back to the
@@ -1371,7 +1861,7 @@ check_review_base() {
   fi
   grep -q 'is not a commit in' "$ROOT/$run4.launch.log" \
     || fail 'an unreadable --base does not name its refusal'
-  [[ ! -e $CONTROLLER_ROOT/runs/$run4.review/base.txt ]] \
+  [[ ! -e $CONTROLLER_ROOT/runs/$run4.review-d/base.txt ]] \
     || fail 'an unreadable --base still recorded a base'
 
   # (d) A repository with no origin/main and no HEAD^ refuses instead of

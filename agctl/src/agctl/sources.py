@@ -311,11 +311,66 @@ def scan_results(config) -> GateScan:
         lane = lane if isinstance(lane, str) else ""
         recorded = result.get("verdict") if result is not None else None
         recorded = recorded if isinstance(recorded, str) else ""
+        # CTL-118/A2: `result.json` is the runner's own validated record -- it is written ONLY after
+        # `collect` has checked the sha binding, and since 2026-12-14 it says so in `binding`. A
+        # `lane.log` verdict line, by contrast, is written by run-gate INSIDE the container and says
+        # nothing about which commit was checked out; it is present even for a PASS the runner then
+        # REFUSED as unbound. So when the runner's record carries a verified binding, the READER
+        # takes it and the log line is no longer a competing authority.
+        bound = (result.get("binding") if result is not None else None) == "verified"
         line = bounded.last_line_with_prefix(path / LANE_LOG, VERDICT_PREFIX) if lane else None
-        verdict = parse_lane_verdict(line, lane) if lane else ""
-        verdict_source = f"{LANE_LOG}: run-gate verdict line" if verdict else ""
-        if not verdict and recorded:
-            verdict, verdict_source = recorded, RESULT_JSON
+        log_verdict = parse_lane_verdict(line, lane) if lane else ""
+        if result is None:
+            # NO RECORDER RECORD AT ALL. `remote-gate.py:1452` REMOVES `result.json` precisely in
+            # the case where a PASS lacks the host checkout binding, so a lone `lane.log` PASS is
+            # the SHAPE of a REFUSED pass. Showing it as PASS is the resurrection the review names
+            # (BLOCKING 2, case (a), measured on a fixture 2026-12-17). The log observation stays
+            # visible with its provenance and an UNKNOWN verdict -- never an invented CANCELLED,
+            # because we cannot know it was cancelled, only that no bound record exists.
+            # When there is no log line EITHER, nothing was observed: the verdict is unknown and
+            # the SOURCE is empty, because naming a source would claim an observation we did not
+            # make (the pre-existing `readable meta` contract).
+            if line is not None:
+                verdict, verdict_source = UNKNOWN, f"{LANE_LOG}: unbound observation (no {RESULT_JSON})"
+                detail = (detail + "; " if detail else "") + (
+                    f"{LANE_LOG} says {line.strip()!r} but no {RESULT_JSON} binds it to this commit"
+                )
+            else:
+                verdict, verdict_source = UNKNOWN, ""
+        else:
+            verdict = log_verdict
+            verdict_source = f"{LANE_LOG}: run-gate verdict line" if verdict else ""
+        if bound and recorded:
+            verdict, verdict_source = recorded, f"{RESULT_JSON}: binding verified"
+        elif recorded:
+            # THE RECORDER'S RECORD WINS WHENEVER THERE IS ONE (REVIEW-2026-12-14 holistic,
+            # BLOCKING 2). The previous shape only preferred it when it was BOUND, so an
+            # UNBOUND record lost to the log line and a PASS the runner had REFUSED was
+            # resurrected, and a collected CANCELLED hid behind an earlier log PASS. Both were
+            # measured on a fixture on 2026-12-17: (a) meta+lane.log with NO result.json (exactly
+            # the run dir after `remote-gate.py:1452` removes it for an unbound PASS) reported
+            # PASS; (b) a CANCELLED/unverified result.json beside a PASS lane.log also reported
+            # PASS. `result.json` is written only after `collect` checks the binding, so when it
+            # exists it is the terminal receipt the review says to display.
+            #
+            # The log observation is NOT discarded -- the review keeps it visible with its own
+            # provenance and an unknown verdict rather than inventing one either way.
+            # A BOUND record never reaches here: the `bound and recorded` arm above consumed it,
+            # so `bound` is always False in this branch. The line that used to re-test it was
+            # dead code (the lane's own 100% coverage floor found it, 2026-12-18).
+            verdict = recorded
+            # Say WHY the record is not bound, only when the record itself carries a binding
+            # field saying something other than `verified`. A record with NO binding field (the
+            # older shape) is a plain recorder record; labelling it `binding None` would invent
+            # a fact about a field that is absent.
+            stated = result.get("binding")
+            verdict_source = (
+                f"{RESULT_JSON}: binding {stated!r}"
+                if isinstance(stated, str) and stated != "verified"
+                else RESULT_JSON
+            )
+            if line is not None:
+                detail = (detail + "; " if detail else "") + f"{LANE_LOG} says {line.strip()!r} (provenance only, not a verdict)"
         if not verdict:
             verdict_source = ""
         mtime = mtime_of(path) or 0.0

@@ -455,7 +455,7 @@ def test_help_lists_every_public_option():
         "--delete-build-output", "--yes", "--step", "--write",
         "--log-prefix-time-short", "--help",
         "--allow-stale-tool-deps", "--refresh", "--timeout", "--ref",
-        "--ahead-check-ref",
+        "--ahead-check-ref", "--drain-root",
     ):
         assert option in text, f"{option} missing from usage()"
     for removed in (

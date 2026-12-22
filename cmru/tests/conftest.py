@@ -8,6 +8,7 @@ the session unless every active reviewed case links a collected test through
 """
 import contextlib
 import os
+import signal
 import sys
 from pathlib import Path
 
@@ -61,6 +62,11 @@ pytest_plugins = ["cli_extended.pytest_plugin", "estate_test_policy.plugin"]
 
 #: The process environment when the session started (before any test ran).
 SESSION_START_ENVIRON = dict(os.environ)
+#: The signal dispositions when the session started (before any test ran).
+SESSION_START_SIGNAL_DISPOSITIONS = {
+    signum: signal.getsignal(signum)
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+}
 
 
 @pytest.fixture
@@ -106,6 +112,35 @@ def process_run_seam(monkeypatch):
             monkeypatch.setattr(git_auth, "run_process", adapted_run_process)
 
     return install
+
+
+def _reap_terminated_test_children(guard: DescendantGuard) -> None:
+    """Reap exited children adopted by pytest's session-wide child subreaper.
+
+    Git's transport helpers can finish just after the top-level Git command
+    that launched them. The subreaper then adopts the already-exited helper,
+    leaving a zombie for the guard to mistake for a live leak. Reap only
+    processes already in state ``Z``; ``DescendantGuard.check`` still kills and
+    fails every process that is running at the test boundary.
+    """
+    while True:
+        zombies = {
+            pid for pid, record in guard.snapshot().items()
+            if record.state == "Z" and record.ppid == guard.root_pid
+        }
+        if not zombies:
+            return
+        reaped = 0
+        for pid in zombies:
+            try:
+                waited, _status = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                continue
+            if waited == pid:
+                reaped += 1
+        if reaped == 0:
+            return
+
 
 #: Keep the known integration/install/e2e cost centers out of a fail-fast kill's
 #: prefix. The env gate keeps every lane except the first-release R2 lane on
@@ -180,6 +215,40 @@ def _versions_resume_cache_in_tmp(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path_factory.mktemp("xdg-cache")))
 
 
+#: Signals a test can leave installed in the pytest process. The installer tests ``exec`` the
+#: rendered ``get.py``, whose module body calls ``signal.signal(SIGINT|SIGTERM, _cleanup_on_signal)``;
+#: ~40 such ``exec`` sites across the installer test modules share this process.
+_PROCESS_SIGNAL_DISPOSITIONS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+@pytest.fixture(autouse=True)
+def _restore_signal_dispositions():
+    """Restore signal dispositions around every test, so no test can inherit a handler.
+
+    ``cli_extended.procio._SignalScope`` deliberately never replaces a handler the caller
+    installed (CLI-EXT-51: "a caller's own handler, ``SIG_IGN`` and a handler not installed
+    from Python stay"). That contract is right, but it means ONE test that installs a handler
+    silently breaks any LATER test which asserts a scope takes a signal over. Measured
+    2026-12-22: an installer test's ``exec`` of the rendered ``get.py`` left
+    ``_cleanup_on_signal`` on SIGTERM, and
+    ``test_terminate_as_exit_installs_and_restores_handlers_and_tolerates_other_threads``
+    then failed with ``<function _cleanup_on_signal at ...> is not <function ...>`` — in the
+    full suite only, in both this devcontainer and the gate container. Restoring at every
+    test boundary is the only place that covers all the ``exec`` sites.
+    """
+    before = {signum: signal.getsignal(signum) for signum in _PROCESS_SIGNAL_DISPOSITIONS}
+    try:
+        yield
+    finally:
+        for signum, handler in before.items():
+            try:
+                signal.signal(signum, handler)
+            except (ValueError, OSError):
+                # signal.signal() is main-thread only; a test that ran the body in a
+                # worker thread cannot have changed the disposition from there.
+                continue
+
+
 @pytest.fixture(autouse=True)
 def _each_test_reaps_its_process_descendants(request):
     """Fail a test if new process descendants outlive its boundary.
@@ -198,6 +267,7 @@ def _each_test_reaps_its_process_descendants(request):
         yield
     finally:
         try:
+            _reap_terminated_test_children(guard)
             guard.check()
         except DescendantLeakError as exc:
             leak_error = exc
@@ -394,12 +464,12 @@ def _neutral_dind_release_preflight(request):
         return
     from cmru import cli
 
-    saved = cli._release_dind_image_preconditions
-    cli._release_dind_image_preconditions = lambda *_args, **_kwargs: None
+    saved = cli._release_handler_preconditions
+    cli._release_handler_preconditions = lambda *_args, **_kwargs: None
     try:
         yield
     finally:
-        cli._release_dind_image_preconditions = saved
+        cli._release_handler_preconditions = saved
 
 
 @pytest.fixture(autouse=True)

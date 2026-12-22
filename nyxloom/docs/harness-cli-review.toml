@@ -4083,3 +4083,172 @@ expected_stdout_contains = ""
 expected_stderr_contains = ""
 effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
 test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[237d7674c586]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/extract-usage/argument-shape/argument:route:entrypoint:nyxloom-harness/extract-usage/path"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:c7d49019678d192c65a984e6d76cc0b72260d1712bd067f13d3debc2b6c08173"
+rationale = "The parser accepts the declared positional shape for `path` on `nyxloom-harness extract-usage`."
+invocation = ["extract-usage", "sample"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[3e8db6d55824]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/extract-usage/minimum"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:eb27c8ff3046437f46a30c342944c515eff9a82ac30afa4a5a37c6b00c25f7dc"
+rationale = "The minimum valid invocation of `nyxloom-harness extract-usage` supplies its required positional argument."
+invocation = ["extract-usage", "sample"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[06d9b18af9de]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/extract-usage/option-choice/option:route:entrypoint:nyxloom-harness/extract-usage/--format/08f6b58559"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:099da866081d71d844155fed1fbbd57c81ee5ac441816ab6b4a3bd4a932f937f"
+rationale = "`codex` is an accepted value for `--format` on `nyxloom-harness extract-usage`."
+invocation = ["extract-usage", "sample", "--format", "codex"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[07cb656dc072]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/extract-usage/option-choice/option:route:entrypoint:nyxloom-harness/extract-usage/--format/372662df1b"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:5985099361a33cfbf962099e75a1ebf37c8d9cb68534704bbb5ae9b624209ba1"
+rationale = "`opencode` is an accepted value for `--format` on `nyxloom-harness extract-usage`."
+invocation = ["extract-usage", "sample", "--format", "opencode"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[c16cfa051ac0]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/extract-usage/option-choice/option:route:entrypoint:nyxloom-harness/extract-usage/--format/d84da32b9a"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:e6f6c73a03a4ac7cb670c07f5b6f953892beda2cf143fbf8360c213e77ebc381"
+rationale = "`claude-code` is an accepted value for `--format` on `nyxloom-harness extract-usage`."
+invocation = ["extract-usage", "sample", "--format", "claude-code"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[7cc57a9a61e0]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/extract-usage/option-choice/option:route:entrypoint:nyxloom-harness/extract-usage/--format/d9470c6b30"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:ed96a0fcbec6cf1c1cd58d5b3cd81ba1f5b381a83d4a5c6d122784a9e2f3ed45"
+rationale = "`pi` is an accepted value for `--format` on `nyxloom-harness extract-usage`."
+invocation = ["extract-usage", "sample", "--format", "pi"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[b249692cafbd]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--debug-raw/--debug-raw"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:56d792a3f35f21382b105b7479fd5bd14905824384421afe94701b2e8099f8f9"
+rationale = "`--debug-raw` is an accepted option spelling on `nyxloom-harness extract-usage`."
+invocation = ["extract-usage", "sample", "--debug-raw"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[0b0364752349]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--every/--every"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:c5947709ed7a3df02c7e0c36ace6791153c6f122296ba7d6c83d8d47d9ac7e12"
+rationale = "`--every` accepts positive integer intervals; zero, negatives, and non-integers are rejected during argument parsing before session lookup."
+invocation = ["extract-usage", "sample", "--every", "2"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[a39921e50fc4]", "tests/test_session_extract_usage_report.py::test_extract_usage_rejects_nonpositive_every_before_session_resolution", "tests/test_session_extract_usage_report.py::test_extract_usage_rejects_non_integer_every_before_session_resolution"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--format/--format"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:f91d0c9b6b386eb50d2642d3d33ffe9601642b780e72b3346ac4e2406d2c8e8b"
+rationale = "`--format` is an accepted option spelling on `nyxloom-harness extract-usage`."
+invocation = ["extract-usage", "sample", "--format", "codex"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[207f86f8e7ea]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--json/--json"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:c0f7cc119550ff5bd31672b9b90d2fe9ffb9facd68766c3128412d409caa646f"
+rationale = "`--json` is an accepted option spelling on `nyxloom-harness extract-usage`."
+invocation = ["extract-usage", "sample", "--json"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[fc895e25640b]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--opencode-session/--opencode-session"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:ad2f67f553206ba1df7b9abf7e63197e2c95ad921c57ef898a35eb8ab1beb94e"
+rationale = "`--opencode-session` is an accepted option spelling on `nyxloom-harness extract-usage`."
+invocation = ["extract-usage", "sample", "--opencode-session", "ses_sample"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[eff6f1aa6dc7]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--runs-dir/--runs-dir"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:91cfdb46d08a9cadceb662261b53a10a24471a17d7a5d692c218ae28453f5813"
+rationale = "`--runs-dir` is an accepted non-empty path option; an explicit empty value is rejected before resolving the family."
+invocation = ["extract-usage", "sample", "--runs-dir", "/tmp/runs"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[1f8bfb7ccde1]", "tests/test_session_extract_usage_report.py::test_extract_usage_rejects_an_explicitly_empty_runs_dir"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--traceback/--traceback"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:9ce3489d9fd760cdd26e00bf320bb844b1844819fb49975efab88d376df60c31"
+rationale = "`--traceback` is an accepted option spelling on `nyxloom-harness extract-usage`."
+invocation = ["extract-usage", "sample", "--traceback"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[9418e9151212]"]

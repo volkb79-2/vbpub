@@ -21,7 +21,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 import conftest as suite_conftest  # noqa: E402  (ciu's own tests/conftest.py)
-from ciu import workspace_env  # noqa: E402
+from ciu import procutil, workspace_env  # noqa: E402
 
 
 def _result(returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
@@ -68,8 +68,8 @@ def test_gate_suppresses_network_create_and_cockpit_attach(
         lambda: pytest.fail("gated run must not probe the daemon"),
     )
     monkeypatch.setattr(
-        workspace_env.subprocess,
-        "run",
+        procutil,
+        "run_cmd",
         lambda *_a, **_k: pytest.fail("gated run must not shell out to docker"),
     )
 
@@ -118,7 +118,7 @@ def test_gate_absent_restores_the_real_devcontainer_attach(
         calls.append(argv)
         return _result(stdout="somebody-else ")
 
-    monkeypatch.setattr(workspace_env.subprocess, "run", fake_run)
+    monkeypatch.setattr(procutil, "run_cmd", fake_run)
 
     assert workspace_env._test_suite_gate_active() is False
     workspace_env._connect_devcontainer_to_network("ciu-internal")
@@ -368,8 +368,8 @@ def test_a_mocked_seam_join_leaves_the_teardown_ledger_empty(
     monkeypatch.setenv("DEVCONTAINER_NAME", "ciu-cockpit")
     monkeypatch.setattr(workspace_env, "_docker_available", lambda: True)
     monkeypatch.setattr(
-        workspace_env.subprocess,
-        "run",
+        procutil,
+        "run_cmd",
         lambda *_a, **_k: _result(stdout=""),
     )
 

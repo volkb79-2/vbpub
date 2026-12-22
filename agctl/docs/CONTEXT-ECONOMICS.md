@@ -153,13 +153,28 @@ remain authoritative; the model cannot change a threshold or authorize an over-w
 ## Normalized event phases and costs
 
 The observer consumes explicit normalized JSONL events or, for `advise`, the read-only Pi
-session adapter. A `session_start` names the role, model and optional parent. Each finalized
+and Claude Code session adapters. A `session_start` names the role, model and optional parent. Each finalized
 `request` has exclusive
 `fresh_input`, `cache_read`, `cache_write`, and `output` counts, `prompt_tokens`, and an optional
 reported `cost_usd`. All four token counts are required, and `cache_write` is explicitly `0`
 when there were no cache-write tokens; it is never inferred from an omitted field. A request's
 prompt equals the three input categories and the first request of a logical successor has no
 cache-read tokens.
+
+Every event also states `is_sidechain`, and every request states `tool_calls`. Both adapters
+emit them, so a consumer can keep a subagent's span out of its parent's and count tool calls
+per interval without re-reading a transcript. Claude's value is the entry's own `isSidechain`
+flag (absent means the main chain); Pi records no such field, so it states `false` and its
+reader's docstring carries the measurement. A hand-authored event file that omits
+`is_sidechain` is refused by the lifetime verb rather than read as a main chain, and an interval
+whose requests omit `tool_calls` reports the literal `unknown`.
+
+A **lifetime** is the decision record's resume-to-yield interval (§4g of
+`docs/design/agctl/DECISION-2026-12-PRODUCT-SHAPE.md`): a chain's requests from a resume to a
+self-yield (`handoff_complete`), a self-compaction (`in_place_compaction`) or a session end
+(`session_end`). `agctl context lifetime` reports one row per interval with its four token
+classes and tool-call count; see [`README.md`](../README.md) and
+[`DESIGN-GUIDE.md`](DESIGN-GUIDE.md) for the grouping key and its `unknown` rule.
 
 Every request is assigned to one phase:
 
@@ -192,14 +207,49 @@ is refused with its transcript line number; assistant text is not scanned for ma
 adapter supports session version 3, refuses other versions and requires the role as caller
 input. It refuses a missing model change before the first finalized assistant message and uses
 the active model. It refuses a later switch because an observer session stores one model.
-`session_end` and `in_place_compaction` remain available
-to normalized event consumers, but are not inferred from Pi transcript entries.
+Claude Code transcripts use `--claude-session PATH --role ROLE`; the adapter maps
+`input_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, and `output_tokens`
+to the same four canonical classes. Omitted cache counters map to zero, while a missing input
+or output count is refused. Claude writes **one assistant line per content block of one API
+response** and repeats that response's whole usage on each line, so the adapter emits one
+request per `message.id` group and places that row at the group's first line. The group's usage
+is its first member with non-zero `input_tokens` — indifferent to which member carries them.
+The real corpus's shape is ZERO-FIRST: the first block line is all-zero and a later block
+(`tool_use`) carries the usage (measured 2026-12-17: 14,256 of 88,091 multi-member groups;
+0 carry the "first line counts" shape). A group whose every member is zero usage did no work
+and is not a request. Measured on a real transcript: 18,074
+assistant lines against 8,860 distinct ids, a 2.04x per-line inflation. `isApiErrorMessage` and
+`<synthetic>` API-error/empty placeholders are skipped before the one-model rule and never become
+requests. The adapter uses the first assistant message's model, refuses mixed `sessionId` values
+or later model changes inside the observed segment, and emits the same user-text markers. A
+`system` entry's `compactMetadata` produces the existing `in_place_compaction` marker; its
+trigger, pre/post token counts, and duration are available through `read_claude_compactions`,
+not added to the canonical event schema.
 
-Use the synthetic fixture from the agctl project directory:
+A real Claude session begins **mid-life with a warm cached prefix** (measured first request
+`input 2 / cache_read 26,577 / cache_creation 27,094`), which is not the `Observer`'s cold
+successor after a boundary. `--start-point LINE|UUID` observes only the segment from that
+entry onward (a 1-based transcript line number, or the `uuid` of one entry), and the segment
+boundary is the caller's fact rather than something the adapter guesses; a whole transcript
+is refused and the refusal names `--start-point`. A start point does not excuse a warm segment:
+if the segment's own first request carries a cached prefix, the observer still refuses it.
+
+Compaction measurements come from `read_claude_compactions`. One controller session measured
+on 2026-12-16 gave 266,691–267,656 pre-tokens, 9,543–15,414 post-tokens and 55–130 seconds.
+That is ONE session's range, not the automatic-compaction ceiling: other real transcripts on
+the same host record `auto` events at 166,745 pre-tokens and at 369,399–575,168, with
+`postTokens` up to 54,872 and several `precomputed: true` entries whose `durationMs` is not
+the compaction's own time. Treat any single range as a sample measured per session and date;
+the ceiling is a safety input to the compaction programme (AGC-44).
+
+Use the synthetic fixtures from the agctl project directory (neither is an operator transcript):
 
 ```bash
 agctl context advise --config examples/context/advice-pi.json \
   --pi-session tests/context/fixtures/pi-session-v3.jsonl --role implementer --json
+agctl context advise --config examples/context/advice-pi.json \
+  --claude-session tests/context/fixtures/claude-session-clean.jsonl --role implementer \
+  --start-point 4 --json
 ```
 
 Pi's `usage.output` maps directly to normalized output; the documented reasoning count is
@@ -211,12 +261,16 @@ positive provider-confirmed total becomes `cost_usd`; absent cost remains
 `observed_cost_usd: null` with the observer's unavailable reason, while the report's
 `cost_usd` is repriced from configured assumptions.
 
+The Claude fixture's first response is warm like a real one, so the example above names the
+start point of its cold segment (line 4) instead of asserting that a whole transcript is usable.
+
 ## JSON contracts and limits
 
 The emitted schemas are `compaction-batch/1` for `analyze`, `compaction-advice/1` for `advise`,
-and `compaction-boundary-replay/1` for `replay`; each nested analysis is
-`compaction-simulation/1`. Unavailable observations use `null` with a companion status/reason,
-or an overall `urgency = "unavailable"` with `reason`. Infeasible forecasts name their reason.
+`compaction-boundary-replay/1` for `replay`, and `context-lifetime/1` for `lifetime`; each nested
+analysis is `compaction-simulation/1`. Unavailable observations use `null` with a companion
+status/reason, or an overall `urgency = "unavailable"` with `reason`. Infeasible forecasts name
+their reason.
 
 The engine and Pi adapter are deterministic for the same explicit files and configuration. They
 have no wall clock, network access, session discovery, or state writes. `read_events` ignores

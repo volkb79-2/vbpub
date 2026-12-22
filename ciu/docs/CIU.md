@@ -63,6 +63,25 @@ accept a flat `ciu -d <stack> …` form: use `ciu up --dir <stack>` for a
 single-stack engine run. `ciu render` renders the global chain and stacks
 selected by the active/explicit profile; it deliberately has no `--dir` flag.
 
+**What is read-only, and about what** (CIU-162 / S2.8e):
+
+- `ciu env generate` — writes only this checkout's identity records
+  (`ciu.env`, `ciu.instance.generated.toml`) plus the rendered config. It does
+  NOT create the Docker network and does NOT attach this devcontainer; it
+  reports `would create docker network …` / `would connect devcontainer …`.
+- `ciu env print` — prints the already-written `ciu.env`; generates nothing.
+- `ciu up --dry-run` — no Docker daemon mutation: no network create, no
+  devcontainer attach, no hostdir creation (S6.3 plan-only), no `compose up`.
+  It still VALIDATES and renders, and `pre_compose` hooks run for real unless
+  they are skipped or opt in as `DRY_RUN_SAFE` (S9.6) — a hook is the one
+  extension point a dry run cannot make pure. The dry run still REPORTS what
+  the real run would create and attach.
+- `ciu check` — validates in memory: no hostdir, secret, rendered file or hook
+  run (S13.4a). `ciu diagnose` — read-only diagnosis (S10.5).
+
+The real `ciu up` is the verb that creates the network and attaches the
+devcontainer, naming the exact container.
+
 ### Common public options
 
 | Command | Relevant options |
@@ -387,7 +406,9 @@ ca_bundle  = "ASK_FILE:files/demo-ca.pem"
 # Inline-table form with options:
 db_pass = { directive = "ASK_VAULT:demo/db_password", mode = "0444", uid = 999 }
 
-# expose_env: opt-in escape hatch for images with no *_FILE support [S4.19]
+# expose_env: exports the value to the COMPOSE PROCESS env for the stack's
+# own ${...} interpolation [S4.19]; CIU never injects it into a container.
+# An image with no *_FILE support needs the wrapper pattern instead [S4.18].
 legacy_pass = { directive = "ASK_VAULT:demo/legacy", expose_env = "LEGACY_PASS" }
 
 # produced_by: ASK_VAULT only — names the profile whose deployment
@@ -395,8 +416,25 @@ legacy_pass = { directive = "ASK_VAULT:demo/legacy", expose_env = "LEGACY_PASS" 
 bootstrap_token = { directive = "ASK_VAULT:authentik/bootstrap_token", produced_by = "identity" }
 ```
 
+The only consumer an `expose_env` secret has is the stack's own compose
+template, which interpolates the name [S4.19]:
+
+```yaml
+# ciu.compose.yml.j2 — this interpolation is what puts the value into a
+# container; CIU itself injects no container environment variable.
+services:
+  legacy_app:
+    environment:
+      - LEGACY_PASS=${LEGACY_PASS}
+```
+
 `expose_env` is per-secret, opt-in, and discouraged — CIU logs a notice for
-each exposed secret. It is invalid on `ASK_FILE`. `produced_by` is valid on
+each exposed secret. The value is exported into the environment CIU runs
+`docker compose` with; nothing else reads it, and neither the secret's table
+nor the service that declares it selects a target — the template does. An
+image with no `*_FILE` support is served by the wrapper pattern [S4.18],
+which reads `/run/secrets/<name>` inside the container; `expose_env` is not a
+substitute for it. It is invalid on `ASK_FILE`. `produced_by` is valid on
 `ASK_VAULT` only; `consumed_by = "hook"` marks a hook-read secret (S4.20).
 
 Secret names follow `[a-z][a-z0-9_]*` and must be unique across all `secrets`
@@ -453,9 +491,23 @@ Three hook points exist under `[<root>.hooks]` [S9.1]:
 A `Hook` class with a `run` method is also accepted. v1 function names
 (`pre_compose_hook`, `PostComposeHook`) are withdrawn [S9.1].
 
-**Context object** (`ctx`): provides `ctx.secret_file(name) -> Path` — the
-store-file path for a resolved secret [S9.3]. `pre_secrets` hooks run before
-values exist; they must not call `ctx.secret_file`.
+**Context object** (`ctx`). Every member a hook can rely on [S9.3, CIU-44]:
+
+| Member | Type | What it is |
+|---|---|---|
+| `ctx.stack_dir` | `Path` | Absolute path of the stack directory the hook belongs to |
+| `ctx.repo_root` | `Path` | Absolute path of this root |
+| `ctx.instance_id` | `str \| None` | This workspace's generated `instance_id`, read by exact path from its own `[ciu.instance.generated]` facts (CIU-75, CIU-80) |
+| `ctx.network` | `str \| None` | This workspace's generated Docker network name |
+| `ctx.selected_profiles` | `tuple[str, ...] \| None` | The named profiles this invocation resolved (`() ` = the default all-phases profile); `None` outside a deployment render |
+| `ctx.deployed_stacks` | `tuple[str, ...] \| None` | Every stack THIS invocation deploys, declaration order, deduped; `None` outside a deployment render |
+| `ctx.identity_unreadable` | `bool` | CIU-80 — identity could not be read (never guess from it) |
+| `ctx.secret_file(name)` | `-> Path` | The store-file path for a resolved secret [S9.3] |
+| `ctx.wait_healthy(service, *, timeout_s=120.0)` | `-> bool` | Readiness probe (see below) |
+| `ctx.wait_tcp(host, port, *, timeout_s=30.0)` | `-> bool` | Readiness probe (see below) |
+
+`pre_secrets` hooks run before secret values exist; they must not call
+`ctx.secret_file`.
 
 The context also carries two **readiness helpers** [S9.3, CIU-4]. `post_compose`
 hooks run immediately after `docker compose up -d` (step 17) with no implicit
@@ -477,6 +529,53 @@ def run(config: dict, ctx) -> dict:
 
 Both return `False` on timeout (the hook decides whether that is fatal); neither
 is available to `pre_*` hooks (containers do not exist yet).
+
+**`validate_config(config, ctx)` — the optional check-time entry point** [S9.5].
+A hook may define it beside `run`; `ciu check` and `ciu up`'s automatic
+preflight call it, and `run` is never invoked by either. The contract, stated
+once here:
+
+- return a **list of findings**: a plain `str` (or a finding dict without a
+  `severity`) is an **`ERROR`** — it blocks `ciu check` (exit 2) and refuses
+  `ciu up`; `WARN` is reported as a stage note and changes no exit code and
+  blocks nothing;
+- it receives the **same merged, guarded config and the same `HookContext`**
+  that `run()` will receive, so it validates exactly what `run()` consumes;
+- `ctx.secret_file(name)` raises **`KeyError` for every name** — check time
+  materializes nothing; validate that a secret is *declared*, not read it;
+- `ctx.wait_healthy` and `ctx.wait_tcp` are **`None`**;
+- `ctx.stack_dir`, `ctx.repo_root`, `ctx.instance_id`, `ctx.network`,
+  `ctx.identity_unreadable`, `ctx.selected_profiles` and `ctx.deployed_stacks`
+  are populated exactly as during a real run;
+- an exception raised by `validate_config` is reported **against that hook**
+  and CIU keeps checking every other hook and stack;
+- the hook file is imported **exactly once per `ciu check`**, however many hook
+  points or stacks list it;
+- a hook without one is skipped with a note, never an error.
+
+The worked example (findings, `--json` notes, and the `hooks-preflight` stage)
+is CONSUMERS.md §14, "Teach a hook to validate its own config".
+
+**`--dry-run` skips `post_compose` hooks unless the hook opts in** [S9.1/S9.2].
+`run_hooks` skips EVERY `post_compose` hook under `--dry-run` unless the hook's
+source contains the literal
+
+```python
+DRY_RUN_SAFE = True       # module-level: "my run() is safe with no containers"
+```
+
+and it does not even import the module when the literal is absent. The skip is
+reported, so an author can tell "skipped by design" from "broken":
+
+```console
+[INFO] [S9.2] --dry-run skipped post_compose hook <path>; declare DRY_RUN_SAFE = True to opt in
+```
+
+It applies to `post_compose` only: `pre_secrets` and `pre_compose` hooks run
+unchanged under `--dry-run` (they have no container to touch). Declaring the
+literal on a hook that DOES talk to a running container makes the dry run
+report a failure that a real run would not have — declare it only when the
+hook's `run()` genuinely needs no started service.
 
 **Structured return** [S9.4]:
 
@@ -521,6 +620,28 @@ configfile templates, and the compose template see it.
 Hooks MUST NOT mutate `os.environ`; the v1 plain `{KEY: value}` env-update form
 is withdrawn [S9.4]. A listed hook file that does not exist aborts the run [S9.2].
 
+**Ordering, idempotency and failure isolation.** For one hook point:
+
+- all listed hook paths are resolved and validated **before any hook runs**
+  [S9.2], so a missing file aborts the point with nothing half-executed;
+- hooks then run **sequentially, in declaration order** — never concurrently,
+  never re-ordered;
+- an exception from one hook's body **stops the run** at that hook (reported as
+  `[hook] <path>: <cause>`, engine exit 1); the remaining hooks of that point
+  do not run. It does not silently continue;
+- hooks re-run on **every** `ciu up`. No hook is remembered as "already run":
+  your `run()` must be idempotent (create-if-absent, upsert, or check-then-act),
+  because a second `ciu up` calls it a second time.
+
+**Hooks may use `docker run` / `docker exec` where ciu has no verb.** Hooks
+exist for the system-specific middle ground — initializing a database, creating
+a topic, seeding an index — and CIU deliberately does not grow a verb for each
+of them. Where the image's own CLI (or a one-shot `docker run --rm` of it) is
+the correct way to do that work, a hook may shell out to it:
+CIU does not sandbox hook processes, and that is a stated contract, not an
+oversight [S9.4]. It is also the reason the `post_compose` hooks are gated by
+`DRY_RUN_SAFE`: a hook that starts a container must say so.
+
 **State persistence** [S3.4]:
 
 ```python
@@ -533,6 +654,16 @@ def run(config: dict, ctx) -> dict:
         }
     }
 ```
+
+**Where the rest of the hook contract lives.** This section is self-contained
+for authoring a hook; these three places carry the neighbouring contracts and
+are not duplicates of it:
+
+| Need | Document |
+|---|---|
+| Check-time contract (`validate_config`, findings, `--json` stage) | [CONSUMERS.md](CONSUMERS.md) §14 |
+| Hook templates to adopt instead of hand-writing one (`ciu init --hooks`, S19.1) | [CONSUMERS.md](CONSUMERS.md) §15 |
+| `expose_env` vs a container env var — the interpolation rule a hook-written `env_file` often substitutes for | [CIU.md](CIU.md) §Secrets, `expose_env` |
 
 ---
 
@@ -575,10 +706,10 @@ Always-required keys [S2.2]:
 | Key | Detected from |
 |---|---|
 | `REPO_ROOT` | explicit `--root-folder` → nearest `ciu.global.defaults.toml.j2` above the invocation directory; ambient `REPO_ROOT` is never a selector |
-| `PHYSICAL_REPO_ROOT` | pre-set env (only if consistent with mountinfo, or mountinfo absent) → per-repo longest-prefix match of `REPO_ROOT` in `/proc/self/mountinfo` → `devcontainer.local_folder` label via `docker ps` (container-origin fallback) → native: `= REPO_ROOT` |
+| `PHYSICAL_REPO_ROOT` | pre-set env (only if consistent with mountinfo, or mountinfo absent) → per-repo longest-prefix match of `REPO_ROOT` in `/proc/self/mountinfo` → `devcontainer.local_folder` label via `docker ps`, accepted ONLY when that label is a real ancestor of `REPO_ROOT` (CIU-257: other labels describe the daemon's container origin, are rejected once with a report naming `PHYSICAL_REPO_ROOT` as the explicit override) → native: `= REPO_ROOT` |
 | `DOCKER_NETWORK_INTERNAL` | `<repo-name>-<instance-id>-network` |
 | `CONTAINER_UID` / `CONTAINER_GID` | current user UID / `DOCKER_GID` |
-| `DOCKER_GID` | `stat /var/run/docker-host.sock`; fallback `getent group docker` |
+| `DOCKER_GID` | `stat` of the effective Docker endpoint (CIU-160): `DOCKER_HOST` when it is a `unix://` URI, else `/var/run/docker.sock`, else `/var/run/docker-host.sock`. Never an exported input, never a `docker` group name |
 
 `PUBLIC_FQDN` and `PUBLIC_TLS_*` are required **only** when
 `ciu.require_fqdn` / `ciu.require_certs` is true (both default false) [S2.3].

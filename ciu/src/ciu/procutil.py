@@ -14,21 +14,29 @@ Rules
   lines of stderr.
 - ``FileNotFoundError`` (command not found) and ``subprocess.TimeoutExpired``
   propagate to the caller with their established public shapes.
+- An interruption of a captured read (a main-thread ``KeyboardInterrupt``,
+  ``SystemExit`` or a caller handler that raises) terminates the child's process
+  group before it propagates: no capture outlives its child, and no interrupted
+  child outlives its caller (CIU-234). That is ``procio``'s own exception arm,
+  and it is why every captured call runs on the MAIN thread: cli-extended
+  0.8.1's ``_SignalScope`` installs handlers from the main thread only and takes
+  over only a DEFAULT disposition, so a caller's own raising handler survives
+  (CLI-EXT-51) while the scope still reaps the group on the exception it raises.
+- A capture MUST NOT run in a helper thread. CIU-234's interim workaround ran
+  ``run_capture`` in a joined worker and reaped the child group from the worker's
+  ``/proc/self/task/<tid>/children`` because a worker never gets a signal scope;
+  it was DELETED (L2) once cli-extended 0.8.1 was the gate image, and re-adding
+  one reintroduces the orphan it was written to hide.
 """
 from __future__ import annotations
 
 import codecs
 import io
-import signal
 import subprocess
 import sys
-import threading
 from typing import IO, Any
 
 from cli_extended import procio
-
-
-_CALLER_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 
 
 def _decode_output(value: bytes | str | None) -> str | None:
@@ -42,30 +50,6 @@ def _decode_output(value: bytes | str | None) -> str | None:
     return value
 
 
-def _caller_has_python_signal_handler() -> bool:
-    """Whether procio's main-thread signal scope would replace a ciu handler."""
-    return any(callable(signal.getsignal(signum)) for signum in _CALLER_SIGNALS)
-
-
-def _run_capture_without_replacing_callers_signals(**kwargs: Any) -> procio.CaptureResult:
-    """Run procio off-main-thread, leaving ciu's forwarding handlers armed (CLI-EXT-51)."""
-    outcome: dict[str, Any] = {}
-
-    def capture() -> None:
-        try:
-            outcome["result"] = procio.run_capture(**kwargs)
-        except BaseException as exc:  # transferred to the main thread below
-            outcome["exception"] = exc
-
-    worker = threading.Thread(target=capture, name="ciu-run-capture")
-    worker.start()
-    worker.join()
-    exception = outcome.get("exception")
-    if exception is not None:
-        raise exception
-    return outcome["result"]
-
-
 def run_cmd(
     cmd: list[str],
     *,
@@ -75,6 +59,7 @@ def run_cmd(
     cwd: str | None = None,
     capture: bool = True,
     input: str | None = None,
+    binary: bool = False,
 ) -> subprocess.CompletedProcess:
     """Run *cmd* as a subprocess and return the ``CompletedProcess``.
 
@@ -103,11 +88,18 @@ def run_cmd(
         Optional text written to the child's stdin (e.g. a SQL script piped
         to ``psql -f -``). *None* (the default) leaves stdin untouched —
         identical to every pre-existing caller that never passed this.
+    binary:
+        When *True*, ``stdout``/``stderr`` are the child's bytes exactly as it
+        wrote them, with no decoding at all: the byte-preserving path for a
+        caller that judges BYTES (a NUL byte or invalid UTF-8 is a fact to
+        refuse, not replacement text). Only the capture branch is affected; with
+        ``capture=False`` there is no captured stream either way.
 
     Returns
     -------
     subprocess.CompletedProcess
-        Always in text mode (``encoding='utf-8'``, ``errors='replace'``).
+        Always in text mode (``encoding='utf-8'``, ``errors='replace'``), or
+        with the raw ``bytes`` streams when ``binary=True``.
 
     Raises
     ------
@@ -130,15 +122,11 @@ def run_cmd(
             "text": False,
         }
         try:
-            if (
-                threading.current_thread() is threading.main_thread()
-                and _caller_has_python_signal_handler()
-            ):
-                captured = _run_capture_without_replacing_callers_signals(
-                    argv=cmd, **capture_arguments
-                )
-            else:
-                captured = procio.run_capture(cmd, **capture_arguments)
+            # Main thread on purpose: procio's signal scope installs handlers there
+            # only, and it keeps a caller's own handler (CLI-EXT-51). Run this in a
+            # worker and the caller's question -- "does my handler survive?" -- is
+            # answered by nobody, which is the orphan CIU-234 recorded.
+            captured = procio.run_capture(cmd, **capture_arguments)
         except subprocess.TimeoutExpired as exc:
             raise subprocess.TimeoutExpired(
                 exc.cmd,
@@ -151,8 +139,8 @@ def run_cmd(
         result = subprocess.CompletedProcess(
             captured.args,
             captured.returncode,
-            _decode_output(captured.stdout),
-            _decode_output(captured.stderr),
+            captured.stdout if binary else _decode_output(captured.stdout),
+            captured.stderr if binary else _decode_output(captured.stderr),
         )
     else:
         result = subprocess.run(
@@ -168,7 +156,7 @@ def run_cmd(
         )
 
     if check and result.returncode != 0:
-        stderr_text = result.stderr or ""
+        stderr_text = _decode_output(result.stderr) or ""
         # Include up to the last 20 lines of stderr for context.
         tail_lines = stderr_text.splitlines()[-20:]
         tail = "\n".join(tail_lines)

@@ -54,23 +54,82 @@ def render_units(tmp_path: Path, staged: Path, **overrides) -> tuple[dict[str, s
     return units, writes
 
 
+def production_sparse_files() -> tuple[Path, list[str]]:
+    """Tracked files selected by bootstrap-remote.py's production allowlist."""
+    git = shutil.which("git")
+    if git is None:
+        raise RuntimeError("staged fixture requires git to resolve the tracked sparse surface")
+    top = subprocess.run(
+        [git, "-C", str(PROJECT), "rev-parse", "--show-toplevel"],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    if top.returncode:
+        raise RuntimeError(f"staged fixture cannot resolve the git worktree: {top.stderr.strip()}")
+    repo_root = Path(top.stdout.strip())
+    patterns = [path.removeprefix("/") for path in load_module()._SPARSE_PATHS]
+    listed = subprocess.run(
+        [git, "-C", str(repo_root), "ls-files", "-z", "--", *patterns],
+        capture_output=True, timeout=30, check=False,
+    )
+    if listed.returncode:
+        raise RuntimeError(
+            "staged fixture cannot list the sparse tracked surface: "
+            f"{listed.stderr.decode().strip()}"
+        )
+    return repo_root, [os.fsdecode(item) for item in listed.stdout.split(b"\0") if item]
+
+
 @pytest.fixture()
 def staged(tmp_path) -> Path:
-    """The installed layout, built as stage 1 builds it (see bootstrap-remote.py)."""
+    """Build the production sparse allowlist, not the whole tracked project tree."""
     install_dir = tmp_path / "opt" / "vbpub-debian-install-v2"
     install_dir.mkdir(parents=True)
-    # stage 1 (bootstrap-remote.fetch_subtree) extracts the whole tracked
-    # project subtree: entrypoint, package, VERSION, ... -- not a hand-picked subset.
-    shutil.copytree(
-        PROJECT, install_dir, dirs_exist_ok=True,
-        ignore=shutil.ignore_patterns(
-            "__pycache__", ".pytest_cache", ".coverage*", ".run-gate", ".assay", "*.whl"
-        ),
-    )
+    repo_root, files = production_sparse_files()
+    project_rel = PROJECT.relative_to(repo_root).as_posix()
+    project_prefix = f"{project_rel}/"
+    iobench_rel = "libraries/iobench/src/iobench"
+    for relative in files:
+        source = repo_root / relative
+        if relative.startswith(project_prefix):
+            target = install_dir / relative.removeprefix(project_prefix)
+        elif relative.startswith(f"{iobench_rel}/"):
+            target = install_dir / "iobench" / "src" / "iobench" / Path(relative).name
+        else:
+            raise RuntimeError(f"production sparse path escaped the installer layout: {relative}")
+        if source.is_symlink() or not source.is_file():
+            raise RuntimeError(f"production sparse fixture refuses a non-regular file: {source}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        target.chmod(source.stat().st_mode & 0o777)
     built = build_wheel(tmp_path, WHEEL_NAME)
     load_module().write_wheel(built.name, built.read_bytes(), install_dir, debug=False)
     built.unlink()
     return install_dir
+
+
+def test_staged_fixture_is_the_production_sparse_surface(staged):
+    assert (staged / "VERSION").is_file()
+    assert (staged / "debian-install-v2.py").stat().st_mode & 0o111
+    assert (staged / "debian_install_v2" / "installer.py").is_file()
+    assert (staged / "iobench" / "src" / "iobench" / "calibrate.py").is_file()
+    # These are tracked in the project, but stage 1's allowlist does not ship them.
+    assert not (staged / "README.md").exists()
+    assert not (staged / "docs").exists()
+    assert not (staged / "vm-lab").exists()
+
+
+def test_canary_copy_is_the_tracked_project_surface():
+    text = (PROJECT / "tools" / "canary-run.sh").read_text(encoding="utf-8")
+    assert "command -v git" in text
+    assert "ls-files -z -- ." in text
+    assert 'tar -C "$project_dir" --null -T - -cf -' in text
+    for basename_exclusion in (
+        "--exclude=vm-lab",
+        "--exclude=artifacts",
+        "--exclude=logs",
+        "--exclude=evidence",
+    ):
+        assert basename_exclusion not in text
 
 
 def exec_argv(unit_text: str) -> list[str]:

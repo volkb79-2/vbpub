@@ -296,7 +296,18 @@ partition must be unmounted, absent from `/proc/swaps`, and blank or carry only
 a swap signature. Each write uses the existing transaction: checksum-backed
 pre-change table, geometry and data checks, sfdisk, scoped partx updates,
 udev settle, and table readback. Every written swap fstab row has `nofail` and
-`x-systemd.device-timeout=5s`.
+`noauto`.
+
+`noauto` is deliberate: it prevents systemd-fstab-generator from enqueueing a
+per-row swap unit behind a generated device unit with a five-second coldplug
+timeout. Raising that timeout would preserve the same fragile ordering and,
+on the measured failure, could still leave zero swap active. The installer
+owns one activation path instead. `vbpub-swap-activate.service` waits for the
+named PARTUUID links, activates each configured source with its priority and
+discard policy, skips sources already active for idempotent recovery, and
+checks them against `swapon --show`. It is `RequiredBy=swap.target`, so a
+missing or inactive source makes `swap.target` dependency-failed and leaves a
+named journal failure rather than a healthy-looking zero-swap boot.
 
 The stage-two resume rule is derived from the live table and benchmark status:
 
@@ -324,6 +335,83 @@ There
 is no `untouched` mode because it would leave the pool boundary unknown.
 Automatic swap sizing uses actual block-device bytes and guest `MemTotal`:
 `min(ceil(2 × RAM in GiB), round-half-up(20% of disk capacity in GiB))`.
+
+## The /tmp tmpfs ceiling
+
+Debian ships `/usr/lib/systemd/system/tmp.mount` with
+`Options=mode=1777,strictatime,nosuid,nodev,size=50%,nr_inodes=1m`. The
+`size=50%` default makes `/tmp` a tmpfs of half the host's RAM — about 3.9 GiB
+on an 8 GB decimal host. `debian-install-v2` used to inherit that default
+unchanged, and it is a hazard: a real fill left `/tmp` at 100 % with 0 bytes
+free, after which every `docker exec` failed with
+`write /tmp/runc-process…: no space left on device`. That surfaced to the
+operator as a completely misleading "the cockpit container is not running"
+error, because the container was fine and only the host's `/tmp` was full.
+
+The installer now writes an explicit ceiling instead of inheriting the
+default: a `tmp.mount` drop-in at
+`/etc/systemd/system/tmp.mount.d/90-vbpub-tmp-size.conf`. Unset
+`tmp_size_gib` means **half the effective swap total**, read through the same
+`_effective_swap_total_gb()` the swap plan uses (never a second swap-sizing
+path). An explicit `tmp_size_gib` (1–1024 GiB) wins. Where a derived half is
+below 1 GiB it is floored to 1 GiB, and a derived half above 1024 GiB is
+clamped to that same documented maximum; the `tmp_size` detail names the
+unclamped value when the clamp bites.
+
+Two alternatives were rejected and must not be reintroduced:
+
+- **`size=0`** (remove the limit). tmpfs pages are unreclaimable without swap,
+  and these hosts have no swap reserved for a runaway tmpfs, so an unbounded
+  fill pushes straight to disk thrash rather than being stopped.
+- **Omitting `size` entirely.** That restores exactly the 50 %-of-RAM default,
+  i.e. changes nothing — the bug this fixes.
+
+`swap_policy: off` has no swap total to halve, so the documented fallback
+`TMP_SIZE_OFF_SWAP_FALLBACK_GIB` (2 GiB) applies; this keeps `/tmp` bounded and
+usable on a swapless host without reintroducing the unbounded shape. An
+explicit `tmp_size_gib` still wins.
+
+A systemd `Options=` assignment is a string **list**: an overriding drop-in
+replaces the whole value, so the drop-in restates every stock option
+(`mode=1777`, `strictatime`, `nosuid`, `nodev`, `nr_inodes=1m`) beside the
+resolved `size=`. Our drop-in always carries the configured `tmp_size_gib` or,
+when it is unset, its resolved derived value. That is the value our file
+assigns, not proof of the final value after every systemd drop-in: another
+loaded file that assigns `Options=` can determine the boot-time ceiling. After
+`daemon-reload`, the installer asks the manager for `DropInPaths`, `FragmentPath`
+and `LoadState`, reads every reported drop-in except its own, and warns if any
+other loaded drop-in assigns `Options=`. It also warns and never reports
+`success` when the manager query fails, reports no usable `DropInPaths`, omits
+our file, or reports `tmp.mount` as `masked`/`not-found`, because in those cases
+the final effective value cannot be established. The live remount in this
+stage-two run is additionally capped at
+`min(resolved, MemTotal)`, explicit values included,
+because swap is not active yet at that point and tmpfs pages are unreclaimable
+in that window. If the two differ, the `tmp_size` step detail names both
+values and the RAM bound. On a host whose `MemTotal` is below 1 GiB there is no
+positive whole-GiB live cap at or below RAM, so the installer refuses the live
+remount and records `warned`: issuing `size=0G` would remove the limit instead
+of imposing one. The durable drop-in is still written. `success` verifies the
+live value actually read back, not merely that the remount command exited zero;
+the dedicated `findmnt` probe captures stderr separately from its `OPTIONS`
+row, so a successful command's diagnostic output cannot masquerade as value
+data.
+
+Mount existence is read from `/proc/self/mountinfo` by exact `/tmp` mount
+point, with kernel octal escaping decoded; findmnt is used only for the live
+`OPTIONS` value. No `/tmp` row is positive evidence for `skipped`; an
+unreadable or malformed mountinfo is `warned`, never `skipped`. The installer
+does not re-implement systemd's drop-in search path: it uses the manager's
+`DropInPaths` list, which already accounts for control/attached directories,
+generators, type-wide `mount.d/`, dash prefixes, aliases and basename shadowing.
+Every loaded path except `/etc/systemd/system/tmp.mount.d/90-vbpub-tmp-size.conf`
+is read, and an `Options=` assignment is reported by its full path. A manager
+failure or an unusable path list is `warned`, because an override cannot be
+ruled out. Where `/tmp` is not a tmpfs the drop-in is still written (so a future
+tmpfs `/tmp` is capped), but a verified manager state records `skipped` and
+names the real filesystem type; an uncertain or conflicting manager state
+records `warned`. A failed live remount is `warned`, never fatal: the durable
+drop-in is what survives.
 
 ### Why the swap report carries an ACHIEVED figure
 
@@ -529,15 +617,25 @@ path, IC-M1b/c handoff pieces, and the VM/runner acceptance are also outside
 this package; see the README's btrfs section for the exact split.
 
 When the rollback layer is present and `dr-state list` shows a managed running
-state, stage two first writes `phase=done` and `stage2_done`, then takes one
-final `dr-state snapshot --reason host-setup`. The marker exists at snapshot
-time, so the checkpoint contains a completed stage two; the snapshot remains
-the last change to the OS state. Its failure removes the marker again and fails
+state, stage two first writes `phase=done`, `stage2_done`, and
+`stage2_installer_complete`, then takes one final
+`dr-state snapshot --reason host-setup`. The markers exist at snapshot time,
+so the checkpoint contains a completed stage two; the snapshot remains the
+last change to the OS state. Its failure removes both markers again and fails
 stage two. Both v2 stage environments set `DR_STATE=none`; the snapshot call
-uses `env -u DR_STATE` so it alone is visible to the rollback layer. A re-run
-after `stage2_done` is a no-op, including no second snapshot. When the command
-is absent or the root is unmanaged, v2 records a named skip rather than
-inventing a snapshot.
+uses `env -u DR_STATE` so it alone is visible to the rollback layer.
+
+`stage2_done` remains caller-facing, so it is not completion evidence by
+itself. Resume is a no-op iff the installer-only
+`stage2_installer_complete` sentinel exists, or a legacy `stage2_done` marker
+is backed by saved `phase=done`/`status=success` state or the fixed
+`/var/lib/vbpub/install-v2-complete` disk-work marker. The fixed marker proves
+the installer mutated the disk before a later controller-key or notification
+step failed; `stage2_done` alone only proves that the caller was told the run
+finished. This keeps genuine pre-sentinel installs as no-ops while making a
+caller-written marker beside stage-one's running state run stage two,
+including its snapshot once. When the command is absent or the root is
+unmanaged, v2 records a named skip rather than inventing a snapshot.
 
 For C4's rollback-to-the-pre-v2-initial-state boundary, v2's marker and saved
 done state are inside `/var/lib` and therefore roll back with the OS state.

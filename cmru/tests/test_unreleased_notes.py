@@ -586,6 +586,7 @@ def _drive(monkeypatch, tmp_path, *, no_build=False, publish=None, calls=None):
     calls = [] if calls is None else calls
     workspace = transaction.ReleaseWorkspace(tmp_path, tmp_path, "cmru/release/x", "a" * 40)
     monkeypatch.setattr(cli.transaction, "write_release_progress", lambda *a: None)
+    monkeypatch.setattr(cli.transaction, "clear_release_promotion_failure", lambda *_a, **_k: None)
     monkeypatch.setattr(cli.transaction, "write_release_result", lambda *a, **k: calls.append("result"))
     monkeypatch.setattr(cli, "apply_project_release_env", lambda *a: None)
     monkeypatch.setattr(cli, "_prepare_release_projects", lambda *a, **k: None)
@@ -699,6 +700,7 @@ def test_a_failed_promotion_has_no_post_publish_changelog_commit(
     calls: list[str] = []
     workspace = transaction.ReleaseWorkspace(tmp_path, tmp_path, "cmru/release/x", "a" * 40)
     monkeypatch.setattr(cli.transaction, "write_release_progress", lambda *a: None)
+    monkeypatch.setattr(cli.transaction, "write_release_promotion_failure", lambda *_a, **_k: None)
     monkeypatch.setattr(cli.transaction, "write_release_result", lambda *a, **k: None)
     monkeypatch.setattr(cli, "apply_project_release_env", lambda *a: None)
     monkeypatch.setattr(cli, "_prepare_release_projects", lambda *a, **k: None)

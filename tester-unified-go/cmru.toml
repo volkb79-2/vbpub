@@ -1,0 +1,107 @@
+schema_version = 1
+
+[runtime]
+kind = "none"
+
+[env]
+
+[project]
+id = "tester-unified-go"
+description = "Go gate image: released tester-base plus the pinned Go toolchain and writable gate caches."
+template_revision = 5
+prefix = "tester-unified-go-v"
+artifacts = ["oci-image"]
+
+[project.version]
+strategy = "file:VERSION"
+bump = "conventional"
+
+[project.release]
+git_tag = true
+build_step = "build"
+artifact_dirs = []
+
+# ONE build, versioned late. prepare builds the candidate from the committed
+# released tester-base and Go toolchain records under a private tag; run-tests
+# gates that exact image; build gives it registry names; push publishes latest
+# first and the immutable version last.
+[steps.prepare]
+quiet = true
+commands = [
+  { label = "tester-unified-go: build once from released base and toolchain records", argv = ["python3", "scripts/release_image.py", "build"], cwd = "." },
+]
+
+[steps.run-tests]
+quiet = true
+commands = [
+  { label = "tester-unified-go: gate the recorded candidate", argv = ["python3", "scripts/release_image.py", "gate"], cwd = "." },
+]
+
+[steps.build]
+quiet = true
+commands = [
+  { label = "tester-unified-go: give the tested image its version and latest names", argv = ["python3", "scripts/release_image.py", "tag"], cwd = "." },
+]
+
+[steps.push]
+quiet = true
+required_env = ["GITHUB_USERNAME", "GITHUB_PUSH_PAT"]
+commands = [
+  { label = "tester-unified-go: push latest then version and verify served digests", argv = ["python3", "scripts/release_image.py", "push"], cwd = "." },
+]
+
+[versions]
+
+[versions.targets]
+
+# Published first-party base. internal=true derives age_window_days=0.
+[versions.targets."oci.tester-base"]
+mode = "single"
+constraint = ">=0.2.0,<0.3.0"
+
+[versions.targets."oci.tester-base".oci]
+image = "ghcr.io/volkb79-2/tester-base"
+tag = "{version}"
+internal = true
+username_env = "GITHUB_USERNAME"
+password_env = "GITHUB_PUSH_PAT"
+
+[versions.targets."oci.tester-base".resolved]
+version = "0.2.0"
+resolved_at = "2026-12-13T14:45:00Z"
+age_cutoff = "2026-12-13T14:45:00Z"
+age_window_days = 0
+internal = true
+resolved_regime = "released"
+
+[versions.targets."oci.tester-base".resolved.sources.oci]
+version = "0.2.0"
+released_at = "2026-10-28T08:46:29Z"
+age_source = "oci-image-created-fallback"
+tag = "0.2.0"
+digest = "sha256:940c7f7ab4a4860c7a27453db4aa2a1c5ad98175ef5c95e7247ab3fc84b4b7f1"
+
+# Released upstream toolchain artifact, deliberately external: there is no
+# first-party age exemption. Minimum age is the estate's external 14 days.
+[versions.targets."oci.golang.toolchain"]
+mode = "single"
+constraint = "*"
+
+[versions.targets."oci.golang.toolchain".oci]
+image = "docker.io/library/golang"
+tag = "1.25"
+selection = "rolling"
+
+[versions.targets."oci.golang.toolchain".resolved]
+version = "1.25.14"
+resolved_at = "2026-12-13T14:45:00Z"
+age_cutoff = "2026-11-29T14:45:00Z"
+age_window_days = 14
+resolved_regime = "released"
+
+[versions.targets."oci.golang.toolchain".resolved.sources.oci]
+version = "1.25.14"
+released_at = "2026-08-19T17:49:56Z"
+age_source = "oci-image-created-fallback"
+tag = "1.25"
+digest = "sha256:699337d620559a59b4a2bb298ad59611e535d2ee755a34cf2d2a98f37578dc80"

@@ -1,9 +1,10 @@
 ## Successor start (experiment E-021, block v4)
 You are run @E021_RUN@, and you continue run @E021_PRED@ in the same worktree, which is your current directory.
 After this block come:
-- the ORIGINAL BRIEF, the chain's template. `pi-impl.sh` renders YOUR YIELD block for this run and appends it at
-  the very END of this prompt, after the fixed implementer rule paragraph: read it there. Every path it names is
-  yours;
+- the ORIGINAL BRIEF, the chain's template. The implementer LAUNCHER renders YOUR YIELD block for this run and
+  appends it at the very END of this prompt, after the fixed implementer rule paragraph: read it there. That is
+  `pi-impl.sh` for a pi chain and `codex-impl.sh` for a Codex chain, so do not assume the wrapper this chain did not
+  run. Every path the block names is yours;
 - the PRIMING BRIEF that @E021_PRED@ wrote to @E021_PRED_PRIME@, after the original brief.
 The original brief still binds, with two exceptions:
 - Skip its setup steps (creating the worktree or the branch, the first fetch): they are done.

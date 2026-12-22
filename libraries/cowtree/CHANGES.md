@@ -6,6 +6,7 @@ internal library, not a separately published release target.
 ## [Unreleased]
 
 ### Changed
+- Treat an existing plain directory at a declared CoW location as an error in `resolve`, give `provision` an empty-versus-populated repair instruction, and add `cowtree survey --repo-paths` for a read-only inventory of CoW target states.
 - Rename the repo config `vm-lab.toml` to `cowtree.toml` (`CONFIG_NAME`): the file declares CoW folder mappings, which
   is cowtree's mechanism; entries stay data owned by the declaring consumers, and the host owns `MDT_COW_ROOT` and
   `COWTREE_MODE` (SPEC "Ownership"). Migration hint: a repository that holds only `vm-lab.toml` is refused by
@@ -13,6 +14,13 @@ internal library, not a separately published release target.
   the old file is never read (no fallback). Entry names and the `repo` key are unchanged.
 
 ### Fixed
+- `RepoPaths.resolve` no longer answers `plain` when it could not inspect a configured CoW location: only a *confirmed*
+  absence (`MDT_COW_ROOT` unset/off, an entry without `cow`, or `ENOENT`/`ENOTDIR` on the target) is the plain path, and a
+  permission, stale-handle, I/O or other OS error on the root or target raises the new `InspectionFailed`
+  (code `inspection`, status 14) naming the root or the exact target and preserving `errno` and `__cause__`. `cowtree survey
+  --repo-paths` keeps its `missing`/`plain`/`unreadable` vocabulary but names the cause: an `unreadable` row carries the OS
+  `error` and a failed root adds `root_error`, so the report and the resolver now tell "cannot look" the same way. The
+  README status table, SPEC RP3/RP7 and CONSUMERS carry the new status and the absence-versus-failure rule.
 - COW-BL-04: declare per-write persistence expectations under relaxed fsync
   (SPEC P1-P4) and test that a truncated `owner.json` is untrusted and retained.
 

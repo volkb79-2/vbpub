@@ -300,7 +300,10 @@ def test_cleanup_remove_assets_refuses_a_target_even_when_given_all(estate, caps
 
 def test_release_preflight_boundary_reports_domain_errors_only(monkeypatch, tmp_path, estate, capsys):
     _root, configs, order, *_rest = estate
-    vargs = SimpleNamespace(dry_run=False, resume=None, target=None, allow_uncommitted=True)
+    vargs = SimpleNamespace(
+        dry_run=False, resume=None, target=None, allow_uncommitted=True,
+        from_origin_main=True,
+    )
 
     def launch():
         cli._release_launcher(

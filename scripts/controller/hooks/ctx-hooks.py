@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Controller context hooks: pressure notes, readback building, recovery notes.
 
-Usage: ctx-hooks.py <statusline|post-tool-use|pre-tool-use|pre-compact|session-start|stop> [options]
+Usage: ctx-hooks.py <statusline|post-tool-use|pre-tool-use|pre-compact|session-start|stop|tmux-guard> [options]
+       ctx-hooks.py plan-path <role> [--state-dir DIR]   (the ONE plan-path derivation; also
+       a subcommand because resume-read.sh and the forced-yield hook must agree on it, AGC-43)
 
 Reads the harness hook JSON from stdin and NEVER raises: a hook failure must
 not disturb the session (every error path logs one line, prints nothing that
@@ -21,9 +23,11 @@ retired untracked `.controller-state/hooks/ctx.py` are kept, so re-pointing
                      and CONTINUE;
                    controller 200k (INFORM) and 250k (URGE): reach a voluntary
                      stop for compaction at the next semantic boundary: write
-                     the handover (controller-handover skill) and launch
-                     scripts/controller/compact-resume.sh DETACHED on its own
-                     pane; 250k says it more urgently;
+                     the handover (controller-handover skill) and hand it to
+                     `ctl compact --spec -` as ONE call (its payload carries
+                     the handover, the STATE section, the guidance and the
+                     resume prompt), because auto-compaction can fire between
+                     two tool calls; 250k says it more urgently;
                    controller from 300k (FORCE): see pre-tool-use; every tool
                      call prints how many grace calls are left;
                    agent (an Agent-tool subagent or a spawned session) from its
@@ -32,28 +36,61 @@ retired untracked `.controller-state/hooks/ctx.py` are kept, so re-pointing
                      report; below it, the marker only.
                  A controller past 200k whose HANDOFF.md is older than 15
                  minutes also gets a stale-state warning.
+                 AGC-52: on the SAME event, a batched ESTATE DIGEST (the
+                 `agctl estate --digest` collector: the header plus the four
+                 "needs a look" trigger rows, each naming its evidence file).
+                 The collector's result is cached in
+                 `<state>/hooks/estate-<session>-<who>.json` and refreshed at
+                 most once per `estate_batch_seconds` bucket (the slice IS the
+                 batch); the FIRST successful collection is a silent baseline and
+                 only a CHANGED digest is emitted, so silence means "nothing
+                 changed since the baseline". A collector that cannot deliver
+                 prints `ESTATE FAILED: ...` once per distinct failure. The
+                 pressure note and the digest may both fire, bounded to this
+                 hook's one cap.
   pre-tool-use   the forced yield (controller kind only; never in a subagent):
                  from FORCE_AT (300k) the first FORCE_GRACE (5) tool calls pass;
                  after that every call is DENIED (PreToolUse permissionDecision
-                 deny) with the instruction to write the handover, launch
-                 compact-resume.sh detached on the session's own pane and end
+                 deny) with the instruction to write the handover, hand it to
+                 `ctl compact --spec` (or launch compact-resume.sh detached on
+                 the session's own pane where the verb cannot run) and end
                  the turn. ALLOW-LIST (always passes, not counted):
                    Write/Edit/MultiEdit of a file under the state directory, of
-                   `plan.yaml` at the repo root, or under the hook input's
-                   `scratchpad_dir`;
-                   Read of a path under the state directory, of plan.yaml, or of
+                   the role's OWN plan file (plan_path: `<state>/<role>/plan.yaml`,
+                   main's `<state>/../plan.yaml` -- main's plan is NOT writable by a
+                   project role, which is the AGC-43 single-writer rule), or under
+                   the hook input's `scratchpad_dir`;
+                   Read of a path under the state directory, of ANY plan file
+                   (reading another controller's plan is not writing it), or of
                    the hook's own `scripts/controller/` -- the harness refuses an
                    Edit of a file this conversation did not Read, and
                    resume-read.sh prints HANDOFF.md through a Bash call, which
                    registers no Read (review H1);
                    the `Skill` tool for `controller-handover`;
-                   a Bash call that is ONLY the launch of compact-resume.sh or
+                   a Bash call that is ONLY this checkout's `ctl compact` (the
+                   atomic verb: its `--spec -` payload arrives as a QUOTED
+                   heredoc, whose body is data and is NOT scanned for chain
+                   operators) or ONE launch of compact-resume.sh or
                    clear-resume.sh (optional `setsid`/`nohup`/`bash` prefix,
                    redirects and one trailing `&`; any `;` `|` `&&` backtick `$(`
                    or newline, any other `&`, and any script path other than the
                    hook's own resolved one refuse the match).
                  Everything else is denied until the fill is below FORCE_AT again.
                  Unreadable fill or state: fail open (nothing is denied).
+                 Every deny above (and the tmux guard's) also records ONE
+                 content-free `blocked-call` line -- the tool and a bounded reason,
+                 never the call's arguments -- which the estate digest reports. The
+                 hook NEVER auto-approves a denied call (AGC-52 decision section 2.5).
+                 Independently of the fill, an instruction-independent guard refuses
+                 tmux commands that would reach the cockpit's default server: `tmux
+                 kill-server`, a bare `tmux kill-session`, and any `tmux` command
+                 carrying TMUX_TMPDIR (which does NOT override an inherited TMUX).
+                 An explicit `-L`/`-S` socket or `lab.sh run -- ...` passes;
+                 `env -u TMUX` alone does NOT: without -L/-S tmux falls back to
+                 the default socket, which is this cockpit's server.
+  tmux-guard     the SAME policy for a harness that calls it as a tool (pi-ctl's
+                 bash `tool_call`): reads {"command": "..."} on stdin and prints
+                 {"block": bool, "reason": "..."}; never fails (fail open).
   pre-compact    builds the readback into `<state dir>/readback-<session_id>-N.md`
                  (state in `<state dir>/hooks/readback-state-<session_id>.json`:
                  every session has its own files and `--since` marker), DROPS this
@@ -180,6 +217,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -217,10 +255,13 @@ PRUNE_DAYS = 14        # pressure/force/readback-state files untouched this long
 STALE_FROM = _controller_value("inform_tokens")  # the fill where the ladder first says "plan a stop"
 STALE_MIN = 15         # minutes after which HANDOFF.md counts as stale
 HARD_TIMEOUT = 20.0    # a compaction must never wait longer than this
-# `ctx-hooks extract`'s own budgets, named ONCE here: they are CLI knobs, not host
-# configuration, so they have no .env.controller key and no second spelling.
-READBACK_BUDGET_TOKENS = 30_000
-READBACK_TAIL_PROSE_TOKENS = 10_000
+# `ctx-hooks extract`'s budgets are DERIVATIONS of context-policy.json's controller
+# block, like every other token threshold here: this hook is invoked by Claude Code
+# directly and never loads `.env.controller`, so a key there would be dead config.
+# They used to be Python literals while `docs/CONFIGURATION.md` called them host
+# settings -- the defect the policy block's own `_owner` note forbids.
+READBACK_BUDGET_TOKENS = _controller_value("readback_budget_tokens")
+READBACK_TAIL_PROSE_TOKENS = _controller_value("readback_tail_prose_tokens")
 READBACK_TIMEOUT_SECONDS = 15.0
 PROBE_TIMEOUT = 5.0    # the `extract --help` probe's share of the ONE build timeout
 # Options only a NEWER nyxloom-harness knows. The installed 0.13.0 lists none of
@@ -230,6 +271,17 @@ PROBE_TIMEOUT = 5.0    # the `extract --help` probe's share of the ONE build tim
 # order of the `dropped` list.
 NEWER_OPTIONS = ("--tail-prose-tokens", "--goal-file", "--goal-prompt")
 READ_ORDER_LIMIT = 9_000  # hook stdout/additionalContext cap is 10,000 chars
+# AGC-52: the estate digest delivered on the SAME PostToolUse path. The collector argv is the
+# caller's (or a derived `agctl estate --digest`), and the batch bucket is a controller-block
+# integer -- the one owner -- whose caller override is CTX_ESTATE_BATCH_SECONDS, so no script
+# carries a second literal for it.
+ESTATE_CMD_ENV = "CTX_ESTATE_CMD"
+ESTATE_BATCH_ENV = "CTX_ESTATE_BATCH_SECONDS"
+ESTATE_BATCH_SECONDS = _controller_value("estate_batch_seconds")
+ESTATE_TIMEOUT = 20.0  # the collector's whole wall clock: a hook call must never hang on it
+BLOCKED_EVENT = "blocked-call"  # the closed value agctl/src/agctl/estate.py's digest reads
+REASON_LIMIT = 160      # one bounded reason line: a path or a message, never the call's arguments
+NOTE_TRUNCATED = "\n~ [truncated at the hook cap]"
 HANDOFF_TAIL_BYTES = 400_000  # the newest handover block is read from the file's tail
 TAIL_BYTES = 400_000   # the transcript tail the fill and the compact_boundary are read from
 ACTIVE_LOG: Path | None = None  # the resolved log, so main() can log an unexpected crash
@@ -250,7 +302,32 @@ MANUAL = (
 RESUME_RE = re.compile(r"^## RESUME HERE #\d+", re.MULTILINE)
 # A line that starts a new labelled section of a handover block ("AFTER A RESTART ...:").
 SECTION_RE = re.compile(r"^(?:[A-Z][A-Z0-9 ()/,'-]{2,}:|\(#\d+|## )")
-MARKER_RE = re.compile(r"^\[readback marker: (?P<marker>[^\]]*)\]$", re.MULTILINE)
+# The readback marker the extract cuts the next build at. TWO shapes, because nyxloom writes
+# both and a hook that knows one silently records none:
+#   * `[readback marker: <m>]` -- the layout preset's footer line (session_extract/layout.py:452);
+#   * `<!-- nyxloom-extract: format=… marker=<m> … -->` -- the render/lossless footer
+#     (session_extract/render.py:315), which is what `--preset readback` emits TODAY.
+# Measured defect 2026-12-14: only the first shape was matched, so every readback recorded
+# `marker: None`, SessionStart printed "marker unknown", and no build was ever passed `--since`
+# -- each compaction re-extracted the whole session instead of the delta. The `<!-- -->` form
+# must be tried first: it is the live one.
+MARKER_RE = re.compile(
+    r"^(?:<!-- nyxloom-extract: format=\S+ marker=(?P<footer>[^\s>]+)|"
+    r"\[readback marker: (?P<bracket>[^\]]*)\])"
+    r"[^\n]*$",
+    re.MULTILINE,
+)
+
+
+def marker_from(text: str) -> str | None:
+    """The cut marker a readback document carries, or None. See MARKER_RE for the two shapes."""
+    for match in MARKER_RE.finditer(text):
+        value = (match.group("footer") or match.group("bracket") or "").strip()
+        if value and not value.startswith("none"):
+            return value
+    return None
+
+
 # nyxloom 0.13.0 writes `[redacted paragraph -- matched --redact-pattern '<the
 # pattern>']` (session_extract/mangle.py), and an invalid pattern is echoed in its
 # error text (cli.py). A pattern can itself be a secret, so with patterns
@@ -272,9 +349,10 @@ ROLE_RULE = (
     " MAIN CONTROLLER ({main}): `{rr} main` = PROGRAM-*/PRIME-main-controller.md; the newest 'RESUME HERE #N' block "
     "of {state}/HANDOFF.md + its (#N) update lines; PROGRAM.md section 8 (last 40 lines); the last 3 sections of "
     "operator-decisions.md; git log -8 origin/main; the worktree count.\n"
-    " SUB-CONTROLLER vbpub-<topic> (platform, core, assay, hostobs, edge, rollback): `{rr} <topic>` = (1) "
-    "{state}/<topic>/STATE.md (your living state; for platform and assay also {state}/<topic>/HANDOFF.md newest "
-    "block + update lines); (2) {state}/handovers/vbpub-<topic>-successor.md if newer than STATE.md; (3) "
+    " SUB-CONTROLLER vbpub-<topic>: `{rr} <topic>` = (1) "
+    "{state}/<topic>/STATE.md (your living state), plus {state}/<topic>/HANDOFF.md's newest RESUME block when that "
+    "file HAS one -- the file decides, so there is no list of which topics keep a handover; (2) "
+    "{state}/handovers/vbpub-<topic>-successor.md if newer than STATE.md; (3) "
     "{state}/PROGRAM-*/PRIME-<topic>.md (rules); (4) PROGRAM.md section 1-3 headings and the last 40 lines of section 8. "
     "Your main controller is {main} (SendMessage). The handover list below is NOT yours.\n"
     " ANY OTHER SESSION (implementer/reviewer): your brief and your own run records; do not act as a controller and do "
@@ -287,6 +365,17 @@ WEIGH = (
     "Weigh the REMAINING EFFORT (how many units are left, and whether they fit), what already lives in tools and files "
     "(commits, state files, logs, gate output) versus only in this conversation's prose, and how well the work would "
     "resume from a prose readback alone."
+)
+
+
+COMPACT_ONE_CALL = (
+    "compact in ONE call: `scripts/controller/ctl compact --pane $TMUX_PANE --state-dir <state> "
+    "--guidance compact-guidance.txt --prompt compact-prompt.txt --spec -`, with ONE payload on "
+    "STDIN (`=== HANDOVER ===`, `=== GUIDANCE ===` (EMPTY is normal), `=== PROMPT ===`, "
+    "`=== STATE ===`) -- the verb writes and checks all four files and launches the helper itself. "
+    "ONE call, because auto-compaction CAN fire between two tool calls and then NOTHING is written: "
+    "the separate writes are the defect AGC-37 closed. `scripts/controller/compact-resume.sh` is "
+    "only the FALLBACK, for a harness or a pane where `ctl compact` cannot run"
 )
 
 
@@ -343,6 +432,8 @@ def write_compact_receipt(args: argparse.Namespace, hook: dict, log_path: Path |
 def options(argv: list[str]) -> tuple[str, argparse.Namespace]:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("mode", nargs="?", default="")
+    # `plan-path <role>`: the ONE consumer-visible derivation, asked by the bash reader.
+    parser.add_argument("role", nargs="?")
     parser.add_argument("--state-dir")
     parser.add_argument("--extract")
     parser.add_argument("--budget-tokens", type=int)
@@ -352,6 +443,8 @@ def options(argv: list[str]) -> tuple[str, argparse.Namespace]:
     parser.add_argument("--goal-prompt", action="store_true")
     parser.add_argument("--redact-pattern", action="append", default=[])
     parser.add_argument("--timeout", type=float)
+    parser.add_argument("--estate-cmd")
+    parser.add_argument("--estate-now", type=float)
     parser.add_argument("--log")
     parser.add_argument("--repo-root")
     parser.add_argument("--handoff-file")
@@ -389,6 +482,56 @@ def load_readback_state(state: Path, session: str) -> dict:
     return stored or read_state(state / f"readback-state-{session}.json")
 
 
+ROLE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*$")
+# The names a MAIN session is addressed by: `main` (resume-read's distinguished role) and the
+# controller name the hook prints for it (MAIN_CONTROLLER_DEFAULT). Both must resolve to main, or a
+# pane carrying the long name would be denied main's own plan file at the forced yield.
+PLAN_MAIN_NAMES = ("main", MAIN_CONTROLLER_DEFAULT)
+
+
+def plan_path(state: Path, role: str) -> Path:
+    """THE derived plan path, stated ONCE for both consumers.
+
+    `resume-read.sh` (bash) asks this same function through the `plan-path` mode, so
+    the reader that PRINTS a controller's plan and the forced-yield allow-list that
+    decides which plan file it may WRITE cannot disagree about which file is the
+    role's own -- that disagreement is the defect AGC-43 records (a project
+    controller following the handover skill wrote main's plan).
+
+    `main` is the distinguished coordinator: it has no `<role>/` directory and the
+    plan predates them, so its plan is the repository's `<state>/../plan.yaml`. A
+    project role's plan sits beside its own STATE.md, `<state>/<role>/plan.yaml`, so
+    one project controller's plan is never another's.
+    """
+    return state.parent / "plan.yaml" if role == "main" else state / role / "plan.yaml"
+
+
+def resolve_plan_role() -> tuple[str, str]:
+    """(<role>, <source>) for the plan derivation: `CTX_ROLE`, then a managed pane's
+    `PI_CTL_NAME` (`vbpub-<role>` alias), else main.
+
+    The role is what a session IS, and the hook input carries no role (the session
+    name a model reads is not in the hook JSON), so a configured carrier is the only
+    source for it. A carrier is honoured as given: a value that is not a plain role
+    name (a path, `..`) is skipped rather than repaired, so a malformed one cannot
+    name a plan outside the state tree, and the MAIN names (plan_path's own caller,
+    `main`, and the name the hook prints for it) always resolve to main. Absent
+    information is main's case: main is the only role whose plan lives outside a
+    `<role>/` directory, and every unconfigured session today is the main controller.
+    """
+    for source in ("CTX_ROLE", "PI_CTL_NAME"):
+        name = (os.environ.get(source) or "").strip()
+        if not name:
+            continue
+        if name in PLAN_MAIN_NAMES:
+            return "main", source
+        if source == "PI_CTL_NAME" and name.startswith("vbpub-"):
+            name = name[len("vbpub-"):]
+        if name and ROLE_NAME_RE.fullmatch(name):
+            return name, source
+    return "main", "default"
+
+
 def resolve_state_dir(args: argparse.Namespace, hook: dict) -> Path | None:
     """The state directory: flag, then environment, then the nearest
     `.controller-state` at or above the hook's cwd (a `cd` into a worktree must
@@ -417,11 +560,29 @@ def resolve_repo_root(args: argparse.Namespace, state: Path | None) -> Path | No
     return None if state is None else state.parent
 
 
-def resolve_handoff(args: argparse.Namespace, state: Path | None) -> Path | None:
+def resolve_handoff(args: argparse.Namespace, state: Path | None, role: str | None = None) -> Path | None:
+    """The handover file THIS session is entitled to read (AGC-41).
+
+    Explicit wins. Otherwise the path is DERIVED FROM THE ROLE, by the same rule
+    `plan_path` uses for the plan: a project role reads `<state>/<role>/HANDOFF.md`,
+    main reads `<state>/HANDOFF.md`. Before this, the hook returned MAIN's path for
+    EVERY session, so a fresh project controller was handed the main controller's
+    FIRST ACTION -- another project's gate work. Measured 2026-12-16 on a new
+    `wp-aio` controller whose first instruction was "isolate the AGC-33 gate
+    failure". That is active misdirection, not a documentation gap.
+
+    A project role's path is returned whether or not the file exists: `read_order`
+    then reports "no handover yet", which is the truth, instead of substituting
+    another project's material. The main fallback is reachable only when the role
+    IS main, or when the role is unresolvable (and then `read_order` says so).
+    """
     explicit = args.handoff_file or os.environ.get("CTX_HANDOFF_FILE")
     if explicit:
         return Path(explicit).expanduser()
-    return None if state is None else state / "HANDOFF.md"
+    if state is None:
+        return None
+    role = role or resolve_plan_role()[0]
+    return state / "HANDOFF.md" if role == "main" else state / role / "HANDOFF.md"
 
 
 def resolve_extract(args: argparse.Namespace) -> list[str]:
@@ -553,6 +714,131 @@ def write_state(path: Path, payload: dict) -> None:
         pass
 
 
+def bounded_line(value: object, limit: int) -> str:
+    """One whitespace-collapsed line, cut to `limit` characters with a tail marker."""
+    text = " ".join(str(value or "").split())
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - 1)].rstrip() + "~"
+
+
+def bounded_note(text: str, limit: int = READ_ORDER_LIMIT) -> str:
+    """Injected text cut to `limit` characters with a marked tail (never mid-line silence)."""
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - len(NOTE_TRUNCATED))].rstrip() + NOTE_TRUNCATED
+
+
+def estate_command(args: argparse.Namespace) -> tuple[list[str] | None, str]:
+    """`(collector argv, why it is unusable)`.
+
+    No inline default: an explicit `--estate-cmd`/`CTX_ESTATE_CMD` is the caller's choice, and
+    otherwise the argv DERIVES from PATH (`agctl estate --digest`, the collector AGC-52 built).
+    An absent collector is a FAILURE the note reports -- silence must be earned -- never
+    a silently skipped collection.
+    """
+    explicit = (args.estate_cmd or os.environ.get(ESTATE_CMD_ENV) or "").strip()
+    if explicit:
+        try:
+            argv = shlex.split(explicit)
+        except ValueError as error:
+            return None, f"{ESTATE_CMD_ENV} is not a runnable command: {error}"
+        return (argv, "") if argv else (None, f"{ESTATE_CMD_ENV} is empty")
+    found = shutil.which("agctl")
+    if not found:
+        return None, f"no collector: set {ESTATE_CMD_ENV} or put agctl on PATH"
+    return [found, "estate", "--digest"], ""
+
+
+def collect_estate(command: list[str], state: Path | None) -> tuple[str | None, str]:
+    """`(digest text, failure reason)`. The digest text is the collector's whole stdout."""
+    env = dict(os.environ)
+    if state is not None:
+        # The digest resolves the caller's hook log (blocked calls) through this variable.
+        env["CTX_STATE_DIR"] = str(state)
+    try:
+        done = subprocess.run(
+            command, capture_output=True, text=True, timeout=ESTATE_TIMEOUT, check=False, env=env,
+        )
+    except subprocess.TimeoutExpired:
+        return None, f"the collector did not finish within {int(ESTATE_TIMEOUT)}s"
+    except Exception as error:
+        return None, f"could not run the collector: {error}"
+    if done.returncode != 0:
+        detail = bounded_line(done.stderr, 200)
+        return None, f"the collector exited {done.returncode}" + (f": {detail}" if detail else "")
+    text = done.stdout.strip("\n")
+    if not text.strip():
+        return None, "the collector printed nothing"
+    return text, ""
+
+
+def _epoch(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def estate_note(args: argparse.Namespace, state: Path | None, session: str, who: str,
+                now: float | None = None) -> str | None:
+    """The batched estate digest note, or None when it must stay silent.
+
+    The hook runs on EVERY tool call, so the collector's result is CACHED in
+    `<state>/hooks/estate-<session>-<who>.json` and refreshed at most once per
+    `estate_batch_seconds` bucket: the slice IS the batch, so detection latency is at most one
+    bucket and no second timer is kept. The FIRST successful collection records a silent
+    BASELINE (the session has seen nothing yet, so nothing changed), and thereafter a digest is
+    emitted only when its text differs from what was last emitted. A collector that cannot
+    deliver is SPOKEN (`ESTATE FAILED: ...`), once per distinct failure, because an unchanged
+    estate and a dead collector must never look the same. Never raises: a hook must not
+    disturb the session.
+    """
+    if state is None:
+        return None  # nothing persists, so there is no baseline to compare against
+    key = state_key(state, "estate", session, who)
+    if key is None:
+        return None
+    stored = read_state(key)
+    moment = time.time() if now is None else float(now)
+    batch = env_int(ESTATE_BATCH_ENV, ESTATE_BATCH_SECONDS)
+    digest = stored.get("digest") if isinstance(stored.get("digest"), str) else None
+    emitted = stored.get("emitted") if isinstance(stored.get("emitted"), str) else None
+    collected = _epoch(stored.get("collected_at"))
+    reported = _epoch(stored.get("failed_at"))
+    failure = stored.get("failure") if isinstance(stored.get("failure"), str) else ""
+    cached = digest is not None and collected is not None and moment - collected < batch
+    if not cached:
+        if failure and reported is not None and moment - reported < batch:
+            return None  # this failure was already spoken in its bucket; retry at the next slice
+        command, why = estate_command(args)
+        text, reason = (None, why) if command is None else collect_estate(command, state)
+        if text is None:
+            write_state(key, {**stored, "failed_at": moment, "failure": reason})
+            if reason == failure:
+                return None
+            return "ESTATE FAILED: " + bounded_line(reason, REASON_LIMIT)
+        digest = text
+        stored = {"collected_at": moment, "digest": text, "failure": "",
+                  "emitted": emitted if emitted is not None else text}
+        emitted = stored["emitted"]  # the first collection IS the baseline: it must stay silent
+    if digest is None or digest == emitted:
+        if not cached:
+            write_state(key, stored)
+        return None
+    write_state(key, {**stored, "emitted": digest})
+    return bounded_note(digest)
+
+
+def record_blocked(log_path: Path | None, hook: dict, reason: str) -> None:
+    """Record ONE content-free blocked call: the tool and a bounded reason, never arguments.
+
+    The estate digest reports these rows. Nothing here -- or anywhere in this hook -- may
+    approve a denied call (AGC-52 decision section 2.5).
+    """
+    log(log_path, {"ev": BLOCKED_EVENT, "tool": bounded_line(hook.get("tool_name") or "?", 40),
+                   "reason": bounded_line(reason, REASON_LIMIT)})
+
+
 # ---------------------------------------------------------------- modes
 
 
@@ -633,8 +919,10 @@ def controller_wording(
     call was already counted by pre-tool-use before this note is printed (review L4)."""
     inform, urge, force, grace = limits
     remaining = grace if left is None else left
-    launch = ("launch scripts/controller/compact-resume.sh DETACHED on your own pane (`setsid nohup ... >log 2>&1 &`, "
-              "never Bash run_in_background) with a guidance file and a resume prompt, then end the turn")
+    # The ATOMIC verb is the instruction (AGC-46), and the old helper is named only as the
+    # fallback: the path an agent follows is the path the note prints, and a note that printed
+    # `launch compact-resume.sh` produced four separate writes (measured twice).
+    launch = COMPACT_ONE_CALL + ", then end the turn"
     if fill < inform:
         return (
             f"{marker} [controller] Context pressure is rising: prefer to finish the current unit of work and record "
@@ -649,12 +937,13 @@ def controller_wording(
                f"At {force // 1000}k a yield is FORCED. " if urgent else
                ": reach a voluntary stop for compaction at the next semantic boundary, a good compaction point "
                "(a unit of work finished, its outcome durably recorded, nothing half-edited). ")
-            + f"There write the handover (controller-handover skill) and sync the plan, then {launch}. {WEIGH}"
+            + f"There draft the handover (controller-handover skill) and sync the plan, then {launch}. {WEIGH}"
         )
     return (
         f"{marker} [controller] FORCED YIELD: past {force // 1000}k. {remaining} more tool calls pass, then every tool "
-        "call is DENIED except the handover writes (Write/Edit under the state directory, plan.yaml, your "
-        f"scratchpad dir) and the compact-resume launch. Finish your unit of work now, write the handover, then {launch}. {WEIGH}"
+        "call is DENIED except the handover writes (Write/Edit under the state directory, the role's OWN plan "
+        f"file, your scratchpad dir) and the `ctl compact` call. Finish your unit of work now, write the "
+        f"handover, then {launch}. {WEIGH}"
     )
 
 
@@ -992,12 +1281,7 @@ def build_readback(
     if not text.strip():
         result["reason"] = "extract printed nothing"
         return _failed(state, log_path, result, 0, session)
-    new_marker = marker
-    match = MARKER_RE.search(text)
-    if match:
-        value = match.group("marker").strip()
-        if value and not value.startswith("none"):
-            new_marker = value
+    new_marker = marker_from(text) or marker
     try:
         state.mkdir(parents=True, exist_ok=True)
         tmp = target.with_suffix(".md.tmp")
@@ -1029,12 +1313,24 @@ def _failed(state: Path, log_path: Path | None, result: dict, rc: int | None, se
     return result
 
 
+def tokens_k(tokens: int) -> str:
+    """A token count as the ONE unit the note prints: thousand-tokens with one decimal.
+
+    Measured defect 2026-12-14: `estimated_tokens` is a raw token COUNT (len(text) // 4), and the
+    note appended `k` to it, so a 29,770-token readback printed as `29770k estimated tokens`
+    -- off by 1000x, in the one line a controller uses to decide whether a full read is affordable.
+    The unit is applied HERE, once, so the count stays a count in the state and the log.
+    """
+    value = max(0, int(tokens)) / 1000
+    return f"{value:.1f}" if value < 100 else f"{value:.0f}"
+
+
 def summariser_note(result: dict, state: Path, handoff_note: str = "") -> str:
     """The short instruction PreCompact prints into the summariser prompt."""
     if result.get("ok"):
         anchor = (
             f"The readback for the continuation is {result['path']} "
-            f"({result.get('estimated_tokens', 0)}k estimated tokens); it is read AFTER the "
+            f"({tokens_k(result.get('estimated_tokens', 0))}k estimated tokens); it is read AFTER the "
             "state files, not instead of them."
         )
     else:
@@ -1067,6 +1363,26 @@ def handoff_note(handoff: Path | None, repo: Path | None) -> str:
     )
 
 
+def derived_project_roles(state: Path) -> list[str]:
+    """The project roles resume-read can resolve: readable regular, non-symlink STATE.md files."""
+    roles: list[str] = []
+    try:
+        candidates = sorted(state.iterdir(), key=lambda path: path.name)
+    except OSError:
+        return roles
+    for candidate in candidates:
+        if candidate.name == "main" or candidate.is_symlink() or not candidate.is_dir():
+            continue
+        state_file = candidate / "STATE.md"
+        try:
+            if state_file.is_symlink() or not state_file.is_file() or not os.access(state_file, os.R_OK):
+                continue
+        except OSError:
+            continue
+        roles.append(candidate.name)
+    return roles
+
+
 def read_order(handoff: Path | None, state: Path, repo: Path | None = None) -> str:
     """The role rule with the one first command (resume-read.sh <role>), then
     the read order taken from the newest `## RESUME HERE #N` block of the
@@ -1094,11 +1410,37 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None) -> s
             first.append(line)
     main = os.environ.get("CTX_MAIN_CONTROLLER") or MAIN_CONTROLLER_DEFAULT
     resume_read = (repo or state.parent) / "scripts" / "controller" / "resume-read.sh"
-    out = [
-        "CONTROLLER RESUME (printed by the SessionStart hook).",
-        ROLE_RULE.format(main=main, state=state, rr=resume_read),
-        f"HANDOVER LIST OF THE MAIN CONTROLLER ({main}) ONLY:",
-    ]
+    role_rule = ROLE_RULE.format(main=main, state=state, rr=resume_read)
+    project_roles = derived_project_roles(state)
+    if project_roles:
+        names = ", ".join(f"{role} (vbpub-{role})" for role in project_roles)
+        role_rule += (
+            "\n DERIVED PROJECT CONTROLLER roles (from on-disk state): " + names + ". If your session name "
+            "matches one of these role names or its `vbpub-<role>` alias, you are a project controller: "
+            f"run `{resume_read} <role>` as your first command. A role is present only while "
+            f"{state}/<role>/STATE.md is a readable regular file (symlinks are refused)."
+        )
+    out = ["CONTROLLER RESUME (printed by the SessionStart hook).", role_rule]
+    # AGC-41: the handover list belongs to MAIN, so it is labelled with main's name for every
+    # session -- but its CONTENT may only be main's. When this session's own handover is a
+    # different file, main's first action must never appear here: that is how a fresh project
+    # controller was told to run another project's gate work.
+    role = resolve_plan_role()[0]
+    own_main_handoff = state / "HANDOFF.md"
+    if handoff is not None and role != "main" and Path(handoff) != own_main_handoff:
+        out.append(f"HANDOVER FOR YOUR ROLE ({role}) -- main's list is NOT yours:")
+        if Path(handoff).is_file() and block:
+            out.append(f"Newest handover: {handoff} -- {header}")
+            out.append("\n".join(lines[1:])[:3000])
+        else:
+            out.append(
+                f"NO HANDOVER YET for {role}: {handoff} does not exist, so this session has never been "
+                "handed over. Read your STATE.md and your plan, then write one (`controller-handover` skill "
+                "or `ctl compact`). Do NOT substitute the main controller's handover: it describes a "
+                "different project's work."
+            )
+        return "\n".join(out + [REALITY_CHECK])
+    out.append(f"HANDOVER LIST OF THE MAIN CONTROLLER ({main}) ONLY:")
     action = next((line for line in lines[1:] if line.startswith("FIRST ACTION")), "")
     if action:
         out.append(action[:600])
@@ -1109,7 +1451,7 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None) -> s
     else:
         out.append(
             f"FALLBACK (no READ FIRST list found in {handoff}): read the newest 'RESUME HERE #N' block "
-            f"of {state / 'HANDOFF.md'} (the last one) first, then plan.yaml and "
+            f"of {state / 'HANDOFF.md'} (the last one) first, then {plan_path(state, resolve_plan_role()[0])} and "
             f"{state / 'operator-decisions.md'}."
         )
     return "\n".join(out + [REALITY_CHECK])
@@ -1195,6 +1537,19 @@ def prune(state: Path, session: str) -> None:
 CHAIN_RE = re.compile(r"[;|`\n\r]|&&|\$\(|<\(|>\(")
 RESUME_SCRIPT_NAMES = ("compact-resume.sh", "clear-resume.sh",
                                  "h-claude-compact.sh", "h-claude-new.sh")
+# The atomic self-compaction verb (AGC-46), on the same allow-list for the same reason the helpers
+# are: at the forced yield the ONE call that persists every element must pass. This list is the
+# VERB, not the helper it launches; RESUME_SCRIPT_NAMES above stays exactly as it was, because
+# widening a launch allow-list to make a launch look permitted is how a deny stops denying.
+COMPACT_VERB_NAMES = ("ctl", "ctl-compact.py")
+COMPACT_VERB_SUBCOMMAND = "compact"
+COMPACT_VERB_SCRIPT = "ctl-compact.py"
+# `ctl` takes these GLOBAL flags BEFORE the verb (`ctl -H claude compact ...` is the documented
+# spelling, `ctl compact ...` the bare one), and `--` ends them. Not skipping them is a superset
+# refusal: a deny that also refuses an ordinary, legitimate spelling of the very command it exists
+# to permit is how a gate gets switched off.
+CTL_GLOBAL_FLAGS = ("-H", "--harness", "-r", "--role")
+HEREDOC_RE = re.compile(r"<<(-?)([\'\"\\]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 LAUNCH_PREFIXES = ("setsid", "nohup", "bash")
 FD_DUP_RE = re.compile(r"^[0-9]*>&[0-9]+$")
 FD_DUP_ANY_RE = re.compile(r"[0-9]*>&[0-9]+")
@@ -1221,16 +1576,88 @@ def strip_safe_amps(text: str) -> str:
     return AMP_RE.sub("", FD_DUP_ANY_RE.sub("", text))
 
 
+def command_before_heredoc_body(text: str) -> str | None:
+    """`text` with the BODY of its heredoc removed, or None when the body could run.
+
+    The `ctl compact --spec -` payload IS a heredoc (`--spec - <<'SPEC' ... SPEC`), and its body is
+    a HANDOVER: markdown that quotes shell commands and their output, so it routinely contains
+    `;`, `|`, `$(...)` and backticks. Scanning that body for shell control operators would deny the
+    ONE call this allow-list exists to let through (AGC-46) -- and scanning it would not even be
+    right, because the body is DATA, not command text.
+
+    A QUOTED delimiter (`<<'SPEC'`, `<<"SPEC"`, `<<\\SPEC`) makes the body literal. An unquoted
+    one expands it, so its body runs when it carries `$` or a backtick; a body with neither is
+    literal too and is accepted. Everything else returns None (refused): an unterminated heredoc
+    (bash would swallow the rest of the script as its body), and a heredoc operator AFTER the
+    terminator (a second body bash would read, which this does not model). A terminator line that is
+    not alone never matches the delimiter, so such a heredoc reads as unterminated and is refused.
+    """
+    match = HEREDOC_RE.search(text)
+    if match is None or "\n" not in text:
+        # No heredoc, or a `<<` inside a single-line command (`--guidance "a<<b"`): the operator
+        # can only begin a body at a newline, so a one-line `<<` is a word, not a heredoc.
+        return text
+    start = text.find("\n", match.end())
+    if start < 0:
+        return None
+    dash = match.group(1) == "-"
+    quoted = bool(match.group(2))
+    lines = text[start + 1:].split("\n")
+    for number, line in enumerate(lines):
+        if (line.lstrip("\t") if dash else line) != match.group(3):
+            continue
+        body = "\n".join(lines[:number])
+        if not quoted and ("$" in body or "`" in body):
+            return None
+        rest = "\n".join(lines[number + 1:])
+        if HEREDOC_RE.search(rest):
+            return None
+        return text[:start + 1] + rest
+    return None
+
+
+def compact_verb_ok(words: list[str], index: int, base: Path) -> bool:
+    """True for this checkout's OWN `ctl compact`, or its `ctl-compact.py` backend called directly.
+
+    Narrow on purpose: `ctl` also carries start/restart/job/review/send, whose effects the forced
+    yield has no business permitting, so only the `compact` verb word (after ctl's own GLOBAL flags)
+    is accepted. The path identity is the same check the launch helpers get (M1): a copy under the
+    state directory or in another checkout is refused.
+    """
+    allowed_verbs = {os.path.realpath(str(controller_dir() / name)) for name in COMPACT_VERB_NAMES}
+    resolved = os.path.realpath(os.path.join(base, words[index]))
+    if resolved not in allowed_verbs:
+        return False
+    if os.path.basename(resolved) == COMPACT_VERB_SCRIPT:
+        # The Python backend IS the verb: there is no subcommand word to require of it.
+        return True
+    position = index + 1
+    while position < len(words):
+        if words[position] == "--":
+            position += 1
+            break
+        if words[position] not in CTL_GLOBAL_FLAGS:
+            break
+        position += 2
+    return position < len(words) and words[position] == COMPACT_VERB_SUBCOMMAND
+
+
 def launch_ok(command: str, state: Path, base: Path, scratch: Path | None = None) -> bool:
-    """True only for the one bare launch of this checkout's restart helper: no
-    chain, no second command after an `&`, no copy of the script under the state
-    directory, no redirection outside the state directory (review M1).
+    """True only for the one bare launch of this checkout's restart helper, or the atomic
+    `ctl compact` verb: no chain, no second command after an `&`, no copy of the script under the
+    state directory, no redirection outside the state directory (review M1).
 
     The script of the live idiom is often written relative to the cwd
     (`scripts/controller/compact-resume.sh`) or below the repo root: both are
     accepted when they resolve to this checkout's own file, so the template works
     from a worktree as well."""
     text = command.strip()
+    # BEFORE the chain scan, and that order is the point: a `--spec -` heredoc's body is the
+    # handover, and a control operator inside it is data (see command_before_heredoc_body).
+    stripped = command_before_heredoc_body(text)
+    if stripped is None:
+        return False
+    text = stripped.strip()
     if text.endswith("&"):
         text = text[:-1].rstrip()
     if "&" in strip_safe_amps(text):
@@ -1256,7 +1683,8 @@ def launch_ok(command: str, state: Path, base: Path, scratch: Path | None = None
         os.path.realpath(str(controller_dir() / name)) for name in RESUME_SCRIPT_NAMES
     }
     if os.path.realpath(os.path.join(base, words[index])) not in allowed_scripts:
-        return False
+        if not compact_verb_ok(words, index, base):
+            return False
     allowed = [Path(os.path.realpath(state))]
     if scratch is not None:
         # Resolve the scratch path too: an unresolved symlink there would widen
@@ -1281,13 +1709,19 @@ def launch_ok(command: str, state: Path, base: Path, scratch: Path | None = None
     return True
 
 
-def is_handover_call(hook: dict, state: Path, repo: Path | None) -> bool:
+def is_handover_call(hook: dict, state: Path, role: str) -> bool:
     """True for the calls the forced-yield deny must let through (documented in
     the module docstring): the handover writes, the reads they need (the harness
     refuses an Edit of a file this conversation did not Read, and resume-read.sh
     prints HANDOFF.md through a Bash call that registers no Read), the
-    controller-handover skill, and the detached launch of compact-resume.sh /
-    clear-resume.sh."""
+    controller-handover skill, and the ONE atomic `ctl compact` call (or the
+    detached launch of compact-resume.sh / clear-resume.sh where the verb cannot
+    run).
+
+    `role` decides WHICH plan file is a handover write (plan_path): a project role
+    may write only its own `<state>/<role>/plan.yaml`, and main's `<state>/../plan.yaml`
+    is not one of its writable roots -- the AGC-43 single-writer rule. A Read is
+    wider on purpose: reading another controller's plan is not writing it."""
     tool = hook.get("tool_name")
     data = hook.get("tool_input")
     if not isinstance(data, dict):
@@ -1309,23 +1743,146 @@ def is_handover_call(hook: dict, state: Path, repo: Path | None) -> bool:
         target = target_of(data.get("file_path"))
         if target is None:
             return False
-        roots = [Path(os.path.realpath(state))]
-        if repo is not None:
-            roots.append(Path(os.path.realpath(repo / "plan.yaml")))
-        if under(target, roots):
-            return True
+        roots = [Path(os.path.realpath(state)), Path(os.path.realpath(plan_path(state, role)))]
         if tool == "Read":
             # Read is read-only; it is what the harness needs before an Edit or an
             # overwriting Write of HANDOFF.md/STATE.md/plan.yaml, and the resume flow
             # prints those through resume-read.sh (a Bash call), not a Read (H1).
+            # main's plan stays readable for every role: checking what the main
+            # controller is doing is not editing it.
+            roots.append(Path(os.path.realpath(plan_path(state, "main"))))
+        if under(target, roots):
+            return True
+        if tool == "Read":
             return under(target, [controller_dir()])
         scratch = target_of(hook.get("scratchpad_dir"))
         return scratch is not None and (target == scratch or scratch in target.parents)
     return False
 
 
+# ------------------------------------------------------- tmux host-server guard
+# The Bash tool runs inside a tmux pane, so it inherits TMUX (the socket of this
+# cockpit's ONE default server). TMUX_TMPDIR does NOT override that: tmux consults
+# it only when it CREATES a server. On 2026-12-13T14:57:16Z a
+# `TMUX_TMPDIR=... tmux kill-server` probe, meant to be private, killed the
+# default server and every agent/session in this devcontainer. Destructive verbs
+# are therefore refused unless the command runs in the lab or binds its own
+# socket explicitly. `env -u TMUX` alone is NOT a pass either: it removes the
+# inherited hint, then tmux falls back to the SAME default socket path; only
+# -L/-S names another server. Both Claude (the PreToolUse hook) and pi (the
+# pi-ctl extension) call THIS policy: pi runs `ctx-hooks.py tmux-guard`.
+_TMUX_SOCKET = re.compile(r"(?:^|\s)(?:-L|-S|--socket)\s+\S+")
+# The lab wrapper is matched only at the START of a segment: `tmux kill-server
+# # lab.sh run` must not inherit the exemption, and `lab.sh run -- true; tmux
+# kill-server` must still check the second segment.
+_TMUX_LAB = re.compile(
+    r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|\S+)\s+)*"
+    r"(?:sudo\s+)?(?:[^\s;&|]*/)?lab\.sh\s+run\b"
+)
+# A reader is not an executor when it only READS the words. Command
+# substitution, process substitution, backticks and a reader's own exec hooks
+# execute; find/sed/awk/less/more/man themselves can execute, so they are not
+# in the benign set.
+_TMUX_SUBST = re.compile(r"\$\(|`|<\(|>\(")
+_TMUX_READER_EXEC = re.compile(r"--pre(?:\s|=)|--compress-program(?:\s|=)")
+_TMUX_BENIGN = {
+    "echo", "printf", "grep", "rg", "cat", "head", "tail", "ls", "wc", "sort",
+    "uniq", "test", "[", "true", "false", "diff",
+    # These target ANOTHER environment (the host or a container), not this
+    # cockpit's default server; the supported lab path is `lab.sh run` anyway.
+    "mdt", "docker",
+}
+
+
+def _tmux_first_word(segment: str) -> str:
+    """The command word of a shell segment, after leading VAR=value assignments."""
+    for word in segment.split():
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", word):
+            continue
+        return word.strip("()'\"")
+    return ""
+
+
+def tmux_guard_reason(hook: dict) -> str | None:
+    """A deny reason for a tmux command that could reach the cockpit's default
+    server, or None. Fail open: anything unreadable or not a Bash call passes."""
+    if str(hook.get("tool_name") or "") != "Bash":
+        return None
+    data = hook.get("tool_input")
+    if not isinstance(data, dict):
+        return None
+    command = data.get("command")
+    if not isinstance(command, str) or not command.strip():
+        return None
+    if not re.search(r"\btmux\b", command):
+        return None
+    lab = "scripts/controller/lab.sh"
+    has_tmpdir = "TMUX_TMPDIR" in command
+    # Split on EVERY shell control operator, including a single `&`: otherwise
+    # `true & tmux kill-server` keeps a benign first word in the same segment.
+    for segment in re.split(r"[;&|\n]", command):
+        # The lab wrapper runs its payload inside the lab, but a command
+        # substitution is expanded by THIS shell before lab.sh starts, so a
+        # lab-prefixed segment that substitutes is checked normally.
+        if not segment.strip() or (_TMUX_LAB.search(segment)
+                                   and not _TMUX_SUBST.search(segment)):
+            continue
+        if not re.search(r"\btmux\b", segment):
+            continue
+        if has_tmpdir and not _TMUX_SOCKET.search(segment):
+            return (
+                "TMUX_TMPDIR is NOT isolation here: this Bash tool inherits $TMUX (the default "
+                "server's socket) from its pane, and tmux prefers $TMUX over TMUX_TMPDIR, so this "
+                f"command would reach the cockpit's real server. Run it in the lab (`{lab} run -- "
+                "<command>`), or bind a real private socket: `env -u TMUX tmux -L <unique-name> ...`."
+            )
+        word = _tmux_first_word(segment)
+        if (word in _TMUX_BENIGN and not _TMUX_SUBST.search(segment)
+                and not (word in ("rg", "sort") and _TMUX_READER_EXEC.search(segment))):
+            continue
+        socket = _TMUX_SOCKET.search(segment)
+        if re.search(r"\bkill-server\b", segment) and not socket:
+            return (
+                "`tmux kill-server` is refused in the cockpit: it ends the container's ONE "
+                "default server and every session and agent in it (exactly the "
+                "2026-12-13T14:57:16Z incident). Run it in the lab "
+                f"(`{lab} run -- <command>`), or bind a private socket: "
+                "`env -u TMUX tmux -L <unique-name> kill-server`."
+            )
+        if (re.search(r"\bkill-session\b", segment) and not re.search(r"\s-t\s*\S", segment)
+                and not socket):
+            return (
+                "A bare `tmux kill-session` ends the CURRENT session (and everything in it). "
+                "Name the target (`tmux kill-session -t <session>`), run it in the lab "
+                f"(`{lab} run -- <command>`), or bind a private socket with `-L`/`-S`."
+            )
+    return None
+
+
+PLAN_FILE_NAMES = ("plan.yaml", "plan.yml")
+
+
+def plan_refusal_note(hook: dict, state: Path, role: str, source: str) -> str:
+    """The refusal's plan sentence: the plan file this call NAMED when it named one
+    that is not the role's own, then the role's OWN derived path and where the role
+    came from. A project controller writing main's `<state>/../plan.yaml` is the
+    AGC-43 incident, so the refusal says which file it refused and where that
+    session's own plan is (never a bare `plan.yaml` that both roles could read as
+    "mine")."""
+    own = plan_path(state, role)
+    data = hook.get("tool_input")
+    target = data.get("file_path") if isinstance(data, dict) else None
+    named = ""
+    if isinstance(target, str) and target and os.path.basename(target) in PLAN_FILE_NAMES:
+        base = hook.get("cwd") if isinstance(hook.get("cwd"), str) else os.getcwd()
+        resolved = os.path.realpath(os.path.join(base, target))
+        if resolved != os.path.realpath(str(own)):
+            named = f" This call named {resolved}, which is NOT your plan file. "
+    return f"{named}Your own plan file is {own} (role {role}, from {source})."
+
+
 def force_decision(
-    hook: dict, state: Path | None, repo: Path | None, session: str, who: str, fill: int | None,
+    hook: dict, state: Path | None, session: str, who: str, fill: int | None,
     limits: tuple[int, int, int, int],
 ) -> str | None:
     """pre-tool-use of a controller: the deny message, or None to let the call pass.
@@ -1341,24 +1898,48 @@ def force_decision(
         except Exception:
             pass
         return None
-    if state is None or is_handover_call(hook, state, repo):
+    if state is None:
+        return None
+    role, role_source = resolve_plan_role()
+    if is_handover_call(hook, state, role):
         return None
     used = bump_force_count(state, session, who, fill)
     if used <= grace:
         return None
+    own = plan_path(state, role)
+    # WHERE a scratch file may go, NAMED. The message used to tell the agent "Write/Edit under your
+    # scratchpad dir" passes without ever saying where that is, so an agent that did not know guessed
+    # `/tmp`, was denied, and lost the compaction (CTL-140, operator-reported 2026-12-18). A deny that
+    # names a permission must name the path it grants, or the permission is unusable.
+    scratch = hook.get("scratchpad_dir")
+    scratch_note = (
+        f"and under your scratchpad dir ({scratch})"
+        if isinstance(scratch, str) and scratch
+        else "and a scratchpad dir was NOT supplied by this harness, but you need none (the payload is STDIN)"
+    )
     return (
         f"FORCED YIELD: the context is {fill // 1000}k (limit {force // 1000}k) and the {grace}-call grace is used, so "
-        "this tool call is denied. Do this now, nothing else: (1) write the handover with the controller-handover "
-        f"skill or by hand: a HANDOFF.md block and plan.yaml. These pass and are NOT counted: Write/Edit under {state} "
-        "and of plan.yaml, Write/Edit under your scratchpad dir, Read under the state dir, plan.yaml and "
-        "scripts/controller/, and the Skill tool for controller-handover. (2) with the Write tool, write the "
-        f"compaction guidance and the resume prompt UNDER the state dir (for example {state}/compact-guidance.txt "
-        f"and {state}/compact-prompt.txt). (3) launch the restart DETACHED as ONE bare command with exactly one "
-        "trailing '&' (no cd, no ';', '&&', pipe or heredoc; the guidance and prompt files must be under the "
-        "state dir), never Bash run_in_background:\n"
+        "this tool call is denied. Do this now and nothing else: (1) COMPOSE the handover TEXT -- the "
+        "controller-handover skill (or your own judgement) tells you what belongs in it -- and DO NOT WRITE "
+        "FILES for it. The `ctl compact` call below WRITES the handoff block, the STATE, the guidance and "
+        "the resume prompt itself, so you create NO file. Its `--guidance`/`--prompt` arguments are bare "
+        f"file names INSIDE {state} that it writes from your payload: nothing needs to exist beforehand. "
+        f"Writing to /tmp or anywhere else is denied. {plan_refusal_note(hook, state, role, role_source)} "
+        f"These pass and are NOT counted: Write/Edit under {state}, of {own}, {scratch_note}, "
+        "Read under the state dir, any plan file and scripts/controller/, the Skill tool for "
+        "controller-handover, and this ONE `ctl compact` call. "
+        "(2) Give it ONE payload on STDIN, four section markers in this order: one '=== HANDOVER ===' "
+        "block, which must be a NEW '## RESUME HERE #N' where N is the NEXT number (the verb REFUSES one "
+        "that is already applied), so read the handoff first if you are unsure; one '=== GUIDANCE ===' "
+        "(EMPTY is the normal case); one '=== PROMPT ===' that begins with a FIRST ACTION; and one "
+        "'=== STATE ===' holding the WHOLE new state, because the file is REPLACED and anything you leave "
+        "out is gone. Start from this line, append your payload, then a line that is only SPEC:\n"
+        f"{controller_dir()}/ctl compact --pane \"$TMUX_PANE\" --state-dir {state} "
+        "--guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC'\n"
+        "(3) end the turn. Every other tool call is denied until the context is below the limit again. "
+        "FALLBACK only where the verb cannot run (another harness, or no `ctl` there), launched DETACHED:\n"
         f"setsid nohup {controller_dir()}/compact-resume.sh \"$TMUX_PANE\" {state}/compact-guidance.txt "
-        f"{state}/compact-prompt.txt {state}/compact-launch.log >/dev/null 2>&1 &\n"
-        "(4) end the turn. Every other tool call is denied until the context is below the limit again."
+        f"{state}/compact-prompt.txt {state}/compact-launch.log >/dev/null 2>&1 &"
     )
 
 
@@ -1381,14 +1962,39 @@ def run(mode: str, args: argparse.Namespace) -> int:
             hook = {}
     except Exception:
         hook = {}
+    if mode == "tmux-guard":
+        # A harness-facing CLI (pi-ctl's bash tool_call): one policy, one owner.
+        command = hook.get("command")
+        if command is None:
+            data = hook.get("tool_input")
+            command = data.get("command") if isinstance(data, dict) else None
+        reason = tmux_guard_reason({"tool_name": "Bash", "tool_input": {"command": command}})
+        print(json.dumps({"block": reason is not None, "reason": reason or ""}))
+        return 0
     state = resolve_state_dir(args, hook)
+    if mode == "plan-path":
+        # The derived plan path, printed for the bash reader (resume-read.sh): ONE
+        # function answers both, so the plan a controller is SHOWN and the plan it
+        # may WRITE cannot become two different files (AGC-43). Refuse rather than
+        # guess when the state directory or the role name is unusable: the caller
+        # prints what it could not learn instead of a plan path that may be wrong.
+        if state is None:
+            print("plan-path: no state directory (pass --state-dir or set CTX_STATE_DIR)", file=sys.stderr)
+            return 2
+        name = (args.role or "").strip()
+        if name and not ROLE_NAME_RE.fullmatch(name):
+            print(f"plan-path: not a plain role name: {name!r}", file=sys.stderr)
+            return 2
+        print(plan_path(state, name or resolve_plan_role()[0]))
+        return 0
     log_path = resolve_log(args, state)
     global ACTIVE_LOG
     ACTIVE_LOG = log_path
     transcript = transcript_of(hook)
     fill = last_assistant(transcript)[0]
     repo = resolve_repo_root(args, state)
-    handoff = resolve_handoff(args, state)
+    # The role decides WHICH handover: a project controller must not be handed main's (AGC-41).
+    handoff = resolve_handoff(args, state, resolve_plan_role()[0])
     budget = args.budget_tokens or env_int("CTX_READBACK_BUDGET_TOKENS", READBACK_BUDGET_TOKENS)
     tail = args.tail_prose_tokens
     if tail is None:
@@ -1439,8 +2045,15 @@ def run(mode: str, args: argparse.Namespace) -> int:
             # Between the 50k notes: how many grace calls are left before the denies start.
             left = max(0, limits[3] - force_count(state, session, who))
             note = (f"[ctx {fill // 1000}k] FORCED YIELD: {left} grace tool calls left, then every call except the "
-                    "handover writes and the compact-resume launch is denied. Write the handover and launch "
-                    "compact-resume.sh now.")
+                    "handover writes and the `ctl compact --spec` call is denied. Write the handover and hand "
+                    "it to `ctl compact --spec -` in ONE call now.")
+        # The estate digest rides the SAME delivery (AGC-52): a different class of information
+        # from the pressure ladder, so both may fire; the pair is bounded to the one cap.
+        digest = estate_note(args, state, session, who, now=args.estate_now)
+        if digest is not None:
+            note = digest if note is None else note + "\n\n" + digest
+        if note is not None:
+            note = bounded_note(note)
         if note is None:
             return 0
         print(json.dumps({
@@ -1451,13 +2064,25 @@ def run(mode: str, args: argparse.Namespace) -> int:
         return 0
 
     if mode == "pre-tool-use":
+        # The tmux host-server guard runs for EVERY Bash call, including spawned
+        # agents and below the forced-yield threshold. Fail open on its own errors.
+        tmux_reason = tmux_guard_reason(hook)
+        if tmux_reason is not None:
+            record_blocked(log_path, hook, tmux_reason)
+            log(log_path, {"ev": "tmux-deny", "tool": hook.get("tool_name")})
+            print(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                "permissionDecisionReason": tmux_reason,
+            }}))
+            return 0
         # The forced yield. Fail open: any trouble reading the fill or the state denies nothing.
         if session_kind(args, hook) == "spawned":
             return 0
-        reason = force_decision(hook, state, repo, str(hook.get("session_id") or "x"),
+        reason = force_decision(hook, state, str(hook.get("session_id") or "x"),
                                 str(hook.get("agent_id") or "main"), fill, controller_limits())
         if reason is None:
             return 0
+        record_blocked(log_path, hook, reason)
         log(log_path, {"ev": "force-deny", "tool": hook.get("tool_name"), "ctx": fill})
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason,

@@ -157,7 +157,7 @@ def test_parent_discards_worktree_on_a_plan_refusal_and_reports_sync_failure(
     monkeypatch.setattr(cli, "load_config", lambda _: config)
     monkeypatch.setattr(
         cli, "_project_config_paths_at_snapshot",
-        lambda _root, _base, _config, _configs, names: {
+        lambda _root, _base, _config, _configs, names, **_kwargs: {
             name: Path(name) / "cmru.toml" for name in names
         },
     )
@@ -200,7 +200,9 @@ def test_parent_discards_worktree_on_a_plan_refusal_and_reports_sync_failure(
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("nothing was ever pushed to delete")),
     )
 
-    exc = cli.main(["release", "alpha", "--config", str(tmp_path / "cmru.toml")])
+    exc = cli.main([
+        "release", "alpha", "--from-origin-main", "--config", str(tmp_path / "cmru.toml"),
+    ])
 
     assert exc == 1
     assert removed == ["removed"]

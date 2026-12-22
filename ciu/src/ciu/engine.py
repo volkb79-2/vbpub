@@ -50,7 +50,7 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 from cli_extended import procio
 
@@ -60,6 +60,7 @@ from . import governance
 from . import hooks_runner
 from . import hosts
 from . import image_isolation
+from . import mode_record
 from . import procutil
 from . import selection_record
 from . import worktree
@@ -88,6 +89,7 @@ from .workspace_env import (  # P8 contract — relied on exactly, never edited 
     bootstrap_workspace_env,
     enforce_standalone_root,
     ensure_workspace_network,
+    refuse_offline_gid,
     generated_facts_path,
     read_generated_facts,
     resolve_env_root,
@@ -297,8 +299,13 @@ def auto_generate_values(config: dict, *, repo_root: Path | None = None) -> dict
 
     if _unset(container_uid) or _unset(docker_gid):
         raise ValueError(
-            "[ERROR] Missing required deploy.env.shared values for hostdir ownership. "
-            "Ensure CONTAINER_UID and DOCKER_GID are set via ciu.env."
+            "[ERROR] Missing required deploy.env.shared values for hostdir "
+            "ownership. Ensure this checkout's generated records carry "
+            "CONTAINER_UID and DOCKER_GID: run `ciu env generate` here. "
+            "DOCKER_GID is DERIVED from the Docker endpoint (`DOCKER_HOST` when "
+            "it is a unix:// URI, else /var/run/docker.sock, else "
+            "/var/run/docker-host.sock; CIU-160) — it is never an exported input, "
+            "and a root that only renders declares `[ciu] offline = true`."
         )
 
     config["auto_generated"]["uid"] = container_uid
@@ -334,6 +341,20 @@ class ComposeError(RuntimeError):
 # ===========================================================================
 
 
+def _invocation_path(raw: str) -> Path:
+    """A PATH argument that resolves against the INVOCATION's cwd, ONCE (S1.1).
+
+    CIU-228: how a RELATIVE ``--dir`` resolves was undefined. It resolves against
+    the cwd — like every other path argument — and it resolves HERE, at parse
+    time, so no later reader can measure the same relative spelling against a
+    different cwd (``main_execution`` chdirs into the stack, and a re-resolved
+    ``--dir`` would name ``<stack>/<stack>``). It is never joined with
+    ``--root-folder``: that flag selects the root, it is not a base for the stack
+    path.
+    """
+    return Path(raw).resolve()
+
+
 def build_argument_parser() -> CiuArgumentParser:
     """Build the parser for the single-stack ``ciu up --dir`` surface."""
     parser = CiuArgumentParser(
@@ -360,10 +381,16 @@ Examples:
 """,
     )
 
-    parser.add_argument("-d", "--dir", type=Path, default=Path.cwd(), metavar="PATH",
+    parser.add_argument("-d", "--dir", type=_invocation_path, default=Path.cwd(), metavar="PATH",
                         help="Working directory containing service files (default: current directory)")
     parser.add_argument("-f", "--file", type=str, default=CIU_COMPOSE_TEMPLATE, metavar="NAME",
                         help=f"Compose template name (default: {CIU_COMPOSE_TEMPLATE})")
+    parser.add_argument("--mode", type=str, default=None, metavar="NAME",
+                        help="Render the named mode this root declares in "
+                             "[deploy.modes.<name>] (CIU-249): its override "
+                             "template(s) merge over the base render as real "
+                             "Compose overlays. No flag renders the root's "
+                             "declared [deploy] default_mode")
     parser.add_argument("--dry-run", action="store_true",
                         help="Run everything except docker compose up (S8.3)")
     parser.add_argument("--print-context", action="store_true",
@@ -389,6 +416,9 @@ Examples:
 
     parser.add_argument("--generate-env", action="store_true",
                         help="Generate ciu.env with autodetected values (S2.8 bootstrap)")
+    parser.add_argument("--online", action="store_true",
+                        help="Derive a real Docker identity even though this root "
+                             "declares `[ciu] offline = true` (CIU-248 host lane)")
     parser.add_argument("--version", action="version", version=f"ciu {get_cli_version()}")
     parser.add_argument("--update-cert-permission", action="store_true",
                         help="Update Let's Encrypt cert permissions (requires root)")
@@ -416,7 +446,7 @@ def _build_secrets_subparser() -> argparse.ArgumentParser:
     parser = CiuArgumentParser(prog="ciu secrets",
                                      description="CIU secret lifecycle commands (S4.25)")
     parser.add_argument("action", choices=["list", "reset"], help="list or reset secret store files")
-    parser.add_argument("-d", "--dir", type=Path, default=Path.cwd(), metavar="PATH",
+    parser.add_argument("-d", "--dir", type=_invocation_path, default=Path.cwd(), metavar="PATH",
                         help="Stack directory (default: current directory)")
     parser.add_argument("--root-folder", dest="define_root", type=Path, default=None, metavar="PATH",
                         help="Override repository root directory")
@@ -908,8 +938,10 @@ def create_hostdirs(
 
     if default_uid is None or default_gid is None:
         raise ValueError(
-            "CONTAINER_UID/DOCKER_GID not found in config - "
-            "ensure ciu.env is loaded before running CIU"
+            "CONTAINER_UID/DOCKER_GID not found in config - the generated "
+            "records of this checkout are not loaded; run `ciu env generate` "
+            "here first (DOCKER_GID is derived from the Docker endpoint, "
+            "CIU-160, never an exported input)"
         )
 
     print(f"[INFO] Scanning for volume directories (UID:{default_uid}, GID:{default_gid})...", flush=True)
@@ -1144,6 +1176,74 @@ def guard_clean_stack(config: dict, stack_dir: Path, *, repo_root: Path) -> None
     )
 
 
+def _labels_prove_ownership(
+    labels: dict,
+    expected_ownership: Optional[Mapping[str, str]],
+    repo_root: Path,
+) -> bool:
+    """CIU-141 / CIU-193 — do the DOCKER LABELS prove this is *repo_root*'s?
+
+    ONE ownership rule for every destructive pass (`clean`'s one-shot guard and
+    the mode-transition sweep below):
+
+    * when this checkout stamps ownership labels (a managed worktree instance,
+      S16.9 / CIU-252), every stamped pair must match exactly;
+    * when it stamps none (a primary checkout is deliberately unlabelled), the
+      Compose ``project.working_dir`` label is the exact-root evidence — it is
+      the value CIU passes as ``--project-directory``, so it names THIS
+      checkout and never a sibling's.
+
+    Either way the answer comes from evidence. "I could not tell" is never
+    folded into "mine".
+    """
+    if expected_ownership is not None:
+        return all(
+            labels.get(key) == value for key, value in expected_ownership.items()
+        )
+    return labels.get("com.docker.compose.project.working_dir") == str(repo_root)
+
+
+def _inspect_exact_container(
+    container_id: str, *, tag: str, what: str, phase: str,
+) -> tuple[dict, dict]:
+    """Inspect ONE container by its exact full ID; return ``(container, labels)``.
+
+    Every way the evidence can be missing or inconsistent refuses (the CIU-141
+    discipline): an inspect failure, a non-JSON answer, a document that is not
+    exactly one container, an answer for a different ID, or no label map at all.
+    The messages carry *tag*/*what*/*phase* so both callers keep their own
+    wording while sharing the ONE rule.
+    """
+    inspected = procutil.run_cmd(
+        ["docker", "inspect", "--type", "container", container_id],
+        check=False, capture=True,
+    )
+    if inspected.returncode != 0:
+        raise ComposeError(
+            f"[{tag}] {what} {container_id} changed during {phase}"
+        )
+    try:
+        document = json.loads(inspected.stdout or "")
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise ComposeError(
+            f"[{tag}] Docker returned invalid inspect data for {what} {container_id}"
+        ) from exc
+    if not isinstance(document, list) or len(document) != 1 or not isinstance(document[0], dict):
+        raise ComposeError(
+            f"[{tag}] Docker did not identify exact {what} {container_id}"
+        )
+    container = document[0]
+    if container.get("Id") != container_id:
+        raise ComposeError(f"[{tag}] Docker inspect changed {what} ID {container_id}")
+    config = container.get("Config") or {}
+    labels = config.get("Labels") if isinstance(config, dict) else None
+    if not isinstance(labels, dict):
+        raise ComposeError(
+            f"[{tag}] {what} {container_id} has no provable ownership labels"
+        )
+    return container, labels
+
+
 def guard_clean_one_shots(
     project: str, *, repo_root: Path, stack_dir: Path,
 ) -> None:
@@ -1183,33 +1283,10 @@ def guard_clean_one_shots(
         raise ComposeError("[CIU-141] Docker did not return full IDs while guarding clean")
 
     for container_id in sorted(set(container_ids)):
-        inspected = procutil.run_cmd(
-            ["docker", "inspect", "--type", "container", container_id],
-            check=False, capture=True,
+        container, labels = _inspect_exact_container(
+            container_id, tag="CIU-141", what="one-shot",
+            phase="clean ownership inspection",
         )
-        if inspected.returncode != 0:
-            raise ComposeError(
-                f"[CIU-141] one-shot {container_id} changed during clean ownership inspection"
-            )
-        try:
-            document = json.loads(inspected.stdout or "")
-        except (json.JSONDecodeError, TypeError) as exc:
-            raise ComposeError(
-                f"[CIU-141] Docker returned invalid inspect data for one-shot {container_id}"
-            ) from exc
-        if not isinstance(document, list) or len(document) != 1 or not isinstance(document[0], dict):
-            raise ComposeError(
-                f"[CIU-141] Docker did not identify exact one-shot {container_id}"
-            )
-        container = document[0]
-        if container.get("Id") != container_id:
-            raise ComposeError(f"[CIU-141] Docker inspect changed one-shot ID {container_id}")
-        config = container.get("Config") or {}
-        labels = config.get("Labels") if isinstance(config, dict) else None
-        if not isinstance(labels, dict):
-            raise ComposeError(
-                f"[CIU-141] one-shot {container_id} has no provable ownership labels"
-            )
         if (
             labels.get("com.docker.compose.project") != project
             or labels.get("com.docker.compose.oneoff") != "True"
@@ -1218,18 +1295,7 @@ def guard_clean_one_shots(
             raise ComposeError(
                 f"[CIU-141] one-shot {container_id} changed its clean ownership labels"
             )
-        if expected_ownership is not None:
-            owns_root = all(
-                labels.get(key) == value for key, value in expected_ownership.items()
-            )
-        else:
-            # Primary checkouts deliberately carry no ciu.instance/ciu.repo-root
-            # labels. Compose's project working_dir is their existing exact-root
-            # evidence; the run's repo-relative stack label closes same-root
-            # cross-stack collisions.
-            owns_root = (
-                labels.get("com.docker.compose.project.working_dir") == str(root)
-            )
+        owns_root = _labels_prove_ownership(labels, expected_ownership, root)
         owns_stack = labels.get("ciu.run.stack") == stack_rel
         if not owns_root or not owns_stack:
             name = str(container.get("Name", "")).lstrip("/")
@@ -1238,6 +1304,122 @@ def guard_clean_one_shots(
                 f"one-shot {container_id} ({name}) from another checkout or stack; "
                 "let its owner remove it, then retry clean"
             )
+
+
+def reconcile_mode_residue(
+    *,
+    project: str,
+    repo_root: Path,
+    stack_dir: Path,
+    selected_services: Iterable[str],
+) -> list[str]:
+    """CIU-249 carve (c-ii) — remove containers a mode transition no longer selects.
+
+    ``docker compose up -d`` reconciles only the services the NEW render
+    selects. A service only the PREVIOUS mode declared is left exactly as it
+    was: an exited one-shot init keeps pinning the project's named volumes
+    (CIU-3), and a long-running service of the mode being left keeps running
+    beside the new one. There is no ``--remove-orphans`` on the up path (only
+    ``clean`` has it), and adding it unconditionally would remove ANOTHER
+    checkout's containers whenever checkouts share deploy tags — the exact case
+    CIU-141's refusal exists for.
+
+    So the transition removes the residue itself, keyed on Docker's own labels:
+
+    * only containers of THIS stack's compose *project* (so a sibling stack of
+      the same checkout is never touched);
+    * only compose-created services (``oneoff=False``): a ``ciu run`` one-shot
+      carries ``oneoff=True`` and belongs to the run that owns it (CIU-141);
+    * only services the new render no longer DECLARES (a declared but
+      profile-inactive service is still selected, so it is left alone);
+    * only containers whose labels prove they are THIS checkout's
+      (:func:`_labels_prove_ownership`, the CIU-141 / CIU-193 rule). A candidate
+      that fails the proof is reported and left RUNNING, never removed and
+      never fatal: checkouts sharing deploy tags (CIU-104) legitimately see a
+      sibling's containers in this project, so refusing the ``up`` over one
+      would be a superset refusal blocking the ordinary state it was written
+      for.
+
+    Everything INDETERMINATE refuses (``ComposeError``): an unreadable listing,
+    a partial ID, an inspect that does not identify exactly the listed
+    container, or a removal that fails. A transition that cannot prove what it
+    left behind must not report that it reconciled.
+
+    Returns the removed containers' names, in listing order. ``up --dry-run``
+    never reaches this: it starts nothing, so it transitions nothing.
+    """
+    root = Path(repo_root).resolve()
+    stack = Path(stack_dir).resolve()
+    try:
+        stack.relative_to(root)
+    except ValueError as exc:
+        raise ComposeError(
+            f"[CIU-249] cannot prove transition stack {stack} belongs to CIU root {root}"
+        ) from exc
+    try:
+        expected_ownership = workspace_ownership_labels(root)
+    except (OSError, ValueError, worktree.WorktreeError) as exc:
+        raise ComposeError(
+            "[CIU-249] cannot prove this checkout's ownership before a mode "
+            f"transition: {exc}"
+        ) from exc
+
+    query = [
+        "docker", "ps", "-a", "--no-trunc",
+        "--filter", f"label=com.docker.compose.project={project}",
+        "--format", "{{.ID}}",
+    ]
+    listed = procutil.run_cmd(query, check=False, capture=True)
+    if listed.returncode != 0:
+        raise ComposeError(
+            "[CIU-249] cannot list this stack's containers for a mode transition: "
+            f"{(listed.stderr or '').strip()}"
+        )
+    container_ids = [
+        line.strip() for line in (listed.stdout or "").splitlines() if line.strip()
+    ]
+    if any(not re.fullmatch(r"[0-9a-f]{64}", container_id) for container_id in container_ids):
+        raise ComposeError(
+            "[CIU-249] Docker did not return full IDs while listing a mode transition"
+        )
+
+    selected = set(selected_services)
+    removed: list[str] = []
+    for container_id in sorted(set(container_ids)):
+        container, labels = _inspect_exact_container(
+            container_id, tag="CIU-249", what="container",
+            phase="mode-transition ownership inspection",
+        )
+        if labels.get("com.docker.compose.project") != project:
+            raise ComposeError(
+                f"[CIU-249] container {container_id} left Compose project "
+                f"{project!r} during a mode transition"
+            )
+        if labels.get("com.docker.compose.oneoff") == "True":
+            continue
+        service = labels.get("com.docker.compose.service")
+        if not service or service in selected:
+            continue
+        name = str(container.get("Name") or "").lstrip("/") or container_id
+        if not _labels_prove_ownership(labels, expected_ownership, root):
+            print(
+                f"[WARNING] [CIU-249] not removing {name} (service '{service}'): its "
+                "Docker labels do not prove it belongs to this checkout (CIU-193); "
+                "another checkout sharing these deploy tags owns it, so its owner "
+                "removes it",
+                flush=True,
+            )
+            continue
+        removed_result = procutil.run_cmd(
+            ["docker", "rm", "-f", container_id], check=False, capture=True,
+        )
+        if removed_result.returncode != 0:
+            raise ComposeError(
+                f"[CIU-249] cannot remove {name}, which the mode being entered no "
+                f"longer selects: {(removed_result.stderr or '').strip()}"
+            )
+        removed.append(name)
+    return removed
 
 
 def reset_service(
@@ -1259,7 +1441,7 @@ def reset_service(
       2. Remove ``<stack>/vol-*`` directories — resolved against the STACK DIR,
          never the process cwd (B14 / S6.4).
       3. Remove rendered ``ciu.compose.yml`` + ``ciu.toml`` + ``.ciu/rendered/``
-         + the overlay.
+         + the overlay + the CIU-249 mode record (a reset uninstalls the stack).
       4. Orphan cleanup via the anchored label filter
          ``<prefix>.component=<service>`` (docker ps label equality, S6.4).
 
@@ -1385,6 +1567,11 @@ def reset_service(
         stack_dir / STACK_CONFIG_RENDERED,
         overlay_path,
         ownership_path,
+        # CIU-249 carve (b): a reset wipes the volumes and the rendered
+        # configuration the mode record describes, so the record goes with them.
+        # Keeping it would refuse a legitimate re-install of a stack that no
+        # longer exists (a reset IS the operator's "install me again" verb).
+        mode_record.record_path(stack_dir),
     ]
     removed = 0
     for f in targets:
@@ -1804,26 +1991,86 @@ OWNERSHIP_LABEL_INSTANCE = "ciu.instance"
 OWNERSHIP_LABEL_REPO_ROOT = "ciu.repo-root"
 
 
+def _record_describes_root(record_path: Path, root: Path) -> bool:
+    """True when *record_path*'s S16 record names *root* as its OWN CIU root.
+
+    A record found ABOVE this process's CIU root is accepted only when it
+    PROVES the root belongs to it: the record's own ``git_worktree_path`` +
+    ``ciu_root_offset`` is exactly how CIU derives a family's CIU roots
+    (:func:`worktree.primary_ciu_root`), so a record of some OTHER checkout
+    (a nested repository inside a managed worktree, say) cannot be mistaken
+    for this one. An unreadable or malformed candidate is skipped for the same
+    reason: it cannot prove anything, and a label is worse than no label.
+    """
+    try:
+        record = worktree.read_instance_record(record_path)
+        claimed = (record.git_worktree_path / record.ciu_root_offset).resolve()
+    except (OSError, worktree.WorktreeError):
+        return False
+    return claimed == Path(root).resolve()
+
+
+def _instance_record_root(repo_root: Path) -> tuple[Path, Path] | None:
+    """The S16 instance record that describes this root, with its location.
+
+    ONE root-INDEPENDENT rule (SPEC S16.9), used instead of "./record at this
+    exact path" — that lookup missed every project whose CIU root sits BELOW
+    its Git top-level, where the record legitimately lives (CIU-252).
+
+    1. this root itself — the explicit ``--root-folder`` when one was given,
+       else the root :func:`workspace_env.resolve_env_root` selected;
+    2. else a walk UP to the nearest ancestor CIU root (one carrying
+       ``ciu.global.defaults.toml.j2``) that ALSO carries the record;
+    3. else the record's OWN location, at the nearest ancestor that carries a
+       record describing this root with no CIU root marker beside it.
+
+    A root with no record anywhere above it is a PRIMARY or unmanaged
+    checkout and gets ``None`` — the same answer as before, unchanged.
+    Nothing here needs Git: a standalone non-Git root (CIU-163/CIU-222)
+    carries its record at its own root and is found by rule 1.
+    """
+    root = Path(repo_root).resolve()
+    own_record = root / worktree.WORKTREE_INSTANCE_RECORD
+    if own_record.is_file():
+        return root, own_record
+
+    marker_root: tuple[Path, Path] | None = None
+    record_root: tuple[Path, Path] | None = None
+    for ancestor in root.parents:
+        record = ancestor / worktree.WORKTREE_INSTANCE_RECORD
+        if not record.is_file() or not _record_describes_root(record, root):
+            continue
+        if record_root is None:
+            record_root = (ancestor, record)
+        if marker_root is None and (ancestor / GLOBAL_CONFIG_DEFAULTS).exists():
+            marker_root = (ancestor, record)
+    return marker_root or record_root
+
+
 def workspace_ownership_labels(repo_root: Path) -> dict[str, str] | None:
     """The S16.9 ownership label pair for THIS checkout, or ``None``.
 
     ``None`` — meaning "stamp nothing, behave exactly as before" — for any
-    checkout that is not a MANAGED worktree instance, i.e. that carries no
-    ``ciu.worktree-instance.json``. A PRIMARY checkout's resources are
-    deliberately left unlabeled by this package: labels are the input to a
-    future destructive verb, and widening what that verb can see to include
-    the primary workspace is a decision that needs its own package, not a
-    side effect of this one.
+    checkout that is not a MANAGED worktree instance, i.e. that has no
+    ``ciu.worktree-instance.json`` describing it (see
+    :func:`_instance_record_root` for the one root-independent lookup). A
+    PRIMARY checkout's resources are deliberately left unlabeled by this
+    package: labels are the input to a future destructive verb, and widening
+    what that verb can see to include the primary workspace is a decision that
+    needs its own package, not a side effect of this one.
 
-    Both values are read from THIS workspace's OWN
-    ``ciu.instance.generated.toml`` by EXACT PATH (CIU-75) — never
-    from the legacy ``ciu.env`` export, and never from the ambient process
-    environment, which a shell that sourced a sibling checkout's ciu.env
-    carries (the CIU-41 species of contamination). Mislabeling here would be
-    worse than not labeling: it would attribute one instance's containers to
+    The label VALUES are read from THIS workspace's OWN
+    ``ciu.instance.generated.toml`` at *repo_root* by EXACT PATH (CIU-75) —
+    never from the legacy ``ciu.env`` export, and never from the ambient
+    process environment, which a shell that sourced a sibling checkout's
+    ciu.env carries (the CIU-41 species of contamination). *repo_root* is the
+    CIU root (where ``ciu env generate`` wrote those facts, and where
+    ``deploy._clean_owner`` reads them back), NOT the record's location: the
+    two differ whenever the record sits above a deep CIU root, and reading
+    the facts anywhere else would attribute one instance's containers to
     another checkout's root.
     """
-    if not (repo_root / worktree.WORKTREE_INSTANCE_RECORD).is_file():
+    if _instance_record_root(repo_root) is None:
         return None
     facts_path = generated_facts_path(repo_root)
     values = read_generated_facts(repo_root)
@@ -2038,8 +2285,130 @@ def _labelable_top_level(doc: dict, key: str) -> list[str]:
     return names
 
 
+def _compose_merge_parts(
+    compose_yaml_text: str,
+    merged_compose_texts: Iterable[str] = (),
+    *,
+    strict: bool,
+) -> list[dict]:
+    """The compose DOCUMENTS one stack's render consists of, base render first.
+
+    The ONE place the engine turns compose text into documents: the ownership
+    fragment (S16.9 / CIU-252) and a mode transition's selection (CIU-256)
+    must never disagree about what this stack's render declares.
+
+    *strict=False* (the ownership fragment): a document that is not a Compose
+    mapping contributes nothing and is skipped (the pre-CIU-256 behaviour), and
+    an unparseable one still raises — labelling never repairs a render, and
+    compose refuses such a file at the `up`. A BASE render that is not a
+    mapping yields no parts at all, so nothing is ever labelled from an overlay
+    alone.
+
+    *strict=True* (a mode transition): every such document is INDETERMINATE
+    and raises. Skipping one would only SHRINK the selection, and a short
+    selection removes containers compose has just created (CIU-256).
+    """
+    import yaml as _yaml
+
+    parts: list[dict] = []
+    texts = (compose_yaml_text, *tuple(merged_compose_texts))
+    for index, text in enumerate(texts):
+        which = "the base render" if index == 0 else f"merged compose document #{index}"
+        try:
+            document = _yaml.safe_load(text) or {}
+        except _yaml.YAMLError as exc:
+            if not strict:
+                raise
+            raise ComposeError(
+                f"[CIU-256] cannot parse {which} of this stack's render: {exc}"
+            ) from exc
+        if not isinstance(document, dict):
+            if not strict:
+                if index == 0:
+                    return []
+                continue
+            raise ComposeError(
+                f"[CIU-256] {which} is not a Compose mapping "
+                f"({type(document).__name__}), so the services compose will "
+                "create cannot be read from it"
+            )
+        parts.append(document)
+    return parts
+
+
+def _compose_service_names(parts: Iterable[dict], *, strict: bool) -> set[str]:
+    """The union of the ``services`` blocks of these compose documents.
+
+    *strict* refuses a ``services`` block that is not a mapping instead of
+    skipping it (CIU-256: see :func:`_compose_merge_parts`).
+    """
+    names: set[str] = set()
+    for part in parts:
+        block = part.get("services")
+        if block is None:
+            continue
+        if not isinstance(block, dict):
+            if not strict:
+                continue
+            raise ComposeError(
+                "[CIU-256] a compose document's `services` is not a mapping "
+                f"({type(block).__name__}), so the services compose will create "
+                "cannot be read from it"
+            )
+        names.update(str(name) for name in block)
+    return names
+
+
+def rendered_service_names(
+    compose_yaml_text: str,
+    *,
+    merged_compose_texts: Iterable[str] = (),
+) -> set[str]:
+    """The compose SERVICE names this stack's render selects (CIU-256).
+
+    ``compose up -d`` reconciles exactly the services of the documents it is
+    given: the base render (as CIU-117 scoping and the mode overlays leave it)
+    plus every mode overlay merged as an extra ``-f``. Nothing in the CIU model
+    can answer instead: a CIU stack declares services as PHASE entries
+    (``[deploy.phases.<n>] services``), and the merged configuration carries no
+    top-level ``services`` key, so ``merged.get("services")`` is ALWAYS
+    ``None``. An always-empty selection is what the residue sweep reads as
+    "the new render selects nothing", and it then removes EVERY container of
+    the project — including the ones compose just created (the ciu 7.30.0
+    regression CIU-256).
+
+    Everything INDETERMINATE refuses (``ComposeError``): an unparseable
+    document, a document that is not a compose mapping, a ``services`` block
+    that is not a mapping, and an EMPTY selection. An empty set is the one
+    answer that makes the sweep remove everything, so it is never a fallback
+    on failure: a render declaring no service is a state to report (the
+    refusal names `ciu down`/`ciu clean` as the explicit uninstall), not one to
+    transition through.
+
+    Returns the union across the base render and every merged overlay, which is
+    the same document set :func:`write_ownership_overlay` labels.
+    """
+    names = _compose_service_names(
+        _compose_merge_parts(compose_yaml_text, merged_compose_texts, strict=True),
+        strict=True,
+    )
+    if not names:
+        raise ComposeError(
+            "[CIU-256] the new render declares no compose service, so a mode "
+            "transition cannot tell residue from the whole stack; refusing the "
+            "transition instead of reading it as 'nothing is selected' (which "
+            "removes every container of this project). `ciu down` or "
+            "`ciu clean` uninstalls a stack explicitly."
+        )
+    return names
+
+
 def write_ownership_overlay(
-    stack_dir: Path, compose_yaml_text: str, labels: dict[str, str]
+    stack_dir: Path,
+    compose_yaml_text: str,
+    labels: dict[str, str],
+    *,
+    merged_compose_texts: Iterable[str] = (),
 ) -> Path | None:
     """Write the S16.9 ownership fragment for one stack; ``None`` if nothing
     to label.
@@ -2048,23 +2417,42 @@ def write_ownership_overlay(
     composefile.py's overlay generation is untouched. Labels use the LIST
     form (``- k=v``) the shipped compose templates already use, so the base
     file and this fragment are the same shape for compose's merge.
+
+    *merged_compose_texts* are the compose documents merged AFTER the base
+    render — a mode's own rendered overlays (CIU-249). CIU-252 measured the
+    consequence of labelling the base only: a mode's own service carries no
+    ``ciu.instance`` label, so ``_owner_verdict`` refuses it as unlabelled and
+    `ciu down` cannot stop a container `ciu up --mode` started moments
+    earlier. The fragment therefore covers the MERGED service set (and the
+    merged top-level volumes/networks), not just the base one. Compose's own
+    merge order keeps this fragment last, so these labels still win over any
+    label a mode template carries itself.
+
+    The document set comes from :func:`_compose_merge_parts`, the SAME helper a
+    mode transition reads its services from (CIU-256), so the services Compose
+    creates, the services this fragment labels and the services a transition
+    keeps are one set.
     """
     import yaml as _yaml
 
-    doc = _yaml.safe_load(compose_yaml_text) or {}
-    if not isinstance(doc, dict):
+    parts = _compose_merge_parts(compose_yaml_text, merged_compose_texts, strict=False)
+    if not parts:
         return None
     entries = [f"{key}={value}" for key, value in sorted(labels.items())]
-    services = doc.get("services")
+    services = _compose_service_names(parts, strict=False)
+    volumes: set[str] = set()
+    networks: set[str] = set()
+    for part in parts:
+        volumes.update(_labelable_top_level(part, "volumes"))
+        networks.update(_labelable_top_level(part, "networks"))
     fragment: dict[str, Any] = {}
-    if isinstance(services, dict) and services:
+    if services:
         fragment["services"] = {
-            str(name): {"labels": list(entries)} for name in services
+            name: {"labels": list(entries)} for name in sorted(services)
         }
-    for key in ("volumes", "networks"):
-        names = _labelable_top_level(doc, key)
+    for key, names in (("volumes", volumes), ("networks", networks)):
         if names:
-            fragment[key] = {name: {"labels": list(entries)} for name in names}
+            fragment[key] = {name: {"labels": list(entries)} for name in sorted(names)}
     if not fragment:
         return None
 
@@ -2528,6 +2916,7 @@ def acquire_instance_lease(repo_root: Path) -> Any:
 def main_execution(
     working_dir: Path,
     compose_file: str = CIU_COMPOSE_TEMPLATE,
+    mode_name: Optional[str] = None,
     dry_run: bool = False,
     reset: bool = False,
     yes: bool = False,
@@ -2556,6 +2945,18 @@ def main_execution(
     record check and the stack render. Only the overridden keys change, so
     layers below the repo root keep every other value. ``None`` (every caller
     that is not profile-mode ``ciu up``) leaves the chain untouched.
+
+    *mode_name* (CIU-249 carve (a)): the ``--mode`` the invocation named. ``None``
+    means "no flag": the root's declared ``[deploy] default_mode`` applies, and
+    a root that declares neither renders no mode at all (byte-identical to
+    before CIU-249). Resolution happens right after the global render — before
+    the selection record, the workspace network and every Docker mutation — so
+    an unknown mode is a config refusal (exit 2) that names the modes the
+    consumer declared. The resolved mode's ``env_overrides`` are applied to the
+    process environment for this call and restored in the ``finally`` below;
+    its override templates are rendered into ``.ciu/rendered/`` and merged
+    after the base render as real Compose overlays; its ``name``/``repeat``
+    reach templates as ``ciu.mode``.
 
     *compose_profiles* (P10 / S7.4): compose profile names joined into the
     compose process env's ``COMPOSE_PROFILES`` (step 16, via
@@ -2588,6 +2989,9 @@ def main_execution(
     check_runtime_dependencies()
 
     original_cwd = Path.cwd()
+    # CIU-249: what a resolved mode's env_overrides displaced, restored in the
+    # `finally` above. Declared before the try so the finally can always read it.
+    mode_env_saved: dict[str, Optional[str]] = {}
     try:
         os.chdir(working_dir)
 
@@ -2604,9 +3008,17 @@ def main_execution(
                 allow_identity_repair=(
                     not dry_run and not print_context and not render_toml
                 ),
+                offline=dry_run,
             )
         except WorkspaceEnvError:
             raise  # exit 3 via main()
+
+        # CIU-248: an offline root's identity carries the placeholder Docker
+        # group id. Renders, print-context and dry runs never consume it; every
+        # verb that would create hostdirs, materialize secrets or start a
+        # container refuses here, BEFORE any of that work begins.
+        if not (dry_run or render_toml or print_context):
+            refuse_offline_gid()
 
         # S1.2 — enforce from working_dir (the invocation / --dir target), the same
         # source deploy.py's render path now uses via the shared helper.
@@ -2619,7 +3031,17 @@ def main_execution(
         os.environ["REPO_ROOT"] = str(repo_root)
 
         if ciu_context is None and derive_ciu_context:
-            ciu_context = single_stack_ciu_context(repo_root, working_dir)
+            # CIU-221: the `--dir` path resolves the checkout's default
+            # selection ONCE, exactly as profile mode does, and carries the
+            # profile's accumulated topology_overrides into the render below.
+            # An explicit `topology_overrides` argument (profile mode,
+            # CIU-208) is the resolved profile's own answer and is never
+            # overridden by this derivation.
+            ciu_context, derived_topology = single_stack_selection(
+                repo_root, working_dir,
+            )
+            if topology_overrides is None and derived_topology:
+                topology_overrides = derived_topology
 
         # ---- Step 2: render global chain (S3.3) ----
         print("[STEP 2/17] Rendering global configuration...", flush=True)
@@ -2637,6 +3059,58 @@ def main_execution(
 
         log_level = global_config.get("deploy", {}).get("log_level", "INFO")
         configure_logging(log_level)
+
+        # ---- CIU-249 carve (a): resolve the named operational mode (S7.4-sibling) ----
+        # A mode is WHICH FILES GET RENDERED. Resolution is here, BEFORE the
+        # selection record, `ensure_workspace_network` and every Docker
+        # mutation: an unknown mode must refuse (exit 2) naming the declared
+        # modes, never start a stack and fail later.
+        mode = config_model.resolve_mode(global_config, mode_name)
+        if mode is not None:
+            # ---- CIU-249 carve (b): a completed one-time mode is not repeated ----
+            # The conjunction of the consumer's CURRENT declaration
+            # (``repeat = "refuse"``) and THIS stack's own completion fact
+            # (`ciu.mode_record`), so a mode declared ``allow`` is never refused
+            # and a mode that never SUCCEEDED here is never refused. Render-only
+            # paths are exempt: `--render-toml`/`--print-context` run no install
+            # and exist to INSPECT a stack, including one already installed.
+            # Every other path refuses — `--dry-run` included — because the
+            # command itself is the repeat, even when it would mutate nothing.
+            if not (render_toml or print_context):
+                refusal = mode_record.repeat_refusal(
+                    working_dir, mode.name, mode.repeat,
+                )
+                if refusal is not None:
+                    raise ValueError(refusal)
+            print(
+                f"[INFO] [CIU-249] mode '{mode.name}' "
+                f"({len(mode.compose_templates)} override template(s), "
+                f"repeat={mode.repeat})",
+                flush=True,
+            )
+            mode_env_saved.update(_apply_mode_env(mode.env_overrides))
+            # `ciu.mode` is a defined fact for the rest of this invocation, so
+            # the stack render and every compose/configfile render can branch
+            # on it (StrictUndefined still catches a typo'd key).
+            ciu_context = dict(ciu_context or {})
+            ciu_context["mode"] = mode.render_context()
+        else:
+            # ---- CIU-249 carve (b): a bare `up` REPORTS the last completed mode ----
+            # It does not SELECT it. Reselecting a completed ``repeat = "refuse"``
+            # mode would silently re-run the one-time install the refusal above
+            # forbids, and reselecting any other recorded mode would make a bare
+            # `up` depend on remote state instead of the consumer's config; the
+            # declared ``[deploy] default_mode`` stays the one deterministic
+            # answer. The record is still read, because knowing what the stack
+            # last completed is the operator's context for the next mode.
+            last = _last_completed_mode(working_dir)
+            if last is not None:
+                print(
+                    f"[INFO] [CIU-249] this stack's last COMPLETED mode was "
+                    f"'{last['mode']}' (at {last['at']}); a bare `ciu up` renders "
+                    "the declared default mode (or no mode), never a recorded one",
+                    flush=True,
+                )
 
         # CIU-205: the opt-in selection record, before any Docker mutation.
         if ciu_context is not None and not render_toml and not print_context:
@@ -2669,6 +3143,10 @@ def main_execution(
         ensure_workspace_network(
             auto_connect=auto_connect_setting,
             verify_managed_instance=True,
+            # CIU-162: a dry run REPORTS the create/attach it would perform and
+            # performs neither. `_prepare_only` (CIU-141) is a real start's
+            # preparation, not a dry run, so it still creates the network.
+            plan_only=dry_run and not _prepare_only,
         )
 
         # ---- Step 4: merge (S3.3) ----
@@ -2684,6 +3162,14 @@ def main_execution(
         linked_worktree = config_model.validate_linked_worktree_table(
             merged.get(root_key, {})
         )
+        # CIU-226: the defaults-side hook-name lockdown (S9.1a) is
+        # SHAPE-validated here, beside CIU-215's table and for the same reason —
+        # a malformed declaration must refuse on every checkout rather than sit
+        # there looking live while the merge silently ignores it. Whether a
+        # required hook is still DECLARED after the merge is a merged-config
+        # fact, enforced by `ciu check`'s `hooks-required` stage (which every
+        # `ciu up` runs as its static preflight, CIU-64), not by shape.
+        config_model.validate_required_hooks(merged.get(root_key, {}))
         # QOL-11: declared layouts/exec-targets/vendor_images are GLOBAL-scope
         # keys under [deploy]/[ciu] — validate against global_config (never
         # stack_config/merged), so a malformed declaration is caught on every
@@ -3013,6 +3499,50 @@ def main_execution(
             tmp_path.write_text(rendered_compose, encoding="utf-8")
             os.replace(tmp_path, output_path)
 
+        # ---- Step 13b: render the resolved mode's override templates (CIU-249) ----
+        # Each declared template is resolved in THIS stack's own directory, so a
+        # mode is per-stack opt-in: a stack that does not carry one keeps its
+        # base render and says so (never a silent no-op). The rendered artifact
+        # lives in .ciu/rendered/, which `reset_service` already tears down.
+        mode_file_args: list[str] = []
+        mode_overlay_texts: list[str] = []
+        for template_name in (mode.compose_templates if mode is not None else ()):
+            mode_source = working_dir / template_name
+            if not mode_source.is_file():
+                print(
+                    f"[INFO] [CIU-249] mode '{mode.name}': {template_name} is not "
+                    "present in this stack; its base render is used unchanged",
+                    flush=True,
+                )
+                continue
+            if mode_source.suffix == ".j2":
+                # A resolved mode ALWAYS carries ciu facts (its own resolution
+                # built the `mode` entry above), so the render context is
+                # never None here — unlike the base render, which may run
+                # outside a deployment render.
+                mode_text = composefile.render_compose(
+                    mode_source, guarded, ciu_context=ciu_context
+                )
+            else:
+                # A plain (non-Jinja) compose fragment is already static; it is
+                # still published under .ciu/rendered so ONE teardown covers it.
+                mode_text = mode_source.read_text(encoding="utf-8")
+            # S4.22: the mode overlay is compose text this stack will run, so
+            # it gets the same secret leak scan the base render gets.
+            composefile.leak_scan(mode_text, materialized)
+            mode_overlay_texts.append(mode_text)
+            mode_file_args.append(
+                composefile.write_rendered_mode_overlay(
+                    working_dir, template_name, mode_text
+                )
+            )
+            print(
+                f"[INFO] [CIU-249] mode '{mode.name}': merged {template_name}",
+                flush=True,
+            )
+        result["mode"] = mode.name if mode is not None else None
+        result["mode_file_args"] = list(mode_file_args)
+
         # ---- Step 14: leak scan (S4.22) + consumption (S4.20) ----
         print("[STEP 14/17] Scanning rendered compose for leaks...", flush=True)
         composefile.leak_scan(rendered_compose, materialized)
@@ -3053,7 +3583,10 @@ def main_execution(
         # generated artifact.
         ownership_labels = workspace_ownership_labels(repo_root)
         ownership_path = (
-            write_ownership_overlay(working_dir, rendered_compose, ownership_labels)
+            write_ownership_overlay(
+                working_dir, rendered_compose, ownership_labels,
+                merged_compose_texts=mode_overlay_texts,
+            )
             if ownership_labels is not None
             else None
         )
@@ -3104,7 +3637,9 @@ def main_execution(
             compose_env = composefile.compose_process_env(
                 specs, materialized, compose_profiles=compose_profiles
             )
-            file_args = composefile.compose_file_args(working_dir, overlay_path)
+            file_args = composefile.compose_file_args(
+                working_dir, overlay_path, mode_overlays=mode_file_args
+            )
             if ownership_path is not None:
                 file_args += ["-f", f"{MACHINE_DIR}/{OWNERSHIP_OVERLAY_NAME}"]
             if gitdir_path is not None:
@@ -3189,6 +3724,61 @@ def main_execution(
             # must fail only this stack (deploy._run_stack's `except
             # engine.ComposeError`), never escape and crash the whole run.
             if docker_result["status"] == "success":
+                # ---- CIU-249 carve (c-ii): a mode CHANGE owns its residue ----
+                # `up -d` reconciles only the services the NEW render selects, so
+                # the previous mode's one-shot init (CIU-3) and any long-running
+                # service the new render no longer declares survive it. The
+                # sweep below removes them — within this checkout's ownership
+                # only (CIU-141/CIU-193 semantics) and never a `ciu run` one-shot.
+                # ONLY a change sweeps: re-running the SAME mode is the ordinary
+                # idempotent reconcile `up` already does, and the operator's rule
+                # is that a mode change never needs a teardown. A stack with no
+                # record (deployed before carve (b)) counts as a change, so the
+                # residue it may already carry is cleared once.
+                if mode is not None:
+                    previous = _last_completed_mode(working_dir)
+                    if previous is None or previous["mode"] != mode.name:
+                        # CIU-256: the selection is read off the COMPOSE
+                        # documents this invocation is about to hand to compose
+                        # (`rendered_compose` plus every rendered mode overlay —
+                        # the exact `-f` set below), never off the CIU config
+                        # model: services are PHASE entries there, so
+                        # `merged.get("services")` is always empty, and an
+                        # empty selection removed every container of the
+                        # project (the ciu 7.30.0 regression). The helper
+                        # refuses an indeterminate or empty selection, so a
+                        # sweep always either knows what the new render selects
+                        # or stops the transition.
+                        selected_services = rendered_service_names(
+                            rendered_compose,
+                            merged_compose_texts=mode_overlay_texts,
+                        )
+                        removed = reconcile_mode_residue(
+                            project=project,
+                            repo_root=repo_root,
+                            stack_dir=working_dir,
+                            selected_services=selected_services,
+                        )
+                        if removed:
+                            print(
+                                f"[INFO] [CIU-249] mode transition to '{mode.name}': "
+                                f"removed {len(removed)} container(s) the new render "
+                                f"no longer selects: {', '.join(removed)}",
+                                flush=True,
+                            )
+                    # Carve (b): the completion fact, written only now — after
+                    # Compose reported SUCCESS and the transition reconciled — so
+                    # "completed" never describes a run that failed or half
+                    # transitioned. A corrupt existing record WARNS rather than
+                    # failing an `up` whose containers are already running, and
+                    # is left in place so the next `repeat = "refuse"` attempt
+                    # still refuses loudly.
+                    try:
+                        mode_record.record_success(
+                            working_dir, mode=mode.name, repeat=mode.repeat,
+                        )
+                    except ValueError as exc:
+                        print(f"[WARNING] {exc}", flush=True)
                 try:
                     shared_infra_intent = worktree.parse_shared_infra_config(global_config)
                     if shared_infra_intent is not None:
@@ -3216,21 +3806,30 @@ def main_execution(
         result["config"] = composefile.redact_config(merged, specs)
         return result
     finally:
-        # S8.4 / B10: always restore cwd on every path.
+        # S8.4 / B10: always restore cwd on every path, and (CIU-249) the
+        # process environment a mode's declared env_overrides temporarily set.
         os.chdir(original_cwd)
+        _restore_mode_env(mode_env_saved)
 
 
-def single_stack_ciu_context(repo_root: Path, stack_dir: Path) -> dict:
-    """S3.12 facts for a single-stack ``ciu up --dir`` (CIU-205).
+def single_stack_selection(repo_root: Path, stack_dir: Path) -> tuple[dict, dict]:
+    """The S3.12 facts AND the profile's ``topology_overrides`` for ``--dir``.
 
     ``selected_profiles`` comes from the same default resolution as a plain
     ``ciu up`` (``deploy.resolve_profiles`` with no CLI names, which honours
     ``[ciu.instance] service_profiles``); ``deployed_stacks`` is exactly this
-    stack, repo-relative, as for ``ciu dev``. Only the facts are derived: the
-    profile's env/topology overrides and compose profiles are not applied on
-    this path (the ``--dir`` scope of CIU-205 is unchanged). Profile-mode
-    ``ciu up`` does apply the topology override (CIU-208,
-    ``main_execution(topology_overrides=...)``).
+    stack, repo-relative, as for ``ciu dev``.
+
+    The second element is the resolved profile's ACCUMULATED
+    ``topology_overrides`` (S7.4). CIU-221: ``ciu up --dir`` renders the stack
+    from the global chain on disk, so without it the two paths DISAGREE for
+    the same selection. It is returned, never applied here: the caller
+    deep-merges it over the chain THAT render produced, exactly as
+    profile-mode ``ciu up`` does (CIU-208 / ``main_execution(topology_overrides
+    =...)``), so a nested chain layer the profile does not override keeps its
+    value. ``--dir`` still applies no profile ``env_overrides`` or
+    ``compose_profiles`` — that is a separate, deliberately open decision
+    (CIU-221).
     """
     from . import deploy
     from .deploy_pkg import profiles as profiles_pkg
@@ -3240,13 +3839,28 @@ def single_stack_ciu_context(repo_root: Path, stack_dir: Path) -> dict:
     global_config = deploy.load_global_config(root, write_rendered=False)
     profile = deploy.resolve_profiles(global_config, None)
     relative = stack.relative_to(root).as_posix()
-    return profiles_pkg.render_ciu_context(profile, [{"path": relative}])
+    return (
+        profiles_pkg.render_ciu_context(profile, [{"path": relative}]),
+        dict(profile.topology_overrides),
+    )
+
+
+def single_stack_ciu_context(repo_root: Path, stack_dir: Path) -> dict:
+    """The S3.12 ``ciu.*`` facts alone, for a single-stack ``ciu up --dir``.
+
+    A thin wrapper over :func:`single_stack_selection` for callers that need
+    only the template/hook facts. The engine's ``--dir`` path uses the
+    two-value form so it can carry the profile's ``topology_overrides`` too
+    (CIU-221).
+    """
+    return single_stack_selection(repo_root, stack_dir)[0]
 
 
 def prepare_stack(
     working_dir: Path,
     *,
     compose_file: str = CIU_COMPOSE_TEMPLATE,
+    mode_name: Optional[str] = None,
     define_root: Optional[Path] = None,
     skip_hostdir_check: bool = False,
     skip_hooks: bool = False,
@@ -3263,6 +3877,7 @@ def prepare_stack(
     result = main_execution(
         working_dir=working_dir,
         compose_file=compose_file,
+        mode_name=mode_name,
         define_root=define_root,
         skip_hostdir_check=skip_hostdir_check,
         skip_hooks=skip_hooks,
@@ -3347,7 +3962,10 @@ def run_shipped(
             update_cert_permission=update_cert_permission,
             required_keys=REQUIRED_KEYS_CORE,
             allow_identity_repair=not dry_run,
+            offline=dry_run,
         )
+        if not dry_run:
+            refuse_offline_gid()
 
         repo_root = resolve_env_root(working_dir, define_root, GLOBAL_CONFIG_DEFAULTS)
         os.environ["REPO_ROOT"] = str(repo_root)
@@ -3362,6 +3980,7 @@ def run_shipped(
         ensure_workspace_network(
             auto_connect=auto_connect_setting,
             verify_managed_instance=True,
+            plan_only=dry_run,   # CIU-162: a `--shipped` dry run reports only
         )
 
         # ---- DooD preflight (S1.5) before the first daemon bind use ----
@@ -3712,6 +4331,46 @@ def _exit_code_for(exc: BaseException) -> int:
     return 1
 
 
+def _last_completed_mode(stack_dir: Path) -> Optional[dict]:
+    """CIU-249 carve (b) — this stack's last completed mode, tolerantly read.
+
+    ``None`` when no mode ever completed here. A record that exists and cannot
+    be read WARNS and is treated as absent: this is the REPORTING/SWEEPING read,
+    and neither may turn an ``up`` whose containers are already running into a
+    config failure. The strict read stays where it belongs —
+    :func:`ciu.mode_record.repeat_refusal` — because a one-time install
+    protected by an unreadable record must refuse, never proceed.
+    """
+    try:
+        return mode_record.last_mode(stack_dir)
+    except ValueError as exc:
+        print(f"[WARNING] {exc}", flush=True)
+        return None
+
+
+def _apply_mode_env(env_overrides: Mapping[str, str]) -> dict[str, Optional[str]]:
+    """CIU-249 — set a mode's ``env_overrides`` for this call; return undos.
+
+    The same save/restore discipline S7.4 profile overrides use (the engine
+    reads ``os.environ`` for the compose process env and for ``$VAR`` expansion
+    in every template), with no permanent mutation (S8.4).
+    """
+    saved: dict[str, Optional[str]] = {}
+    for key, value in env_overrides.items():
+        saved[key] = os.environ.get(key)
+        os.environ[key] = value
+    return saved
+
+
+def _restore_mode_env(saved: Mapping[str, Optional[str]]) -> None:
+    """CIU-249 — undo :func:`_apply_mode_env` exactly (absent stays absent)."""
+    for key, previous in saved.items():
+        if previous is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = previous
+
+
 def main(argv: Optional[list] = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
 
@@ -3727,6 +4386,18 @@ def main(argv: Optional[list] = None) -> int:
             return _exit_code_for(exc)
 
     args = parse_arguments(raw)
+
+
+    # CIU-249: a shipped stack renders NO ciu template, so there is no file
+    # set for a mode to select. Refuse the combination rather than accept a
+    # flag that would do nothing (a masked default, not a safety net).
+    if args.shipped and getattr(args, "mode", None):
+        print(
+            "[ERROR] [CIU-249] --mode has no meaning with --shipped: a shipped "
+            "stack renders no CIU template, so there is no file set to select",
+            file=sys.stderr, flush=True,
+        )
+        return 2
 
     # --generate-env fast path (S2.8 single bootstrap entry point).
     generate_env_only = (
@@ -3748,7 +4419,12 @@ def main(argv: Optional[list] = None) -> int:
             env_root = resolve_env_root(
                 start_dir=args.dir, define_root=args.define_root, defaults_filename=GLOBAL_CONFIG_DEFAULTS,
             )
-            env_path = bootstrap_env_init(env_root)  # S2.8 single bootstrap
+            # CIU-248: `--dry-run` must create nothing (the network create and
+            # TLS probe are Docker effects), and `--online` is the explicit
+            # host-lane escape for a root that declares `[ciu] offline = true`.
+            env_path = bootstrap_env_init(  # S2.8 single bootstrap
+                env_root, offline=args.dry_run, online=args.online,
+            )
             print(f"[SUCCESS] Generated {env_path}", flush=True)
             return 0
         except SystemExit:
@@ -3798,6 +4474,7 @@ def main(argv: Optional[list] = None) -> int:
         result = main_execution(
             working_dir=args.dir,
             compose_file=args.file,
+            mode_name=getattr(args, "mode", None),
             dry_run=args.dry_run,
             reset=args.reset,
             yes=args.yes,

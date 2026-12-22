@@ -1,0 +1,54 @@
+# wp-aio — independent CIU root for one WordPress stack.
+# Public TLS terminates at the host-side edge; this root owns no certificates
+# and does not auto-join the shared edge network.
+
+[deploy]
+# CIU-249 (carve (a)): the operational mode is WHICH TEMPLATE SET a stack renders.
+# `default_mode` is named explicitly so a bare `ciu up` is a declared choice, not
+# an accident of the mode machinery.
+default_mode = "normal"
+
+project_name = "wp-aio"
+environment_tag = "$INSTANCE_ID"
+network_name = "$DOCKER_NETWORK_INTERNAL"
+log_level = "INFO"
+
+[deploy.env.shared]
+CONTAINER_UID = "$CONTAINER_UID"
+CONTAINER_GID = "$DOCKER_GID"
+DOCKER_GID = "$DOCKER_GID"
+
+# The steady state: the base compose template only, published through the edge.
+[deploy.modes.normal]
+compose_templates = []
+
+# One-time install/import. NOTE: `repeat` is DECLARED but NOT ENFORCED — CIU-249
+# carve (b) ("mode memory") is a separate package, so `--mode init` on an
+# already-installed volume does NOT refuse by itself. hooks/init_wordpress.sh
+# enforces idempotency itself with `wp core is-installed`; see CHANGES.md.
+[deploy.modes.init]
+compose_templates = ["ciu.compose.init.yml.j2"]
+repeat = "refuse"
+
+# Repeatable: rewrite stored URLs to the canonical domain, write the host
+# allowlist, then the site is published at the configured domain set.
+[deploy.modes.configure]
+compose_templates = ["ciu.compose.configure.yml.j2"]
+repeat = "allow"
+
+[deploy.phases.phase_1]
+name = "WordPress"
+services = [
+  { path = ".", name = "wp-aio", enabled = true },
+]
+
+[governance]
+enabled = true
+cgroup_parent = "$CGROUP_PARENT_DEV_BACKGROUND"
+mem_limit = "2g"
+
+[ciu]
+standalone_root = true
+require_certs = false
+require_fqdn = false
+auto_connect_network = false

@@ -1242,7 +1242,7 @@ as a configuration error even when nothing else would check it. Undeclared
 | Key | Always required | Detection (when not pre-set) |
 |---|---|---|
 | `REPO_ROOT` | Yes | explicit `--root-folder` → nearest `ciu.global.defaults.toml.j2` above the invocation directory; ambient `REPO_ROOT` is never a selector [S1.1] |
-| `PHYSICAL_REPO_ROOT` | Yes | env override (only if consistent with mountinfo, or mountinfo absent) → per-repo longest-prefix match of `REPO_ROOT` in `/proc/self/mountinfo` → `devcontainer.local_folder` label via `docker ps` (container-origin fallback); native host: `= REPO_ROOT` [S1.3, S1.4] |
+| `PHYSICAL_REPO_ROOT` | Yes | env override (only if consistent with mountinfo, or mountinfo absent) → per-repo longest-prefix match of `REPO_ROOT` in `/proc/self/mountinfo` → `devcontainer.local_folder` label via `docker ps`, accepted ONLY when that label is a real ancestor of `REPO_ROOT` (CIU-257: other labels describe the daemon's container origin, are rejected once with a report naming `PHYSICAL_REPO_ROOT` as the explicit override); native host: `= REPO_ROOT` [S1.3, S1.4, S2.7] |
 | `DOCKER_NETWORK_INTERNAL` | Yes | `<repo-name>-<instance-id>-network` (hash of physical path) |
 | `CONTAINER_UID` | Yes | Current user UID |
 | `CONTAINER_GID` | Yes | `DOCKER_GID` |

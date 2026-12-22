@@ -6,7 +6,7 @@ host-policy items are shared by all profiles and therefore name TrueNAS, the
 first consumer: the registry of known guest labels (`KNOWN_VM_LABELS`) and the
 historical admission lock filename. A consumer project either calls this
 module's CLI (`vm-lab`, or `vm-lab/vm-lab` from a bare checkout; sizing on the command
-line) or defines its own profile front, the way `scripts/truenas/tcg_vm.py` does.
+line) or defines its own profile front, the way `truenas/unchained/tcg_vm.py` does.
 
 The VM runs in its own Docker container so TCG CPU use and guest memory do not
 consume the interactive devcontainer's cgroup. The launcher refuses to start
@@ -73,6 +73,13 @@ QCOW2_MAGIC = b"QFI\xfb"
 BASE_FORMATS = ("auto", "qcow2", "raw")
 RAW_DISK_NAME = "disk.raw"
 QCOW2_OVERLAY_NAME = "disk-overlay.qcow2"
+# A raw-disk checkpoint: a reflink clone of the guest's disk.raw beside it, taken
+# while no guest runs on the state directory, so an experiment that goes wrong
+# costs a restore instead of an install. The name is a plain filename stem so the
+# files are recognisable both on disk (disk.snapshot-<label>.raw) and by verb.
+SNAPSHOT_FILE_TEMPLATE = "disk.snapshot-{label}.raw"
+SNAPSHOT_DIGEST_TEMPLATE = "disk.snapshot-{label}.raw.sha256"
+SNAPSHOT_LABEL_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 CONFIG_DISK_CONTAINER_PATH = "/media/config.img"
 # A full copy of a large base can take long; the default 30 s runner timeout is for Docker queries.
 COPY_TIMEOUT_SECONDS = 3600
@@ -122,6 +129,14 @@ class PortForward:
 
 
 @dataclasses.dataclass(frozen=True)
+class PublishedPort:
+    """A host binding for one of the profile's named container forwards."""
+
+    name: str
+    host_port: int
+
+
+@dataclasses.dataclass(frozen=True)
 class VmProfile:
     """Everything that differs between consumers of the launcher.
 
@@ -148,6 +163,7 @@ class VmProfile:
     guest_memory_mib: int | None = None
     cpus: int | None = None
     forwards: tuple[PortForward, ...] = ()
+    publish: tuple[PublishedPort, ...] = ()
     sizing_from_cli: bool = False
     display_device: str | None = None
     # The local image tag `start` falls back to when neither --image nor `image_env` is given and Docker has
@@ -256,6 +272,13 @@ def forward_argument(value: str) -> tuple[int, int]:
     return int(match.group(1)), int(match.group(2))
 
 
+def publish_argument(value: str) -> tuple[str, int]:
+    match = re.fullmatch(r"([A-Za-z0-9_.-]+):([0-9]+)", value)
+    if match is None:
+        raise argparse.ArgumentTypeError("must be NAME:HOSTPORT, a forward name and a TCP host port")
+    return match.group(1), int(match.group(2))
+
+
 def forwards_from_pairs(pairs: list[tuple[int, int]]) -> tuple[PortForward, ...]:
     """Name command-line forwards fwd1, fwd2, ... in the order given."""
     if not pairs:
@@ -268,20 +291,47 @@ def forwards_from_pairs(pairs: list[tuple[int, int]]) -> tuple[PortForward, ...]
     )
 
 
+def resolve_publish(profile: VmProfile, args: argparse.Namespace) -> tuple[PublishedPort, ...]:
+    given = getattr(args, "publish", None)
+    if given is None:
+        return profile.publish
+    return tuple(PublishedPort(name=name, host_port=host_port) for name, host_port in given)
+
+
+def validate_publish(profile: VmProfile, publish: tuple[PublishedPort, ...], *, host_wide: bool = False) -> None:
+    forwards = {forward.name for forward in profile.forwards}
+    ports_by_name: dict[int, list[str]] = {}
+    for binding in publish:
+        if binding.name not in forwards:
+            raise RunnerError(
+                f"published forward {binding.name!r} does not name a forward of the "
+                f"{profile.product} profile"
+            )
+        validate_port(binding.host_port, f"published host port of forward {binding.name}")
+        ports_by_name.setdefault(binding.host_port, []).append(binding.name.upper())
+    for names in ports_by_name.values():
+        if len(names) > 1:
+            raise RunnerError(f"{' and '.join(names)} published host ports must differ")
+    if host_wide and not publish:
+        raise RunnerError(f"--publish-host-wide requires at least one --publish for the {profile.product} profile")
+
+
 def resolve_profile(profile: VmProfile, args: argparse.Namespace) -> VmProfile:
-    """Return the profile a start command runs with; fixed profiles pass through."""
-    if not profile.sizing_from_cli:
-        return profile
-    forwards = forwards_from_pairs(list(args.forward))
-    for forward in forwards:
-        validate_port(forward.guest_port, f"guest port of forward {forward.host_port}:{forward.guest_port}")
-    return dataclasses.replace(
-        profile,
-        guest_memory_mib=args.memory_mib,
-        cpus=args.cpus,
-        forwards=forwards,
-        display_device=args.display_device,
-    )
+    """Return the profile a start command runs with, including its publish bindings."""
+    if profile.sizing_from_cli:
+        forwards = forwards_from_pairs(list(args.forward))
+        for forward in forwards:
+            validate_port(forward.guest_port, f"guest port of forward {forward.host_port}:{forward.guest_port}")
+        profile = dataclasses.replace(
+            profile,
+            guest_memory_mib=args.memory_mib,
+            cpus=args.cpus,
+            forwards=forwards,
+            display_device=args.display_device,
+        )
+    publish = resolve_publish(profile, args)
+    validate_publish(profile, publish, host_wide=bool(getattr(args, "publish_host_wide", False)))
+    return dataclasses.replace(profile, publish=publish)
 
 
 START_TIMEOUT_SECONDS = 20
@@ -1199,6 +1249,26 @@ def qmp_command(
                     raise RunnerError(f"QMP {command} failed: {response['error']!r}")
 
 
+def qmp_quit(socket_path: Path, command: str = "quit", timeout: float = 3.0) -> None:
+    """Send QMP ``quit`` without waiting for a reply QEMU may not have time to send."""
+    with qmp_socket_address(socket_path) as address:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(timeout)
+            client.connect(str(address))
+            stream = client.makefile("rwb", buffering=0)
+            greeting = json.loads(stream.readline())
+            if "QMP" not in greeting:
+                raise RunnerError(f"invalid QMP greeting: {greeting!r}")
+            stream.write(b'{"execute":"qmp_capabilities"}\r\n')
+            while True:
+                response = json.loads(stream.readline())
+                if "return" in response:
+                    break
+                if "error" in response:
+                    raise RunnerError(f"QMP capabilities failed: {response['error']!r}")
+            stream.write((json.dumps({"execute": command}) + "\r\n").encode())
+
+
 def qmp_human_monitor_command(socket_path: Path, command_line: str, timeout: float = 3.0) -> str:
     """Run one QEMU HMP command through QMP and return its text response."""
     result = qmp_command(
@@ -1711,8 +1781,16 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
-def clone_disk(source: Path, destination: Path, *, into: Path, allow_full_copy: bool) -> None:
+def clone_disk(
+    source: Path, destination: Path, *, into: Path, allow_full_copy: bool, replace: bool = False
+) -> None:
     """Copy ``source`` to the new file ``destination`` with ``cp --reflink``.
+
+    ``replace`` waives only the "refuse an existing destination" check, for a
+    ``disk restore`` that puts a checkpoint back over the live disk. The copy is
+    still atomic: it is written to ``.<name>.partial`` and renamed onto
+    ``destination`` only when whole, so a failed restore leaves the previous
+    file in place rather than a half-written disk.
 
     Tries ``--reflink=always`` first. A failure (typically a different
     filesystem or one without reflinks) is an error that names the cause; only
@@ -1729,7 +1807,7 @@ def clone_disk(source: Path, destination: Path, *, into: Path, allow_full_copy: 
     and a retry refuses it until it is removed by hand. ``cp`` runs under umask 0077, so the copy is never readable with the
     base's mode.
     """
-    if destination.exists() or destination.is_symlink():
+    if not replace and (destination.exists() or destination.is_symlink()):
         raise RunnerError(f"refusing to overwrite existing {destination}")
     temporary = destination.with_name(f".{destination.name}.partial")
     if temporary.exists() or temporary.is_symlink():
@@ -2368,6 +2446,60 @@ def validate_host_ports(profile: VmProfile, host_ports: Mapping[str, int]) -> No
             raise RunnerError(f"{' and '.join(names)} forwarding ports must differ")
 
 
+def published_ports_from_inspect(item: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Docker's host bindings as a stable, machine-readable list."""
+    bindings = item.get("HostConfig", {}).get("PortBindings") or {}
+    result: list[dict[str, Any]] = []
+    if not isinstance(bindings, Mapping):
+        return result
+    for container_port, host_bindings in bindings.items():
+        port_text, separator, protocol = str(container_port).partition("/")
+        if not separator or protocol != "tcp" or not port_text.isdigit():
+            continue
+        if not isinstance(host_bindings, list):
+            continue
+        for host in host_bindings:
+            if not isinstance(host, Mapping):
+                continue
+            host_port = host.get("HostPort")
+            if not isinstance(host_port, str) or not host_port.isdigit():
+                continue
+            result.append({
+                "container_port": int(port_text),
+                "host_address": host.get("HostIp") or "",
+                "host_port": int(host_port),
+            })
+    return sorted(result, key=lambda binding: (binding["host_port"], binding["container_port"], binding["host_address"]))
+
+
+def refuse_published_port_conflicts(
+    profile: VmProfile, publish: tuple[PublishedPort, ...], *, host_wide: bool
+) -> None:
+    """Refuse a binding already used by a running managed guest, under the start lock."""
+    if not publish:
+        return
+    new_address = "0.0.0.0" if host_wide else "127.0.0.1"
+    for label, value in KNOWN_VM_LABELS:
+        container_ids = docker_run(
+            ["docker", "ps", "-q", "--filter", f"label={label}={value}"]
+        ).stdout.splitlines()
+        for container_id in container_ids:
+            item = docker_inspect(container_id)
+            guest_name = item.get("Name", "").lstrip("/") or container_id
+            for existing in published_ports_from_inspect(item):
+                for binding in publish:
+                    if binding.host_port != existing["host_port"]:
+                        continue
+                    existing_address = existing["host_address"]
+                    wildcard = {"", "0.0.0.0", "::"} & {new_address, existing_address}
+                    if new_address != existing_address and not wildcard:
+                        continue
+                    raise RunnerError(
+                        f"published host port {binding.host_port} for the {profile.product} profile "
+                        f"conflicts with running guest {guest_name}"
+                    )
+
+
 def docker_create_argv(
     profile: VmProfile,
     *,
@@ -2388,12 +2520,14 @@ def docker_create_argv(
     cpu_shares: int | None = None,
     boot_order: str = "c",
     host_config_disk: str | None = None,
+    publish_host_wide: bool = False,
 ) -> list[str]:
     """The `docker run` argv for one guest.
 
     Forwarded ports are listened on inside the container by QEMU user-mode
     networking, so they are reachable at the container's address on its Docker
-    network. No `--publish` is added: nothing is exposed on the host.
+    network. A ``PublishedPort`` adds an explicit Docker host binding; when the
+    profile has none, no ``--publish`` is added.
 
     A qcow2 guest mounts its base read-only as the overlay's backing file. A raw
     guest never sees the base: the host cloned it into the state directory.
@@ -2404,6 +2538,7 @@ def docker_create_argv(
         isinstance(cpu_shares, bool) or not isinstance(cpu_shares, int) or cpu_shares < 1
     ):
         raise RunnerError("CPU shares must be a positive integer")
+    validate_publish(profile, profile.publish, host_wide=publish_host_wide)
     validate_boot_order(boot_order, has_readonly_media=host_media is not None)
     memory_bytes = profile.container_memory_bytes
     cpu_share_argv = ["--cpu-shares", str(cpu_shares)] if cpu_shares is not None else []
@@ -2432,6 +2567,12 @@ def docker_create_argv(
     ])
     for forward in profile.forwards:
         create_argv.extend(["--env", f"{forward.env_name}={host_ports[forward.name]}"])
+    publish_address = "0.0.0.0" if publish_host_wide else "127.0.0.1"
+    for binding in profile.publish:
+        create_argv.extend([
+            "--publish",
+            f"{publish_address}:{binding.host_port}:{host_ports[binding.name]}",
+        ])
     create_argv.extend([
         "--env", f"VM_MODE={'resume' if resume else 'create'}",
         "--env", f"VM_VNC_CONSOLE={'1' if vnc_console else '0'}",
@@ -2472,6 +2613,12 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
     validate_max_concurrent_guests(args.max_concurrent_guests, profile.max_concurrent_guests)
     host_ports = host_ports_from_args(profile, args)
     validate_host_ports(profile, host_ports)
+    validate_publish(profile, profile.publish, host_wide=bool(getattr(args, "publish_host_wide", False)))
+    refuse_published_port_conflicts(
+        profile,
+        profile.publish,
+        host_wide=bool(getattr(args, "publish_host_wide", False)),
+    )
 
     slice_name = (
         args.cgroup_parent
@@ -2693,6 +2840,19 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
             f"[extra-disks] sparse-qcow2-sizes-bytes={disk_sizes_bytes}",
             flush=True,
         )
+    if profile.publish:
+        for binding in profile.publish:
+            address = "0.0.0.0" if args.publish_host_wide else "127.0.0.1"
+            print(
+                f"[publish] {binding.name}: {address}:{binding.host_port} -> "
+                f"container:{host_ports[binding.name]}",
+                flush=True,
+            )
+        if args.publish_host_wide:
+            print(
+                "[publish] WARNING: host-wide binding exposes the guest beyond this host's loopback interface",
+                flush=True,
+            )
 
     create_argv = docker_create_argv(
         profile,
@@ -2713,6 +2873,7 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
         disk_format=disk_format,
         cpu_shares=args.cpu_shares,
         boot_order=args.boot_order,
+        publish_host_wide=args.publish_host_wide,
     )
     try:
         docker_run(create_argv, timeout=DOCKER_START_TIMEOUT_SECONDS)
@@ -2787,6 +2948,8 @@ def cmd_status(profile: VmProfile, args: argparse.Namespace) -> int:
         "cpu_nano_cpus": item.get("HostConfig", {}).get("NanoCpus"),
         "memory_bytes": item.get("HostConfig", {}).get("Memory"),
         "memory_swap_bytes": item.get("HostConfig", {}).get("MemorySwap"),
+        "published_ports": published_ports_from_inspect(item),
+        "qmp_state": None,
     }
     state_path = getattr(args, "state_dir", None)
     if state_path:
@@ -2798,7 +2961,10 @@ def cmd_status(profile: VmProfile, args: argparse.Namespace) -> int:
         state_dir = Path(args.state_dir).resolve(strict=True)
         if labels.get(profile.state_label) != state_identity(state_dir):
             raise RunnerError(f"state directory does not match container {args.name!r}")
-        result["qmp_status"] = qmp_command(state_dir / "qmp.sock", "query-status")
+        qmp_status = qmp_command(state_dir / "qmp.sock", "query-status")
+        result["qmp_status"] = qmp_status
+        if isinstance(qmp_status, Mapping) and isinstance(qmp_status.get("status"), str):
+            result["qmp_state"] = qmp_status["status"]
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 
@@ -2917,6 +3083,34 @@ def cmd_force_stop(profile: VmProfile, args: argparse.Namespace) -> int:
     raise RunnerError(f"QEMU container {args.name!r} remains running after a force-stop request")
 
 
+def cmd_quit(profile: VmProfile, args: argparse.Namespace) -> int:
+    """Ask QEMU itself to exit through QMP, distinct from killing the container."""
+    validate_name(args.name)
+    item = docker_inspect(args.name)
+    labels = item.get("Config", {}).get("Labels") or {}
+    require_managed_labels(profile, args.name, labels)
+    if not item.get("State", {}).get("Running"):
+        print(f"[aborted] {args.name} is already {item.get('State', {}).get('Status')}")
+        return 0
+    state_dir = Path(args.state_dir).resolve(strict=True)
+    if labels.get(profile.state_label) != state_identity(state_dir):
+        raise RunnerError(f"state directory does not match container {args.name!r}")
+    qmp_quit(state_dir / "qmp.sock")
+    deadline = time.monotonic() + STOP_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        current = docker_inspect(args.name)
+        if not current.get("State", {}).get("Running"):
+            print(
+                f"[quit] {args.name} QEMU exited after QMP quit; state remains at {state_dir}",
+                flush=True,
+            )
+            return 0
+        time.sleep(1)
+    raise RunnerError(
+        f"QEMU did not exit within {STOP_TIMEOUT_SECONDS}s after QMP quit; use `force-stop` only if it is unresponsive"
+    )
+
+
 def cmd_destroy(profile: VmProfile, args: argparse.Namespace) -> int:
     validate_name(args.name)
     item = docker_inspect(args.name)
@@ -2979,6 +3173,55 @@ def sha256_of_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def validate_private_sidecar(path: Path) -> None:
+    """Validate private-file metadata without opening or reading its contents."""
+    try:
+        metadata = path.lstat()
+    except OSError as exc:
+        raise RunnerError(f"cannot inspect --secrets file {path}: {exc}") from exc
+    if stat.S_ISLNK(metadata.st_mode):
+        raise RunnerError(f"--secrets file must not be a symlink: {path}")
+    if not stat.S_ISREG(metadata.st_mode):
+        raise RunnerError(f"--secrets file {path} is not a regular file")
+    if metadata.st_uid != os.geteuid():
+        raise RunnerError(
+            f"--secrets file {path} is owned by uid {metadata.st_uid}, not by you (uid {os.geteuid()})"
+        )
+    mode = stat.S_IMODE(metadata.st_mode)
+    if mode != 0o600:
+        raise RunnerError(f"--secrets file {path} must have mode 0600 (found {mode:04o}); run chmod 600 {path}")
+
+
+def compress_zstd(source: Path, destination: Path) -> None:
+    """Compress source to destination with the host's zstd executable."""
+    if destination.exists() or destination.is_symlink():
+        raise RunnerError(f"refusing to overwrite existing {destination}")
+    argv = ["zstd", "--quiet", "--force", "--", str(source), "-o", str(destination)]
+    result = docker_run(argv, check=False, timeout=COPY_TIMEOUT_SECONDS)
+    if result.returncode or not destination.is_file():
+        destination.unlink(missing_ok=True)
+        detail = (result.stderr or result.stdout).strip()
+        raise RunnerError(
+            f"cannot compress {source} with zstd: {detail or f'exit {result.returncode}'}; "
+            "install zstd on the host or omit --zstd"
+        )
+
+
+def copy_private_sidecar(source: Path, destination: Path) -> None:
+    """Copy validated private bytes without opening or parsing them in vm-lab."""
+    validate_private_sidecar(source)
+    result = docker_run(
+        ["cp", "--no-dereference", "--", str(source), str(destination)],
+        check=False,
+        timeout=COPY_TIMEOUT_SECONDS,
+    )
+    if result.returncode or not destination.is_file() or destination.is_symlink():
+        destination.unlink(missing_ok=True)
+        detail = (result.stderr or result.stdout).strip()
+        raise RunnerError(f"cannot copy --secrets file: {detail or f'exit {result.returncode}'}")
+    os.chmod(destination, 0o600)
+
+
 def cmd_disk_promote(profile: VmProfile, args: argparse.Namespace) -> int:
     """Publish a stopped guest's raw disk as a read-only base image with its SHA-256."""
     if not PROMOTE_NAME_PATTERN.fullmatch(args.name):
@@ -2991,6 +3234,11 @@ def cmd_disk_promote(profile: VmProfile, args: argparse.Namespace) -> int:
     dest_dir = Path(args.dest_dir).resolve(strict=True)
     if not dest_dir.is_dir():
         raise RunnerError(f"destination is not a directory: {dest_dir}")
+    if getattr(args, "golden", False):
+        if getattr(args, "secrets", None) is not None:
+            validate_private_sidecar(Path(args.secrets))
+    elif getattr(args, "secrets", None) is not None or getattr(args, "zstd", False):
+        raise RunnerError("--secrets and --zstd require --golden")
     source = state_dir / RAW_DISK_NAME
     if not source.is_file() or source.is_symlink():
         if (state_dir / QCOW2_OVERLAY_NAME).is_file():
@@ -3059,6 +3307,8 @@ def _promote_locked(
                 f"refusing to promote while guest {', '.join(running)} is running on {state_dir}; "
                 "stop it first (a running guest's disk is not a consistent image)"
             )
+        if getattr(args, "golden", False):
+            return _promote_golden_locked(args, dest_dir, source)
         image = dest_dir / f"{args.name}.raw"
         digest_file = dest_dir / f"{args.name}.raw.sha256"
         digest_temporary = dest_dir / f".{args.name}.raw.sha256.partial"
@@ -3088,6 +3338,194 @@ def _promote_locked(
             image.unlink(missing_ok=True)
             raise
     return digest, image
+
+
+def _promote_golden_locked(
+    args: argparse.Namespace, dest_dir: Path, source: Path
+) -> tuple[str, Path]:
+    """Write the self-contained golden directory while the admission lock is held."""
+    golden = dest_dir / args.name
+    partial = dest_dir / f".{args.name}.golden.partial"
+    for target in (golden, partial):
+        if target.exists() or target.is_symlink():
+            raise RunnerError(f"refusing to overwrite existing {target}")
+    created = False
+    published = False
+    try:
+        partial.mkdir(mode=0o700)
+        created = True
+        os.chmod(partial, 0o700)
+        image = partial / "source.raw"
+        clone_disk(source, image, into=partial, allow_full_copy=bool(getattr(args, "allow_full_copy", False)))
+        if getattr(args, "zstd", False):
+            compressed = partial / "source.raw.zst"
+            compress_zstd(image, compressed)
+            image.unlink()
+            material = compressed
+        else:
+            material = image
+        digest = sha256_of_file(material)
+        digest_file = partial / f"{material.name}.sha256"
+        with digest_file.open("x") as handle:
+            handle.write(f"{digest}  {material.name}\n")
+        secrets = getattr(args, "secrets", None)
+        if secrets is not None:
+            copy_private_sidecar(Path(secrets), partial / "secrets.toml")
+        for path in partial.iterdir():
+            if path.is_file() and not path.is_symlink():
+                os.chmod(path, 0o600)
+        os.replace(partial, golden)
+        published = True
+    except BaseException:
+        if published:
+            shutil.rmtree(golden, ignore_errors=True)
+        if created and partial.exists():
+            shutil.rmtree(partial, ignore_errors=True)
+        raise
+    return digest, golden / material.name
+
+
+def validate_snapshot_label(label: str) -> str:
+    """Require a plain filename stem for a snapshot label."""
+    if not SNAPSHOT_LABEL_PATTERN.fullmatch(label):
+        raise RunnerError(
+            f"invalid snapshot label {label!r}; use letters, digits, '.' and '-', up to 64 characters, not starting with a dot"
+        )
+    return label
+
+
+def validate_raw_disk_for_snapshot(state_dir: Path) -> Path:
+    """Return the guest's raw disk, refusing a qcow2 guest with the reason."""
+    disk = state_dir / RAW_DISK_NAME
+    if disk.is_file() and not disk.is_symlink():
+        return disk
+    if (state_dir / QCOW2_OVERLAY_NAME).is_file():
+        raise RunnerError(
+            f"disk snapshot needs a raw disk; {state_dir} holds a qcow2 overlay ({QCOW2_OVERLAY_NAME}). "
+            "A raw disk is checkpointed by a reflink clone on the CoW filesystem; this guest's qcow2 "
+            "overlay would need QEMU's own snapshot support instead"
+        )
+    raise RunnerError(f"no raw disk {RAW_DISK_NAME} in {state_dir}; nothing to snapshot")
+
+
+def cmd_disk_snapshot(profile: VmProfile, args: argparse.Namespace) -> int:
+    """Reflink-clone a stopped guest's raw disk into a labelled checkpoint beside it."""
+    label = validate_snapshot_label(args.label)
+    state_dir = Path(args.state_dir).resolve(strict=True)
+    if not state_dir.is_dir():
+        raise RunnerError(f"state directory is not a directory: {state_dir}")
+    source = validate_raw_disk_for_snapshot(state_dir)
+    with vm_start_admission_lock(profile.program, getattr(args, "lock_dir", None)):
+        # Same rule as promote: a snapshot of a running guest's disk is not a
+        # consistent image, and the admission lock keeps a `start --resume` from
+        # booting the disk between that check and the end of the clone.
+        running = guests_running_on_state_dir(state_dir)
+        if running:
+            raise RunnerError(
+                f"refusing to snapshot while guest {', '.join(running)} is running on {state_dir}; "
+                "stop it first (a running guest's disk is not a consistent image)"
+            )
+        target = state_dir / SNAPSHOT_FILE_TEMPLATE.format(label=label)
+        digest_file = state_dir / SNAPSHOT_DIGEST_TEMPLATE.format(label=label)
+        digest_temporary = state_dir / f".{digest_file.name}.partial"
+        for path in (target, digest_file, digest_temporary):
+            if path.exists() or path.is_symlink():
+                raise RunnerError(f"refusing to overwrite existing {path}; choose another --label")
+        created_digest_temporary = False
+        digest_published = False
+        try:
+            clone_disk(source, target, into=state_dir, allow_full_copy=False)
+            digest = sha256_of_file(target)
+            with digest_temporary.open("x") as handle:
+                created_digest_temporary = True
+                handle.write(f"{digest}  {target.name}\n")
+            os.chmod(target, 0o444)
+            os.chmod(digest_temporary, 0o444)
+            digest_published = True
+            os.replace(digest_temporary, digest_file)
+        except BaseException:
+            if created_digest_temporary:
+                digest_temporary.unlink(missing_ok=True)
+            if digest_published:
+                digest_file.unlink(missing_ok=True)
+            target.unlink(missing_ok=True)
+            raise
+    print(f"[snapshot] {target} sha256={digest}", flush=True)
+    return 0
+
+
+def cmd_disk_snapshots(profile: VmProfile, args: argparse.Namespace) -> int:
+    """List the labelled checkpoints in a guest's state directory."""
+    state_dir = Path(args.state_dir).resolve(strict=True)
+    if not state_dir.is_dir():
+        raise RunnerError(f"state directory is not a directory: {state_dir}")
+    found = sorted(state_dir.glob(SNAPSHOT_FILE_TEMPLATE.format(label="*")))
+    if not found:
+        print(f"[snapshots] none in {state_dir}", flush=True)
+        return 0
+    for image in found:
+        label = image.name[len("disk.snapshot-") : -len(".raw")]
+        digest_file = state_dir / SNAPSHOT_DIGEST_TEMPLATE.format(label=label)
+        recorded = digest_file.read_text().split()[0] if digest_file.is_file() else "no-digest-file"
+        # The plural prefix is deliberate: `disk snapshot` prints "[snapshot] <path>",
+        # so a single shared prefix would make a listing line and a creation line
+        # indistinguishable to a script filtering the output.
+        print(f"[snapshots] label={label} size={image.stat().st_size} sha256={recorded}", flush=True)
+    return 0
+
+
+def validate_raw_disk_for_restore(state_dir: Path) -> Path:
+    """Return the live raw disk a restore may replace, refusing a qcow2 guest."""
+    disk = state_dir / RAW_DISK_NAME
+    if disk.exists() or disk.is_symlink():
+        if disk.is_symlink() or not disk.is_file():
+            raise RunnerError(f"{disk} is not a regular file; refusing to restore over it")
+        return disk
+    if (state_dir / QCOW2_OVERLAY_NAME).is_file():
+        raise RunnerError(
+            f"disk restore needs a raw disk; {state_dir} holds a qcow2 overlay ({QCOW2_OVERLAY_NAME})"
+        )
+    raise RunnerError(f"no live raw disk {RAW_DISK_NAME} in {state_dir}; copy the checkpoint back by hand")
+
+
+def cmd_disk_restore(profile: VmProfile, args: argparse.Namespace) -> int:
+    """Replace a stopped guest's disk.raw with one of its labelled checkpoints."""
+    label = validate_snapshot_label(args.label)
+    state_dir = Path(args.state_dir).resolve(strict=True)
+    if not state_dir.is_dir():
+        raise RunnerError(f"state directory is not a directory: {state_dir}")
+    live = validate_raw_disk_for_restore(state_dir)
+    checkpoint = state_dir / SNAPSHOT_FILE_TEMPLATE.format(label=label)
+    if not checkpoint.is_file() or checkpoint.is_symlink():
+        raise RunnerError(f"no snapshot labelled {label!r} in {state_dir}; `disk snapshots` lists them")
+    digest_file = state_dir / SNAPSHOT_DIGEST_TEMPLATE.format(label=label)
+    with vm_start_admission_lock(profile.program, getattr(args, "lock_dir", None)):
+        running = guests_running_on_state_dir(state_dir)
+        if running:
+            raise RunnerError(
+                f"refusing to restore while guest {', '.join(running)} is running on {state_dir}; stop it first"
+            )
+        if digest_file.is_file():
+            recorded = digest_file.read_text().split()[0]
+            actual = sha256_of_file(checkpoint)
+            if actual != recorded:
+                raise RunnerError(
+                    f"snapshot {checkpoint.name} does not match its recorded digest "
+                    f"({actual} != {recorded}); the checkpoint was modified after it was taken"
+                )
+        # A restore must not silently copy the whole disk (a wrong file here destroys
+        # the live disk), so a full copy needs the caller's opt-in. clone_disk still
+        # writes through `.<name>.partial`, so a interrupted restore leaves the old
+        # disk in place rather than a half-written one.
+        clone_disk(
+            checkpoint,
+            live,
+            into=state_dir,
+            allow_full_copy=bool(getattr(args, "allow_full_copy", False)),
+            replace=True,
+        )
+    print(f"[restored] {live} from {checkpoint.name}", flush=True)
+    return 0
 
 
 class _SingleReadOnlyMediaAction(argparse.Action):
@@ -3243,6 +3681,22 @@ def build_parser(
         default="c",
         help="QEMU boot order: c is disk; dc is CD-ROM then disk (dc requires read-only media)",
     )
+    start.add_argument(
+        "--publish",
+        type=publish_argument,
+        action="append",
+        default=None,
+        metavar="NAME:HOSTPORT",
+        help=(
+            "publish a named forwarded container port on the host at HOSTPORT; repeat for more. "
+            "The binding is 127.0.0.1 unless --publish-host-wide is also given"
+        ),
+    )
+    start.add_argument(
+        "--publish-host-wide",
+        action="store_true",
+        help="bind --publish mappings on 0.0.0.0 instead of loopback; prints a warning",
+    )
     start.add_argument("--lock-dir", metavar="DIR", help=LOCK_DIR_HELP)
     if not profile.sizing_from_cli:
         for forward in profile.forwards:
@@ -3322,6 +3776,18 @@ def build_parser(
     force_stop.add_argument("--name", required=True)
     add_state_dir(force_stop)
     force_stop.set_defaults(func=cmd_force_stop)
+    quit_guest = commands.add_parser(
+        "quit",
+        help="ask QEMU to exit through QMP; preserves disk state and never force-kills",
+        description=(
+            "Send QMP `quit` to a managed running guest. QEMU exits itself; Docker is not asked to kill the "
+            "container and disk state is kept. `force-stop` is the separate docker-kill path for an unresponsive "
+            "QEMU. Use `destroy` afterward to remove the stopped container."
+        ),
+    )
+    quit_guest.add_argument("--name", required=True)
+    add_state_dir(quit_guest)
+    quit_guest.set_defaults(func=cmd_quit)
     destroy = commands.add_parser("destroy", help="remove a stopped container but preserve its disk state")
     destroy.add_argument("--name", required=True)
     destroy.set_defaults(func=cmd_destroy)
@@ -3373,8 +3839,74 @@ def build_parser(
         action="store_true",
         help="copy the whole file when a reflink clone is impossible instead of failing",
     )
+    promote.add_argument(
+        "--golden",
+        action="store_true",
+        help=(
+            "write <dest-dir>/<name>/ with source.raw (or source.raw.zst), its .sha256, "
+            "and an optional secrets.toml; directory 0700, files 0600"
+        ),
+    )
+    promote.add_argument(
+        "--zstd",
+        action="store_true",
+        help="with --golden, store source.raw.zst instead of source.raw",
+    )
+    promote.add_argument(
+        "--secrets",
+        metavar="PATH",
+        help=(
+            "with --golden, copy an existing regular, caller-owned mode-0600 secrets file to "
+            "secrets.toml without reading or printing its contents"
+        ),
+    )
     promote.add_argument("--lock-dir", metavar="DIR", help=LOCK_DIR_HELP)
     promote.set_defaults(func=cmd_disk_promote)
+    snapshot = disk_commands.add_parser(
+        "snapshot",
+        help="checkpoint a stopped guest's raw disk as a labelled reflink clone",
+        description=(
+            "Reflink-clone <state-dir>/disk.raw to <state-dir>/disk.snapshot-<label>.raw beside it, "
+            "write disk.snapshot-<label>.raw.sha256 and make both read-only (0444). Needs a raw disk "
+            "and the same btrfs filesystem, refuses a running guest and refuses to overwrite an "
+            "existing label. An experiment that goes wrong costs a `disk restore` instead of an install."
+        ),
+    )
+    snapshot.add_argument(
+        "--state-dir", required=True, help="state directory of the stopped guest (always explicit)"
+    )
+    snapshot.add_argument(
+        "--label",
+        required=True,
+        help="checkpoint name (letters, digits, . _ -; up to 64 characters; no leading dot)",
+    )
+    snapshot.add_argument("--lock-dir", metavar="DIR", help=LOCK_DIR_HELP)
+    snapshot.set_defaults(func=cmd_disk_snapshot)
+    snapshots = disk_commands.add_parser(
+        "snapshots", help="list the labelled raw-disk checkpoints in a guest's state directory"
+    )
+    snapshots.add_argument("--state-dir", required=True, help="state directory to inspect")
+    snapshots.set_defaults(func=cmd_disk_snapshots)
+    restore = disk_commands.add_parser(
+        "restore",
+        help="replace a stopped guest's raw disk with one of its labelled checkpoints",
+        description=(
+            "Reflink-copy <state-dir>/disk.snapshot-<label>.raw over <state-dir>/disk.raw. Verifies the "
+            "checkpoint against its recorded sha256 first, refuses a running guest, and refuses to "
+            "overwrite when the clone cannot be made (a full copy needs --allow-full-copy)."
+        ),
+    )
+    restore.add_argument(
+        "--state-dir", required=True, help="state directory of the stopped guest (always explicit)"
+    )
+    restore.add_argument("--label", required=True, help="checkpoint name to restore")
+    restore.add_argument(
+        "--allow-full-copy",
+        action="store_true",
+        help="copy the whole disk when a reflink clone is impossible instead of failing",
+    )
+    restore.add_argument("--lock-dir", metavar="DIR", help=LOCK_DIR_HELP)
+    restore.set_defaults(func=cmd_disk_restore)
     console = commands.add_parser("console", help="interact with a running guest through its QMP socket")
     console_commands = console.add_subparsers(dest="console_action", required=True)
     screendump = console_commands.add_parser("screendump", help="save the current VGA frame as a PPM image")

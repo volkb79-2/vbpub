@@ -6,29 +6,49 @@ each rule is in [`DESIGN-GUIDE.md`](DESIGN-GUIDE.md); the context formulas are i
 [`README.md`](../README.md). The launch registry contract is
 `docs/design/agctl/DESIGN.md` §5.
 
-## 1. Create the two live files
+**Start here for the two docs that are CANONICAL and must not be restated:**
 
-The live registries are **not** in the package: they live under `$CONTROLLER_HOME`
-(`~/controller` by default) and they are gitignored. The committed `*.sample.toml` files in
-`src/agctl/` are a starting point, never a default.
+- [`HARNESSES.md`](HARNESSES.md) — the feature comparison per harness (Claude Code vs pi):
+  launch, gates, context pressure, compaction, the prompt cache. It states a gap you must know
+  before planning pi work: **the shipped code supports `pi` only**
+  (`agctl/src/agctl/capability.py:36`), while Claude is the estate's first-grade harness by
+  operator decision. All three shipped routes declare `harnesses = ["pi"]`.
+- [`CONTROLLER-PRIMER.md`](CONTROLLER-PRIMER.md) — the canonical prompt an operator pastes to
+  bring a fresh controller session into its role. General by design (no project, package or sha):
+  it tells the session which slices to read, what the toolkit is for, and which rules bind.
+
+## 1. Where the files are read from (do nothing for a first run)
+
+The three shipped defaults are **package data**, so a fresh install already works: create no
+files and `agctl providers` / `agctl routes` load the defaults and print a `[WARN]` line naming
+the default they used.
+
+To **override** anything, put a file in the live-config home `~/.config/agctl/`:
 
 ```bash
-mkdir -p ~/controller
-install -m 0644 agctl/src/agctl/providers.sample.toml ~/controller/providers.toml
-install -m 0644 agctl/src/agctl/routes.sample.toml    ~/controller/routes.toml
+mkdir -p ~/.config/agctl
+# optional: seed a live file from the shipped default, then edit it
+install -m 0644 agctl/src/agctl/providers.defaults.toml ~/.config/agctl/providers.toml
+install -m 0644 agctl/src/agctl/routes.defaults.toml    ~/.config/agctl/routes.toml
+install -m 0644 agctl/src/agctl/accounts.defaults.toml  ~/.config/agctl/accounts.toml
 ```
 
-Run both commands from the repository checkout: the committed samples live in the source
-tree (`agctl/src/agctl/`), and a built wheel does not yet ship them as package data
-(backlog AGC-7). This prints the directory to source them from:
+One resolver reads every named file, in this order; the first match wins:
+
+1. `--registry PATH` / `AGCTL_TOML` — an explicit caller value;
+2. `~/.config/agctl/<name>` (or `$XDG_CONFIG_HOME/agctl/<name>`) — **the live-config home**;
+3. `$CONTROLLER_HOME/<name>` (`~/controller`) — the **legacy** location, read with a `[WARN]`
+   line naming the file (and a second warning when `~/.config/agctl/` shadows it);
+4. `agctl/src/agctl/<name>.defaults.toml` — the **shipped default**, read with a `[WARN]` line
+   naming it. Those files are replaced on every release, so never edit one.
+
+`agctl.toml` (prices, roles, selection) resolves the same way, at `~/.config/agctl/agctl.toml`.
+A `[WARN]` line goes to stderr, so `--json` output stays parseable. This prints the directory
+holding the shipped defaults, from a checkout or an installed wheel alike:
 
 ```bash
 python3 -c 'import agctl.providers as p, pathlib; print(pathlib.Path(p.__file__).parent)'
 ```
-
-That path is the checkout's `src/agctl/` only when agctl is imported from the source tree
-(`PYTHONPATH=src`); from an installed wheel it names the installed package, whose sample
-files are absent today.
 
 ## 2. `providers.toml` — the services
 
@@ -104,7 +124,10 @@ harnesses = ["pi"]
 ```
 
 Each route is its own `[[route]]` element with a unique `id`; `model` is a value, so a
-`gpt-6.2-sol`-shaped name needs no quoting either.
+`gpt-6.2-sol`-shaped name needs no quoting either. A route may name `claude` when its provider
+declares `anthropic` or `openai-compatible`; `claude` with `openai-codex` is still refused.
+See the [harness matrix](HARNESSES.md#1-launch-and-drive-a-session) for the complete accepted
+pairs and the separate effort policy.
 
 ## 4. Inspect what loaded
 
@@ -114,7 +137,7 @@ agctl providers --json             # {"schema": "agctl-providers/1", ...}
 agctl providers --provider opendesign    # one provider, or exit 2 naming the id
 agctl routes                       # each route's resolved effort, marked as its own choice
 agctl routes --json                # {"schema": "agctl-routes/1", ...}
-agctl routes --registry ~/controller/routes.toml
+agctl routes --registry ~/.config/agctl/routes.toml
 agctl routes --route impl-github2-luna   # one route, or exit 2 naming the id
 ```
 
@@ -171,7 +194,7 @@ Each is exit 2, synchronous, and names the file and field:
 | you wrote | the refusal names |
 |---|---|
 | a route without `effort` | the route id and the missing `effort` field |
-| `api_dialect = "anthropic-messages"` | the provider id and the two valid dialects |
+| `api_dialect = "anthropic-messages"` | the provider id and the three valid dialects: `anthropic`, `openai-codex`, `openai-compatible` |
 | `harnesses = ["codex"]` | the refused `(harness, dialect)` pair and the enabled pairs |
 | `provider = "nope"` on a route | the route id and the unresolved provider |
 | a key absent from the environment and the file | the variable name and the file (never the value) |
@@ -181,18 +204,120 @@ Each is exit 2, synchronous, and names the file and field:
 | `[[provider.account]]` before any `[[provider]]` | the orphaned account id, never an array index |
 | `schema_version = 1` | the file, the version found (`1`), and the arrays to write instead |
 
+## 6a. Read review paths in the estate view
+
+From the repository checkout, read the run summary with:
+
+```bash
+agctl estate
+```
+
+Run details append a class for each present review path. A normal in-flight review can show both
+`[.review=receipt]` and `[.review-d=material]`; `.review` directories show
+`[.review=legacy-material]`; dangling symlinks and unsupported path types show `anomaly`. Legacy
+material and anomalies are never reported as an ordinary ended run, even beside a successful
+`.done`. A `.review-d` material directory by itself is informational and does not override `.done`.
+The distinctions and rationale are in [`DESIGN-GUIDE.md`](DESIGN-GUIDE.md#review-paths-are-classified-before-they-can-hide-a-run).
+
+## 6b. Subscribe a session to what it cares about, and let the hook deliver it (AGC-52)
+
+Declare the monitors ONCE, against the session id, instead of writing them into prose that dies
+with the context window. The session id defaults to `$CTL_SESSION_ID`, then
+`$CLAUDE_CODE_SESSION_ID`; pass `--session` to name another one (a successor reading its
+predecessor's watches):
+
+```bash
+agctl watch add --kind gate  --selector tests      # this session's next tests gate
+agctl watch add --kind run   --selector agc52-monitor-20261216a
+agctl watch add --kind launch --selector impl-1    # a launch whose .transport says print
+agctl watch list                                   # one line per subscription, every session
+agctl watch remove --id gate:tests                 # the id is `kind:selector`
+```
+
+`watch list` on a home with no registry is EMPTY, not an error, and `remove` of an unknown id
+refuses and lists the ids it knows. A second `add` for the same session MERGES: it adds a
+subscription and never overwrites the others.
+
+See what a controller would be told, and what a successor can read back:
+
+```bash
+agctl estate --digest
+```
+
+That prints the header (its `MONITORS` line lists every session's subscriptions) and then the
+digest section: one line per trigger, each with the path of the evidence file to open, for
+example `GATE tests BUDGET_EXCEEDED v1001 6af1201 [...]/lane.log (629 KILLED 0 SURVIVED 0 FAIL
+-- UNPROVEN (AGC-51))`. Run it twice on an unchanged estate and the two texts are identical —
+that is what lets the hook say nothing.
+
+The delivery is the controller hook, already registered for `PostToolUse`:
+`scripts/controller/hooks/ctx-hooks.py` collects the digest at most once per
+`estate_batch_seconds` bucket, keeps the last emitted copy in
+`<state>/hooks/estate-<session>-<who>.json`, and injects it only when it changed. To point it at
+a different collector (a wrapper, a fixture) set `CTX_ESTATE_CMD`; to change the bucket set
+`CTX_ESTATE_BATCH_SECONDS`. A collector that cannot deliver prints `ESTATE FAILED: ...` — silence
+is never a failure. Why this shape and not a watcher per session: see
+[`DESIGN-GUIDE.md`](DESIGN-GUIDE.md#the-digest-is-a-subscription-of-the-session-not-a-watcher).
+
+
 ## 7. What is intentionally not here yet
 
 This package ships the registries, the capability table and credential resolution. Live
 provider status, `agctl run`, `agctl limits` and cached/cold resume are later phases (backlog
 AGC-6); the design's Phase 1b adds the first supported provider usage reader.
 
+## 7a. Select a route deterministically (`agctl select`, AGC-12)
+
+`agctl select --role <role>` ranks the candidate routes a `[[selection]]` policy declares and
+prints the chosen route with an explanation of every candidate's fate — the route it chose, each
+one it excluded and why, and each one's allowance class. It is **read-only and probe-free**: the
+allowance classes come from a document a caller already collected with `agctl limits --json`,
+never from a query the verb makes itself. A selector that probed would spend the very window it
+is selecting against.
+
+Add a policy per role to the operator-owned `$CONTROLLER_HOME/agctl.toml`:
+
+```text
+[[selection]]
+role = "impl"
+routes = ["impl-github2-luna", "od-eco"]
+min_effort = "xhigh"
+hint = "impl-github2-luna"
+```
+
+`routes` are route ids declared in the route registry; `min_effort` is a quality floor (a route
+stating a lower effort is excluded by name, never downgraded); `hint` is the controller's route
+hint. Unknown keys, a policy with no routes or a role twice for one role refuse at load, exit 2.
+`examples/context/agctl-selection.toml` is a synthetic example; copy its tables into the live
+file, do not point `AGCTL_TOML` at it.
+
+The resolution order is the operator's, and it is binding: **hint > policy > availability**. A
+hint is honoured as given for the controller's lifetime even when the config default would say
+otherwise; the report may SAY the hint's route is over cost or excluded, but it never substitutes
+another route for it. Without a hint the selector ranks deterministically inside the accepted
+class — the **soonest usable reset** first (an exhausted account with a nearer reset is no
+candidate at all, not a winner), then known readiness, then the route id, so dict order never
+decides. An account whose allowance is `unknown` stays eligible and is LABELLED `unknown`, never
+rendered as a figure or as `0%`.
+
+```bash
+agctl select --role impl
+agctl select --role impl --hint impl-github2-luna
+agctl limits --json > /tmp/limits.json
+agctl select --role impl --limits-json /tmp/limits.json --json
+```
+
+Exit 0 selects a route; exit 2 selects none (every candidate excluded) or refuses an undeclared
+role. JSON emits `agctl-selection/1` with a class, a usable-reset figure and its exclusions for
+every candidate.
+
 ## 8. Configure and run context economics
 
 `agctl context` accepts caller-named JSON or normalized event inputs. It does not find a live
 session, read a checkout, contact a provider or write a sidecar. Add these tables to the
-operator-owned `$CONTROLLER_HOME/agctl.toml` (default `~/controller/agctl.toml`), or name a
-different file with `AGCTL_TOML`. The profile below is synthetic fixture data; replace the
+operator-owned `~/.config/agctl/agctl.toml` (the same four layers as the registries: `AGCTL_TOML`,
+then `~/.config/agctl/`, then the legacy `$CONTROLLER_HOME/agctl.toml`, then a shipped default when
+one exists), or name a different file with `AGCTL_TOML`. The profile below is synthetic fixture data; replace the
 role/model/effort and prices with verified values before using a profile for advice.
 
 ```text
@@ -224,7 +349,7 @@ explicit `write_fraction`; a positive `write_fraction` requires `cache_write`. T
 invalid numbers and invalid enums refuse at load with exit 2 and a message naming the file,
 table and key. If `[[role_profile]]` is absent, no model profile is assumed.
 
-Run the three verbs against the committed reference inputs:
+Run the verbs against the committed reference inputs:
 
 ```bash
 agctl context analyze --scenario examples/context/scenarios.json --json
@@ -232,30 +357,64 @@ agctl context advise --config examples/context/advice.json \
   --events examples/context/events.jsonl --session impl-live --json
 agctl context advise --config examples/context/advice-pi.json \
   --pi-session tests/context/fixtures/pi-session-v3.jsonl --role implementer --json
+agctl context advise --config examples/context/advice-pi.json \
+  --claude-session tests/context/fixtures/claude-session-clean.jsonl --role implementer \
+  --start-point 4 --json
 AGCTL_TOML=examples/context/agctl-context.toml agctl context advise \
   --config examples/context/advice-profile.json \
   --events examples/context/events.jsonl --session impl-live --profile impl-example --json
 agctl context replay --config examples/context/replay.json --json
+agctl context lifetime --claude-session \
+  tests/context/fixtures/claude-session-lifetimes.jsonl --role controller
+agctl context lifetime --events examples/context/events.jsonl --json
 ```
+
+`context lifetime` needs no configuration and emits `context-lifetime/1`. It reports one row
+per resume-to-yield interval (decision §4g), keyed by `(role, model, effort, blocks, task
+class)`; an interval that belongs to a subagent is its own row. The committed Claude fixture,
+which carries one subagent request between two main-chain intervals, prints:
+
+```text
+synthetic-lifetime-session sidechain=no: interval 1 seq 2-6 closed by handoff_complete; 2 requests, tool_calls 2; fresh 30 cache_read 10 cache_write 0 output 3; role=controller model=synthetic-lifetime-model effort=unknown blocks=unknown task_class=unknown
+synthetic-lifetime-session sidechain=no: interval 2 seq 9-10 closed by handoff_complete; 1 requests, tool_calls 0; fresh 30 cache_read 0 cache_write 0 output 3; role=controller model=synthetic-lifetime-model effort=unknown blocks=unknown task_class=unknown
+synthetic-lifetime-session sidechain=yes: interval 3 seq 7-8 closed by handoff_complete; 1 requests, tool_calls 1; fresh 5 cache_read 0 cache_write 0 output 1; role=unknown model=unknown effort=unknown blocks=unknown task_class=unknown
+```
+
+The subagent row says `sidechain=yes` and is not pooled with the parent's rows. Its
+`role`/`model` are `unknown` because a sidechain interleaved into a main-chain transcript has
+no `session_start` of its own -- the parent's identity is not borrowed for it. `effort`,
+`blocks` and `task_class` are `unknown` for every row today, with the reason in the JSON
+report's `derivation`: neither adapter emits them, so the verb states what it cannot derive
+instead of substituting a guess. `tool_calls` is `unknown` in `examples/context/events.jsonl`
+because that reference file states no tool-call counts; the transcript adapters always do.
 
 Without `--profile`, advice JSON must include `pricing`, `context_window` and `output_reserve`;
 `history_miss_fraction` must be supplied unless measured `new_tail_tokens` make it identifiable.
 With `--profile`, profile values fill only fields omitted by the advice JSON. JSON values take
 precedence. The event session's role and model must match the selected profile. Every command
 supports agctl's global `--json`: `analyze` emits `compaction-batch/1` with nested
-`compaction-simulation/1`, `advise` emits `compaction-advice/1`, and `replay` emits
-`compaction-boundary-replay/1`. An unknown observation is `null` with a reason; an infeasible
+`compaction-simulation/1`, `advise` emits `compaction-advice/1`, `replay` emits
+`compaction-boundary-replay/1`, and `lifetime` emits `context-lifetime/1`. An unknown observation is `null` with a reason; an infeasible
 forecast has `feasible: false`, `cost_usd: null` and a reason. Advice never changes hard harness
 policy.
 
-The paste-ready Pi command above reads the committed **synthetic** fixture; it does not use an
-operator transcript. `--events` and `--pi-session` are mutually exclusive. Pi input requires
-`--role` because the file carries no agctl role; `--session` is optional and, when supplied,
-must match the session header. The adapter accepts session version 3 and refuses other
-versions, missing model changes before the first assistant request, and model switches after
-that request. These failures and malformed JSON or marker lines exit 2 and report the transcript
-file and line. It parses only exact `AGCTL_STATE v1 ...` marker lines from user messages.
-Assistant messages do not contribute markers.
+The paste-ready Pi and Claude commands above read committed **synthetic** fixtures; neither
+uses an operator transcript. `--events`, `--pi-session`, and `--claude-session` are mutually
+exclusive. Both transcript inputs require `--role` because neither file declares agctl's role;
+`--session` is optional and, when supplied, must match the transcript's session id. Pi accepts
+version 3 and refuses missing model changes or later model switches. Claude maps its four usage
+classes directly, emits one request per `message.id` (one line per content block is one
+response), skips `<synthetic>`/API-error placeholders, refuses mixed session ids and model
+switches inside the observed segment, and treats omitted cache counters as zero. A real
+transcript begins warm (a cached system prompt reused across sessions), so the observer needs
+a segment: `--start-point LINE|UUID` takes a 1-based line number or the `uuid` of one entry,
+and the segment boundary is the caller's; without it the cold-successor refusal names that
+option. The fixture command above starts the observed segment at line 4.
+
+Claude `compactMetadata` numbers are read separately with `read_claude_compactions`; its canonical marker is `in_place_compaction`, which invalidates
+cross-session matching. Marker strings in thinking/tool-result blocks or attachment/system
+entries are refused; only exact `AGCTL_STATE v1 ...` lines in user text become markers. These
+failures and malformed JSON or marker lines exit 2 with the transcript file and line.
 
 Pi `usage.output` is mapped directly to normalized output, with `usage.reasoning` already
 included in that documented output count; `input`, `cacheRead`, and `cacheWrite` remain the

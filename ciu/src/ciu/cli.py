@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import procutil
 from .cli_utils import CiuArgumentParser, cli_error, get_cli_version
 from .config_constants import GLOBAL_CONFIG_DEFAULTS, WORKSPACE_ENV
 
@@ -397,6 +398,9 @@ def _env_generate(rest: list[str]) -> int:
                    help="Override repository root directory (no parent walking)")
     p.add_argument("--identity-only", action="store_true", default=False,
                    help=_ap.SUPPRESS)
+    p.add_argument("--online", action="store_true", default=False,
+                   help="Derive a real Docker identity even though this root "
+                        "declares `[ciu] offline = true` (CIU-248 host lane)")
     opts = p.parse_args(rest)
     from .workspace_env import WorkspaceEnvError
     try:
@@ -406,7 +410,7 @@ def _env_generate(rest: list[str]) -> int:
             generate_ciu_env(root)
             return 0
         from .deploy import action_generate_env
-        return action_generate_env(opts.define_root, Path.cwd())
+        return action_generate_env(opts.define_root, Path.cwd(), online=opts.online)
     except WorkspaceEnvError as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 1
@@ -742,16 +746,39 @@ def _status(rest: list[str]) -> int:
     failure (e.g. a project-less workspace with no ciu.env identity to name a
     stack's compose project with) is reported the same way: a determination
     failure must be visible, never presented as "nothing running".
+
+    CIU-250: this verb SEEDS from the selected root's own instance record before
+    rendering, exactly as `resolve`/`exec`/`run` do through the same
+    `_seed_selected_root_env` seam. It was the one read-only verb that did not,
+    so it rendered the global chain from AMBIENT environment alone and refused
+    with values that were already in the root's `ciu.env` — while `ciu check` and
+    `ciu show` worked in the same root. The seed is read-only — it never asks the
+    bootstrap to generate — so a root with no record is a refusal naming the
+    missing file.
+
+    CIU-242 (R3): ``--dir`` reports ONE explicitly selected stack instead of the
+    profile selection. It is the SAME report (one row per stack, `--json` and the
+    same text line), scoped to one stack — not a third mode: ``--gate`` still
+    turns that one stack into a verdict whose exit status is the answer.
     """
     import argparse as _ap
 
-    from .deploy import action_status, build_selection, load_global_config, resolve_profiles
+    from .deploy import (
+        action_status,
+        build_selection,
+        load_global_config,
+        resolve_profiles,
+        single_stack_selection,
+    )
+    from .engine import _invocation_path
 
     p = CiuArgumentParser(prog="ciu status", add_help=False)
     p.add_argument("--profile", action="append", default=None, metavar="NAME")
     p.add_argument("--json", dest="json_output", action="store_true", default=False)
     p.add_argument("--root-folder", dest="define_root",
                    type=Path, default=None, metavar="PATH")
+    # S1.1: a relative `--dir` resolves against the invocation's cwd, once.
+    p.add_argument("--dir", dest="dir", type=_invocation_path, default=None, metavar="PATH")
     opts = p.parse_args(rest)
 
     raw_profiles = opts.profile
@@ -768,13 +795,23 @@ def _status(rest: list[str]) -> int:
 
     repo_root = _resolve_repo_root_cli(opts.define_root, Path.cwd())
     try:
+        _seed_selected_root_env(opts.define_root)
         global_cfg = load_global_config(repo_root)
         profile = resolve_profiles(global_cfg, cli_profiles)
-        selection = build_selection(profile)
+        if opts.dir is not None:
+            # R1: an explicit `--dir` IS an explicit one-stack selection.
+            selection = single_stack_selection(repo_root, opts.dir, profile)
+        else:
+            selection = build_selection(profile)
         return action_status(repo_root, profile, selection, json_output=opts.json_output)
     except (RuntimeError, ValueError) as exc:
         print(f"[ERROR] ciu status: {exc}", file=sys.stderr)
         return 2
+
+
+# A Buildx preview that does not answer within this bound is reported as a
+# FAILED completed process, so `_bake`'s existing refusal path names the bound.
+_BAKE_PREVIEW_TIMEOUT_SECONDS = 60.0
 
 
 def _bake(rest: list[str]) -> int:
@@ -905,12 +942,18 @@ def _bake(rest: list[str]) -> int:
         )
 
         targets_for_print = targets or ["all"]
+        preview_argv = ["docker", "buildx", "bake", *targets_for_print, "--print"]
         try:
-            preview = subprocess.run(
-                ["docker", "buildx", "bake", *targets_for_print, "--print"],
-                capture_output=True,
-                text=True,
-                check=False,
+            preview = procutil.run_cmd(
+                preview_argv, timeout=_BAKE_PREVIEW_TIMEOUT_SECONDS
+            )
+        except subprocess.TimeoutExpired:
+            preview = subprocess.CompletedProcess(
+                preview_argv,
+                1,
+                "",
+                "docker buildx bake --print did not answer within "
+                f"{_BAKE_PREVIEW_TIMEOUT_SECONDS:g}s",
             )
         except OSError as exc:
             print(
@@ -2082,8 +2125,13 @@ def _legacy_dispatch(raw: list[str]) -> None:
                 host_cfg, ["down", *remaining], config=config, repo_root=repo_root))
         if _flag_given(rest, "--dir"):
             define_root, rest = _extract_define_root(rest)
+            from .engine import _invocation_path
             parser = CiuArgumentParser(prog="ciu down --dir")
-            parser.add_argument("--dir", metavar="PATH")
+            # CIU-231(b) / S1.1: a relative `--dir` resolves against the
+            # INVOCATION's cwd, at parse time, and never against the root — so
+            # `down --dir .` run inside the stack names THAT stack rather than
+            # the root it sits in.
+            parser.add_argument("--dir", metavar="PATH", type=_invocation_path)
             parser.add_argument("--profile", action="append", default=None, metavar="NAME")
             # CIU-214: the same flags the main form's help lists. `down` never
             # prompts, so --yes changes nothing; --phases narrows the selection
@@ -2136,6 +2184,35 @@ def _legacy_dispatch(raw: list[str]) -> None:
                     expected_checkout=opts.expected_checkout,
                 )
             )
+        if _flag_given(rest, "--dir"):
+            define_root, rest = _extract_define_root(rest)
+            from .engine import _invocation_path
+            parser = CiuArgumentParser(prog="ciu clean --dir")
+            # S1.1: a relative `--dir` resolves against the invocation's cwd once.
+            parser.add_argument("--dir", metavar="PATH", type=_invocation_path)
+            parser.add_argument("--profile", action="append", default=None, metavar="NAME")
+            parser.add_argument("--dry-run", dest="dry_run", action="store_true")
+            parser.add_argument("--ignore-errors", dest="ignore_errors", action="store_true")
+            parser.add_argument("--i-understand-this-is-protected",
+                                dest="i_understand_this_is_protected", action="store_true")
+            parser.add_argument("-y", "--yes", action="store_true")
+            opts = parser.parse_args(rest)
+            repo_root = _resolve_repo_root_deploy(define_root)
+            from .deploy import clean_stack
+            try:
+                rc = clean_stack(
+                    repo_root, opts.dir, profiles=opts.profile,
+                    ignore_errors=opts.ignore_errors,
+                    protected_ack=opts.i_understand_this_is_protected,
+                    dry_run=opts.dry_run,
+                )
+            except ValueError as exc:
+                print(f"[ERROR] {exc}", file=sys.stderr)
+                raise SystemExit(2)
+            except (OSError, RuntimeError) as exc:
+                print(f"[ERROR] {exc}", file=sys.stderr)
+                raise SystemExit(1)
+            raise SystemExit(rc)
         from .deploy import main as deploy_main
         raise SystemExit(deploy_main(["--clean"] + rest))
 

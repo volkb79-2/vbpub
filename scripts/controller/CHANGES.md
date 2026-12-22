@@ -6,6 +6,450 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Keepalive resolves a providerless real record by its unique model (AGC-65, 2026-12-18)
+- `controller_policy_keepalive_window` (`lib.sh:512`) resolves the exact `observed[provider][model]` when the
+  record names a provider, and otherwise resolves by `requestedModel` ALONE only when exactly one provider claims
+  that model. Zero claimants and multiple claimants are both `unknown`: ambiguity is refused, never guessed, and a
+  named provider never falls back to the model-only rule. The policy stays structurally keyed by provider and
+  model; the operator's 110/100-minute DeepSeek values stay in `ctl-keepalive.sh:26-27` as provenance the suite
+  asserts the policy arithmetic against.
+- `ctl-keepalive.sh` `handle` (`:198`) no longer refuses a route whose record has no provider. A real assistant
+  record carries NO `provider` field (measured: 65 transcripts, 24,117 assistant records -- `requestedModel` on
+  24,081, `promptCacheRequested` on 24,073, `provider` on none), so the earlier version of this fix armed NOTHING
+  in production: it did not narrow DeepSeek, it removed every ping, worse than the wrong-age defect it replaced.
+  `requestedModel` and `promptCacheRequested` stay in the gate because their absence is a real gap.
+- `tests/test-ctl-keepalive.sh` `a_rec` (`:101`) no longer fabricates `"provider":"anthropic"`; the fixture now
+  emits the production shape and the whole suite exercises the providerless path by default, plus an
+  explicit-provider arm, a known-provider-exact-miss arm and an ambiguity arm (a copied policy where two
+  providers claim one model).
+- `analyze`'s output shape is asserted FIRST in the test file, field by field (7 fields; positions 5/6/7 =
+  requested TTL, `requestedModel`, provider), and the file stops there when the shape is wrong. Downstream of a
+  `fail`-able scenario, a mutant that dropped the requested-TTL field shifted the positional read and died as an
+  unrelated `happy path call sequence`; it now fails naming the absent field.
+
+### Admission ticket is released before the wait, not after it (CTL-62, 2026-12-18)
+- `remote-gate.sh` took the `<host>.admit` ticket ONCE, before the whole acquire loop, and dropped
+  it only after the loop — so a caller that wanted a slot it could not get held the ticket across
+  every `sleep 5` for up to `admit_deadline` (7200 s shipped). One heavy lane then blocked EVERY
+  other caller from even CHOOSING slots: anti-starvation had become head-of-line blocking.
+- The ticket is now taken for ONE SELECTION PASS and `flock -u`'d before the sleep and before both
+  `break` paths out of the pass. The guarantee it exists for is unchanged where it is needed (two
+  callers cannot split a free set between them INSIDE a pass); the cost is the one the ticket
+  always named — a caller may be beaten to a slot by a batch of lighter ones, which is a wait the
+  deadline bounds and the progress line reports.
+- `acq_utc` is declared once at the top (the script runs under `set -u`) and set once inside the
+  first pass, so a later pass that adds a slot cannot restamp the run as newer than it is.
+- WITNESS: `test-remote-gate.sh` holds ALL FOUR slots, launches a waiting caller, and requires
+  `flock -n <host>.admit` to be FREE. Measured both ways — the pre-fix wrapper FAILS it in 75 s,
+  the fixed wrapper passes the whole file in 99 s. The witness reads the LOCK, never a clock: a
+  wall-clock version measured 5 s, which is the acquire loop's own `sleep 5`, so a clock cannot
+  distinguish a held ticket from a correct park. Slot 4 is held by a SIBLING `bash -c`, because a
+  descriptor opened in the test's own shell is inherited by the caller it forks and an inherited
+  copy keeps the flock.
+
+### `ctl compact` serializes plan-and-apply (A5, 2026-12-18)
+- One `O_CREAT|O_EXCL|O_NOFOLLOW` claim (`<state_dir>/.ctl-compact.claim`, mode 0600) is held
+  across BOTH the plan half and the apply half and released in a `finally`, so a second
+  `ctl compact` on the same state dir refuses loudly naming the holder's pid instead of planning
+  against a tree the first is halfway through applying. Measured on the pre-fix code: two
+  concurrent plan-only calls both returned `written == 4` for one HANDOFF.
+- The claim identifies its holder as `<pid> <kernel start ticks>` and the ticks are COMPARED, so
+  an orphan left by a killed process is RECLAIMED by the next caller and a recycled pid cannot
+  impersonate it — one kill can never make a state dir uncompactable. The claim is also refused
+  as a write target (`--log .ctl-compact.claim` would have put element text into the guard, whose
+  own `finally` would then delete it).
+- The launch stays OUTSIDE the claim deliberately: `Popen` starts a detached helper, and holding
+  the claim past it would serialize the helper's whole life rather than this verb's writes.
+- The limit is stated, not engineered away (**CTL-130**): four `write_atomic` renames are each
+  atomic and the SET is not, so a kill between two can leave a later element unwritten. The plan
+  half is exact-once, so a REFUSAL changes zero bytes and frees the block number it would have
+  spent — the guarantee the review asks for. No journal, no pending files, no replay.
+
+### A `--report` path reaches the agent's prompt (AGC-64, 2026-12-18)
+- `--report` was validated (absolute) and then checked for existence at the end, but its value
+  never reached any prompt. An agent that learned the path only from a caller's brief — or not at
+  all, when the brief named it relatively — could write a complete, high-quality report to a sane
+  location and be stamped `NO-REPORT`: a successful run reported as a missing one, which is the
+  label a controller reads first. The path is now stated in the launched prompt and in the
+  empty-completion continuation, and so in a review's.
+### REVIEW-2026-12-14 units 5-7: compaction and restart (2026-12-18)
+- **`ctl compact`'s STATE rotation measured the wrong text.** The candidate test built
+  `merged[:candidate] + merged[candidate:]`, which is `merged` again — the slice cancels — so every
+  section before the newest was sized at the WHOLE file's length and no candidate could ever
+  qualify: rotation was all-or-nothing, and the pointer prepended afterwards was never counted, so
+  a "rotated" live file could land back over the cap it had just been measured against. It now
+  measures `pointer + merged[candidate:]` (the text actually written, built once and reused) and
+  walks candidates OLDEST-FIRST, because the review's named defect is OVER-rotation.
+- **`ctl-session-dir.sh` refused the honest first session of a fresh checkout.** Containment was
+  already measured on the resolved path, but `realpath -e` fails on components that do not exist
+  yet — and this script's own `mkdir -p` is what creates the sessions root — while the root
+  fallback used the caller's SPELLING, which is the textual comparison the check exists to
+  replace. Both sides resolve with `-m` now. `--id a/b` is refused by name: it joins to
+  `sessions/a/b`, INSIDE the root, so containment cannot see it. Dangling leaf symlinks are still
+  refused by name; resolvable ones are measured by their TARGET.
+- **An unconfirmed `/clear` typed the successor prompt anyway.** `h-claude-new.sh` sent `/clear`,
+  polled for the cleared marker, and on failure printed `WARN` and typed the long successor
+  prompt into whatever state the pane was really in — on a failed clear, the OLD conversation, so
+  a brief written to replace that context was pasted into it. It now exits 8 and sends nothing;
+  re-running it is a plain retry. Exit 8 is new (7 is the per-pane lock) and the header's exit
+  map says so.
+  The Pi path is deliberately UNCHANGED and is not the same defect: `pi_fallback` defaults on and
+  types the prompt on give-up (exit 9) because CTL-113 measured the opposite outcome — refusing
+  there left a pane dead and forced the operator to hand-write the prompt. A prompt may be
+  refused where the pane stays recoverable.
+### The decision file gets the life cycle STATE already has, fired at pre-compaction (AGC-60, 2026-12-17)
+- `ctl decisions` is the verb that EXECUTES a disposition the controller picked. `ctl decisions --state-dir DIR`
+  prints the disposition report for one live `DECISIONS.md` and writes nothing: per entry, `retire` (it retired
+  itself by an `implemented-in:`/`revoked:`/`superseded-by:` LINE or a retired `status:`), `fold-candidate` (its
+  body names a TRACKED path that exists, so the durable knowledge may already live in a doc) or `keep`
+  (everything else, INCLUDING every entry that is merely old). `ctl decisions archive <ID>` rotates exactly ONE
+  retire-class entry, whole and losslessly, into `DECISIONS-archive.md`, and leaves ONE pointer line at the top of
+  the live file naming the archive and the ids moved. There is no bulk form and no `--retired`: a verb that picks
+  its own entrants is the pruner this package exists not to build. Every refusal (an unknown id, a duplicated id,
+  a `keep` or fold-candidate entry, the last remaining entry, a name that leaves the state dir) is decided before
+  the first write, so a refusal leaves both files byte-identical.
+- `ctl compact`'s receipt gains `decision_dispositions`: the same report, computed in the PLANNING half
+  (`write=False`) and ADVISORY by construction — it never refuses because of what an entry says, never writes,
+  and the byte cap is a measurement BESIDE the dispositions, never a trigger. The pre-compaction boundary is the
+  host because that is where the information is; a byte cap fires long after the memory of WHICH entry could go
+  has decayed.
+- hygiene D1's message names the DISPOSITION and the verb: with a retire-class entry present it names the id and
+  `ctl decisions archive <ID>`; when the only finding is old entries it says "age is never a reason -- an entry
+  may need folding into a tracked doc, or nothing". D1 stays report-only, and the test asserts that a run leaves
+  the decision file byte-identical and creates no archive.
+- the entry parser is ctl-hygiene.sh's, literal for literal (`ENTRY_HEADING`, `STATUS_LINE`, `KEY_LINE`,
+  `ENTRY_DATE` and the retired-status vocabulary), and a test compares the module's own pattern strings against
+  the shell file so the two cannot drift.
+- `resume-read.sh` gains NO archive reader: `DECISIONS-archive.md` is not printed, so a successor does not pay for
+  closed decisions forever. The live file's pointer is what a reader follows.
+### One `--` is enough, and the dry run shows the argv (2026-12-16, AGC-54)
+- `remote-gate.sh`'s documented pass-through `[-- extra run-gate args]` could not deliver a LANE-level flag: the wrapper
+  inserted the `--` separator once (for `remote-gate.py`'s own arguments) and the rendered job then put the caller's
+  pass-through words straight after the lane word, i.e. in run-gate's OWN option position, so run-gate refused them
+  (`--shard, --merge-shards, … are assay-only; lane 'r2' has kind 'command'`) and a six-shard launch returned
+  `verdict=ERROR exit_code=2` on every shard. The job now inserts run-gate's end-of-options marker itself
+  (`args+=(-- "${EXTRA[@]}")`, `scripts/netcup/runner/remote-gate.py`), and a caller-supplied leading `--` is stripped
+  in BOTH layers (`remote-gate.sh` after its arg loop, `lane_extra()` in the runner) so the one-marker and the older
+  two-marker spellings resolve to the same `EXTRA` array and the same argv. Both layers are needed: this file is run
+  from its checkout, the runner is snapshotted from `origin/main`. The usage line therefore names the pass-through
+  `[-- extra lane args]`: every word after `--` is a LANE word, and run-gate's own options are the named options
+  (`--base`) -- a run-gate option can no longer ride the pass-through, because the wrapper will not duplicate
+  run-gate's option vocabulary to tell the two apart.
+- `CONTROLLER_REMOTE_DRYRUN=1` now prints the resolved pass-through (`remote-gate.sh: EXTRA [<word>]...`) and the argv
+  it produces (`remote-gate.sh: run-gate argv: <lane> [<--base> <sha>] [<--> <extra...>]`), which is the question a dry
+  run is needed for. The comparison base is printed as the commit the runner hands the job.
+- Tests: `tests/test-remote-gate.sh` (both spellings through the wrapper reaching ONE identical pass-through array, and the three
+  dry-run shapes), `scripts/netcup/tests/test_remote_gate_repos.py::test_one_marker_pass_through_delivers_a_lane_flag`
+  (the argv the rendered job really hands run-gate, whose one-marker assertion fails on the old template), and the
+  existing `test_job_places_bundle_base_before_run_gate_pass_through` still kills
+  `remote-gate-base-after-pass-through` (its mutation target was re-spelled to the new template lines).
+
+### `ctl new` accepts the registry's real rows, and the launch carries the role (2026-12-16, AGC-59 + CTL-127)
+- `ctl-new.py account_labels` accepts a `account-home.py --list` row whose provider and/or home is EMPTY:
+  the real first row is `anthropic:subscription<TAB><TAB>`, so requiring every field non-empty refused
+  EVERY `ctl new` call at line 1, before the caller's account was reached, for every project and account.
+  An absent field stays absent (a placeholder such as `none` was rejected); only a row with an empty LABEL
+  or a field count other than three is refused, and the message names the line AND the rule it broke.
+- The printed launch line now exports `CTX_ROLE=<project>`, and `claude-window.sh` forwards it into the
+  pane beside `RESUME_READ_STATE`/`CTX_STATE_DIR`. A Claude project controller launched by `ctl new`
+  therefore resolves its own role, so the forced-yield allow-list permits `<state>/<role>/plan.yaml` instead
+  of main's (AGC-43); the hook's permitted roots are not widened.
+- Witnesses: `tests/test-ctl-new.sh` (a fixture `--list` in the real shape — both-empty first row, one
+  empty-provider row, one empty-home row, plus an empty-label and a two-field malformed row — and the
+  end-to-end launch on the both-empty row) and `tests/test-claude-window.sh` (the role reaches the pane).
+  `test-claude-window.sh` ran in no lane before this change, so `tests/run-suite.sh` now runs it: a
+  witness the lane never runs can regress silently.
+### AGC-55: a lane is now alive, unique and weighed on measured CPU (2026-12-16)
+- `remote-gate.sh` refuses a second launch of the same `(project_dir, lane)` while the first is LIVE: **exit 79**, naming
+the existing run, its owner and the escape. run-gate keys its in-flight record by that pair and a second caller FOLLOWS
+the first one instead of starting its own container, so both stream one live log and the duplicate looked exactly like
+success. The refusal reads a per-run claim in `$CONTROLLER_HOME/remote-gate-claims/<run>.json` whose owner is a
+CONJUNCTION (pid + `/proc/<pid>/stat` start time + pid namespace + boot id): a foreign namespace or boot reads UNKNOWN and
+counts as live (fail-closed), a same-namespace absent or reused pid reads dead, and a finished claim blocks nobody.
+`--adopt` is the explicit opt-in and says which live run it shares. The run's own record identity (the output directory,
+log path, run directory and the pre-existing-record refusal) joined the run name AGC-56 builds before admission, so a
+duplicate is refused without waiting for a slot.
+- Liveness the CALLER can read (the `suite` lane is silent by construction, so silence is not evidence): the host job
+writes `<utc> phase=<phase> pid=<pid>` every 10 s and the wrapper keeps
+`$CONTROLLER_HOME/remote-gate-liveness/<run>.heartbeat` (also `heartbeat` inside the run directory) with one of four
+states — `working`, `stalled` (the same stamp for `CONTROLLER_REMOTE_HEARTBEAT_STALL_READS` consecutive reads),
+`absent`, `unreachable`. A failed read is never reported as a stalled worker, and a stall is counted in READS, not seconds.
+The final log and the stdout `liveness:` line carry the summary and the record path.
+- Admission gained a CPU term weighed on MEASURED demand: the weights table's optional third column, else the project's
+committed `run-gate.footprint.json` at the judged commit (`cpu_cores.avg_median`, falling back to `max`), against
+`CONTROLLER_REMOTE_CPUS`. `resources.cpus` stays unread: it is the shared environment cap and overstates real demand
+about 3x. An unmeasured lane adds no CPU term and the admission line says `cpu unmeasured (...)`.
+- One exit trap does both: it rewrites the claim with `finished_utc`+`rc` and releases AGC-56's holder records through
+`close_slots --release` (the occupancy record stays advisory; the flock stays the truth), then removes the scratch worktree.
+
+### Admission occupancy is readable, and the record says who holds it (2026-12-16, AGC-56)
+- New read-only verb `remote-gate.sh status --occupancy [host-alias]`, forwarded unchanged by `ctl gate-slots`. Per host it prints `HELD` (with the holder's pid, run, weight, started_utc and controller home when a record exists) or `FREE` per slot, the transient `admit:` ticket line, and a count; with no alias it reads every host in `CONTROLLER_REMOTE_GATE_HOSTS`. It takes each slot's flock with `-n` and drops it at once, so the read is never an admission and never blocks the next lane.
+- The acquisition loop now writes `<host>.slot<N>.holder` beside each slot it takes (one `KEY=value` per line: pid, run, weight, started_utc, host, slot, controller_home) and `close_slots --release` removes it on release, only in the process that owns the slots. The record is advisory; the flock stays the source of truth, and the reader reports `STALE-RECORD` when a record survives a free flock instead of believing it. A slot file it cannot open is `UNREADABLE`, never `HELD`. The run name is now built before admission so the record can name the run.
+- The header (`remote-gate.sh --help`) states the trap: `ls -la` on a slot file answers a different question than "is it held" (measured 2026-12-16: one mtime value covered a held and a free `v1001` slot), and `/proc/locks` reports provably held inodes as free. `controller_home` is carried for a later two-home reconciliation (AGC-30 stays open and is not changed here).
+- Witness: `tests/test-gate-occupancy.sh`, registered in `tests/run-suite.sh` (a real dry-run acquisition holds a slot, announces itself on a FIFO, and the checks synchronise on that write, never on a clock).
+
+### The plan is read, and the one plan path the hook permits is the role's own (2026-12-16, AGC-43)
+- `resume-read.sh` prints a new PLAN slice for `main` and for every derived project role: header with the path,
+  the file's bytes and its cap, the head-truncated text, and `plan: none at <path>` when the file is absent
+  (plus `unreadable` and `unavailable` for a file it cannot read and a derivation that could not run). The plan
+  is git-ignored state, so a missing or unreadable one never fails the read. `RESUME_READ_CAP_PLAN=1500` is the
+  new committed cap; `RESUME_READ_TOTAL` rises by exactly that (26,500 -> 28,000), so no existing cap changes
+  in the plain shape and `fit_caps` still scales the shapes that exceed the budget.
+- The path is DERIVED, once: `hooks/ctx-hooks.py plan_path(state, role)` gives main `<state>/../plan.yaml` and a
+  project role `<state>/<role>/plan.yaml`, and `resume-read.sh` asks it (`plan-path <role>`) instead of spelling
+  the rule in bash. That was 0 occurrences of `plan.yaml` in the reader before this change: no resume read a
+  plan, for any role.
+- The forced-yield allow-list builds its writable roots from the same function: a project role may write its
+  own plan and NOT `<state>/../plan.yaml` (main's), and the refusal names the file it refused plus the role's
+  own path. The role comes from `CTX_ROLE`, then a managed pane's `PI_CTL_NAME` (`vbpub-<role>`), else main; a
+  launch that exports neither still resolves to main (CTL-127 names the remaining gap).
+
+### AGC-38 receipt ownership, path safety and agctl classification (2026-12-16)
+- The receipt bypass now requires the exact live parent to have `/proc` argv for this controller's review wrapper and the same run name; caller-written PID/tick claims alone no longer establish ownership. `h-pi-review.sh` classifies `.review-d` before any write, refuses symlinks/unsupported shapes, and also refuses a dangling `before-state.txt` link.
+- `agctl` now exposes receipt, legacy-material, material and anomaly classes in estate run details. Legacy material and anomalous paths cannot be presented as ordinary ended runs; dangling symlinks are classified by `lstat`.
+- The removed `PI_REVIEW_WRAPPER` production switch intentionally remains as a test-only forgery in `tests/test-pi-impl.sh`; the fixture must set that exact obsolete name to prove it cannot bypass evidence checks. Thus grep matches in tests/changelog are expected, not a production reference.
+
+### Review material and receipt have distinct paths (2026-12-15, AGC-38)
+- The bulky review material is now `<run>.review-d/`; `<run>.review` remains the receipt. This avoids the file/directory collision while preserving the name readers already spell. Existing `<run>.review/` directories are not migrated; resume treats them as legacy review-mode evidence, while shell receipt readers report them as anomalies.
+- `review_receipt_pending` fails closed when it cannot write, and `h-pi-review.sh` refuses before launching. `job-check.sh`, `job-status.sh`, and `ctl-status.sh` distinguish regular pending receipts from non-file anomalies and name the concrete path.
+- Forced reuse archives both review paths with the retired run, so a killed wrapper's stale receipt and the prior material cannot affect the new run. `agctl`'s `EXTENSIONS` is unchanged; its scanner skips the `.review-d/` directory.
+- Witnesses cover simultaneous material/receipt creation, failed claims, legacy-directory anomalies, stale-receipt forcereuse, and the scanner's directory behavior.
+
+### AGC-38 fix round 2 (2026-12-15)
+- Removed the caller-forgeable `PI_REVIEW_WRAPPER` bypass. The child recognizes the wrapper's current receipt/material only when the pending receipt's owner PID and start ticks match its live parent; direct environment values cannot suppress evidence checks.
+- Centralized receipt/material shape classification in `lib.sh`: legacy `.review/` and current `.review-d/` directories are mode evidence, `.review` regular files are receipts, and symlinks are anomalies even when dangling. Failed receipt claims occur before material rendering, and Codex name preflight now uses the same classifier.
+- The file-backed `agctl` scanner intentionally continues to ignore directory-shaped material; shell status/check readers flag it as an anomaly. Documentation records this difference. Regression witnesses cover direct flag forgery, legacy resume/retirement, failed-claim cleanup, Codex receipt-only collision, and dangling symlinks in all three readers.
+
+### A review's completion is its OWNER's receipt, not the child's `.done` (2026-12-15, AGC-30 #4)
+- `h-pi-job.sh` writes `EXIT=<rc> OUTCOME=<class>` as `<run>.done` the instant the reviewer's
+  process settles, but `h-pi-review.sh` launches that child **in the background** and adjudicates
+  only afterwards: it compares the reviewed tree and only then saves the report and can append
+  `REVIEW-MODIFIED-TREE` / `REVIEW-NO-REPORT` / `REVIEW-BUDGET` / `REVIEW-NOT-SETTLED`. A poll
+  inside that window read `FINISHED EXIT=0 OUTCOME=SUCCESS` for a review about to be refused.
+- **The review owner now claims `<run>.review` BEFORE the launch**, and clears it on every way
+  out — an `EXIT` trap rather than a list of exits, because this wrapper has twenty of them and
+  one missed exit would leave a name pending forever. (Bash runs an `EXIT` trap on `TERM`, so a
+  killed wrapper still clears its claim; a `KILL` leaves the receipt, and the readers call that
+  `orphaned` rather than inventing a verdict from a dead owner.)
+- **All four readers consult it FIRST**, before `.done` — that ordering is the fix, since the
+  child writes `.done` inside exactly the window the receipt covers: `job-status.sh` prints
+  `REVIEW-NOT-ADJUDICATED (pending|orphaned|stale …)` instead of `FINISHED`; `ctl-status.sh`
+  prints the same word in its row; `runs.py state()` returns `active`; `job-check.sh` calls it
+  **RED**, because a verdict nobody published is not a review it may pass.
+- Liveness is the recorded pid's **kernel start ticks**, never a bare `kill -0`: a recycled pid
+  answers for a stranger and would report a dead review as merely slow.
+- `EXTENSIONS` gains `review` so the receipt is seen at all; it rides with its own run name and
+  never collapses `last.txt` into `txt`.
+- Witnesses: `check_review_receipt_window` asserts the **same** `.done` reads `FINISHED` with no
+  receipt and `REVIEW-NOT-ADJUDICATED` with one, plus `orphaned` for a dead owner and a red
+  `job-check`; two `test_runs.py` cases, whose counterfactual against `HEAD`'s `runs.py` shows
+  `ended` where the fix says `active`. Four mutants, one per reader plus the unclaimed launch.
+
+### `ctl compact`'s write targets are contained and distinct (2026-12-15, AGC-30 #8)
+- Six caller-named write targets (`--handoff`, `--state`, `--archive`, `--guidance`, `--prompt`,
+  `--log`) are resolved and checked **before the pane preflight and before any write**. Before
+  this the help said "within the state dir" and nothing enforced it: `Path(state_dir) / "/etc/x"`
+  IS `/etc/x`, `../x` is a spelling the next `open` writes through, and a symlink in the state
+  dir points anywhere. Containment is measured on the RESOLVED path, the same rule
+  `ctl-session-dir.sh` applies.
+- **Two names resolving to ONE file now refuse.** `--guidance HANDOFF.md` used to write the
+  guidance over the handover and then report the handover's earlier write as landed; measured
+  end-to-end on the pre-fix tree, `HANDOFF.md` ended up holding 13 bytes of guidance text and no
+  block at all.
+- Resolution is **non-strict**: every target may legitimately not exist yet, and non-strict
+  resolution still follows a symlink whose target is missing — the case `realpath -e` cannot
+  resolve and which changed `ctl-session-dir.sh`'s design.
+- The two failures are caller mistakes (exit 2), not pane states (exit 3), so they are decided
+  without a live tmux server. 13 witnesses, including one per target (a check wired to a single
+  field would pass six refusals) and an end-to-end byte-identical assertion.
+
+### One `AGENT_ROLE` for every harness; a reviewer may run and fix (2026-12-15, AGC-10)
+- `lib.sh` gains `agent_role <harness> <default>`, the ONE resolver. It reads `AGENT_ROLE`
+  (`implementer | reviewer | series-reviewer`, with `review` as the older spelling) and treats
+  `PI_RUN_MODE`, `CODEX_RUN_MODE` and `CLAUDE_JOB_ROLE` as one-release aliases. Precedence is by
+  **origin**: a caller's export beats any default, a host-file value is a default for a launch
+  that names none (pi's L8 rule), and a shipped default is the migration itself. Only a
+  CALLER-versus-CALLER disagreement is refused. The loader now records the origin of EVERY key in
+  both layers (`CONTROLLER_CONFIG_DEFAULT_KEYS`, new `CONTROLLER_CONFIG_HOST_KEYS`); before this
+  the default-set record only existed for keys a host file overwrote.
+- `h-codex-review.sh` unsets `AGENT_ROLE CODEX_RUN_MODE` before exporting review: a review shim
+  IS the review entry point (the AGC-9 fix), so it overrides a caller by name rather than
+  letting two selectors read as a conflict.
+- pi and codex write `<run>.role` beside the mode/route records (claude already carried
+  `role=` in `.route`), so one file answers "what role did this run hold" on every harness.
+- **The "execute nothing" ban is REMOVED** from `review-prompt-rules.md` (operator 2026-12-13,
+  record §11.5). A reviewer may run tests, builds and probes and may commit an easy fix under
+  its own trailer; it must also report bad choices, code quality, performance and duplication,
+  not only correctness.
+- **`pi-review-argv` no longer narrows pi's tools** (operator 2026-12-13, record §12.1: a role is
+  a PROMPT, never a sandbox). `--tools read,grep,find,ls` is gone; `--no-extensions --no-mcp`
+  remain because they select which extensions load. pi review's read-only rule is measured
+  instead: `h-pi-review.sh`'s before/after tree comparison (`REVIEW-FIXED-TREE` /
+  `REVIEW-MODIFIED-TREE`) is the control.
+- **`series-review-prompt-rules.md`** is new: the whole-diff scope paragraph for the
+  `series-reviewer` role (a scope, not a tier — the controller declares the series at the merge
+  point). Selected BY ROLE on all three harnesses, and on pi's continuation path too.
+
+### Review adjudication: an unadjudicated review never reads as a clean one (2026-12-14)
+- Unit 4/A4. `h-codex-review.sh` and `h-claude-review.sh` no longer `exec` their job
+  wrapper: they snapshot the tree, run the child in their own lifetime, and adjudicate
+  what it did (`review_adjudicate`, shared in lib.sh). Verdicts, written beside the
+  child's own `EXIT=` line so a reader sampling line 1 alone still sees them:
+  `REVIEW-FIXED-TREE` (every added commit carries the reviewer's own trailer -- the
+  operator allows an easy fix, 2026-12-13), `REVIEW-MODIFIED-TREE`, `REVIEW-NO-REPORT`,
+  `REVIEW-NOT-SETTLED`. `--detach` is refused, because a detached run cannot be
+  adjudicated.
+- A review that CANNOT be adjudicated (the path is not a git checkout) is marked
+  `ADJUDICATION-SKIPPED` and every one of the three readers SHOWS it: `job-check`
+  prints the skip line and stays green, `ctl-status` appends it to the row's note slot
+  beside `REVIEW-FIXED-TREE` (one variable, `note_words`, because the row has one slot
+  and a second copy drifts), `job-status` appends `(not adjudicated: ...)` to its line.
+  An unverified review must never read exactly like a clean one.
+- `mutate-sources.py` gained `wrapper_mutant()`: a review wrapper launches
+  `$SCRIPT_DIR/codex-impl.sh` BY PATH, so a variant staged alone died with "No such
+  file or directory" -- a kill that proved nothing. The variant now carries the
+  sibling set its launch reads, `ctl-limits.sh` included.
+
+### The readback budgets are policy, not literals in the hook (2026-12-14)
+- `hooks/ctx-hooks.py` carried `READBACK_BUDGET_TOKENS = 30_000` and
+  `READBACK_TAIL_PROSE_TOKENS = 10_000` as Python literals while
+  `docs/CONFIGURATION.md` and `README.md` called both host settings -- and
+  `test-config-centralized.sh` could not see it, because its `env_int("CTX_X", <number>)`
+  rule never matched a bare named constant. Both are now DERIVATIONS of
+  `context-policy.json`'s `controller` block (`readback_budget_tokens`,
+  `readback_tail_prose_tokens`), like every other threshold the hook reads, and the
+  policy refuses a missing or invalid value instead of choosing one.
+- `.env.controller` would have been DEAD CONFIG: Claude Code invokes the hook directly
+  (`settings.json` names the script path) and the hook never calls
+  `controller_load_config`, so no key there reaches it.
+- Witness: the solo-copy fixture (a hook copy with its OWN policy file) is edited to
+  41000/7000 and the fake extract must be asked for those numbers; the mutant
+  `ctx-hooks-readback-budget-literal` puts the constant back and is killed by it.
+- **Measured (unit 7/B3, `docs/UNIT7-B3-COUNTERFACTUAL-2026-12-14.md`):** on
+  `b0e61dd5`'s transcript the 30000 budget yields ZERO prose blocks, 40000 yields 52 and
+  the installed tool's own preset default 50000 yields 107. The loss is the BUDGET
+  NUMBER, not the selector: at 30000 the protected class IS the whole document
+  (29,705 tokens of 29,705, overrunning by 217). The selector is unchanged and no `nyxloom` code moved.
+
+
+### Decisions outlive state: DECISIONS.md, the D rules, and the decision warning (2026-12-14)
+- Operator: "state sounds more like things that happened and get stale. decisions should persist until
+  revoked or changed. so trimming state is fine, trimming decisions only when they already resulted in
+  code and docs and guidelines." and "the trigger/incentive has to come from our tool. and it should
+  not be hard boundries like a controller 'i have to rewrite to save 300 words'".
+- `DECISIONS.md` is a controller's live decision file: one `## DEC-NNN` entry, a `status:` line
+  (binding|implemented-in|revoked|superseded-by), a date. An entry leaves only when it carries an
+  `implemented-in:` artefact, a revocation or a superseding id; age is never a reason. `STATE.md`
+  stays events and measurements and may be rotated freely. Record:
+  `docs/design/agctl/DECISION-decisions-vs-state-20261214.md`.
+- `ctl-hygiene.sh` gained D1 (live decision file over its 9,000 B share), D2 (a still-binding entry
+  undated or older than 21 days - a QUESTION, never a removal) and D3 (a STATE section whose HEADING
+  declares a decision but whose body cites no entry in `DECISIONS.md`, reported once per section).
+  D3 is structural on purpose: a first cut matched `never`/`must not` anywhere and fired 90+ times on
+  ordinary incident prose in five topics - the exact noise the operator rejected.
+- `ctl compact` names a decision section it is about to rotate out (`decision_warning` in its JSON)
+  instead of silently dropping it: only the ROTATED text is checked, and it is a report, never a
+  refusal. Rotation still moves whole sections; the read cap is unchanged.
+- `resume-read.sh` prints `DECISIONS.md` as its own slice when the file exists (a topic without one
+  is silent, not `MISSING`). Its cap is `RESUME_READ_CAP_DECISION_FILE` (4000 B), added to
+  `fit_caps`; `RESUME_READ_TOTAL` stays 26500 because the Bash tool inlines output under 30,000
+  characters and the per-slice caps scale down instead.
+- Tests: `test-ctl-hygiene.sh` covers D1 threshold, an implemented and a revoked entry (both quiet),
+  a stale binding entry, D3 positive, D3 quiet via a cited entry, D3 quiet on a non-declaring heading,
+  and the no-decision-file case. `test-ctl-compact.py` covers the rotation warning present and absent.
+  `test-resume-read.sh` covers the DECISIONS slice present/absent.
+
+### AGC-22: the pane survives its harness, and a starter can reuse it (2026-12-14)
+- Operator, 2026-12-13: "the operator should be able to start a new controller (or resume one) in
+  an existing tmux pane, the tmux pane should not close when the harness ends."
+- The kit's two pane STARTERS now mark their window `remain-on-exit`
+  (`pi-ctl-launch.sh` and `codex-tmux.sh`), so the harness is the transient thing and the pane id
+  stays valid after it exits. Before this, `grep -rn remain-on-exit` over `scripts/controller/`
+  returned nothing: a pane died with its child, taking with it the id a controller had recorded,
+  and AGC-20's self-restart had no pane to restart into.
+- NOT covered here: `ctl start -H claude` execs `claude-od` in the caller's own shell, so it creates
+  no pane and has none to preserve. Giving claude a pane starter is AGC-17; that starter must set
+  `remain-on-exit` the same way, or claude panes keep dying with their harness.
+- `pi-ctl-launch.sh --pane %N` starts the role in an EXISTING pane. The pane must be DEAD
+  (`#{pane_dead}=1`); a live pane is refused by name, never replaced. Without `--pane`, the launcher
+  respawns a dead window it already owns for that exact role (`pi-<role>`, single pane) so corpses
+  do not accumulate; otherwise it adds a new window as before.
+- Readiness now asks `#{pane_dead}` rather than "does the id answer": with `remain-on-exit` a
+  corpse still resolves, so the old probe would have reported a dead harness as a slow start.
+- Tests: `test-pi-ctl.sh` covers the created-window `remain-on-exit`, the dead-pane respawn (pane id
+  preserved, no second window, no duplicate window option), and the no-dead-window case that must
+  still add a window. A pane whose harness exits must remain readable and restartable.
+
+### TMUX_TMPDIR is not a boundary; the no-server fixture uses an explicit socket (2026-12-14)
+- The "no tmux server" case in `test-ctl-compact.py` was built on `TMUX_TMPDIR`, which is not a
+  client boundary. Measured twice: (1) 2026-12-13 the fixture kept an inherited `TMUX`, silently
+  reached the cockpit's LIVE default server, and a probe there ran `kill-server` on it
+  (14:57:16Z, every session in the devcontainer); (2) 2026-12-14, with `TMUX`/`TMUX_PANE` removed
+  AND `TMUX_TMPDIR` set to a fresh empty directory, `tmux list-sessions` still answered with the
+  live `vscode-1` and `vscode-2` sessions. TMUX_TMPDIR only decides where a server is CREATED.
+- The honest fixture is an explicit socket: `-S <path>` naming a socket that does not exist, and
+  `CONTROLLER_TMUX_SOCKET` passes that same `-S` into `ctl-compact.py`'s own tmux calls, so the
+  tool and the fixture cannot disagree about which server is asked. No `list-sessions` probe runs
+  in the tests at all - nothing there can touch a live server.
+- `pane_command` now reports two distinct preflight refusals, a missing pane and a missing server,
+  without either reading as a broken tool. Exit code stays 2 and nothing is written.
+
+### The pre-tool-use hook guards the cockpit's tmux server (incident 2026-12-13T14:57:16Z)
+- A `TMUX_TMPDIR=... tmux kill-server` probe, intended to be private, killed the devcontainer's
+  default tmux server and every session in it. `TMUX_TMPDIR` does not override an inherited
+  `$TMUX`, and a pane exports it; tmux consults `TMUX_TMPDIR` only when it creates a server.
+- The `pre-tool-use` hook now refuses `tmux kill-server`, a bare `tmux kill-session`,
+  and any `tmux` command that sets `TMUX_TMPDIR` without an explicit `-L`/`-S` socket, for every
+  session kind and below the forced-yield threshold. Wrappers (`sudo`, `env`, `xargs`, `bash -c`)
+  do not hide the verb; `lab.sh run -- ...`, an explicit `-L`/`-S` socket and a targeted
+  `kill-session -t <name>` pass; the deny reason names the lab. `tests/test-ctx-hooks.sh` covers
+  the deny and allow shapes.
+- Review fixed four bypasses in the first pass: `env -u TMUX` was allowed although without
+  `-L`/`-S` it falls back to the default socket (this cockpit's server); a `lab.sh run` substring
+  exempted the whole command; readers could execute via `$()`/backticks/`find -exec`/`rg --pre`;
+  and a single `&` did not split segments. Each has a test.
+- The hook is wired at the user level (`~/.claude/settings.json`) and the main checkout's local
+  duplicate is removed, so the forced-yield grace is not counted twice; a session in a worktree
+  (where the incident ran) now gets the policy. Known limits: the guard is a text-level brake,
+  not a sandbox (it fails open; `python3 -c`, `eval` and `docker exec <this cockpit>` bypass it),
+  and bare pi plus the user `!` path are not covered (pi-ctl's bash tool is).
+- The pi-ctl extension runs the same policy for its bash `tool_call` via `ctx-hooks.py tmux-guard`
+  (commands without `tmux` are filtered before any process starts; every error fails open), so a
+  pi controller gets the same refusal as a Claude one.
+- The no-server TEST FIXTURE needed more than this hook. Stripping `TMUX`/`TMUX_PANE` is NOT
+  enough: measured 2026-12-14, with both removed and `TMUX_TMPDIR` set to a fresh empty directory,
+  a listing still answered from the LIVE default server. The fixture now binds an explicit `-S`
+  socket that does not exist, and `CONTROLLER_TMUX_SOCKET` passes the same handle into
+  `ctl-compact.py`; see the AGC-22 entry above.
+
+### The ephemeral Codex-review rewrite is deleted, not merged (operator 2026-12-13)
+- An unmerged, uncommitted 474-line rewrite of `codex-review.sh` (worktree invariance by hashing
+  HEAD/index/untracked modes/diff, atomic report publication, NOT-SETTLED handling) was deleted.
+  Operator: *"too complicated, we need to trust"*. It tried to prove compliance by measurement
+  where the framework should state the rule and the controller should decide placement.
+- The standing principles that replace it: the **controller** decides where files go (temporary →
+  controller-owned territory, persisted → repo/project); a rule that must hold for every harness
+  is designed **once, cross-harness** (claude, codex, pi) — a mechanism justified only for Codex
+  does not exist; and a reviewer is told its contract and asked to follow it, not audited into it.
+- `review-prompt-rules.md`'s "execute nothing … nothing to write, install, build, format, clean
+  up or verify" is **withdrawn**: reviewers may run validation and make small correctness fixes
+  under their own trailer, and must report suggestions beyond correctness. (AGC-10.)
+- **Feature-first, then freeze:** CTL-40's forward intent returns as a goal — make the scripts
+  consistent and surprise-free and get core features working, *then* declare the freeze for new
+  development; agctl may be called from an existing script in the interim where that is cheaper.
+
+### The "bash is frozen" rule is withdrawn; it becomes "no new logic in bash" (CTL-40 rejected)
+- CTL-40 proposed a 50-line entry-point freeze in 2026-11-24. Measured on non-test files since
+  then: 346 commits, `+25,665/−7,274` lines, 82 distinct files changed in December alone, 54 files
+  over the 50-line budget, 15 over 500 lines, and nothing tests the budget. A rule that nothing
+  enforces and that every session violates is not a constraint; it was being cited as one.
+- The binding replacement: new cross-cutting logic goes into `agctl` Python; a file may stay bash
+  only while it is ONE harness's execution shim that owns no decision (route, role, mode, default,
+  allowance interpretation). The generic `dev` tool's Python port stays planned, but its reason is
+  its design target, not a line budget.
+- `README.md` states the new rule; `docs/design/agctl/DESIGN.md` §2/§8 records B9 as amended.
+  Reasoning and full measurement: `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md` §2.
+
 ### A controller config file must be interpretable or the load refuses (B658)
 - `controller_load_config` no longer skips a non-blank, non-comment line its
   assignment parser does not implement. It also refuses a `NAME=value` line
@@ -31,6 +475,17 @@ no separate version number, so entries are grouped by the work that landed.
   queue recipes ask `controller_init` for configured values instead of
   sourcing either file. Assay's release-gate tests bind the no-defaults-run
   property through `tooling-tests`.
+
+### Codex review launches are review-only and ephemeral
+- `codex-review.sh` now selects `CODEX_RUN_MODE=review` itself, so a caller's
+  implementer-mode default cannot append the implementer yield block or omit
+  the review rules. `h-codex-job.sh` passes `--ephemeral` for review runs,
+  while retaining the authorized `danger-full-access` sandbox. The review
+  prompt rules now state the actual contract: use read-only shell commands for
+  inspection, and execute nothing that changes the tree or run no tests/gates.
+- `test-wrappers.sh` pins the selected review rules, the absence of the yield
+  block, `--ephemeral` on the primary and auto-resumed calls, the sandbox, and
+  the caller-selected medium effort.
 
 ### Resume text is flattened before it reaches pi's editor; compaction give-up is recorded
 - `pi-resume-lib.sh` gains `pi_send_text`: MEASURED against pi 1.8.0, a literal LF typed into the
@@ -289,7 +744,7 @@ no separate version number, so entries are grouped by the work that landed.
   review can never be replaced with implementer. An implementer name or session
   resumed as review keeps the stricter mode and records it. An unreadable or
   invalid record is refused instead of guessed, a missing current-name record
-  with `<run>.review/before-state.txt` beside it is resumed as review, and a
+  with `<run>.review-d/before-state.txt` beside it is resumed as review, and a
   pre-existing implementer session without review evidence resumes unchanged.
   A `PI_RUN_MODE` value supplied only by `controller.local.env` is a default for
   launches that name none: it never flips a caller's review, and against a
@@ -385,7 +840,7 @@ no separate version number, so entries are grouped by the work that landed.
 
 ### Pi review launcher (`pi-review.sh`) fix round 1 (P-plat-26b, r1 review)
 - **A cut-off review no longer certifies itself.** The report is persisted only for a settled success class: `SUCCESS` or `UNCOMMITTED`, read from `<run>.done` line 1. Every other zero-exit class writes no report and exits non-zero — `CONTEXT-FULL`, `TOOL-CALL-NO-TEXT`, `NO-REPORT`, `INCOMPLETE`, `ERROR`, `USAGE-LIMIT` are `REVIEW-NOT-SETTLED` (exit 6), the empty/thinking-only classes stay `REVIEW-NO-REPORT` (exit 2). Text in the final message was never the same thing as a completed review: pi emits partial text on `stopReason=length`. A `USAGE-LIMIT` now says "out of balance" instead of being folded into `REVIEW-NO-REPORT`.
-- **An earlier review's material is never rewritten.** `<run>.review/before-state.txt` is refused up front (same shape as the stale-report refusal), so a retried run name cannot delete the record of what the tree looked like when the earlier review started and then have pi-impl refuse the launch. The budget validation moved before the material is rendered, for the same reason.
+- **An earlier review's material is never rewritten.** `<run>.review-d/before-state.txt` is refused up front (same shape as the stale-report refusal), so a retried run name cannot delete the record of what the tree looked like when the earlier review started and then have pi-impl refuse the launch. The budget validation moved before the material is rendered, for the same reason.
 - **The budget stop verifies the process group before using it.** The launch's pgid is read (`ps -o pgid=`); the group is signalled only when it really is the launch's, otherwise the launch pid alone, and the log says which form was used. Liveness is a three-state read (`kill -0` plus `ps` state, so a zombie is `gone`), and an unreadable liveness is `unknown` — never "alive" (which would block forever) and never "gone" (which would certify a stop nobody observed). A launch not confirmed stopped after TERM+KILL+waits is named with its pid and the wrapper exits 5 instead of waiting for it. That last branch is a safety valve the suite cannot construct (a KILL to the wrapper's own child always works here), so it is STATED in the script header and the README and not certified by a test or a mutant; `tests/mutate-sources.py` says the same where its mutant list would otherwise imply it is covered.
 - **`REVIEW-NOT-SETTLED` reaches the `.done` readers** (`job-check.sh`, `job-status.sh`, `ctl-status.sh`), and the three readers now share one rule (the marker line *contains* the verdict — a whole-line test missed the launcher's no-marker fallback, which writes its verdict INTO line 1). `ctl-status.sh` no longer prints such a verdict twice.
 - **`PI_REVIEW_MAX_SECONDS` defaults to 7200**, not 1800: a max-effort review of a ~1200-line diff did not finish inside 3600 s, so the old default stopped real reviews and reported them as budget stops. The effective limits are printed at launch.
@@ -393,7 +848,7 @@ no separate version number, so entries are grouped by the work that landed.
 - Tests: `tests/test-pi-review.sh` (`pi-length` fixture writes no report and exits 6; the `pi-402` fixture is `REVIEW-NOT-SETTLED`; the retried name leaves the earlier `before-state.txt` byte-identical; a pgid shim proves the pid-only fallback and its message; a dangling report symlink is refused by the containment check), `tests/test-ctl-status.sh`, `tests/test-job-check.sh`, `tests/test-pi-impl.sh`, and **three** new pi-review mutants (`pi-review-report-on-any-text`, `pi-review-material-overwrite`, `pi-review-group-unverified`; `pi-review-stale-report-overwrite` was retargeted, not added). The unreadable-liveness (`unknown`) branch has no test: the only `ps` shim answers `pgid=` and delegates the rest, so nothing exercises it.
 
 ### Pi review launcher (`pi-review.sh`): a reviewer that cannot run anything, and honest coverage (P-plat-26b)
-- **No shell, no writer, enforced before the launch.** `pi-impl.sh` gains the `PI_EXTRA_ARGS` seam (one argv element per LINE, so a tool list stays ONE value; never word-split or `eval`ed) and refuses the launch contract it owns (`-p`, `--mode`, `--model`, `--thinking`, `--session*`, `--continue`, `--resume`, `--fork`, `--`). `pi-review.sh` exports `--tools read,grep,find,ls`, `--exclude-tools mcp__*`, `--no-extensions` and `--no-mcp` through it, so a reviewer has no tool that can run a program (the 3 GB echo-loop class), and no tool that can write. Source: pi 1.6.0's own `--help` and `docs/cli.md` ("Default enabled tools are `read`, `bash`, `edit`, and `write`"; `--tools` replaces the selection). The launcher renders what the reviewer needs instead, into `<runs-dir>/<run>.review/` (outside the worktree): `commits.txt`, `diff.txt`, `files.txt`, `uncommitted.diff`, `status.txt`, a prompt copy naming them, and `before-state.txt`.
+- **No shell, no writer, enforced before the launch.** `pi-impl.sh` gains the `PI_EXTRA_ARGS` seam (one argv element per LINE, so a tool list stays ONE value; never word-split or `eval`ed) and refuses the launch contract it owns (`-p`, `--mode`, `--model`, `--thinking`, `--session*`, `--continue`, `--resume`, `--fork`, `--`). `pi-review.sh` exports `--tools read,grep,find,ls`, `--exclude-tools mcp__*`, `--no-extensions` and `--no-mcp` through it, so a reviewer has no tool that can run a program (the 3 GB echo-loop class), and no tool that can write. Source: pi 1.6.0's own `--help` and `docs/cli.md` ("Default enabled tools are `read`, `bash`, `edit`, and `write`"; `--tools` replaces the selection). The launcher renders what the reviewer needs instead, into `<runs-dir>/<run>.review-d/` (outside the worktree): `commits.txt`, `diff.txt`, `files.txt`, `uncommitted.diff`, `status.txt`, a prompt copy naming them, and `before-state.txt`.
 - **The reviewer's final message IS the report.** `--report` is no longer passed to `pi-impl.sh` (its report check would always say NO-REPORT) and `PI_REPORT` is cleared for the child: the launcher copies `<run>.last.txt` to `--report` after the run settles, outside the after-state comparison. A settled run with no text is `REVIEW-NO-REPORT` (exit 2).
 - **A review budget, enforced during the run:** `PI_REVIEW_MAX_SECONDS` (1800), `PI_REVIEW_MAX_STREAM_BYTES` (268435456), `PI_REVIEW_POLL_SECONDS` (15) and `PI_REVIEW_KILL_WAIT_SECONDS` (10). The launch runs in its own process group; over budget it is TERMed (pi-impl, the pi it execs, the liveness sidecar), KILLed after the wait, and the run is marked `REVIEW-BUDGET` (exit 5). A non-integer value is a refusal.
 - **A stale report is refused** (N1): an existing `--report` path exits 2 before anything is rendered or launched, because the reviewer cannot rewrite the file and a retried review that says nothing would otherwise leave the previous one certified.

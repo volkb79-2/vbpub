@@ -6,6 +6,7 @@ set -uo pipefail
 # a check reads or writes. Relying on the caller ("run it with env -u") moved the
 # same defect into the operator's shell, where it read as a product bug.
 unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CONTROLLER_HOSTS_FILE
+unset CODEX_RUN_MODE CODEX_AUTO_CONTINUE
 unset CODEX_ROUTE CODEX_HOME_OVERRIDE CODEX_HOME_LUNA CODEX_HOME_DEEPSEEK_VOLKER CODEX_HOME_DEEPSEEK_GITHUB2 CODEX_HOME_REVIEW CODEX_MODEL CODEX_EFFORT
 unset CODEX_REVIEW_MODEL CODEX_REVIEW_EFFORT CODEX_SQLITE_HOME
 unset CONTROLLER_OD_STATE CONTROLLER_OD_PREFER_EXPIRING CONTROLLER_OD_UNKNOWN_BLOCK_SECONDS OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2
@@ -48,6 +49,7 @@ if [[ $* == *project_doc_max_bytes=__controller-probe-not-a-number__* ]]; then
   exit 1
 fi
 printf 'HOME=%s\nSQLITE=%s\nARGS=%s\n' "$CODEX_HOME" "$CODEX_SQLITE_HOME" "$*" >> "$CODEX_LOG"
+if [[ -n ${CODEX_INPUT_LOG:-} ]]; then cat > "$CODEX_INPUT_LOG"; fi
 hold_this_call=0
 if [[ -n ${FAKE_CODEX_HOLD_UNTIL:-} ]]; then
   hold_this_call=1
@@ -254,7 +256,14 @@ if PATH="$ROOT/bin:$PATH" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$R
   "$HX_WRAPPER" runner-a 'echo must-not-run' > "$ROOT/hx-fail.out" 2>&1; then fail 'failed provider identity was accepted'; fi
 [[ ! -e $ROOT/ssh.log ]] || fail 'SSH ran after provider identity refusal'
 
-mkdir -p "$ROOT/worktree"
+# A REAL git checkout, because the review wrappers adjudicate the tree they
+# reviewed (A4/AGC-10): `review_adjudicate` records the before/after state, and
+# a directory that is not a repository cannot be recorded -- the wrapper refuses
+# it, which is the same refusal h-pi-review.sh has always made.
+git init -q -- "$ROOT/worktree" || fail 'cannot create the fixture worktree'
+git -C "$ROOT/worktree" config user.email fixture@example.com
+git -C "$ROOT/worktree" config user.name Fixture
+git -C "$ROOT/worktree" commit -q --allow-empty -m 'fixture base' || fail 'cannot seed the fixture worktree'
 printf 'brief\n' > "$ROOT/brief.md"
 
 check_ctl38_last_text_all_paths() {
@@ -1125,6 +1134,16 @@ refused_launch() {
   contains "$ROOT/refused-$name.out" "$text" "the $name refusal says why"
 }
 runs_dir=$ROOT/controller/runs
+# A killed pi review can leave only its owner receipt before child records exist.
+# Codex uses the same path classifier as pi, so that receipt alone blocks reuse.
+printf 'STATE=PENDING\nOWNER_PID=999999\nOWNER_START_TICKS=1\nWHAT=review\n' \
+  > "$runs_dir/codex-review-artifact.review"
+refused_launch codex-review-artifact 2 'controller run name already has evidence: codex-review-artifact' \
+  env CODEX_ROUTE=luna
+contains "$ROOT/refused-codex-review-artifact.out" "$runs_dir/codex-review-artifact.review" \
+  'Codex refusal names the receipt that blocks name reuse'
+[[ ! -e $ROOT/refused-codex-review-artifact.log ]] \
+  || fail 'Codex launched despite a review-only name collision'
 for case_name in bad-route bad-count both-blocked; do
   printf '%s\n' "$OWNER_LINE" > "$runs_dir/keep-$case_name.lock"
   cp -- "$runs_dir/keep-$case_name.lock" "$ROOT/keep-$case_name.expected"
@@ -1213,13 +1232,27 @@ if PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" C
   "$CODEX_IMPL_SCRIPT" "$ROOT/worktree" "$ROOT/brief.md" bad-route > "$ROOT/route.out" 2>&1; then
   fail 'unknown Codex route was accepted'
 fi
+review_log_start=$(wc -l < "$CODEX_LOG")
 if PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
-  CODEX_HOME_REVIEW="$ROOT/codex-review" CODEX_HOME_OVERRIDE="$ROOT/codex-hijack" CODEX_LOG="$CODEX_LOG" \
+  CODEX_HOME_REVIEW="$ROOT/codex-review" CODEX_HOME_OVERRIDE="$ROOT/codex-hijack" \
+  CODEX_RUN_MODE=implementer CODEX_REVIEW_EFFORT=medium CODEX_AUTO_CONTINUE=1 \
+  FAKE_CODEX_REASONING=1 FAKE_CODEX_RESUME_SEQUENCE=reasoning-text \
+  CODEX_INPUT_LOG="$ROOT/review-input.log" CODEX_LOG="$CODEX_LOG" \
   "$SCRIPT_DIR/../codex-review.sh" "$ROOT/worktree" "$ROOT/brief.md" review-run > "$ROOT/review.out" 2>&1; then :; else fail 'Codex review wrapper failed'; fi
+review_log_end=$(wc -l < "$CODEX_LOG")
+sed -n "$((review_log_start + 1)),${review_log_end}p" "$CODEX_LOG" > "$ROOT/review-codex-call.log"
 contains "$CODEX_LOG" "HOME=$ROOT/codex-review" 'review uses its separately configured profile'
 not_contains "$CODEX_LOG" "HOME=$ROOT/codex-hijack" 'review ignores a caller CODEX_HOME_OVERRIDE'
 contains "$CODEX_LOG" 'gpt-6-sol' 'review uses the independent review model default'
 contains "$ROOT/controller/runs/review-run.route" sol 'the review wrapper records the sol route'
+contains "$ROOT/controller/runs/review-run.done" 'EFFORT=medium' 'review wrapper honors the caller-selected medium effort'
+contains "$ROOT/controller/runs/review-run.done" 'AUTORESUME=1' 'review fixture reaches one auto-resume'
+[[ $(grep -cF -- '--ephemeral' "$ROOT/review-codex-call.log") == 2 ]] \
+  || fail 'the primary review launch and its auto-resume must both be ephemeral'
+contains "$ROOT/review-codex-call.log" '-s danger-full-access' 'Codex review uses the authorized sandbox boundary'
+contains "$ROOT/review-input.log" 'This run is a REVIEW.' 'review wrapper selects the review-only prompt rules'
+not_contains "$ROOT/review-input.log" 'Your run name is review-run, your priming-brief path is' \
+  'review wrapper does not append the implementer yield block'
 
 PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
   OPENCODE_COMMAND="$ROOT/bin/opencode" OPENCODE_LOG="$OPENCODE_LOG" \
@@ -1227,7 +1260,25 @@ PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONT
   || fail 'OpenCode wrapper failed'
 contains "$ROOT/controller/runs/opencode-run.last.txt" opencode-complete 'OpenCode final text is extracted'
 contains "$ROOT/controller/runs/opencode-run.done" 'EXIT=0' 'OpenCode completion is persisted'
+contains "$ROOT/controller/runs/opencode-run.wt" "$ROOT/worktree" 'OpenCode records the worktree the run was given'
+contains "$ROOT/controller/runs/opencode-run.route" 'model=opendesign_github2/deepseek-v4.1-flash-eco' 'OpenCode records the model it ran'
 contains "$OPENCODE_LOG" 'run -m opendesign_github2/deepseek-v4.1-flash-eco' 'OpenCode defaults to the github2 provider'
+# A3/CTL-37: ONE name carries ONE run. A wrapper that never claims the name truncates a
+# LIVE run's jsonl/err on a second launch. A held lock must refuse BEFORE any record is
+# touched, so the first run's stream is still intact afterwards.
+mkdir -p "$ROOT/controller/runs"
+exec {held_fd}>>"$ROOT/controller/runs/opencode-held.lock"
+flock -n "$held_fd" || fail 'test could not hold the opencode name lock'
+printf 'EXIT=0\n' > "$ROOT/controller/runs/opencode-held.jsonl"
+if PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
+   OPENCODE_COMMAND="$ROOT/bin/opencode" OPENCODE_LOG="$ROOT/opencode-held.log" \
+   "$OPENCODE_IMPL_SCRIPT" "$ROOT/worktree" "$ROOT/brief.md" opencode-held > "$ROOT/opencode-held.out" 2>&1; then
+  fail 'OpenCode launched under a run name a live owner holds'
+fi
+contains "$ROOT/opencode-held.out" 'is already owned by pid' 'a held run name is refused with the owner named'
+contains "$ROOT/controller/runs/opencode-held.jsonl" 'EXIT=0' 'a refused launch left the held run'"'"'s record untouched'
+exec {held_fd}>&-
+
 OPENCODE_LOG=$ROOT/opencode-override.log PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
   OPENCODE_COMMAND="$ROOT/bin/opencode" OPENCODE_PROVIDER=opendesign_volker \
   "$OPENCODE_IMPL_SCRIPT" "$ROOT/worktree" "$ROOT/brief.md" opencode-provider > "$ROOT/opencode-provider.out" 2>&1 \

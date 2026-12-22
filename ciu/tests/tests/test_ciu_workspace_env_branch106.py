@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from ciu import workspace_env  # noqa: E402
+from ciu import procutil, workspace_env  # noqa: E402
 
 
 def _result(returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
@@ -22,8 +22,8 @@ def test_physical_root_uses_repo_fallback_when_docker_labels_are_blank(
     monkeypatch.delenv("PHYSICAL_REPO_ROOT", raising=False)
     monkeypatch.setattr(workspace_env, "_physical_root_from_mountinfo", lambda _root: None)
     monkeypatch.setattr(
-        workspace_env.subprocess,
-        "run",
+        procutil,
+        "run_cmd",
         lambda *_args, **_kwargs: _result(stdout="\n  \n"),
     )
 
@@ -35,13 +35,16 @@ def test_physical_root_skips_blank_label_before_accepting_valid_label(
 ) -> None:
     monkeypatch.delenv("PHYSICAL_REPO_ROOT", raising=False)
     monkeypatch.setattr(workspace_env, "_physical_root_from_mountinfo", lambda _root: None)
+    # CIU-257: a label answers only for a root it CONTAINS, so the accepted
+    # label here is an ancestor of repo_root (the blank lines are still skipped
+    # rather than being allowed to end the probe).
     monkeypatch.setattr(
-        workspace_env.subprocess,
-        "run",
-        lambda *_args, **_kwargs: _result(stdout=f"\n  \n{tmp_path / 'host-repo'}\n"),
+        procutil,
+        "run_cmd",
+        lambda *_args, **_kwargs: _result(stdout=f"\n  \n{tmp_path}\n"),
     )
 
-    assert workspace_env._detect_physical_repo_root(tmp_path) == (tmp_path / "host-repo").resolve()
+    assert workspace_env._detect_physical_repo_root(tmp_path / "repo") == tmp_path.resolve()
 
 
 def test_host_tmp_inspect_with_blank_mount_source_returns_empty(
@@ -50,8 +53,8 @@ def test_host_tmp_inspect_with_blank_mount_source_returns_empty(
     monkeypatch.delenv("HOST_MDT_TMP", raising=False)
     monkeypatch.setenv("DEVCONTAINER_NAME", "ciu-cockpit")
     monkeypatch.setattr(
-        workspace_env.subprocess,
-        "run",
+        procutil,
+        "run_cmd",
         lambda *_args, **_kwargs: _result(stdout=" \n\t"),
     )
 
@@ -108,7 +111,7 @@ def test_network_creation_failure_preserves_daemon_diagnostic(
 ) -> None:
     monkeypatch.setattr(workspace_env, "_docker_available", lambda: True)
     responses = iter([_result(returncode=1), _result(returncode=1, stderr="network quota exhausted")])
-    monkeypatch.setattr(workspace_env.subprocess, "run", lambda *_args, **_kwargs: next(responses))
+    monkeypatch.setattr(procutil, "run_cmd", lambda *_args, **_kwargs: next(responses))
 
     with pytest.raises(workspace_env.WorkspaceEnvError, match="network quota exhausted"):
         workspace_env._ensure_network_exists("ciu-network")
@@ -121,7 +124,7 @@ def test_network_creation_succeeds_after_absent_network_check(
     """An absent shared network is created successfully before deployment continues."""
     monkeypatch.setattr(workspace_env, "_docker_available", lambda: True)
     responses = iter([_result(returncode=1), _result(returncode=0)])
-    monkeypatch.setattr(workspace_env.subprocess, "run", lambda *_args, **_kwargs: next(responses))
+    monkeypatch.setattr(procutil, "run_cmd", lambda *_args, **_kwargs: next(responses))
 
     assert workspace_env._ensure_network_exists("ciu-network") is None
 
@@ -290,6 +293,14 @@ def test_internal_allocation_env_generate_reuses_parent_allocation_lock(
             "verify_managed_instance": True,
             "allow_allocating_instance": True,
             "allocation_lock_held": True,
+            # CIU-162: this call is the bootstrap COMPOSE step, not the
+            # `ciu env generate` handler, so it asks for the mutating network
+            # step: `plan_only` is `report_only` (workspace_env.py:2812), whose
+            # default is False (workspace_env.py:2751) and which this call does
+            # not pass. Asserting the derived value keeps the exact-dict
+            # comparison a witness of the real call shape: a double that
+            # silently accepts a new parameter cannot drift from the product.
+            "plan_only": False,
         },
     )]
 
@@ -329,6 +340,10 @@ def test_explicit_env_generate_does_not_accept_an_allocating_record_by_default(
         "verify_managed_instance": True,
         "allow_allocating_instance": False,
         "allocation_lock_held": False,
+        # Same derivation as the lock-reuse test above: `plan_only` is
+        # `report_only` (workspace_env.py:2812), false unless the caller asks
+        # for the report (workspace_env.py:2751).
+        "plan_only": False,
     }]
 
 

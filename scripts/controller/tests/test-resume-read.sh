@@ -13,6 +13,23 @@ trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 contains() { grep -qF -- "$2" "$1" || fail "$3 (missing: $2)"; }
 not_contains() { ! grep -qF -- "$2" "$1" || fail "$3 (unexpected: $2)"; }
+# authority_cap <SLICE> <ROLE> <DECISIONS:0|1>: the EFFECTIVE cap `ctl-compact.py` computes (AGC-71/T1).
+# `ctl compact` and this reader must never disagree about the number a successor's read applies.
+authority_cap() {
+  python3 -I - "$CONTROLLER_DIR/ctl-compact.py" "$CONTROLLER_DIR/.env.controller" "$1" "$2" "$3" <<'PY'
+import importlib.util
+import pathlib
+import sys
+
+compact_path, defaults, name, role, decisions = sys.argv[1:6]
+spec = importlib.util.spec_from_file_location("ctl_compact_read_probe", compact_path)
+module = importlib.util.module_from_spec(spec)
+sys.modules["ctl_compact_read_probe"] = module
+spec.loader.exec_module(module)
+config = module.read_geometry_config(pathlib.Path(defaults))
+print(module.effective_cap(name, role, decisions == "1", config))
+PY
+}
 
 STATE=$ROOT/state
 PROG=$STATE/PROGRAM-2026-11-24
@@ -30,7 +47,7 @@ OLD-BLOCK-MARKER
 (#2 08:00Z) UPDATE-BEFORE-BLOCK
 ## RESUME HERE #2 (2026-11-24T10:00Z, main controller)
 FIRST ACTION: NEW-BLOCK-FIRST-ACTION
-BODY-LINE-TWO
+BODY-LINE-TWO HOSTILE-PRIME-MAIN-ACTION isolate another project gate
 (#2 10:00Z) UPDATE-INSIDE-BLOCK
 ## Later section
 LATER-SECTION-MARKER
@@ -115,7 +132,10 @@ assert re.search(r"\[worktree count \(git worktree list\)\] \(\d+ B, cap 16 B\) 
 PY
 not_contains "$O" 'STATE-PLATFORM-MARKER' 'main does not print a sub-controller state'
 # every header has the documented shape
-bad=$(grep '^== ' "$O" | grep -vE '^== .+ \[.+\] (\([0-9]+ B, cap [0-9]+ B\)|MISSING|SKIPPED.*|none) ==$' || true)
+# every header the reader prints, including the plan slice's `none`/`unreadable`/`unavailable`
+# kinds, has the shape its own header comment documents (a slice word instead of the size when
+# nothing could be printed).
+bad=$(grep '^== ' "$O" | grep -vE '^== .+ \[.+\] (\([0-9]+ B, cap [0-9]+ B\)|MISSING|SKIPPED.*|none|unreadable|unavailable) ==$' || true)
 [[ -z $bad ]] || fail "a header does not match the documented shape: $bad"
 [[ -s $ROOT/err ]] && fail "main wrote to stderr: $(cat "$ROOT/err")"
 
@@ -143,18 +163,35 @@ contains "$O" 'CORE-HANDOFF-MARKER' 'core: a HANDOFF.md with a RESUME block is p
 not_contains "$O" 'SUCCESSOR-CORE-MARKER' 'core: a successor older than STATE.md is not printed'
 contains "$O" 'vbpub-core-successor.md [successor handover] SKIPPED (not newer than STATE.md)' 'core: the skipped successor says so'
 contains "$O" 'PRIME-CORE-MARKER' 'core: PRIME-core.md'
+# AGC-34 REVERSED this contract. A role now exists ONLY while its STATE.md is readable
+# (`project_role`), so a name with no files is a TYPO, not a role with empty slices: it
+# must REFUSE and name the file to create. The old assertions here required exit 0 plus
+# a MISSING header for every slice -- i.e. they required the literal-list behaviour the
+# backlog entry calls the maintenance defect. Inverted, not deleted, so the retired
+# contract cannot come back silently.
 rr assay
-[[ $RC == 0 ]] || fail "assay with no files exited $RC"
-contains "$O" "$STATE/assay/STATE.md [STATE] MISSING ==" 'assay: a missing STATE.md prints a MISSING header'
-contains "$O" "$STATE/assay/HANDOFF.md [newest RESUME HERE block] MISSING ==" 'assay: a missing HANDOFF.md prints a MISSING header'
-contains "$O" "vbpub-assay-successor.md [successor handover] MISSING ==" 'assay: a missing successor prints a MISSING header'
-contains "$O" "PRIME-assay.md [PRIME] MISSING ==" 'assay: a missing PRIME prints a MISSING header'
-contains "$O" 'S8-LINE-60' 'assay: the rest is still read after missing files'
-# a successor with no STATE.md at all counts as newer
+[[ $RC == 2 ]] || fail "assay with no files exited $RC (a role with no STATE.md must refuse)"
+contains "$ROOT/err" "'assay' is not a readable role. To START one, write .controller-state/assay/STATE.md" \
+  'a role with no STATE.md refuses and names the file that would register it'
+contains "$ROOT/err" 'A new controller needs no repo edit and no list entry' \
+  'the refusal says a new role needs no list entry (the whole point of AGC-34)'
+[[ ! -s $ROOT/out ]] || fail 'a refused role wrote output'
+# The SAME name works once its STATE.md exists: the predicate is on disk, not on a list.
+mkdir -p "$STATE/assay"
+printf 'STATE-ASSAY-MARKER\n' > "$STATE/assay/STATE.md"
+rr assay
+[[ $RC == 0 ]] || fail "assay with a STATE.md exited $RC"
+contains "$O" 'STATE-ASSAY-MARKER' 'assay: a role works as soon as its STATE.md exists'
+contains "$O" "$STATE/assay/HANDOFF.md [newest RESUME HERE block] MISSING ==" \
+  'a registered role still names its MISSING handoff rather than dying'
+contains "$O" 'S8-LINE-60' 'a registered role still reads the rest after missing files'
+rm -rf "$STATE/assay"
+# A successor with no STATE.md at all is NOT a role either: the successor file cannot
+# conjure a controller that has no state.
 printf 'SUCCESSOR-EDGE-MARKER\n' > "$STATE/handovers/vbpub-edge-successor.md"
 rr edge
-contains "$O" 'SUCCESSOR-EDGE-MARKER' 'edge: a successor with no STATE.md is printed'
-contains "$O" "edge/STATE.md [STATE] MISSING ==" 'edge: the missing STATE.md is named'
+[[ $RC == 2 ]] || fail "edge with only a successor file exited $RC (a successor cannot register a role)"
+contains "$ROOT/err" "'edge' is not a readable role" 'a successor file alone does not make a role real'
 rm -f -- "$STATE/handovers/vbpub-edge-successor.md"
 
 # --- 2b. a PROJECT sub-controller role (CTL-105) -----------------------------------------------
@@ -180,6 +217,31 @@ mkdir -p "$STATE/nostate"
 rr nostate
 [[ $RC == 2 ]] || fail "a directory without STATE.md exited $RC, not 2"
 contains "$ROOT/err" 'usage:' 'a directory without STATE.md prints the usage'
+# (c2) AND IT SAYS HOW TO FIX ITSELF. Measured 2026-12-15: the operator made the
+#      directory for a new project, ran the read, and got only the usage line -- so
+#      the one piece still missing (the STATE.md) was not stated anywhere he looked.
+#      A refusal that names no remedy sends the reader back to the recipe that failed.
+contains "$ROOT/err" 'write .controller-state/nostate/STATE.md' \
+  'a refused role NAMES the file to create, not just that it is unreadable'
+contains "$ROOT/err" 'makes the role real' \
+  'and says WHY that file is the prerequisite, so it is not mistaken for boilerplate'
+# (c3) AGC-36: `CTX_ROLE` is the HARNESS-NEUTRAL carrier and must work where PI_CTL_NAME does.
+#      Measured before the fix: a Claude pane launched as `--name vbpub-wp-aio` exports CTX_ROLE
+#      (claude-window.sh) and NO PI_CTL_NAME, and the read exited 2 telling the controller to
+#      create a directory that will never exist. The hook already read CTX_ROLE FIRST
+#      (ctx-hooks.py resolve_plan_role); only this script was pi-only.
+rr vbpub-agctl CTX_ROLE=vbpub-agctl
+[[ $RC == 0 ]] || fail "a CTX_ROLE-derived project role exited $RC, not 0"
+contains "$O" 'STATE-PROJECT-MARKER' 'AGC-36: CTX_ROLE derives the role exactly as PI_CTL_NAME did'
+# NEGATIVE half: the alias must stay READ, not be replaced. A pi pane still carries PI_CTL_NAME,
+# and a fix that only taught CTX_ROLE would silently break every pi pane in the estate.
+rr vbpub-agctl PI_CTL_NAME=vbpub-agctl
+[[ $RC == 0 ]] || fail "the PI_CTL_NAME alias no longer resolves after the CTX_ROLE fix"
+contains "$O" 'STATE-PROJECT-MARKER' 'AGC-36: PI_CTL_NAME remains a working alias'
+# And a CTX_ROLE naming a directory with no STATE.md is refused, so the new carrier is
+# subject to the SAME guard as the old one and cannot become a fail-open path.
+rr vbpub-nostate CTX_ROLE=vbpub-nostate
+[[ $RC == 2 ]] || fail "CTX_ROLE deriving a directory without STATE.md exited $RC, not 2"
 # (d) PI_CTL_NAME that does not match the requested role is not consulted
 rr other PI_CTL_NAME=vbpub-agctl
 [[ $RC == 2 ]] || fail "a mismatched PI_CTL_NAME exited $RC, not 2"
@@ -190,8 +252,148 @@ rr other PI_CTL_NAME=vbpub-agctl
 rr vbpub-nostate PI_CTL_NAME=vbpub-nostate
 [[ $RC == 2 ]] || fail "PI_CTL_NAME deriving a directory without STATE.md exited $RC, not 2"
 contains "$ROOT/err" 'usage:' 'a derived role without STATE.md prints the usage'
+# An empty vbpub- suffix must not resolve the state root itself as a project role.
+printf 'STATE-ROOT-MARKER\n' > "$STATE/STATE.md"
+rr vbpub- PI_CTL_NAME=vbpub-
+[[ $RC == 2 ]] || fail "an empty PI_CTL_NAME suffix exited $RC, not 2"
+contains "$ROOT/err" 'usage:' 'an empty alias suffix is refused'
+contains "$ROOT/err" 'write .controller-state/vbpub-/STATE.md' 'the empty alias diagnostic names its suggested STATE.md path'
+rm -- "$STATE/STATE.md"
+# -r alone accepts directories, and -f follows symlinks. Registration requires a readable
+# regular file itself, not a directory or a link whose target may be outside the state tree.
+mkdir -p "$STATE/not-a-file/STATE.md"
+rr not-a-file
+[[ $RC == 2 ]] || fail "a directory named STATE.md exited $RC, not 2"
+[[ ! -s $ROOT/out ]] || fail 'a directory named STATE.md emitted an empty role read'
+contains "$ROOT/err" 'write .controller-state/not-a-file/STATE.md' 'the directory refusal names the suggested STATE.md path'
+mkdir -p "$STATE/outside-link"
+printf 'STATE-OUTSIDE-MARKER\n' > "$ROOT/outside-state.md"
+ln -s "$ROOT/outside-state.md" "$STATE/outside-link/STATE.md"
+rr outside-link
+[[ $RC == 2 ]] || fail "a symlink STATE.md pointing outside the state tree exited $RC, not 2"
+[[ ! -s $ROOT/out ]] || fail 'a symlink STATE.md was read as a role'
+contains "$ROOT/err" 'write .controller-state/outside-link/STATE.md' 'the STATE.md symlink refusal names the suggested path'
+# A symlinked role directory must not make its outside regular STATE.md a registered role.
+mkdir -p "$ROOT/outside-role"
+printf 'STATE-OUTSIDE-DIRECTORY-MARKER\n' > "$ROOT/outside-role/STATE.md"
+ln -s "$ROOT/outside-role" "$STATE/linked-role"
+rr linked-role
+[[ $RC == 2 ]] || fail "a symlinked role directory exited $RC, not 2"
+[[ ! -s $ROOT/out ]] || fail 'a symlinked role directory was read as a role'
+contains "$ROOT/err" 'write .controller-state/linked-role/STATE.md' 'the symlinked directory refusal names the suggested STATE.md path'
+not_contains "$ROOT/err" '|linked-role|' 'a symlinked role directory is not advertised'
+rr vbpub-linked-role PI_CTL_NAME=vbpub-linked-role
+[[ $RC == 2 ]] || fail "a managed alias to a symlinked role directory exited $RC, not 2"
+[[ ! -s $ROOT/out ]] || fail 'a managed alias read a symlinked role directory'
 mkdir -p "$STATE/nostate"
-rm -rf -- "$STATE/agctl" "$STATE/nostate"
+rm -rf -- "$STATE/agctl" "$STATE/nostate" "$STATE/not-a-file" "$STATE/outside-link" "$STATE/linked-role"
+rm -rf -- "$ROOT/outside-state.md" "$ROOT/outside-role"
+
+# --- 2d. the PLAN slice (AGC-43): a role reads ITS OWN plan, never main's ----------------------
+# The defect this section witnesses: NO read printed a plan file at all (a write-only anchor), and
+# the plan path had no derivation -- so a project controller following the handover skill's bare
+# `plan.yaml` wrote MAIN's plan. The hostile fixture is the exact failure a peer controller hit:
+# the main plan carries a marker that must never appear in a project role's read.
+mkdir -p "$STATE/planrole"
+printf 'STATE-PLANROLE-MARKER\n' > "$STATE/planrole/STATE.md"
+printf 'updated: 2026-12-16\nrole: planrole\nPLAN-ROLE-ONLY\n' > "$STATE/planrole/plan.yaml"
+printf 'updated: 2026-12-16\nrole: main\nPLAN-HOSTILE-MAIN\n' > "$ROOT/plan.yaml"
+rr planrole
+[[ $RC == 0 ]] || fail "the planrole read exited $RC, not 0"
+contains "$O" "$STATE/planrole/plan.yaml [PLAN (the plan this role owns)]" \
+  'a project role: the plan slice names the DERIVED project path (<state>/<role>/plan.yaml)'
+contains "$O" 'PLAN-ROLE-ONLY' 'a project role reads its OWN plan'
+not_contains "$O" 'PLAN-HOSTILE-MAIN' "a project role never reads main's plan.yaml (the AGC-43 incident)"
+rr main
+[[ $RC == 0 ]] || fail "the main read exited $RC, not 0"
+contains "$O" "$ROOT/plan.yaml [PLAN (the plan this role owns)]" \
+  "main reads its own plan, at the state root's parent (the repo <state>/../plan.yaml)"
+contains "$O" 'PLAN-HOSTILE-MAIN' 'main reads the plan it owns'
+not_contains "$O" 'PLAN-ROLE-ONLY' "main does not print a project role's plan"
+# ABSENT is a NAMED line, not silence, and the rest of the read still happens (the plan is
+# git-ignored state: a role that has not written one yet is normal).
+rm -- "$STATE/planrole/plan.yaml"
+rr planrole
+[[ $RC == 0 ]] || fail "a role with no plan file exited $RC (an absent plan must not fail the read)"
+contains "$O" "plan: none at $STATE/planrole/plan.yaml" 'an absent plan is named, with its path'
+contains "$O" 'STATE-PLANROLE-MARKER' 'the rest of the read still happens when the plan is absent'
+contains "$O" 'S8-LINE-60' 'the last slice is still printed when the plan is absent'
+not_contains "$O" 'PLAN-HOSTILE-MAIN' "an absent plan never falls back to main's plan"
+# A file that EXISTS but cannot be read is neither "none" nor a silent empty slice. Skipped for
+# uid 0, where chmod 000 is still readable and the fixture would prove nothing.
+printf 'updated: 2026-12-16\nrole: planrole\nPLAN-UNREADABLE\n' > "$STATE/planrole/plan.yaml"
+if [[ $(id -u) != 0 ]]; then
+  chmod 000 "$STATE/planrole/plan.yaml"
+  rr planrole
+  [[ $RC == 0 ]] || fail "an unreadable plan file exited $RC, not 0"
+  contains "$O" "plan: unreadable at $STATE/planrole/plan.yaml" 'an unreadable plan says it is unreadable'
+  not_contains "$O" 'PLAN-UNREADABLE' 'an unreadable plan file is not printed as text'
+  chmod 644 "$STATE/planrole/plan.yaml"
+fi
+# The DERIVATION lives in the hook; a reader that cannot run it says so by name instead of
+# inventing a path (a guessed `plan.yaml` is how a role reads main's plan).
+mkdir -p "$ROOT/flat"
+cp -- "$SCRIPT" "$ROOT/flat/resume-read.sh"
+cp -- "$CONTROLLER_DIR/lib.sh" "$CONTROLLER_DIR/.env.controller" "$ROOT/flat/"
+env RESUME_READ_STATE="$STATE" RESUME_READ_REPO="$ROOT/repo" bash "$ROOT/flat/resume-read.sh" main \
+  > "$O" 2> "$ROOT/err" || fail 'a read whose plan derivation cannot run did not exit 0'
+contains "$O" 'plan: unavailable for role main' 'a read that cannot derive the plan path says so'
+not_contains "$O" '[PLAN (the plan this role owns)]' 'it prints no plan slice it could not locate'
+rm -rf -- "$ROOT/flat"
+rm -rf -- "$STATE/planrole" "$ROOT/plan.yaml"
+
+# --- 2e. the ONE derivation, cross-checked between the two languages ------------------------------
+# resume-read.sh (bash) and ctx-hooks.py (python) must name the SAME file: the reader prints the
+# plan the forced-yield allow-list lets this role write. This is the cross-language witness: for
+# every role shape (main, a project role, and a role derived from PI_CTL_NAME) the hook's
+# `plan-path` output must be the path the reader's header names.
+planpath() { # planpath [role] [VAR=val ...]: the hook's derived path on stdout
+  local role=${1-}
+  shift
+  env "$@" python3 "$CONTROLLER_DIR/hooks/ctx-hooks.py" plan-path "$role" --state-dir "$STATE" </dev/null
+}
+[[ $(planpath main) == "$ROOT/plan.yaml" ]] \
+  || fail "the hook derives main's plan somewhere other than <state>/../plan.yaml: $(planpath main)"
+mkdir -p "$STATE/xcheck"
+printf 'STATE-XCHECK-MARKER\n' > "$STATE/xcheck/STATE.md"
+printf 'XCHECK-PLAN\n' > "$STATE/xcheck/plan.yaml"
+[[ $(planpath xcheck) == "$STATE/xcheck/plan.yaml" ]] \
+  || fail "the hook does not derive a project role's plan beside its STATE.md: $(planpath xcheck)"
+[[ $(planpath '' CTX_ROLE=xcheck) == "$STATE/xcheck/plan.yaml" ]] \
+  || fail 'CTX_ROLE does not reach the derivation'
+[[ $(planpath '' PI_CTL_NAME=vbpub-xcheck) == "$STATE/xcheck/plan.yaml" ]] \
+  || fail 'a managed pane PI_CTL_NAME alias does not reach the derivation'
+[[ $(planpath) == "$ROOT/plan.yaml" ]] \
+  || fail 'a session with no role carrier does not fall back to main'
+[[ $(planpath '' PI_CTL_NAME=vbpub-main-controller) == "$ROOT/plan.yaml" ]] \
+  || fail 'the main controller long name does not resolve to main'
+rr xcheck
+contains "$O" "$STATE/xcheck/plan.yaml [PLAN (the plan this role owns)]" \
+  'the reader prints the path the hook derived (one derivation, two languages)'
+rm -rf -- "$STATE/xcheck"
+
+# --- 2c. a role created only by its STATE.md is immediately readable and advertised -------------
+mkdir -p "$STATE/freshrole"
+printf 'STATE-FRESHROLE-MARKER\n' > "$STATE/freshrole/STATE.md"
+rr freshrole
+[[ $RC == 0 ]] || fail "fresh role with only STATE.md exited $RC, not 0"
+contains "$O" 'STATE-FRESHROLE-MARKER' 'a never-before-seen role is derived from its STATE.md alone'
+rr unlisted-role
+[[ $RC == 2 ]] || fail "unlisted role probe exited $RC, not 2"
+usage_line=$(grep '^usage:' "$ROOT/err") || fail 'unknown-role refusal has no usage line'
+advertised=${usage_line#*<}; advertised=${advertised%>}
+[[ "|$advertised|" == *'|freshrole|'* ]] || fail 'usage omitted the newly created on-disk role'
+IFS='|' read -r -a advertised_roles <<< "$advertised"
+for advertised_role in "${advertised_roles[@]}"; do
+  rr "$advertised_role"
+  [[ $RC == 0 ]] || fail "usage advertised '$advertised_role', but the reader refused it (exit $RC)"
+done
+rm -- "$STATE/freshrole/STATE.md"
+rr freshrole
+[[ $RC == 2 ]] || fail "a role after deleting its STATE.md exited $RC, not 2"
+contains "$ROOT/err" 'write .controller-state/freshrole/STATE.md' 'deleting STATE.md makes the role refuse with its remedy'
+not_contains "$ROOT/err" '|freshrole|' 'a role without STATE.md is no longer advertised'
+rmdir "$STATE/freshrole"
 
 # --- 2c. a NEWEST-FIRST handover (the highest #N wins, not the last line) -------------------------
 # platform appends (oldest first); a project trove may prepend. "#N is newest" is the
@@ -234,6 +436,33 @@ contains "$O" "[PRIME] ($size B, cap 50 B) ==" 'the header carries the real size
 contains "$O" 'HEADPART' 'a head slice keeps its start'
 not_contains "$O" 'TAILPART' 'a head slice is cut at the cap'
 contains "$O" "[... TRUNCATED: $((size - 50)) B omitted after the first 50 B (cap)" 'the cut is marked visibly'
+
+# --- 4b. AGC-71/D5: a truncated HEAD slice announces the loss at the TOP, too -------------------------
+# The bottom marker alone is honest only to a reader who reaches it; a slice's first screen is what
+# a skimming successor uses. Measured case: a 16,746 B plan.yaml under a 1,312 B cap showed ONLY the
+# front matter (updated:/role:/main_head:), and everything operative began below a cut that looked
+# like a complete document. So the notice is a HEADER line (it must not eat the cap), and it NAMES
+# what is not shown instead of only counting bytes.
+PLAN_CAP=200
+{ printf 'PLAN-START-'; printf 'y%.0s' $(seq 1 $((PLAN_CAP - 11 - 16))); printf 'CAP-END-SENTINEL'; printf '\ngoal: OPERATIVE-BELOW-CUT\nBODY-SECRET-BELOW-CUT\n'; } > "$ROOT/plan.yaml"
+rr main RESUME_READ_CAP_PLAN=$PLAN_CAP
+notice_line=$(grep -n -m1 -F "TRUNCATED: only the first $PLAN_CAP B" "$O" | cut -d: -f1)
+content_line=$(grep -n -m1 -F 'PLAN-START-' "$O" | cut -d: -f1)
+[[ -n $notice_line && -n $content_line ]] || fail 'the top truncation notice or the plan content is missing'
+(( notice_line < content_line )) || fail 'the truncation notice did not appear above the first content byte'
+contains "$O" 'the rest of this file is NOT shown' 'the top notice says WHAT is not shown, not only how many bytes'
+contains "$O" 'omitted below: "goal: OPERATIVE-BELOW-CUT"' 'the top notice names an operative key that sits below the cut'
+# The notice is a HEADER: the slice still delivers its FULL cap of CONTENT. The sentinel ends at the
+# cap'th byte by construction, so it must print; the body after it must not.
+contains "$O" 'CAP-END-SENTINEL' 'the top notice consumed the cap: the 200th content byte was lost'
+not_contains "$O" 'BODY-SECRET-BELOW-CUT' 'content past the cap leaked below the cut'
+contains "$O" 'B omitted after the first 200 B (cap)' 'the bottom marker stays for a reader who reaches it'
+# A slice WITHIN its cap is byte-identical to today: header, then the whole text, NO notice.
+rr main RESUME_READ_CAP_PLAN=100000 RESUME_READ_TOTAL=0
+not_contains "$O" 'TRUNCATED' 'a slice within its cap grew a notice'
+contains "$O" 'PLAN-START-' 'a within-cap slice keeps its start'
+contains "$O" 'BODY-SECRET-BELOW-CUT' 'a within-cap slice is printed whole'
+
 rr main RESUME_READ_CAP_SECTION8=60
 contains "$O" 'S8-LINE-60' 'a tail slice keeps its newest end'
 not_contains "$O" 'S8-LINE-21' 'a tail slice is cut at the cap'
@@ -241,6 +470,35 @@ contains "$O" 'TRUNCATED: the first' 'the tail cut is marked visibly'
 rr main RESUME_READ_CAP_BLOCK=40 RESUME_READ_CAP_UPDATES=30
 contains "$O" "RESUME HERE #2 block" 'a capped block keeps its header'
 contains "$O" 'TRUNCATED' 'a capped block is marked'
+# --- BOTH WAYS (operator 2026-12-18): the handover block may be read FULLER on request ------------
+# The declared cap keeps its value and stays in `fit_caps`; a SIBLING knob (`CAP_BLOCK_EXTRA`) is
+# deliberately NOT in `fit_caps`, so it can never grow any role's default read. It is printed only
+# when the caller also sets `RESUME_READ_BLOCK_EXTRA=1`. The fixture is truncated by SHRINKING the
+# cap, not by growing the file: the existing fixture block then overflows for real, which is what
+# makes this a witness rather than a skip. (The first attempt at this witness grew the fixture and
+# broke the `lines 6-9` header assertion at :103 -- CTL-143.)
+rr main RESUME_READ_CAP_BLOCK=40 RESUME_READ_CAP_UPDATES=30
+cp -- "$O" "$ROOT/extra-off"
+not_contains "$O" '[... EXTRA' 'the opt-in tail is printed WITHOUT the opt-in flag'
+not_contains "$O" 'BODY-LINE-TWO' 'the capped block is cut exactly where the cap says'
+# the knob ALONE is inert: setting it without the flag is byte-identical to the default read
+rr main RESUME_READ_CAP_BLOCK=40 RESUME_READ_CAP_UPDATES=30 RESUME_READ_CAP_BLOCK_EXTRA=400
+cmp -s "$O" "$ROOT/extra-off" || fail 'an EXTRA knob with no opt-in flag changed the default read'
+# the opt-in prints the bytes the cap cut, and the DECLARED cap it was judged against still shows
+rr main RESUME_READ_CAP_BLOCK=40 RESUME_READ_CAP_UPDATES=30 RESUME_READ_BLOCK_EXTRA=1 RESUME_READ_CAP_BLOCK_EXTRA=400
+contains "$O" 'cap 40 B' 'the opt-in read still states the declared cap'
+contains "$O" 'BODY-LINE-TWO' 'the opt-in prints the tail the cap cut'
+contains "$O" '[... EXTRA ended: at most 400 B beyond the 40 B cap ...]' 'the opt-in states its own bound'
+contains "$O" 'TRUNCATED' 'the opt-in keeps the truncation notice, so the cut is still visible'
+not_contains "$O" 'LATER-SECTION-MARKER' 'the opt-in stops at the block, never at the file'
+# the tail is BOUNDED by the sibling knob, not by whatever the file happens to hold
+rr main RESUME_READ_CAP_BLOCK=40 RESUME_READ_CAP_UPDATES=30 RESUME_READ_BLOCK_EXTRA=1 RESUME_READ_CAP_BLOCK_EXTRA=30
+contains "$O" '[... EXTRA (opt-in)' 'a small bound still prints the extra markers'
+not_contains "$O" 'BODY-LINE-TWO' 'the extra tail is cut at the sibling knob, not at the file end'
+# a slice that does NOT overflow gains no extra: the flag is eligible per-SLICE, and a condition on
+# the slice LABEL would never fire (the label is text, not a kind -- measured defect)
+rr main RESUME_READ_CAP_BLOCK=100000 RESUME_READ_BLOCK_EXTRA=1 RESUME_READ_CAP_BLOCK_EXTRA=400 RESUME_READ_TOTAL=0
+not_contains "$O" '[... EXTRA' 'a within-cap block grows no opt-in tail'
 rr main RESUME_READ_CAP_PRIME=100000
 [[ $(grep -c 'TAILPART' "$O") == 1 ]] || fail 'a slice under its cap is not printed whole'
 # The caps are CONFIGURATION, so a host sets them in controller.local.env instead
@@ -253,6 +511,30 @@ contains "$O" "[PRIME] ($size B, cap 50 B) ==" 'a cap from controller.local.env 
 not_contains "$O" 'TAILPART' 'the host-configured cap cuts the slice'
 
 # --- 5. programme directory override, exit 2, read-only ----------------------------------------------
+# --- 4c. AGC-71/T1: the cap `ctl compact` reports is the cap this reader PRINTS ----------------------
+# The receipt used to report the DECLARED cap (an 11,618 B STATE "within" 15,000 B) while this reader
+# printed that same file at 13,125 B. ONE arithmetic, two callers; here they are held against one
+# another on a role that HAS a DECISIONS.md (the scaling case), and on one that does not.
+printf '## DEC-001 - a rule\nstatus: binding\n' > "$STATE/platform/DECISIONS.md"
+rr platform
+printed=$(grep -m1 -oE '\[STATE\] \([0-9]+ B, cap [0-9]+ B\)' "$O" | grep -oE 'cap [0-9]+ B' | grep -oE '[0-9]+')
+expected=$(authority_cap state platform 1)
+[[ -n $printed && $printed == "$expected" ]] \
+  || fail "ctl compact's effective STATE cap ($expected) is not the cap the reader printed ($printed)"
+# Without a DECISIONS.md the decision share is not spent and nothing scales: the fix is not "always
+# print the smaller number".
+rm -f "$STATE/platform/DECISIONS.md"
+rr platform
+printed=$(grep -m1 -oE '\[STATE\] \([0-9]+ B, cap [0-9]+ B\)' "$O" | grep -oE 'cap [0-9]+ B' | grep -oE '[0-9]+')
+expected=$(authority_cap state platform 0)
+state_declared=$(awk -F= '$1 == "RESUME_READ_CAP_STATE" { print $2; exit }' "$CONTROLLER_DIR/.env.controller")
+# The committed default, not a literal: STATE and BLOCK are one budget (the plain topic shape sums
+# to exactly the total so nothing scales), so raising BLOCK lowers STATE and a pinned number here
+# would fail for a reason that is not the defect this check exists for.
+[[ $printed == "$expected" && $printed == "$state_declared" ]] \
+  || fail "an absent DECISIONS.md must not scale the STATE cap: printed=$printed expected=$expected declared=$state_declared"
+
+# --- 5. programme directory override, exit 2, read-only ----------------------------------------------
 mkdir -p "$STATE/PROGRAM-OTHER"
 printf 'OTHER-PRIME\n' > "$STATE/PROGRAM-OTHER/PRIME-main-controller.md"
 before=$(tree_sum)   # no fixture changes from here on: everything below must leave the trees as they are
@@ -263,16 +545,13 @@ for role in '' bogus Main platform/../core ../x 'platform core' 'core assay'; do
   rc=$?
   [[ $rc == 2 ]] || fail "role '$role' exited $rc, not 2"
   [[ ! -s $O ]] || fail "role '$role' printed on stdout"
-  # NOT the full program name: the script prints ${0##*/}, so a mutant copy is named
-  # differently and would fail this assertion whatever it mutated -- killing it for a
-  # reason unrelated to its guarantee. Assert the role list, which is the behaviour.
-  contains "$ROOT/err" '<main|platform|core|assay|hostobs|edge|rollback|cmru>' "role '$role' prints the usage"
+  contains "$ROOT/err" 'usage:' "role '$role' prints the usage"
 done
 [[ $(tree_sum) == "$before" ]] || fail 'resume-read.sh changed a file of the state or the repository'
 ! grep -qE '\b(curl|wget|ssh|nc|git +(fetch|pull|push))\b' "$SCRIPT" || fail 'resume-read.sh must stay offline'
 
 # --- 6. the output budget (M3): the Bash tool persists anything above about 30,000 characters, so the
-# default caps of every role must sum within RESUME_READ_TOTAL (26500 B) and a real read must stay
+# default caps of every role must sum within RESUME_READ_TOTAL (28000 B) and a real read must stay
 # under it. The numbers are read from the committed default set (`.env.controller`), which is the
 # one place a default may live since the config sweep; a copy here would drift silently.
 defaults() { # defaults <SLICE>...: the committed default of each cap
@@ -281,23 +560,69 @@ defaults() { # defaults <SLICE>...: the committed default of each cap
     awk -F= -v n="RESUME_READ_$name" '$1 == n { print $2; exit }' "$CONTROLLER_DIR/.env.controller"
   done
 }
-caps_main="$(defaults CAP_PRIME CAP_BLOCK CAP_UPDATES CAP_SECTION8 CAP_DECISIONS CAP_GIT)"
-caps_topic="$(defaults CAP_STATE CAP_BLOCK CAP_UPDATES CAP_SUCCESSOR CAP_PRIME CAP_HEADINGS CAP_SECTION8)"
-caps_plain="$(defaults CAP_STATE CAP_SUCCESSOR CAP_PRIME CAP_HEADINGS CAP_SECTION8)"
+caps_main="$(defaults CAP_PRIME CAP_PLAN CAP_BLOCK CAP_UPDATES CAP_SECTION8 CAP_DECISIONS CAP_GIT)"
+# A topic's slices are the seven below PLUS the DECISIONS slice when the file exists, so the
+# widest shape has to count it: leaving it out let a cap that is printed on every read of a
+# tree with DECISIONS.md (the common case) go unmeasured here.
+caps_topic="$(defaults CAP_STATE CAP_PLAN CAP_BLOCK CAP_UPDATES CAP_SUCCESSOR CAP_PRIME CAP_HEADINGS CAP_SECTION8 CAP_DECISION_FILE)"
+caps_plain="$(defaults CAP_STATE CAP_PLAN CAP_SUCCESSOR CAP_PRIME CAP_HEADINGS CAP_SECTION8 CAP_DECISION_FILE)"
 TOTAL=$(defaults TOTAL)
+CAP_STATE_WANTED=$(defaults CAP_STATE)
 [[ $TOTAL =~ ^[0-9]+$ ]] || fail "RESUME_READ_TOTAL is not a number: $TOTAL"
 (( TOTAL > 0 )) || fail "RESUME_READ_TOTAL is not positive: $TOTAL"
-(( TOTAL <= 27000 )) || fail "the output budget must stay under the 30,000-character inline limit: $TOTAL"
+# The budget is the widest shape that prints WITHOUT scaling (the plain topic, whose caps sum to
+# exactly TOTAL) plus the headers and truncation markers of a fully truncated read: one is ~150 B,
+# measured 745 B over the 8 slices of the main read (2026-12-16), so 1,500 B is a safe allowance and
+# TOTAL + that stays under the Bash tool's ~30,000-character inline limit.
+(( TOTAL <= 28500 )) || fail "the output budget plus the ~1,500 B of headers/markers must stay under the 30,000-character inline limit: $TOTAL"
+(( TOTAL >= 1500 )) || fail "the output budget must leave room for the headers: $TOTAL"
 # (the three role shapes: main, the widest topic, and the plain topic without a HANDOFF slice)
+# The invariant is the one the runtime promises: what a role PRINTS fits the budget. A shape
+# whose written caps exceed it is legal and is scaled proportionally by fit_caps (the widest
+# topic shape does exactly that when a DECISIONS.md is present: the operator's 15000 B STATE
+# cap plus a 4000 B decision slice cannot both fit 28000). Asserting the raw sum instead made
+# this guard assert something the tool never promised, and a cap that was scaled away on
+# every read went unnoticed. So: apply the same arithmetic, then bound the result.
 budget_check() { # budget_check <role> <caps>
-  local total
-  total=$(awk '{ total += $1 } END { print total + 0 }' <<< "$2")
-  [[ $total =~ ^[0-9]+$ ]] || fail "the $1 default caps are not numbers: $2"
-  (( total <= TOTAL )) || fail "the $1 default caps sum to $total B, over the $TOTAL B budget: $2"
+  local caps=$2 sum scale=0 scaled total
+  sum=$(awk '{ total += $1 } END { print total + 0 }' <<< "$caps")
+  [[ $sum =~ ^[0-9]+$ ]] || fail "the $1 default caps are not numbers: $caps"
+  (( sum > TOTAL )) && scale=$((sum - TOTAL))
+  scaled=$(awk -v s="$sum" -v k="$scale" '{ printf "%d\n", $1 - ($1 * k + s - 1) / s }' <<< "$caps")
+  total=$(awk '{ total += $1 } END { print total + 0 }' <<< "$scaled")
+  (( total <= TOTAL )) || fail "the $1 default caps do not fit the $TOTAL B budget even after scaling: $total from $caps"
 }
 budget_check main "$caps_main"
 budget_check topic "$caps_topic"
 budget_check plain "$caps_plain"
+# The regression this shape now guards: a slice that is NOT printed must not consume budget.
+# On a topic tree with no DECISIONS.md the STATE cap has to arrive at its configured value, not
+# at a share of it (it used to arrive at 13032 of 15000, and the oversize WARN compares against
+# the scaled cap, so the cut was invisible).
+mkdir -p "$STATE/platform"
+{ printf '## Now\n'; printf 'no-decision-slice-%s\n' $(seq 1 700); } > "$STATE/platform/STATE.md"
+rm -f "$STATE/platform/DECISIONS.md"
+rr platform
+contains "$O" "cap ${CAP_STATE_WANTED} B) ==" 'an absent DECISIONS.md does not shrink the STATE cap'
+{ printf '## Now\n'; printf 'with-decision-slice-%s\n' $(seq 1 700); } > "$STATE/platform/STATE.md"
+printf '## DEC-001 — the rule\nstatus: binding\n\nthe slice is printed\n' > "$STATE/platform/DECISIONS.md"
+rr platform
+not_contains "$O" "cap ${CAP_STATE_WANTED} B) ==" 'a present DECISIONS.md shares the budget (STATE is scaled below its cap)'
+# The PLAN cap is a slice every role prints, so it is counted on every read. The witness that it
+# IS counted: on this scaled shape its own cap arrives BELOW its written value. A cap left out of
+# the fit_caps sum would arrive as written -- the regression that let a slice steal from STATE
+# silently (CAP_PLAN is new, so this is the assertion that binds it into the arithmetic).
+CAP_PLAN_WANTED=$(defaults CAP_PLAN)
+[[ -n $CAP_PLAN_WANTED && $CAP_PLAN_WANTED != 0 ]] || fail 'RESUME_READ_CAP_PLAN is missing from the committed defaults'
+# A plan file MUST exist here: an absent plan prints `none` with no cap text, and a witness checked
+# against a header that carries no cap is VACUOUS (it would pass with the cap removed from the sum).
+printf 'updated: 2026-12-16\nrole: platform\nPLAN-PLATFORM-MARKER\n' > "$STATE/platform/plan.yaml"
+rr platform
+contains "$O" "$STATE/platform/plan.yaml [PLAN (the plan this role owns)] (" \
+  'the plan slice of a scaled shape carries its size and cap (the witness below needs both)'
+not_contains "$O" "cap ${CAP_PLAN_WANTED} B) ==" 'the PLAN cap is counted in the fit_caps sum (it is scaled below its cap)'
+rr main
+contains "$O" "cap ${CAP_PLAN_WANTED} B) ==" 'main prints the PLAN cap as written (its shape fits the budget)'
 # a budget below the requested caps scales them down (proportionally, in whole bytes)
 rr main RESUME_READ_TOTAL=100 RESUME_READ_CAP_PRIME=1000
 premain=$(grep -E '^== .*\[PRIME\] ' "$O" | sed -n -E 's/.*cap ([0-9]+) B\) ==$/\1/p')
@@ -310,12 +635,64 @@ contains "$O" 'cap 50 B' 'RESUME_READ_TOTAL=0 disables the scaling'
 rr main
 [[ $RC == 0 ]] || fail 'main failed'
 bytes=$(wc -c < "$O")
-[[ ${bytes//[[:space:]]/} -le 26000 ]] || fail "the main read is $bytes B, over the output budget"
+[[ ${bytes//[[:space:]]/} -le $((TOTAL + 1500)) ]] || fail "the main read is $bytes B, over the output budget ($TOTAL B) plus its headers"
 { printf '## Now\n'; printf 'state-line-%s-aaaaaaaaaaaaaaaa\n' $(seq 1 1200); } > "$STATE/platform/STATE.md"
 rr platform
 [[ $RC == 0 ]] || fail 'platform failed on a large STATE.md'
 bytes=$(wc -c < "$O")
-[[ ${bytes//[[:space:]]/} -le 26000 ]] || fail "the platform read is $bytes B, over the output budget"
+# This fixture truncates five of the platform slices at their caps, so it is the near-worst case the
+# header/marker allowance above is measured against.
+[[ ${bytes//[[:space:]]/} -le $((TOTAL + 1500)) ]] || fail "the platform read is $bytes B, over the output budget ($TOTAL B) plus its headers"
+# ── THE OPT-IN READ IS ALSO A READ, and it must fit the SAME budget (CTL-148/S3) ─────────────
+# `RESUME_READ_CAP_BLOCK_EXTRA` is applied AFTER `fit_caps`, so it is the one allowance in this
+# reader that is not scaled -- and NOTHING measured a read with it on. Measured 2026-12-18: the
+# widest topic read reaches 29,100 content bytes before the ~1,500 B of headers and markers, which
+# is inside the tool's ~30,000 limit by only ~400 B. A future cap change could spend that margin
+# silently, so the flag now has its own bound rather than an argument about it.
+rr platform
+cp -- "$O" "$ROOT/optin-off"
+# The flag must actually PRINT a tail, which needs the block CUT -- and the BOUND can only bite when
+# every other slice is at its cap too. An earlier version of this witness asserted the bound against
+# `platform`'s tiny fixture and MUTATING the shipped EXTRA to 9000 still PASSED: nothing was cut, so
+# the tail never printed and the read never approached the limit. This fixture saturates every slice.
+{ printf '## RESUME HERE #13 (opt-in fixture)\n'; printf 'OPT-IN-BLOCK-%s\n' $(seq 1 900); } \
+  > "$STATE/platform/HANDOFF.md"
+python3 -I - "$STATE/platform/STATE.md" "$STATE/platform/DECISIONS.md" \
+  "$STATE/platform/plan.yaml" "$PROG/PROGRAM.md" "$STATE/handovers/vbpub-platform-successor.md" <<'PY'
+import sys, pathlib
+state, decisions, plan, program, successor = (pathlib.Path(arg) for arg in sys.argv[1:6])
+state.write_text('## Now\n' + ''.join(f'sl-{i}-' + 'a' * 40 + '\n' for i in range(2000)))
+decisions.write_text('## DEC-001\nstatus: binding\n\n' + 'D' * 8000 + '\n')
+plan.write_text('updated: x\nrole: platform\n' + ''.join(f'pk-{i}: v\n' for i in range(900)))
+program.write_text('## 1. a\n## 2. b\n## 3. c\n' + ''.join(f'p8-{i}\n' for i in range(2000)))
+successor.write_text('S' * 4000 + '\n')
+PY
+rr platform RESUME_READ_BLOCK_EXTRA=1
+[[ $RC == 0 ]] || fail "an opt-in read failed: $RC"
+contains "$O" '[... EXTRA (opt-in)' 'the widest opt-in read actually exercises the tail'
+bytes=$(wc -c < "$O")
+# MEASURED at this exact shape 2026-12-18: 28,286 B with the shipped 1,100 B EXTRA, and 30,770 B
+# with a 9,000 B one -- which is over the tool's ~30,000 limit. So this bound distinguishes a
+# reasonable EXTRA from one that silently breaks the single-output contract.
+[[ ${bytes//[[:space:]]/} -le $((TOTAL + 1500)) ]] || fail "the WIDEST opt-in read is $bytes B, over the output budget ($TOTAL B) plus its headers"
+bytes=$(wc -c < "$O")
+[[ ${bytes//[[:space:]]/} -le $((TOTAL + 1500)) ]] || fail "the OPT-IN read is $bytes B, over the output budget ($TOTAL B) plus its headers -- the EXTRA allowance is not free"
+# The tail prints ONLY where the block was actually cut (the both-ways witnesses at :488-500 prove
+# that direction). Here the point is the BOUND: the widest read must still fit the budget with the
+# flag ON, which nothing measured before.
+contains "$O" '[STATE]' 'the opt-in read still prints its slices'
+# UNDO THE SATURATION. The DECISIONS-absence assertions further down run on this same role, and a
+# DECISIONS.md left here would make them report a slice that is present by FIXTURE, not by defect.
+rm -f "$STATE/platform/DECISIONS.md"
+# PROGRAM.md must be RESTORED, not merely left saturated: the next assertions require its
+# `## 8.` heading (a section-8 slice with no heading reports MISSING, which read as a DECISIONS
+# defect -- that misdiagnosis is why this restore is explicit rather than assumed).
+{
+  printf '# Programme\n## 0. Why\nZERO-BODY\n## 1. Binding\nONE-BODY\n## 2. Process\nTWO-BODY\n## 3. Topics\nTHREE-BODY\n## 4. Sub-controllers\nFOUR-BODY\n'
+  printf '## 8. State log (newest last)\n'
+  for n in $(seq 1 60); do printf 'S8-LINE-%d\n' "$n"; done
+  printf '## 9. After\nNINE-MARKER\n'
+} > "$PROG/PROGRAM.md"
 # the one-line STATE.md warning: it names the real size and the cap the owner has to fit
 [[ $(grep -c 'WARN STATE.md is' "$O") == 1 ]] || fail 'an oversized STATE.md does not get exactly one WARN line'
 grep -E '^WARN STATE\.md is [0-9]+ B, cap [0-9]+ B: shorten it' "$O" > /dev/null \
@@ -324,4 +701,50 @@ grep -E '^WARN STATE\.md is [0-9]+ B, cap [0-9]+ B: shorten it' "$O" > /dev/null
 rr platform
 not_contains "$O" 'WARN STATE.md is' 'a STATE.md under its cap is not warned about'
 
-echo 'PASS resume-read: slices per role, caps, MISSING, successor-newer rule, exit 2, read-only'
+# A DECISIONS.md, when it exists, is read as its own slice; when absent, it prints nothing and does
+# not become a MISSING line (a topic that keeps its decisions in STATE is normal, not broken).
+printf '## DEC-001 — the rule\nstatus: binding\n\nnever push without a lane\n' > "$STATE/platform/DECISIONS.md"
+rr platform
+contains "$O" 'DECISIONS (binding; valid until revoked or changed)' 'a DECISIONS.md gets its own labelled slice'
+contains "$O" 'never push without a lane' 'the decision text reaches the successor'
+rm -f "$STATE/platform/DECISIONS.md"
+rr platform
+not_contains "$O" 'DECISIONS' 'an absent DECISIONS.md prints no slice'
+not_contains "$O" 'MISSING' 'an absent DECISIONS.md is not a MISSING slice'
+
+# ── AGC-41 item 2: `--prime <role>` is for a controller that has NEVER been handed over ──────
+# The failure it exists to prevent was measured 2026-12-16: a fresh project controller was handed
+# the MAIN controller's FIRST ACTION and told to do another project's gate work. So the witness has
+# TWO halves -- the NEGATIVE (no other project's material appears) and the POSITIVE (the missing
+# files ARE named). On its own, either half can pass for the wrong reason: a verb that printed
+# nothing would pass every negative, and one that printed main's handover would pass a positive
+# that only checked for the word 'MISSING'.
+mkdir -p "$STATE/brand-new"
+rr_prime() { RESUME_READ_STATE="$STATE" RESUME_READ_REPO="$ROOT/repo" "$SCRIPT" --prime "$1" > "$O" 2>&1; RC=$?; }
+rr_prime brand-new
+[[ $RC == 0 ]] || fail "--prime exited $RC on a role with no state: $(cat "$O")"
+# POSITIVE: the three things a new controller must be told are missing, named.
+contains "$O" 'MISSING  brand-new/STATE.md' 'the absent STATE.md is NAMED as missing'
+contains "$O" 'MISSING  brand-new/plan.yaml' 'the absent plan is NAMED as missing'
+contains "$O" 'MISSING  brand-new/HANDOFF.md' 'the never-written handover is NAMED as missing'
+contains "$O" 'WHERE YOUR STATE GOES' 'the state directory contract is stated'
+contains "$O" 'DOCTRINE POINTERS' 'the doctrine pointers are given'
+contains "$O" 'WORKFLOW LOOP' 'the workflow loop is given'
+# NEGATIVE: never another project's material. main's handover carries a hostile first action in
+# this fixture, and the role slice must not reach it.
+not_contains "$O" 'HOSTILE-PRIME-MAIN-ACTION' '--prime does not print MAIN first action' "$O"
+not_contains "$O" 'PRIME-main-controller' '--prime does not print the main PRIME file' "$O"
+# The path must be the ROLE's, not the literal argument: measured defect -- a combined `local`
+# declaration produced `<state>/--prime/PROMPT.md` because bash expands every word before assigning.
+contains "$O" "$STATE/brand-new/PROMPT.md" 'the PROMPT.md pointer is the ROLE path, not the literal --prime'
+# An EXISTING role reports PRESENT rather than claiming everything is missing.
+rr_prime platform
+contains "$O" 'PRESENT  platform/STATE.md' 'an existing role STATE.md is reported PRESENT'
+not_contains "$O" 'MISSING  platform/STATE.md' 'an existing role STATE.md is not called missing'
+# Refusals: main is not a prime case, and a name that is not a plain role is rejected BEFORE any path.
+rr_prime main
+[[ $RC == 2 ]] || fail "--prime main exited $RC, expected 2"
+rr_prime '../etc'
+[[ $RC == 2 ]] || fail '--prime accepted a traversal-shaped role name'
+
+echo 'PASS resume-read: slices per role, caps, MISSING, successor-newer rule, exit 2, read-only, --prime'

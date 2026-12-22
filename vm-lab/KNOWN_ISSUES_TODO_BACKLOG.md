@@ -79,14 +79,14 @@ Offer the QEMU image through a ciu service instead of a local `docker build`, so
 
 ## VML-BL-11 — TrueNAS docs miss the read-only cgroup and D-Bus mount requirement
 
-**State:** closed · **Severity:** low · **Owner:** vm-lab · **Links:** scripts/truenas/docs/CONSUMERS.md, scripts/truenas/docs/DESIGN-GUIDE.md, scripts/truenas/tcg_vm.py
+**State:** closed · **Severity:** low · **Owner:** vm-lab · **Links:** truenas/unchained/docs/CONSUMERS.md, truenas/unchained/docs/DESIGN-GUIDE.md, truenas/unchained/tcg_vm.py
 
-**Problem.** The TrueNAS docs (`scripts/truenas/docs/CONSUMERS.md`, `scripts/truenas/docs/DESIGN-GUIDE.md`) do not mention the read-only cgroup and D-Bus mount requirement that `tcg_vm.py` inherits from vm-lab. No TrueNAS test covers the new scope path, and `host_pid_cgroup` still needs `/hostproc`. **Wanted.** Document the mounts, add a test for the scope path, and decide whether `host_pid_cgroup` keeps the `/hostproc` requirement.
+**Problem.** The TrueNAS docs (`truenas/unchained/docs/CONSUMERS.md`, `truenas/unchained/docs/DESIGN-GUIDE.md`) do not mention the read-only cgroup and D-Bus mount requirement that `tcg_vm.py` inherits from vm-lab. No TrueNAS test covers the new scope path, and `host_pid_cgroup` still needs `/hostproc`. **Wanted.** Document the mounts, add a test for the scope path, and decide whether `host_pid_cgroup` keeps the `/hostproc` requirement.
 
 **Closed 2026-12-13.** TrueNAS documentation now names the single
 `io.vbpub.hostctx=1` inspector, the read-only `/sys/fs/cgroup` and
 `/run/dbus/system_bus_socket` mounts, and the systemd D-Bus scope path.
-`scripts/truenas/tests/test_tcg_vm.py` proves the current TrueNAS verification
+`truenas/unchained/tests/test_tcg_vm.py` proves the current TrueNAS verification
 uses that scope and never calls `host_pid_cgroup`. The helper keeps its
 `/hostproc/<pid>/cgroup` contract for explicit callers, but no current TrueNAS
 start path depends on `/hostproc`.
@@ -205,7 +205,18 @@ start path depends on `/hostproc`.
 
 ## VML-BL-33 — `start` cannot tell a Secure Boot guest from a plain one
 
-**State:** open · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/src/vm_lab/core.py, vm-lab/README.md#secure-boot-firmware, DR-186
+**State:** closed (merged `33b00f474`; `--secure-boot` and `validate_secure_boot_firmware` at `core.py:2297-2341`, four tests at `vm-lab/tests/test_vm_lab.py:554-644`) · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/src/vm_lab/core.py, vm-lab/README.md#secure-boot-firmware, DR-186
+
+**Closed 2026-12-14.** Every item under *Wanted* is delivered: `start --secure-boot` refuses before the
+admission lock, Docker or any state write (`cmd_start` calls `validate_secure_boot_firmware` at
+`core.py:2348`, above `vm_start_admission_lock` at `:2349`); the CODE must resolve to `OVMF_CODE_4M.secboot.fd` and
+the VARS must carry the `Microsoft Corporation` marker, each with its own refusal naming the plain pair;
+the refuse/accept paths are covered by four tests using the two real firmware pairs as fixtures; and
+`CHANGES.md` carries the entry. The residual limitation is **unchanged and deliberate**: the check is a
+filename resolution plus a byte-marker count, so a plain file renamed `.secboot.fd` with a pasted marker
+would still pass. The in-guest `mokutil --sb-state` half of that stronger claim belongs to DR-186, not
+here. The line reading **open** above was stale for as long as the merge has existed; the code was never
+missing.
 
 **Problem.** `start` stages the caller's `--ovmf-code` / `--ovmf-vars` into the guest state directory unchanged and never looks at which firmware build they are. A guest meant to prove a signed Secure Boot chain is therefore only SB if the caller happened to pass the SB pair (`OVMF_CODE_4M.secboot.fd` + `OVMF_VARS_4M.ms.fd`); with the plain pair (`OVMF_CODE_4M.fd` + `OVMF_VARS_4M.fd`) it boots with Secure Boot OFF and looks identical from the outside — the disk still boots, so nothing signals the miss. This bit the debian-rollback m1-20261201 run: its OVMF was byte-identical to the plain `OVMF_CODE_4M.fd`, so every SB claim would have been false. The README now documents the pair and a pre-run check (the `Microsoft Corporation` count in the VARS file), but documentation alone leaves the silent failure reachable from `start`.
 
@@ -239,3 +250,28 @@ lease, and **self-proves** with `NO-DHCP-FIXTURE-ARMED iface=<name> egress_filte
 ingress_filters=<n>`, which must appear in the serial log of any run claiming no-DHCP. Teardown
 (`poc/dr189-review-fixture-teardown.sh`) had the same hard-coded `eth0` defect in its own right and now
 reads the armed interface back out of the marker file.
+
+## VML-BL-36 — `status` reports another guest's disk for a stopped container
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** vm-lab/src/vm_lab/core.py (`cmd_status`), vm-lab/tests/test_vm_lab_disk.py, DR-193
+
+**Problem.** `cmd_status` reads the disk fields from the `--state-dir` it was handed (`describe_state_disk`,
+over an unrelated `state_dir`), and compares that directory's identity with the container's state label
+**only inside `if state.get("Running")`**. For a stopped container the comparison is skipped entirely, so
+`vm-lab status deb1 --state-dir <another guest's dir>` exits 0 and reports that other guest's
+`disk_format`/`disk_file` as `deb1`'s. The identity comparison that would catch it already exists and is
+already used by `cmd_stop`; only the stopped `status` path omits it. The defect is **pinned by a test**:
+`test_status_prints_the_disk_format_and_file` (`test_vm_lab_disk.py:456-459`) calls `cmd_status` for a
+stopped `deb1` with a separate `overlay-guest` directory and *asserts* that its QCOW2 file is reported,
+so the wrong behaviour is certified rather than merely untested. Every other `state_dir` consumer
+(`start`, `stop`) resolves it `strict=True` and compares the label; `status` is the one that does not.
+**Blast:** an operator or script can associate another guest's disk with the named stopped guest and act
+on it — a backup from the wrong disk, a resume onto the wrong base, or a repair decision about a disk the
+named guest never had.
+
+**Wanted.** Resolve and identify the state directory whenever `state_dir` is supplied, for running AND
+stopped containers, and refuse a mismatch before any disk field is placed in the result, naming the
+requested container and the supplied path. Keep the running-only `qmp_status` probe where it is. Replace
+the pinning assertion with the refusal case (mismatched dir ⇒ error), keep a passing same-identity case,
+and add a CHANGES entry. The `--state-dir` checks in the test that use an empty directory must still show
+no disk fields.
