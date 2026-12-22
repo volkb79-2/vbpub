@@ -9,6 +9,7 @@ script is run only against fake `qemu-system-x86_64` and `qemu-img` programs.
 from __future__ import annotations
 
 import dataclasses
+import errno
 import hashlib
 import json
 import os
@@ -500,13 +501,17 @@ def record_status_identity(monkeypatch) -> list[Path]:
     return calls
 
 
-def record_status_disk_description(monkeypatch) -> list[Path]:
+def record_status_disk_description(monkeypatch, before=None) -> list[Path]:
     calls: list[Path] = []
     original = vm_lab.describe_state_disk
 
-    def describe(path: Path) -> tuple[str | None, Path | None]:
+    def describe(path: Path, *, dir_fd: int | None = None) -> tuple[str | None, Path | None]:
         calls.append(path)
-        return original(path)
+        if before is not None:
+            before()
+        if dir_fd is None:
+            return original(path)
+        return original(path, dir_fd=dir_fd)
 
     monkeypatch.setattr(vm_lab, "describe_state_disk", describe)
     return calls
@@ -543,6 +548,27 @@ def test_status_refuses_another_guests_qcow2_disk_and_reports_nothing(tmp_path, 
     message = str(raised.value)
     assert "container 'deb1'" in message and str(foreign) in message
     assert identity_calls == [foreign]
+    assert disk_calls == []
+    assert capsys.readouterr().out == ""
+
+
+def test_status_names_the_supplied_symlink_and_its_resolved_foreign_directory(
+    tmp_path, capsys, monkeypatch
+):
+    owned = tmp_path / "owned"
+    owned.mkdir()
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    supplied = tmp_path / "supplied-link"
+    supplied.symlink_to(foreign, target_is_directory=True)
+    guest = stopped_status_guest(owned)
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
+    disk_calls = record_status_disk_description(monkeypatch)
+    with pytest.raises(RunnerError) as raised:
+        vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(supplied)))
+    message = str(raised.value)
+    assert "container 'deb1'" in message
+    assert str(supplied) in message and str(foreign) in message
     assert disk_calls == []
     assert capsys.readouterr().out == ""
 
@@ -626,7 +652,7 @@ def test_status_refuses_a_regular_file_at_the_state_directory_path(
         vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(state)))
     message = str(raised.value)
     assert "state directory is not a directory" in message and str(state) in message
-    assert identity_calls == [state]
+    assert identity_calls == []
     assert disk_calls == []
     assert capsys.readouterr().out == ""
 
@@ -656,6 +682,64 @@ def test_status_refuses_a_state_directory_that_disappears_after_identity(
     assert identity_calls == [state]
     assert disk_calls == []
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("replacement", ["regular-file", "foreign-directory"])
+def test_status_cli_refuses_a_path_replaced_between_validation_and_disk_discovery(
+    replacement, tmp_path, capsys, monkeypatch
+):
+    state = tmp_path / "owned"
+    state.mkdir()
+    (state / vm_lab.RAW_DISK_NAME).write_bytes(RAW_BYTES)
+    foreign = None
+    if replacement == "foreign-directory":
+        foreign = tmp_path / "foreign"
+        foreign.mkdir()
+        (foreign / vm_lab.RAW_DISK_NAME).write_bytes(b"FOREIGN-GUEST-DISK")
+    guest = stopped_status_guest(state)
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
+    moved_original = tmp_path / "moved-original"
+
+    def replace_path():
+        state.rename(moved_original)
+        if foreign is None:
+            state.write_bytes(b"replacement is no longer a directory")
+        else:
+            foreign.rename(state)
+
+    disk_calls = record_status_disk_description(monkeypatch, before=replace_path)
+    code = vm_lab.main(
+        GENERIC_PROFILE, ["status", "--name", "deb1", "--state-dir", str(state)]
+    )
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.out == ""
+    expected = (
+        "state directory is not a directory"
+        if replacement == "regular-file"
+        else "state directory does not match container 'deb1'"
+    )
+    assert expected in captured.err
+    assert disk_calls == [state]
+
+
+def test_status_cli_refuses_a_permission_denied_state_directory(tmp_path, capsys, monkeypatch):
+    state = tmp_path / "unreadable"
+    state.mkdir()
+    guest = stopped_status_guest(state)
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
+
+    def deny_open(*_args, **_kwargs):
+        raise PermissionError(errno.EACCES, "Permission denied", str(state))
+
+    monkeypatch.setattr(vm_lab.os, "open", deny_open)
+    code = vm_lab.main(
+        GENERIC_PROFILE, ["status", "--name", "deb1", "--state-dir", str(state)]
+    )
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.out == ""
+    assert f"cannot inspect state directory {state}: [Errno 13] Permission denied" in captured.err
 
 
 # --- the guest script --------------------------------------------------------------------

@@ -2921,15 +2921,52 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
     return 0
 
 
-def describe_state_disk(state_dir: Path) -> tuple[str | None, Path | None]:
+def describe_state_disk(
+    state_dir: Path, *, dir_fd: int | None = None
+) -> tuple[str | None, Path | None]:
     """The guest disk a state directory holds: ("raw", disk.raw), ("qcow2", overlay) or (None, None)."""
+
+    def is_file(name: str) -> bool:
+        if dir_fd is None:
+            return (state_dir / name).is_file()
+        try:
+            return stat.S_ISREG(os.stat(name, dir_fd=dir_fd).st_mode)
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise RunnerError(f"cannot inspect state directory {state_dir}: {exc}") from exc
+
     raw = state_dir / RAW_DISK_NAME
     overlay = state_dir / QCOW2_OVERLAY_NAME
-    if raw.is_file():
+    if is_file(RAW_DISK_NAME):
         return "raw", raw
-    if overlay.is_file():
+    if is_file(QCOW2_OVERLAY_NAME):
         return "qcow2", overlay
     return None, None
+
+
+def _state_directory_mismatch(container: str, supplied: object, resolved: Path) -> str:
+    return (
+        f"state directory does not match container {container!r}: "
+        f"supplied path {supplied!r}, resolved path {resolved}"
+    )
+
+
+def _require_state_directory_binding(
+    state_dir: Path, fd: int, supplied: object, container: str
+) -> None:
+    """Require the pathname still names the directory held by ``fd``."""
+    try:
+        named = os.stat(state_dir, follow_symlinks=False)
+        opened = os.fstat(fd)
+    except FileNotFoundError as exc:
+        raise RunnerError(f"state directory is not a directory: {state_dir}") from exc
+    except OSError as exc:
+        raise RunnerError(f"cannot inspect state directory {supplied}: {exc}") from exc
+    if not stat.S_ISDIR(named.st_mode):
+        raise RunnerError(f"state directory is not a directory: {state_dir}")
+    if (named.st_dev, named.st_ino) != (opened.st_dev, opened.st_ino):
+        raise RunnerError(_state_directory_mismatch(container, supplied, state_dir))
 
 
 def cmd_status(profile: VmProfile, args: argparse.Namespace) -> int:
@@ -2956,26 +2993,46 @@ def cmd_status(profile: VmProfile, args: argparse.Namespace) -> int:
     if state_path is not None:
         try:
             state_dir = Path(state_path).resolve(strict=True)
-            identity = state_identity(state_dir)
         except FileNotFoundError as exc:
             raise RunnerError(f"state directory is missing: {state_path}") from exc
         except OSError as exc:
             raise RunnerError(f"cannot inspect state directory {state_path}: {exc}") from exc
-        if labels.get(profile.state_label) != identity:
-            raise RunnerError(
-                f"state directory does not match container {args.name!r}: {state_dir}"
+        try:
+            state_fd = os.open(
+                state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
             )
-        if not state_dir.is_dir():
-            raise RunnerError(f"state directory is not a directory: {state_dir}")
-        disk_format, disk_file = describe_state_disk(state_dir)
-        if disk_file is not None:
-            result["disk_format"] = disk_format
-            result["disk_file"] = str(disk_file)
+        except FileNotFoundError as exc:
+            raise RunnerError(f"state directory is missing: {state_path}") from exc
+        except NotADirectoryError as exc:
+            raise RunnerError(f"state directory is not a directory: {state_dir}") from exc
+        except OSError as exc:
+            raise RunnerError(f"cannot inspect state directory {state_path}: {exc}") from exc
+        try:
+            try:
+                identity = state_identity(state_dir)
+            except FileNotFoundError as exc:
+                raise RunnerError(f"state directory is not a directory: {state_dir}") from exc
+            except OSError as exc:
+                raise RunnerError(f"cannot inspect state directory {state_path}: {exc}") from exc
+            _require_state_directory_binding(state_dir, state_fd, state_path, args.name)
+            if labels.get(profile.state_label) != identity:
+                raise RunnerError(
+                    _state_directory_mismatch(args.name, state_path, state_dir)
+                )
+            disk_format, disk_file = describe_state_disk(state_dir, dir_fd=state_fd)
+            _require_state_directory_binding(state_dir, state_fd, state_path, args.name)
+            if disk_file is not None:
+                result["disk_format"] = disk_format
+                result["disk_file"] = str(disk_file)
+        finally:
+            os.close(state_fd)
     if state.get("Running"):
         if state_dir is None:
             state_dir = Path(args.state_dir).resolve(strict=True)
             if labels.get(profile.state_label) != state_identity(state_dir):
-                raise RunnerError(f"state directory does not match container {args.name!r}")
+                raise RunnerError(
+                    _state_directory_mismatch(args.name, args.state_dir, state_dir)
+                )
         qmp_status = qmp_command(state_dir / "qmp.sock", "query-status")
         result["qmp_status"] = qmp_status
         if isinstance(qmp_status, Mapping) and isinstance(qmp_status.get("status"), str):

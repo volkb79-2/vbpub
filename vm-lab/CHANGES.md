@@ -93,13 +93,16 @@ All notable changes to vm-lab are recorded here.
 
 ### Fixed
 - **Stopped `status` verifies the state directory (VML-BL-36).** A supplied
-  `--state-dir` is resolved and must match the container's state-identity label
-  before `status` reads or prints its disk fields, for running and stopped
-  containers alike. A mismatched directory is refused naming both the container
-  and the supplied path; the path must still be a directory before disk
-  discovery. A missing path or one that is, or becomes, a regular file is
-  refused explicitly instead of being reported as a guest with no disk. The
-  running-only QMP probe is unchanged.
+  `--state-dir` is resolved and opened once, and must match the container's
+  state-identity label before `status` reads or prints its disk fields, for
+  running and stopped containers alike. Identity validation and disk discovery
+  both use that opened directory; its pathname is rebound to the descriptor's
+  device and inode before discovery and again before result fields are emitted,
+  so a concurrent replacement cannot redirect the disk fields. A mismatch
+  names both the supplied and resolved paths. Missing paths and paths that are
+  not directories are refused explicitly; an unreadable or permission-denied
+  directory reports `cannot inspect state directory …` instead of a guest with
+  no disk. The running-only QMP probe is unchanged.
 - **VML-BL-34 regression retained.** `check_runner_manifest` still accepts
   `allow_config_disk_omission=True`, and the regression test covers a resumed
   guest whose recorded config disk is omitted while the record is kept for a

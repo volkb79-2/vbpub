@@ -276,6 +276,12 @@ the pinning assertion with the refusal case (mismatched dir ⇒ error), keep a p
 and add a CHANGES entry. The `--state-dir` checks in the test that use an empty directory must still show
 no disk fields.
 
+**Round 5 closure.** `cmd_status` now opens the resolved final directory once with
+`O_RDONLY|O_DIRECTORY|O_NOFOLLOW`, binds its `(st_dev, st_ino)` to the pathname before identity matching
+and again after disk discovery, and inspects disk names relative to that descriptor. The CLI-level
+replacement witness covers both a regular file and a foreign directory; against the old implementation
+both cases exit 0.
+
 ## VML-BL-37 — Stopped lifecycle verbs skip the state-directory identity check
 
 **State:** OPEN (filed 2026-12-22 by vbpub-rollback, from the round-2 review) · **Severity:** low · **Owner:** rollback · **Links:** vm-lab/src/vm_lab/core.py (`cmd_stop`, `cmd_terminate_paused`, `cmd_force_stop`, `cmd_quit`), vm-lab/tests
@@ -293,24 +299,25 @@ the identity check before the not-running early return, or perform the identity
 check in both the running and stopped branches, with boundary tests for all
 four verbs.
 
-## VML-BL-38 — `status` follows disk symlinks and hides disk-inspection errors
+## VML-BL-38 — `status` follows disk-entry symlinks inside a matching state directory
 
 **State:** OPEN (filed 2026-12-22 from the round-4 review) · **Severity:** medium · **Owner:** rollback · **Links:** vm-lab/src/vm_lab/core.py (`describe_state_disk`, `cmd_status`), vm-lab/tests/test_vm_lab_disk.py
 
 This is **pre-existing at base `ae320a297`**, not introduced by
-VML-BL-31/36/37. `describe_state_disk` (`core.py:2928-2931`) tests
-`disk.raw` and `disk-overlay.qcow2` with `Path.is_file()`, which follows
-symlinks and cannot distinguish "absent" from "could not be inspected".
+VML-BL-31/36/37. `describe_state_disk` tests `disk.raw` and
+`disk-overlay.qcow2`; the round-5 relative lookup
+(`core.py:2933`) deliberately preserves `os.stat(name, dir_fd=...)`'s default
+symlink following, because rejecting those links belongs to this entry.
 Measured case 1: a matching state directory containing
 `disk.raw -> ../foreign/disk.raw` makes `status` exit 0 and report the owned
 symlink path as `disk_file`; reading that path yields the foreign guest's
-bytes. Measured case 2: a matching state directory with mode `000` and a raw
-disk inside makes `status` exit 0 with no disk fields instead of reporting
-that the disk could not be inspected.
+bytes. The former mode-000 directory case is now refused when the round-5
+directory descriptor cannot be opened, but a disk-entry inspection failure in
+an otherwise readable directory still needs the explicit distinction below.
 
 The other disk verbs already reject symlinks in `cmd_disk_promote`
-(`core.py:3258`), `validate_raw_disk_for_snapshot` (`core.py:3415`) and
-`validate_raw_disk_for_restore` (`core.py:3496`); `status` should follow that
+(`core.py:3297`), `validate_raw_disk_for_snapshot` (`core.py:3469`) and
+`validate_raw_disk_for_restore` (`core.py:3549`); `status` should follow that
 precedent. The round-4 directory check does not cover this case because the
 state directory itself remains a matching directory.
 
@@ -318,3 +325,20 @@ state directory itself remains a matching directory.
 distinguish a missing entry from a `stat` failure: reject a symlink and report
 an uninspectable disk explicitly rather than silently emitting no disk fields.
 Add boundary tests for both measured cases.
+
+## VML-BL-39 — Running `status` still resolves the QMP socket by pathname
+
+**State:** OPEN (filed 2026-12-22 during round-5 self-review) · **Severity:** low · **Owner:** rollback · **Links:** vm-lab/src/vm_lab/core.py (`cmd_status`, `qmp_command`), vm-lab/tests
+
+The round-5 descriptor protects identity validation and disk discovery, but
+`cmd_status` closes it before the running-only probe
+(`core.py:3027-3036`). A replacement between the final directory binding and
+`qmp_command(state_dir / "qmp.sock", ...)` can therefore make `qmp_status` come
+from another guest's directory. Disk fields have already been found relative to
+the pinned descriptor, so this residual is limited to the QMP result; it does
+not restore the disk-byte confused-deputy defect.
+
+**Fix direction.** Keep the directory descriptor open through the QMP probe and
+connect through a descriptor-relative alias, or teach the QMP path layer to
+accept `dir_fd`. Add a running-status replacement test that asserts the foreign
+QMP result is never emitted.
