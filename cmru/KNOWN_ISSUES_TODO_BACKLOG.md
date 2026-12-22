@@ -14,6 +14,11 @@
 
 | ID | Status | Fix commit |
 | --- | --- | --- |
+| KI-256 | OPEN (filed 2026-12-22 by the cmru250 successor): a declared `github-release` wheel
+target MUST name an image `label`, so a wheel that no image installs cannot be declared at all —
+and `cmru versions drift`'s own "declares no `label`, so there is no image label to compare" SKIPPED
+branch is therefore unreachable. Either `label` becomes optional (the verb already tolerates its
+absence) or that branch is deleted; `cmru/src` + schema, owes an R2 | — |
 | KI-255 | OPEN (filed 2026-12-22 by the cmru250 successor from its own self-review): `cmru versions drift --target ID` is VALIDATED (an unknown id refuses, exit 2) but never APPLIED — the check still compares every `github-release` target of the selected projects, so a deliberately excluded target can report DRIFT and fail the verb with exit 4. One-line fix in `cmru/src/cmru/versions.py`; owes an R2 like the rest of KI-250 | — |
 | KI-258 | OPEN (filed 2026-12-25 by the nginx-mariadb consumer while declaring major-line `[versions.targets."oci.*"]` constraints): a constraint such as `>=8.5.0,<9.0.0-0` tracks its own line forever and never surfaces that a NEWER major line exists upstream. `cmru versions preview`/`resolve` chooses the highest age-eligible version WITHIN the constraint and stays silent about an upstream major outside it (`oci.php-fpm` declared `>=8.5.0,<9.0.0-0` resolves 8.5.12 while 8.6.x was visible in the registry listing). A consumer declaring the "current major line" therefore never learns the line moved. Requested: an INFO (not an error) on `preview`/`resolve` naming a newer major (or any newer compatible-line) version observed upstream outside the constraint, with the declared constraint — same channel as the existing age-window warnings. The declaration stays a constraint; the report is the nudge | — |
 | KI-254 | OPEN (filed 2026-12-22 by the cmru controller after a peer hit it): a READ-ONLY `cmru release --dry-run` takes the EXCLUSIVE release lock and refuses with "Another cmru release transaction is already running", so a precondition probe cannot run while any release is live. `cmru/src/cmru/cli.py:7871` opens `release_lock` unconditionally and the `if not vargs.dry_run:` guard is INSIDE that block (~:7845), while `transaction.py:449-465` takes `LOCK_EX|LOCK_NB`. The lock exists to serialize MUTATING transactions and a dry-run race nothing it protects. Remedy: move the planning path above `release_lock` (minimal), or use `LOCK_SH` for dry-run (weak -- still blocked by a live LOCK_EX). Not fixed here: attempt 6 was in flight; fix paired with KI-253's follow-up, both `cmru/src` and both owe an R2) | — |
@@ -6313,6 +6318,35 @@ check both. Each must FAIL if the `continue` is deleted.
 rewritten from its KI-255 interim wording ("validated, not applied") to the narrowing contract —
 `cli-extended surface check` green after `surface sync`.
 
+## KI-256 - a `github-release` target cannot be declared without an image `label`, which makes one drift branch unreachable
+
+**Status:** OPEN (2026-12-22), found by the cmru250 successor's fixture check (the shipped loader, not
+a test). Filed, not fixed: `cmru/src` change, same R2 question as KI-255.
+
+**What is wrong.** `version_config._source` requires `label` whenever a `github-release` source table
+is declared (`cmru/src/cmru/version_config.py:255` `_nonempty(raw.get("label"), …)` reached for
+`allow_partial=False`, the ordinary config load). Measured with the shipped loader:
+a target table without `label` raises
+`effective [versions].targets.<id>.github-release.label must be a non-empty string`. So the source
+kind can only describe a wheel that SOME image installs. A wheel meant for a venv-only consumer
+(`auto_install`/`remote_rollout` without an image) has no label to give and cannot be declared.
+
+**Why the two halves disagree.** `_versions_drift` (`cmru/src/cmru/versions.py:3636-3644`) explicitly
+SKIPS a table with no `label` and prints "its github-release table declares no `label`, so there
+is no image label to compare" — a branch that no configuration can ever reach, which is dead
+evidence: a reader believes the verb tolerates the shape the schema forbids.
+
+**Fix (either, and they are exclusive).** Make `label` optional on a `github-release` source (then
+the SKIPPED branch is live and a venv-only wheel is declarable), or delete the branch and say in
+`docs/SPEC.md` that an image label is part of what this source kind means. The first is the
+smaller contract: `_versions_drift` was written expecting it.
+
+**Tests owed with it.** With `label` optional: a declared target without `label` must load, and
+`cmru versions drift` must print the SKIPPED line for it and still exit 2 when nothing else is
+checkable (that is `tests/test_versions_github_release.py::test_drift_refuses_an_empty_check_rather_than_passing_it`,
+which today can only construct the no-record shape). With the branch deleted: the same test loses
+its SKIPPED-line half and the SPEC row records the label as required.
+
 ## KI-257 - an r2 SHARD cannot name its own evidence or state path, so two shards in one checkout (and every remote shard) overwrite it
 
 **Status:** OPEN. Measured 2026-12-22 by the cmru controller on a real 2+3+3 R2 campaign for
@@ -6440,4 +6474,6 @@ exit code changes.
 **NOT FIXED HERE.** `cmru/src` is untouched by the nginx-mariadb consumer (the product change is
 cmru's own, with code + tests + spec/docs in lockstep).
 ||||||| parent of 3ef710519 (docs(cmru): KI-255 -- `versions drift --target` is validated, not applied, and the docs say so (KI-250))
+
+||||||| parent of 3f9f67f81 (test(cmru): wire the mismatched-sidecar case, and drop the fixture that cannot load (KI-250))
 

@@ -134,7 +134,9 @@ LABEL = "org.vbpub.cli-extended.wheel-sha256"
 def _release(*, tag: str = TAG, published: object = "2026-12-18T20:44:10Z",
              asset_name: str = ASSET, asset_url: str = URL,
              with_sidecar: bool = True, asset_digest: object = None,
-             size: object = None, **extra: object) -> dict:
+             size: object = None) -> dict:
+    """ONE release listing entry. Keyword-only and closed on purpose: a misspelled
+    or misplaced keyword must be a TypeError here, not a silently ignored extra field."""
     assets: list[dict] = [{
         "name": asset_name,
         "browser_download_url": asset_url,
@@ -150,7 +152,7 @@ def _release(*, tag: str = TAG, published: object = "2026-12-18T20:44:10Z",
         })
     return {
         "tag_name": tag, "published_at": published, "draft": False,
-        "prerelease": False, "assets": assets, **extra,
+        "prerelease": False, "assets": assets,
     }
 
 
@@ -206,12 +208,17 @@ def test_github_release_requires_the_sidecar_and_a_release_download_url(monkeypa
     with pytest.raises(registry.RegistryError, match="publishes no asset named"):
         registry.github_release_candidates(SOURCE, ">=0.8.0,<0.9.0")
 
-    request, _calls = _transport([_release(sidecar=None, asset_url="https://elsewhere.example/x.whl")])
+    request, _calls = _transport([_release(asset_url="https://elsewhere.example/x.whl")])
     monkeypatch.setattr(registry, "_request", request)
     with pytest.raises(registry.RegistryError, match="is not under"):
         registry.github_release_candidates(SOURCE, ">=0.8.0,<0.9.0")
 
-    request, _calls = _transport([_release(sidecar=f"{SHA256}  other-0.8.1-py3-none-any.whl\n")])
+    # The sidecar must NAME the asset it vouches for: a sidecar describing another
+    # file vouches for other bytes, so an agreeing digest is not enough. The
+    # transport serves this body for the wheel's OWN `.sha256` URL.
+    request, _calls = _transport(
+        [_release()], sidecar=f"{SHA256}  other-0.8.1-py3-none-any.whl\n",
+    )
     monkeypatch.setattr(registry, "_request", request)
     with pytest.raises(registry.RegistryError, match="names"):
         registry.github_release_candidates(SOURCE, ">=0.8.0,<0.9.0")
@@ -406,15 +413,6 @@ def test_drift_refuses_an_unreadable_image_instead_of_reporting_it_clean(tmp_pat
 
 
 UNVERIFIABLE_TARGETS = f'''
-[versions.targets."github-release.no-label"]
-mode = "single"
-constraint = ">=0.8.0,<0.9.0"
-
-[versions.targets."github-release.no-label".github-release]
-repository = "{REPOSITORY}"
-release_tag = "cli-extended-v{{version}}"
-asset = "cli_extended-{{version}}-py3-none-any.whl"
-
 [versions.targets."github-release.no-record"]
 mode = "single"
 constraint = ">=0.8.0,<0.9.0"
@@ -428,16 +426,22 @@ label = "{LABEL}"
 
 
 def test_drift_refuses_an_empty_check_rather_than_passing_it(tmp_path, monkeypatch, capsys):
-    """A target with no label, and a target with no record, are both unverifiable."""
+    """A declared label with nothing resolved behind it is unverifiable, not clean.
+
+    The OTHER unverifiable shape -- a `github-release` table with no `label` -- cannot
+    be written at all: `version_config` requires `label` on a declared wheel target,
+    which makes `_versions_drift`'s no-label SKIPPED branch unreachable (KI-256).
+    """
     root_path = _estate(tmp_path)
     (tmp_path / "demo" / "cmru.toml").write_text(
         PROJECT.split(RESOLVED_TARGET)[0] + UNVERIFIABLE_TARGETS, encoding="utf-8",
     )
     forge = load_forge_config(root_path)
-    _fake_docker(monkeypatch, stdout=json.dumps({}))
+    calls = _fake_docker(monkeypatch, stdout=json.dumps({}))
     with pytest.raises(versions.VersionsError, match="nothing was verified"):
         versions._versions_drift(forge, ["demo"], "tester-unified:local")
     skipped = capsys.readouterr().out
-    assert "SKIPPED demo/github-release.no-label" in skipped
     assert "SKIPPED demo/github-release.no-record" in skipped
+    # Not one docker call: an unverifiable selection refuses BEFORE inspecting an image.
+    assert calls == []
 
