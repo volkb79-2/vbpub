@@ -5514,3 +5514,58 @@ by the current verb and would pass vacuously.
 **Why it matters beyond this incident:** the whole point of a controller's context lifecycle is to choose the
 moment of a context loss; a verb that can only end in a self-launch cannot express "stop here and let the
 operator change the environment".
+
+## AGC-84 — FEATURE: `agctl` hands out a HANDLE to a running, steerable agent (placement, not just resolution)
+
+**Status:** OPEN 2026-12-22, operator-directed and DECIDED in shape. **Priority: EARLY** — the operator's
+words were *"move it forward to get this feature early"*. Design record:
+`docs/design/agctl/DECISION-2026-12-22-agctl-owns-the-session.md` (the three decisions and their
+trade-offs). This EXTENDS `DECISION-2026-12-PRODUCT-SHAPE.md` §1 and supersedes the assumption that
+`agctl` is only a resolver.
+
+**The request, in the operator's words:** *"could we make the a optional path a controller can take,
+just talk to agctl to 'give me a handle to a steerable impl agent' (agctl selects harness x provider x
+account x model, start the tmux (or reuses given pane). we want agctl in the loop anyway for mechanical
+monitoring the sessions (e.g. command approval,...)"*
+
+**Shape:** `agctl` computes the tuple (the existing resolver, now the INNER call), ensures a session
+exists for it (new tmux window, or the caller's given pane), and returns a handle that can be steered,
+asked for state, and later restarted or compacted. `resolve` REMAINS as the pure compute-only form.
+**A hard structural requirement, because it is the drift risk of having two entry points: placement
+must CALL `resolve` internally, and a test must assert the handle's chosen tuple equals `resolve`'s
+output for the same request.** One selection rule, two surfaces — never two implementations.
+
+**The refusal rule is two-sided and must not be confused (operator, verbatim):** *"when specifically
+named and impossible (like exhausted) do return a error. but suppose controller wants a openai sol
+review, this would deviate from agctl default selection but honor the steering."*
+- explicitly named and **impossible** → **error**, naming both the ask and the obstacle;
+- explicitly named and **available but non-default** → **honoured**, never silently corrected;
+- a bare **preference/hint** → substitution is allowed and MUST be reported with its reason.
+The axis to encode is **NAMED vs HINTED**, not available vs unavailable. `selection.py` already holds
+the first half ("an explicit pin is audited identity … never swapped for another route").
+
+**Defaults this establishes:** the harness is PLUGGABLE and independent of provider/account/model (the
+handle is requested by capability; harness is a placement decision, and `codex` is last because it
+offers the least); on `opendesign`, `deepseek` (eco) is the DEFAULT model because it is offered at
+special rates — a price policy, so it must be DECLARED, not inferred from registry ordering.
+
+**What folds in rather than follows:** `AGC-82(b)`'s allowance-aware route supervisor (placement is
+where "exhausted → move or refuse" is answered) and `AGC-83` (a prepare-only compaction, which is what
+a handle path must offer when the harness has to change route). Also `CTL-152`'s finding: a supervisor
+must not read `pi-run-ctl state`'s `status` as an outcome — it reads `done` for four meanings.
+
+**Reframes an existing unit:** CTL-149's **T4** was "one declaration consumed by Bash". If Bash is no
+longer the launcher, T4 shrinks to keeping the wrappers working while the handle path grows, and a full
+Bash rewrite can wait for the feature that makes it unnecessary. T1–T3 are already landed and ARE the
+selection brain this feature calls.
+
+**What this does NOT include (own ticket):** agctl CREATING the per-provider harness config dirs. The
+CURRENT BOUND, stated so nobody assumes otherwise: agctl ASSUMES a harness already exists and is
+pre-configured with logged-in accounts; it reads `auth_home`/`key_var` and reports readiness, and it
+never creates credentials or config dirs.
+
+**Witness a fix must satisfy:** (i) a named-but-exhausted account REFUSES with exit 2 naming the
+obstacle; (ii) a named available non-default route (an `openai` sol review) actually starts ON that
+route; (iii) a hint with one candidate exhausted substitutes AND says so; (iv) the handle's tuple
+equals `resolve`'s for the same request, asserted mechanically; (v) the handle can be steered and
+asked about its own state from a session that did not create it.
