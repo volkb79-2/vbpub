@@ -514,6 +514,38 @@ def test_status_prints_the_disk_format_and_file_for_a_matching_stopped_guest(tmp
     assert result["qmp_state"] is None
 
 
+def test_status_refuses_another_guests_qcow2_disk_and_reports_nothing(tmp_path, capsys, monkeypatch):
+    owned = tmp_path / "owned"
+    owned.mkdir()
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (foreign / vm_lab.QCOW2_OVERLAY_NAME).write_bytes(QCOW2_BYTES)
+    guest = stopped_status_guest(owned)
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
+    identity_calls = record_status_identity(monkeypatch)
+    with pytest.raises(RunnerError) as raised:
+        vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(foreign)))
+    message = str(raised.value)
+    assert "container 'deb1'" in message and str(foreign) in message
+    assert identity_calls == [foreign]
+    assert capsys.readouterr().out == ""
+
+
+def test_status_reports_a_matching_stopped_guests_qcow2_disk(tmp_path, capsys, monkeypatch):
+    state = tmp_path / "owned"
+    state.mkdir()
+    overlay = state / vm_lab.QCOW2_OVERLAY_NAME
+    overlay.write_bytes(QCOW2_BYTES)
+    guest = stopped_status_guest(state)
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
+    identity_calls = record_status_identity(monkeypatch)
+    assert vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(state))) == 0
+    assert identity_calls == [state]
+    result = json.loads(capsys.readouterr().out)
+    assert result["disk_format"] == "qcow2" and result["disk_file"] == str(overlay)
+    assert result["qmp_state"] is None
+
+
 def test_status_refuses_an_explicit_empty_state_directory_and_names_the_compared_path(
     tmp_path, capsys, monkeypatch
 ):
