@@ -109,6 +109,12 @@ quiet = true
 # from killing a lane that is genuinely working. KI-253's fix is what made silence
 # an only-signal path (assay captures its child with stdout=subprocess.PIPE), so the
 # bound must sit ABOVE the lane, not below it.
+# ENTITY-WIDE, NOT A CIU QUIRK: any cmru step whose command goes silent for minutes hits the
+# same 1800 s default. This is under `[steps.run-tests]` only, so every OTHER step in
+# every other project is still exposed (filed CTL-155 surface 3, cmru+assay,
+# `b43e77ec0`). Copy this key if your step runs a lane whose console is quiet while it
+# works — and do NOT "fix" it by lowering the lane's own budget; the bound belongs ABOVE
+# the lane. docs/AGENT-INFRA-FACTS.md §1a lists the proxies this was mistaken for.
 no_progress_timeout_seconds = 28800
 commands = [
   # CIU-225: the coverage gate runs the project's OWN registered lane (run-gate.toml
