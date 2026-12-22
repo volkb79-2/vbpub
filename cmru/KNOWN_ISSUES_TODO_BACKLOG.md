@@ -6223,3 +6223,55 @@ mutating path — this ticket must not weaken it.
 **NOT FIXED HERE.** 8.2.2 attempt 6 was in flight and the operator's route is a release, not a
 refactor; the fix belongs with KI-253's structural follow-up because both touch the same release
 control path and both owe an R2 (`cmru/src`).
+
+## KI-257 - an r2 SHARD cannot name its own evidence or state path, so two shards in one checkout (and every remote shard) overwrite it
+
+**Status:** OPEN. Measured 2026-12-22 by the cmru controller on a real 2+3+3 R2 campaign for
+`1d0003a89`. **The campaign was cancelled after 16 minutes because of it** — the shards run correctly
+and report PASS, but their evidence cannot be recombined, so the hours spent buy nothing.
+
+**SYMPTOM.** Two distinct failures with one root cause.
+
+1. *Two local shards in one worktree destroy each other's evidence.* `run-gate r2 --worktree W -- --
+   shard 0/8` and `--shard 1/8` both write `.assay/mutation-cmru.json`, because the lane hardcodes
+   `--evidence .assay/mutation-cmru.json` (`cmru/run-gate.toml`, `[lanes.r2] argv`). The last shard to
+   finish wins; the first shard's results are gone. `mutation_campaign.py:1867-1868` then REJECTS the
+   survivor as resume state for the other shard (`previous.get("shard") != shard_document`), so a
+   re-run re-executes every candidate instead of reusing anything.
+2. *Every remote shard discards its evidence.* `remote-gate.sh`/`remote-gate.py` run the lane inside a
+   throwaway checkout that `job.sh:180-183` removes (`rm -rf "$CKDIR"`) on exit. Only the lane's
+   declared `artifacts` are packed first, and `job.sh:874` filters them by
+   `-name 'verdict*.json' -o -name '*progress*.jsonl' -o -name 'coverage*.json' -o -name '*.log' -o
+   -name '*.xml'` — which **never matches `mutation-cmru.json`**. Measured: 0 of 40 historical r2 run
+   directories carry it in `artifacts.tgz`.
+
+**WHY IT IS SILENT.** Both shards report `PARTIAL shard K/8 complete; shard_outcome=passed` and the
+lane verdict `PASS`. The campaign looks healthy right up to the merge, which then fails with
+`--merge-shards 8 is missing shard(s): ...`. The single artifact that DOES survive,
+`.assay/progress-mutation-cmru.jsonl`, carries per-candidate outcomes but is **not** what
+`--merge-shards` consumes — so its presence is a decoy that makes a broken run look recoverable.
+
+**REMEDY.** The lane must derive per-shard paths from the shard it was handed. `accepts_args = true`
+means the lane OWNS its argv, so the fix is inside `cmru/run-gate.toml`'s r2 argv: parse
+`--shard K/N` (it already runs `validate_r2_lane_args` for exactly this) and substitute
+`--evidence .assay/mutation-cmru-shardKofN.json` and
+`--progress .assay/progress-mutation-cmru-shardKofN.jsonl`; declare BOTH in the lane's `artifacts`
+list so run-gate discloses them and remote-gate can pack them. When there is no `--shard`, keep today's
+whole-campaign names unchanged.
+
+**OPERATOR-FACING CONSEQUENCE (measured, not inferred).** A remote R2 needs
+`--collect-store cmru/.assay` on EVERY shard, because that store is what preserves the evidence
+before the checkout dies. Positive control: the 2026-12-16 campaign rendered `STORES=(cmru/.assay)`
+and its six runs each produced a `assay-store.tgz` carrying `cmru/.assay/mutation-cmru.json`; my
+first relaunch omitted the flag, rendered `STORES=()`, and `collect_stores()` returned immediately
+(`job.sh:304`, `(( ${#STORES[@]} )) || return 0`). This is NOT documented as required anywhere a
+caller would look, so the default spelling loses the campaign silently.
+
+**ACCEPTANCE.** (1) Two `--shard K/8` lanes in ONE worktree produce two distinct, complete evidence
+files. (2) A remote `--shard K/8` run packs its evidence without `--collect-store` being spelled, or
+the requirement is refused loudly at launch instead of at merge. (3) A regression test drives both
+local shards against one checkout and asserts both files exist with the correct `shard` document.
+
+**NOT FIXED HERE.** `cmru/src` is untouched by this ticket (it is `run-gate.toml` + a test), but the
+campaign in flight is the operator's R2 and the controller does not edit code; the fix belongs to an
+implementer with the next R2.
