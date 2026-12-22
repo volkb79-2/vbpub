@@ -6,6 +6,26 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### STATE is served by the direction the FILE declares, and says which end it served (CTL-156, 2026-12-22)
+- **The defect was a DISAGREEMENT ABOUT DIRECTION, not a size.** `ctl compact`'s `append_state_section`
+  writes the newest section at the END; `resume-read.sh` served STATE as a HEAD slice. Over cap a successor
+  therefore got the OLDEST entries and lost the newest -- exactly where the goal, the in-flight identifiers
+  and the next action live. Reproduced in a 7-section fixture: served 1-5, omitted 6-7. On a real role the
+  cleared GOAL sat at the top precisely because it was written first.
+- **Direction is DERIVED from the file.** Dated headings: the end holding the maximum is the newest.
+  A standing undated block above the first dated heading marks a hand-curated STATE (this estate has them),
+  and that file is served from BOTH ends with the middle omitted. Everything else serves the head.
+- **`--` and NEITHER hard-coded direction passes:** a blind tail slice cuts the standing `## GOAL STATUS`
+  block; a blind head slice cuts the goal. Both are mutation-killed by their own fixture.
+- **Every over-cap slice now STATES which end it served and NAMES what it omitted**, and the advice is the
+  controller-judgement sentence: `ctl persistence --release` is the ONE mechanical relief; which of a
+  controller's own sections to retire is the controller's. `state_oversize` was DELETED rather than left
+  dead carrying the rejected "shorten it to what the next session needs".
+- **Test-quality findings kept deliberately:** mutation exposed an EQUIVALENT mutant (two branches both
+  printing `head`), now one branch and mutant-killed; the newest-FIRST branch had no fixture at all; and
+  `state_slice` reads its OWN buffer instead of the shared `$TMP`, because a slice whose output depends on
+  what the previous slice left in a scratch file is a coupling only a two-slice read reveals.
+
 ### `ctl persistence --release`: a pointer stub is now removable by a VERB (CTL-153, 2026-12-22)
 - `--move` leaves a 175 B pointer stub in the live file, and the body it points at is already in the
   archive. There was **no verb that removed the stub**, so a controller that compacted often accumulated
