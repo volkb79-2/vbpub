@@ -4860,6 +4860,75 @@ def host_environment_users(config_text: str) -> list[str]:
     return users
 
 
+_RUN_GATE_CONFIG_SCAN_EXCLUDED_PARTS = frozenset({
+    # A worktree checkout usually lives under `.worktrees/`. `.run-gate` holds gate output
+    # (including stale pytest fixture trees) and `artifacts/` holds archived worktrees and
+    # saved campaign sources. None of them is a live lane policy: an archived R2 source tree
+    # there carries a pilot fixture's 19-byte "not valid TOML = =" file (KI-251).
+    ".worktrees", "node_modules", "fixtures", ".run-gate", "artifacts",
+})
+
+
+def _run_gate_lane_configs(root: Path) -> list[Path]:
+    """Every candidate lane-policy config under `root`, minus the trees that hold output."""
+    return [root / "run-gate.root.toml"] + [
+        config
+        for config in root.glob("**/run-gate.toml")
+        if not _RUN_GATE_CONFIG_SCAN_EXCLUDED_PARTS
+        & set(config.relative_to(root).parts)
+    ]
+
+
+def _run_gate_config_host_environment_users(config: Path) -> list[str]:
+    """The `host`-environment users of one config FILE, naming the file when it fails.
+
+    The scan reads the whole checkout, so a file it meets can be a saved fixture or a
+    half-written config instead of lane policy. A bare `tomllib.TOMLDecodeError` reads as
+    "the lane configuration is invalid" and sends the reader hunting a policy bug; naming
+    the file says which one was never a config at all (KI-251 defect 1).
+    """
+    try:
+        text = config.read_text("utf-8")
+    except OSError as error:
+        raise ValueError(f"cannot read run-gate config {config}: {error}") from error
+    try:
+        return host_environment_users(text)
+    except tomllib.TOMLDecodeError as error:
+        raise ValueError(
+            f"cannot parse run-gate config {config} as TOML: {error}"
+        ) from error
+
+
+def test_run_gate_config_scan_excludes_archived_output_trees_but_keeps_real_configs(
+    tmp_path,
+):
+    """KI-251: `artifacts/` holds a worktree archive, not lane policy; its invalid TOML is
+    never parsed, and a real config beside it still is."""
+    (tmp_path / "run-gate.root.toml").write_text("", encoding="utf-8")
+    real = [tmp_path / project / "run-gate.toml" for project in ("cmru", "assay", "topos")]
+    for config in real:
+        config.parent.mkdir()
+        config.write_text('[lanes.a]\nkind = "command"\n', encoding="utf-8")
+    archived = tmp_path / "artifacts" / "worktree-archive" / "r2-rejudge-source" / "run-gate.toml"
+    archived.parent.mkdir(parents=True)
+    archived.write_text("not valid TOML = =\n", encoding="utf-8")
+    found = _run_gate_lane_configs(tmp_path)
+    assert archived not in found, found
+    assert set(real) | {tmp_path / "run-gate.root.toml"} <= set(found), found
+
+
+def test_run_gate_config_parse_failure_names_the_file(tmp_path):
+    """KI-251: a parse failure names the file instead of reading as a bad lane policy."""
+    invalid = tmp_path / "archived-scratch" / "proj" / "run-gate.toml"
+    invalid.parent.mkdir(parents=True)
+    invalid.write_text("not valid TOML = =\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=re.escape(str(invalid))):
+        _run_gate_config_host_environment_users(invalid)
+    absent = tmp_path / "absent" / "run-gate.toml"
+    with pytest.raises(ValueError, match=re.escape(str(absent))):
+        _run_gate_config_host_environment_users(absent)
+
+
 def test_the_host_user_scan_parses_toml_and_sees_every_spelling():
     for text in (
         '[lanes.a]\nkind="command"\nenvironment = "host"\n',
@@ -4883,17 +4952,11 @@ def test_run_gate_host_environment_names_tester_base_and_no_lane_runs_there():
     directly, nor through the [assay] defaults lanes inherit, nor through a central lane (root config)."""
     declared = tomllib.loads((REPO_ROOT / "run-gate.root.toml").read_text("utf-8"))
     assert declared["environments"]["host"]["image"] == "tester-base:local"
-    configs = [REPO_ROOT / "run-gate.root.toml"]
-    configs += [
-        c for c in REPO_ROOT.glob("**/run-gate.toml")
-        # relative parts: the checkout itself usually lives under a `.worktrees/` directory;
-        # `.run-gate` holds gate output (including stale pytest fixture trees), never a config
-        if not {".worktrees", "node_modules", "fixtures", ".run-gate"} & set(c.relative_to(REPO_ROOT).parts)
-    ]
+    configs = _run_gate_lane_configs(REPO_ROOT)
     assert len(configs) > 20, f"the scan saw only {len(configs)} run-gate configs: it would pass vacuously"
     users = {}
     for config in configs:
-        found = host_environment_users(config.read_text("utf-8"))
+        found = _run_gate_config_host_environment_users(config)
         if found:
             users[str(config.relative_to(REPO_ROOT))] = found
     assert users == {}, users
