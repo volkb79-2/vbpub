@@ -27,16 +27,12 @@ TAG = "cli-extended-v0.8.1"
 WHEEL = b"pretend wheel bytes"
 SHA256 = hashlib.sha256(WHEEL).hexdigest()
 URL = f"https://github.com/{REPOSITORY}/releases/download/{TAG}/{ASSET}"
-# A declared wheel target must name the image label it is checked against: the
-# schema refuses a `github-release` table without one (KI-256), so the fixture
-# carries it the way a real project config must.
 LABEL = "org.vbpub.cli-extended.wheel-sha256"
 SOURCE = {
     "repository": REPOSITORY,
     "release_tag": "cli-extended-v{version}",
     "asset": "cli_extended-{version}-py3-none-any.whl",
     "internal": True,
-    "label": LABEL,
 }
 
 RESOLVED_TARGET = f'''
@@ -350,7 +346,7 @@ def test_an_internal_wheel_target_derives_its_zero_age_window_and_keeps_the_reco
 
 def test_the_drift_verb_is_registered_read_only():
     registry_ = versions.versions_cli()
-    drift = next(verb for verb in registry_.verbs if verb.name == "drift")
+    drift = next(verb for verb in registry_.registered_verbs if verb.name == "drift")
     assert drift.mutating is False
     assert drift.dry_run is False
     assert any(option.flags == ("--image",) for option in drift.options)
@@ -399,7 +395,9 @@ def test_drift_reports_a_matching_image_and_a_drifted_one_with_both_values(tmp_p
     _fake_docker(monkeypatch, stdout=json.dumps({}))
     with pytest.raises(versions.VersionsRefusedError, match="do not match"):
         versions._versions_drift(forge, ["demo"], "tester-unified:unlabelled")
-    assert "'<no label>'" in capsys.readouterr().out
+    # The DRIFT line spells the missing label `<no label>` (no quotes): an image
+    # without the label must not read as a matching one.
+    assert "<no label>" in capsys.readouterr().out
 
 
 def test_drift_refuses_an_unreadable_image_instead_of_reporting_it_clean(tmp_path, monkeypatch, capsys):
@@ -415,6 +413,16 @@ def test_drift_refuses_an_unreadable_image_instead_of_reporting_it_clean(tmp_pat
 
 
 UNVERIFIABLE_TARGETS = f'''
+[versions.targets."github-release.no-label"]
+mode = "single"
+constraint = ">=0.8.0,<0.9.0"
+
+[versions.targets."github-release.no-label".github-release]
+repository = "{REPOSITORY}"
+release_tag = "cli-extended-v{{version}}"
+asset = "cli_extended-{{version}}-py3-none-any.whl"
+internal = true
+
 [versions.targets."github-release.no-record"]
 mode = "single"
 constraint = ">=0.8.0,<0.9.0"
@@ -428,11 +436,11 @@ label = "{LABEL}"
 
 
 def test_drift_refuses_an_empty_check_rather_than_passing_it(tmp_path, monkeypatch, capsys):
-    """A declared label with nothing resolved behind it is unverifiable, not clean.
+    """Two unverifiable shapes: a target with no `label`, and a target with no record.
 
-    The OTHER unverifiable shape -- a `github-release` table with no `label` -- cannot
-    be written at all: `version_config` requires `label` on a declared wheel target,
-    which makes `_versions_drift`'s no-label SKIPPED branch unreachable (KI-256).
+    `label` is optional on a `github-release` source (KI-256), so the no-label shape
+    is writable and the SKIPPED branch that names it is live. Neither target can be
+    checked, so the verb must refuse (exit 2) rather than report an empty check clean.
     """
     root_path = _estate(tmp_path)
     (tmp_path / "demo" / "cmru.toml").write_text(
@@ -443,6 +451,8 @@ def test_drift_refuses_an_empty_check_rather_than_passing_it(tmp_path, monkeypat
     with pytest.raises(versions.VersionsError, match="nothing was verified"):
         versions._versions_drift(forge, ["demo"], "tester-unified:local")
     skipped = capsys.readouterr().out
+    assert "SKIPPED demo/github-release.no-label" in skipped
+    assert "declares no `label`" in skipped
     assert "SKIPPED demo/github-release.no-record" in skipped
     # Not one docker call: an unverifiable selection refuses BEFORE inspecting an image.
     assert calls == []

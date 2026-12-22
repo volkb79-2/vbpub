@@ -30,7 +30,7 @@ orchestrated project at the estate root.
 Controls on every verb: `--log-level`, `--quiet`, `--debug`, `--debug-raw`,
 `--color`/`--no-color`, `--log-prefix-time-short`. `--json` exists only on
 verbs that say so (`status`, `worktrees`, `gate-snapshots`, `dependencies`, `standards`,
-`tool-deps`, `versions preview`, `doctor`, `skills list`, `skills check`).
+`tool-deps`, `versions preview`, `versions drift`, `doctor`, `skills list`, `skills check`).
 `--dry-run` exists only on verbs that mutate.
 
 ## Read-only verbs (safe to run any time)
@@ -42,6 +42,7 @@ cmru worktrees --json                # retained build/release worktrees
 cmru gate-snapshots --json           # retained release-gate snapshots, removable or retained (read-only without --remove)
 cmru dependencies --json             # the dependency graph and preflight
 cmru versions preview                # recorded vs eligible versions and age-cutoff declines
+cmru versions drift <project> --image REF   # image label vs the committed record; exit 4 on drift
 cmru resolve ciu --format url        # latest published artifact of a project (json|env|url; no --dry-run)
 cmru standards                       # check CMRU framework markers (--update writes)
 cmru doctor                          # environment checks: git, docker, config, credentials, images
@@ -242,6 +243,8 @@ surface. Verify the exact grammar with the named verb's `--help`:
 
 - `release`: `--allow-dev-versions`, `--resolve-versions`
 - `versions resolve`: `--dev-build`, `--request-budget N`, `--target ID`
+- `versions drift`: `--image REF` (required; one `docker image inspect`), `--target ID`
+  (validated against the selected projects' declared ids; it does not narrow the check yet, KI-255)
 - `handler wheel-publish` / `handler tarball-publish`: `--extra-asset`, `--notes-env`
 - `handler tarball-publish`: `--asset-suffix`, `--version-file`
 - `handler tarball-validate`: `--artifact-suffix`
