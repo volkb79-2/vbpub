@@ -27,11 +27,16 @@ TAG = "cli-extended-v0.8.1"
 WHEEL = b"pretend wheel bytes"
 SHA256 = hashlib.sha256(WHEEL).hexdigest()
 URL = f"https://github.com/{REPOSITORY}/releases/download/{TAG}/{ASSET}"
+# A declared wheel target must name the image label it is checked against: the
+# schema refuses a `github-release` table without one (KI-256), so the fixture
+# carries it the way a real project config must.
+LABEL = "org.vbpub.cli-extended.wheel-sha256"
 SOURCE = {
     "repository": REPOSITORY,
     "release_tag": "cli-extended-v{version}",
     "asset": "cli_extended-{version}-py3-none-any.whl",
     "internal": True,
+    "label": LABEL,
 }
 
 RESOLVED_TARGET = f'''
@@ -127,9 +132,6 @@ keep_release_tags = ["demo-latest"]
 ghcr_packages = ["*"]
 ghcr_delete_packages = []
 '''
-
-LABEL = "org.vbpub.cli-extended.wheel-sha256"
-
 
 def _release(*, tag: str = TAG, published: object = "2026-12-18T20:44:10Z",
              asset_name: str = ASSET, asset_url: str = URL,
