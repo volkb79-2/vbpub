@@ -5358,3 +5358,124 @@ where it currently exits 2.
 
 **Related:** RG-345 was REFUTED, not filed (no run-gate defect; see above). **Not** the same as CTL-150
 (a finished remote run looking dead locally) — that is collection; this is delivery of the flag.
+
+## CTL-156 — `resume-read.sh` serves the OLDEST end of STATE.md, but `ctl compact` writes the NEWEST at the END; the reader's advice "shorten it" is not the fix
+
+**State:** OPEN, MEASURED 2026-12-22 in a scratch fixture AND on a real role (operator-reported).
+**Severity: high** — a successor is handed the least important bytes and loses the newest, which is
+exactly where the goal, the in-flight identifiers and the next action live.
+**Owner:** vbpub-agctl (`scripts/controller/resume-read.sh`, `scripts/controller/ctl-compact.py`).
+**The operator's framing, verbatim:** *"this seems insane. what may be pruned, compacted, updated, ...
+is a controller / session decision, we cannot do this mechanical"* and *"resume-read should not
+truncate but inform how to treat things the right way."*
+
+### The measured defect — a DISAGREEMENT ABOUT DIRECTION, not just a size
+- `ctl-compact.py` `append_state_section` merges `current.rstrip() + "\n\n" + section` (`:929`): **the
+  newest section lands at the END.** Its own comment (`:936-948`) records the consequence and relies on
+  the file being held under the cap instead.
+- `resume-read.sh` prints STATE through `whole_file` -> `emit` with mode **head** (`:377`), so over cap it
+  serves the **FIRST cap bytes — the OLDEST sections**, and cuts the newest.
+- **Reproduced, 7 chronological sections, cap 4,000:** the served body was SECTION **1–5**, and the notice
+  named SECTION **6–7** as omitted. The newest entries were precisely the ones dropped.
+- Real instance reported by the operator: a role's STATE was **45,530 B against a 14,000 cap** (`31%`
+  served), and its cleared GOAL sat at the TOP, so the successor would have received the oldest entries
+  and missed the goal, the result and every measured rule.
+
+### WHY THE OBVIOUS FIXES ARE WRONG (each fails a real case)
+- **Just make the reader serve the TAIL.** Two authoring styles exist in the wild and the reader cannot
+  tell them apart: `ctl compact` writes newest-LAST, but a hand-curated STATE (this estate has them) may
+  put a standing `## GOAL STATUS` / `## OPEN OPERATOR DECISIONS` block at the TOP and the log below. A
+  blind tail-slice would cut the standing block. **Direction must therefore be decided from the FILE's
+  own structure, not assumed.**
+- **Just tell the controller "shorten it"** (what `state_oversize` says today, `:319`). That is the
+  mechanical instruction the operator explicitly rejected: which entries are obsolete is a CONTROLLER
+  judgement, and the tool has no evidence of obsolescence.
+- **Just raise the cap.** `RESUME_READ_TOTAL` (28,000) is a Bash-inlining budget; every cap is scaled to
+  it through `fit_caps`, so a bigger STATE cap steals bytes from PLAN/BLOCK/DECISIONS.
+
+### WHAT THE TOOL *CAN* MECHANICALLY KNOW, and therefore what it may say
+The operator's own carve-out: *"except if agctl would own some state entries and can mechanically verify
+it is obsolete and irrelevant now."* Three facts the tool CAN establish without judging:
+1. **A pointer stub whose archive body exists** — the section was already moved; its live bytes are a
+   pure duplicate pointer. `ctl persistence --move` writes exactly this (CTL-153). Releasing those is
+   mechanical and verifiable (the archive is the positive control).
+2. **A section whose ONLY content is superseded by a newer section** — not mechanically decidable; do
+   NOT pretend otherwise.
+3. **Which end is newest**, from the format itself (see fix shape).
+
+### FIX SHAPE (not implementation)
+- **(a) The reader must not pick an end blindly: detect the ordering.** If the file's headings carry
+  timestamps, the newest is the maximum; otherwise use the
+  ordering the file itself exhibits (first vs last heading) and SAY WHICH END IT SERVED and what it
+  omitted — that is the "inform how to treat it" the operator asked for, not a silent cut.
+- **(b) The reader's over-cap advice must stop prescribing the mechanical edit.** Replace
+  "shorten it to what the next session needs" with a statement of WHAT is below and WHICH of the two
+  mechanical facts above (if any) relieve bytes; leave the editorial decision to the controller, named
+  as a controller decision.
+- **(c) `ctl compact` should align its own write to what the reader serves** — or, better, the reader
+  should serve by ordering so the two cannot disagree. One direction MUST be chosen and recorded;
+  today the tool writes one way and reads the other.
+
+### Witness a fix must satisfy
+A 7-section chronological fixture (newest written last) over cap: the SERVED body must contain the NEWEST
+section, and the notice must name the omitted OLDEST ones. A hand-curated fixture with a standing
+`## GOAL STATUS` block at the top and a log below: the SERVED body must contain the standing block. Both
+must state which end was served. A test that only checks "some sections appear" passes today and is
+vacuous.
+
+**Related:** CTL-153 (the pointer stubs, fact 1 above), CTL-148 (rotation against the effective cap —
+same family: WRITE and READ disagreeing about a number), CTL-154 (this window's other "the reader was
+told the wrong thing" defect).
+
+## CTL-157 — there is NO verb to PREPEND a handoff block alone, so a mid-session handover is hand-assembled and loses a header
+
+**State:** OPEN, MEASURED 2026-12-22 on a real role (the `ciu` peer lost a block header live).
+**Severity:** high for the handover surface — the handoff has no second chance, and the failure is
+SILENT (the file is valid markdown; only the numbering is wrong).
+**Owner:** vbpub-agctl (`scripts/controller/ctl-compact.py`, and the `controller-handover` skill).
+
+### The exact failure, verbatim from the session that hit it
+```bash
+H=.controller-state/ciu/HANDOFF.md && FIRST=$(head -1 $H) && { cat /tmp/ci-58-handover.txt; printf '\n'; tail -n +2 $H; } > /tmp/h.new && mv /tmp/h.new $H
+```
+Old `#57`'s header was chopped by `tail -n +2`; the `head -1` that captured it was a dead variable. Two
+handoff-insertion failures in one session.
+
+### WHY IT HAPPENED (the important part — it was not sloppiness)
+`ctl compact --spec` is the ONLY atomic form and it does EVERYTHING: handover block + STATE rotation +
+resume prompt + pane compaction. **When a controller wants to write a block and NOT compact, the tool
+offers nothing**, so hand-assembly is the only path — and the skill says "you never append it by hand"
+while giving no verb for the case that arises. That is a documented instruction a caller cannot obey.
+
+**What the existing code already gets right** (so a fix should reuse it, not reimplement):
+`prepend_handover_block` (`ctl-compact.py:836`) already
+- inserts at the top preserving the whole old file: `current[:position] + block + current[position:]`;
+- REFUSES a skipped/repeated number ("the next block must be #{highest + 1}");
+- refuses an already-applied payload with evidence rather than inviting a renumber (AGC-62);
+- writes atomically.
+It is simply not reachable WITHOUT also compacting.
+
+### FIX SHAPE
+1. **A standalone `ctl handoff add`** (or `ctl compact --handoff-only`): prepend ONE block, number it
+   from the file, write atomically, and **echo the resulting `## RESUME HERE #` sequence** so the caller
+   sees the numbering it produced. No pane preflight, no STATE rotation, no compaction.
+2. **THE GATE MUST ENUMERATE, NOT COUNT** (the session's own lesson, verbatim: *"`grep -c '^## RESUME
+   HERE'` would have said 52 … only the ENUMERATION of the actual numbers exposed the gap"*). A count of
+   headings is a proxy for truth; `## RESUME HERE #58 #56 #55` has the right count and a hole. The verb
+   must refuse a sequence that is not contiguous-to-highest, and `ctl-hygiene.sh` should report it.
+3. **The skill must name the verb for the "block only" case** — today it says never hand-append and
+   offers no alternative, which is how a careful session still ends up with `tail -n +2`.
+4. **The insertion idiom itself should not exist in any skill or memory as a shell one-liner.**
+   A `tail -n +2` rewrite through `>` is non-atomic (a failed `mv` leaves half a file) and strips line 1
+   unconditionally; both hazards vanish behind the verb.
+
+### Witness a fix must satisfy
+A three-block HANDOFF.md, add a fourth with the standalone verb: (1) all four headers present and
+contiguous, (2) the pre-existing body byte-identical, (3) a second call with the SAME number refused
+naming the obstacle, (4) a call that would skip a number refused, (5) the temp-file path used (assert
+no `>` rewrite), (6) the echoed sequence matches a re-grep of the file. Plus: reproduce the `tail -n +2`
+failure in a fixture as the test's FAILING baseline, so the test proves the verb prevents exactly it.
+
+**Related:** CTL-137 (ctl compact reports the cap it READ), AGC-62 (already-applied payload refusal),
+the skill's §1 (line emitting "you never append it by hand"). **Cross-repo:** found in `ciu`, filed here
+because the verb and the skill are agctl's.
