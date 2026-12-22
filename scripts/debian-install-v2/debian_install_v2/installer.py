@@ -6706,12 +6706,6 @@ MaxFileSec=1month
         self.actions.write_file("/etc/systemd/system/vbpub-bootstrap-stage2.service", service)
         self._run(["/usr/bin/systemctl", "daemon-reload"], "reload stage2 unit")
         self._run(["/usr/bin/systemctl", "enable", "vbpub-bootstrap-stage2.service"], "enable stage2 unit")
-        # The bundle's advertised caller completionMarker is written only
-        # after every setup step that can fail has succeeded. Its positive
-        # ConditionPathExists starts stage two, so a failed retry must never
-        # leave this evidence behind.
-        if not self.actions.dry_run:
-            marker.touch(mode=0o600)
         try:
             self._mark_step("stage2_unit", "success", f"{self.config.stage2_output}; {credential_note}")
         except BaseException:
@@ -6730,10 +6724,17 @@ MaxFileSec=1month
             _LOG.warning("could not remove the stage1 completion marker after failure: %s", exc)
 
     def _install_stage2_and_reboot(self) -> None:
-        """Finish stage one, removing the positive marker if reboot preparation fails."""
+        """Finish stage one, writing the marker only after reboot handling succeeds."""
         try:
             self._install_stage2()
             self._reboot()
+            # _reboot() returns only after it either verified an active delayed
+            # reboot timer or intentionally deferred the reboot. In the deferred
+            # configuration it scheduled nothing by design: stage two waits for
+            # a manual resume, and this marker is that resume condition. Only
+            # now has stage-one setup plus configured reboot handling succeeded.
+            if not self.actions.dry_run:
+                (Path(self.config.state_dir) / STAGE1_COMPLETE_MARKER).touch(mode=0o600)
         except BaseException:
             self._remove_stage1_complete_marker_after_failure()
             raise
