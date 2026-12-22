@@ -1243,7 +1243,7 @@ def test_display_device_renders_virtio_and_std_with_std_matching_today():
 def test_truenas_profile_is_fixed_to_std_and_has_no_display_option():
     import importlib.util
 
-    path = Path(__file__).resolve().parents[2] / "scripts" / "truenas" / "tcg_vm.py"
+    path = Path(__file__).resolve().parents[2] / "truenas" / "unchained" / "tcg_vm.py"
     spec = importlib.util.spec_from_file_location("tcg_vm_console_test", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -1305,6 +1305,35 @@ def test_console_recorder_and_display_choice_are_documented_for_users():
     )
     assert "console record $S --out \"$CAP\"" in consumers
     assert "console ctl --out \"$CAP\" --type-file" in consumers
+    assert all(
+        phrase in readme
+        for phrase in (
+            "`--publish NAME:HOSTPORT`",
+            "`--golden`",
+            "| `quit` |",
+            "`qmp_state`",
+            "`truenas/unchained`",
+        )
+    )
+    assert all(
+        phrase in design
+        for phrase in (
+            "Host publication is explicit and default-off",
+            "Status has a scalar QMP state",
+            "Screendumps are PPMs inside the state directory",
+            "Golden directories co-locate private material",
+        )
+    )
+    assert all(
+        phrase in consumers
+        for phrase in (
+            "--publish fwd1:22022",
+            "--golden --zstd",
+            "`.<name>.golden.partial`",
+            "`qmp_state`",
+            "`quit` sends QMP `quit`",
+        )
+    )
 
 
 def test_an_ignored_sighup_stays_ignored_so_nohup_keeps_the_recorder_alive(tmp_path):
