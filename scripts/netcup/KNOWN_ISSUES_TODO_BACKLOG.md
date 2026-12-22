@@ -73,11 +73,15 @@ docs landed together.
 | NC-65 | `provision-gates-limits.sh` writes the `dev-gates.slice` memory policy and `OOMPolicy=kill` unconditionally and lists ssh in the -900 set; it should skip the slice and scope halves when host-setup's `dev-gates.slice` fragment exists and drop ssh (sessions inherit it) | Should-fix | OPEN 2026-11-24 (from DESIGN-DEDICATED-DEV-MEMORY.md section 10; before host-setup lands on any runner host); addendum OPEN 2026-11-24: no re-render of `20-memory-policy.conf` at all on `HOST_ROLE=dedicated-dev` |
 | NC-66 | remote-gate shipped the controller's local `main`; nothing created `origin/main` on the host | Should-fix | FIXED 2026-11-24 (P-plat-24; follow-ups NC-70) |
 | NC-67 | The runner records no container `State.OOMKilled` in result.json | Should-fix | OPEN 2026-11-24 |
-| NC-68 | HAZARD: `verdict_of()` in remote-gate.py is unanchored and takes the last match | Must-fix | OPEN 2026-11-24 |
+| NC-68 | HAZARD: `verdict_of()` in remote-gate.py is unanchored and takes the last match | Must-fix | FIXED 2026-12-22 for the CROSS-LANE part (F6: the verdict must belong to the lane asked for); the column-one anchoring remains OPEN as NC-83 |
 | NC-69 | Concurrent remote-gate runs from one controller checkout share the temporary ref `refs/remote-gate/base`, so one run can ship another run's base and fail rc 72 | Should-fix | OPEN 2026-11-24 |
 | NC-70 | `--base main~1` / `main^` (and a declared `judge.base = "main~1"`) still resolve against the stale local `main`; carries the plat-24 nits N2-N4 | Minor | OPEN 2026-11-24 |
 | NC-71 | `remote-gate.py` status/logs/collect/cancel read the host table only from the default hosts file, so a gate launched through `scripts/controller/remote-gate.sh` cannot be cancelled without `--hosts-file` | Should-fix | OPEN 2026-11-24 |
 | NC-72 | A host reboot leaves the runner cockpit down until someone notices: its preflight refusal names no remedy, and nothing verifies the container's restart policy | Must-fix | OPEN 2026-12-10 (measured on v1001) |
+| NC-83 | `verdict_of()` is lane-qualified since F6 but still unanchored: a lane's own free output (test stderr quoting `lane '<its own lane>' verdict PASS`) anywhere in `lane.log` still becomes its recorded verdict | Should-fix | OPEN 2026-12-22 (the remainder carved out of NC-68) |
+| NC-84 | The queue's exit-code refusal is one-sided: `verdict: FAIL` with `exit_code: 0` is still recorded as a clean FAIL, so a contradicted FAIL is not flagged the way a contradicted PASS now is | Minor | OPEN 2026-12-22 (F6 decided the PASS case first; the FAIL case needs its own reading of what a lane exit code is) |
+| NC-85 | `tests/test_remote_gate.py`'s auto-selection tests are stale against the current memory admission: they seed memory PSI `some avg10` while `choose_host` refuses on `full avg60`, so the netcup `suite` lane is RED at `origin/main` `94e483a01` (3 failures) independent of any change in this branch | Must-fix | OPEN 2026-12-22 (found by F6; the tests never ran against the new admission policy) |
+| NC-86 | A `lane.log` that carries verdicts from MORE THAN ONE shard of the same lane is read last-wins, so the final line can certify a shard that PASSED while another shard of that run FAILED | Must-fix | OPEN 2026-12-22 (found by F6, precondition UNVERIFIED: the queue launches one `--shard K/N` per run) |
 
 ---
 
@@ -2000,11 +2004,73 @@ seed's own `main` and `origin/main`; the job overwrites them, and deletes both w
 
 ## NC-68 — HAZARD: `verdict_of()` in remote-gate.py is unanchored and takes the last match
 
-**Status:** OPEN (filed 2026-11-24); Must-fix (a lane can fake its own verdict).
+**Status:** PARTIAL (filed 2026-11-24; the cross-lane half FIXED 2026-12-22 by F6, the anchoring half is OPEN as NC-83). Must-fix.
 
 `verdict_of()` (`runner/remote-gate.py`, `VERDICT_RE`) matches `lane '?X'? verdict Y` anywhere in the text and takes the last match, so a
 lane's free output (test stderr quoting "lane X verdict Y") can fake the `result.json` verdict. Proposal: anchor it as
 `scripts/controller/remote-gate.sh` does since P-plat-23 (q246): line start, exact lane.
+
+**FIXED 2026-12-22 (F6), the cross-lane half.** `collect()` calls `verdict_of(lane_log, meta["lane"])`, and the function
+accepted a `lane` argument that it never read: it returned the LAST verdict line in the file whatever lane it named, so a
+lane log carrying another lane's line (a seeded store, a spliced lane, a shared log, a sub-lane) certified THAT lane's
+verdict as this one's. It now answers only for the lane asked about -- a line for that lane, or for its own shard
+`<lane>.shard<K>of<N>` (the controller wrapper accepts exactly those) -- and returns UNKNOWN when the log holds no line for
+it, never another lane's verdict. Last-wins among lines for the SAME lane is kept deliberately (a sharded run prints its
+shard pair and then the aggregate line, so the last line for this lane is the run's final word). Tests:
+`tests/test_remote_gate.py::test_verdict_parser_never_answers_with_another_lane_s_verdict` and
+`::test_verdict_parser_accepts_this_lane_s_own_shard_names`.
+
+**Remaining, NC-83.** The line is still matched ANYWHERE in the log, so a lane's own output can fake a verdict about
+ITSELF. Anchoring is the same fix `scripts/controller/remote-gate.sh` already applies surface-side (`awk` requires the whole
+`run-gate: lane '<lane>' verdict ` prefix at column one, `:928-951`); `runner/remote-gate.py` should adopt the same shape
+instead of a second copy of the rule.
+
+## NC-83 — `verdict_of()` is lane-qualified but still unanchored, so a lane can fake its OWN verdict
+
+**Status:** OPEN 2026-12-22 (carved out of NC-68 by F6); Should-fix. Product call needed: `runner/remote-gate.py` should
+reuse the controller wrapper's anchored parse (`scripts/controller/remote-gate.sh:928-951`: the `run-gate: lane '<lane>'
+verdict ` prefix at column one, plus the `<lane>.shard<K>of<N>` names) rather than keep a second, weaker copy of the rule.
+`tests/test_remote_gate.py:test_follow_collects_artifacts_and_prints_the_exact_verdict_line` pins the unanchored shape (it
+feeds `run-gate: lane 'suite' verdict FAIL` inside a multi-line log), so the anchoring change must re-derive that fixture
+too. Not fixed by F6 because the brief's invariant was cross-lane leakage, and because the two implementations would then
+be one shared rule, which is its own change.
+
+## NC-84 — the queue flags a contradicted PASS but not a contradicted FAIL
+
+**Status:** OPEN 2026-12-22 (F6); Minor. `runner/host-sat-queue.sh` `result_verdict()` records `INFRA:PASS_EXIT_MISMATCH`
+when a `result.json` claims `verdict: PASS` with an exit code that is not 0 (or is absent). The mirror state -- `verdict:
+FAIL` with `exit_code: 0` -- is still recorded as a clean `FAIL`. That was left alone deliberately in F6: the brief's
+invariant was the false PASS, and claiming a lane FAILED the runner exited 0 from is not yet clear -- a lane may hand a
+scope verdict back with 0 from a wrapper, and turning that into INFRA would hide a real failing lane. Closing it needs a
+reading of what a lane exit code means per lane kind, not another `!= 0` test.
+
+## NC-86 — a multi-shard `lane.log` is read last-wins, so a PASSing shard can hide a FAILing one
+
+**Status:** OPEN 2026-12-22 (found by F6); Must-fix IF the precondition holds, which is NOT yet verified.
+`verdict_of()` (`runner/remote-gate.py:1424-1442`, with `names_lane` at `:1416-1421`) now accepts a line naming `<lane>.shard<K>of<N>` as belonging
+to `lane` (parity with the controller wrapper), and keeps the last-wins rule among all lines it accepts. If ONE
+`lane.log` can hold verdict lines from two shards of the same run, the last line printed wins: a run whose shard 1
+FAILED and whose shard 2 PASSED reads `PASS` as long as shard 2 printed last. That is a false PASS of exactly the
+class F6 was raised for, one level down (same lane, different shard).
+**Precondition, unverified (that is what makes this a row rather than a fix):** `scripts/netcup/runner/remote-gate.py`
+delivers `--shard K/N` as ONE lane flag to ONE `run-gate` invocation, and run-gate prints ONE `run-gate: lane
+'<name>' verdict ...` line per process (`run-gate-project/run_gate.py:474-529` -- `finish()` prints the line at `:503`, `:517` or `:527`, the name being the shard name when
+the process is a shard instance), so the normal case is one shard line per log. Whether two shards ever write into
+one `lane.log` (a fan-out inside one container, a spliced log, an audit's seeded store) is what needs measuring
+before a fix. Closing it needs a decision, not a patch: worst-among-accepted-lines, or refusing a lane log that
+holds more than one shard, or pinning "the aggregate line must be present". The controller wrapper
+(`scripts/controller/remote-gate.sh:928-951`) carries the SAME last-wins rule and must change with it.
+
+## NC-85 — the netcup suite is RED at `origin/main` `94e483a01`: 3 stale auto-selection tests
+
+**Status:** OPEN 2026-12-22 (found by F6, not caused by it); Must-fix, because a red suite hides the next real failure.
+`tests/test_remote_gate.py::test_auto_prefers_the_host_with_less_cpu_stall_among_acceptable_ones` and the two parametrized
+`test_auto_refuses_when_both_hosts_are_above_25_on_memory_or_io[1.0-30.0-0.0]` / `[1.0-1.0-30.0]` fail on the pristine file
+from `HEAD` (measured 2026-12-22 with `CONTROLLER_HOSTS_FILE`/`CONTROLLER_REMOTE_GATE_HOSTS` unset, so not an ambient-env
+artefact). Cause: the tests seed memory PSI `some avg10` and assert the old wording `memory PSI some avg10 or io PSI full
+avg10`, while `choose_host` now refuses on `memory PSI full avg60 >= 10` and `io PSI full avg10 >= 25`
+(`refusing: every test host is at or above memory PSI full avg60 10, ...`). The refusal is CORRECT and its message is
+right; the tests and their `psi()` fixture were never updated to the new admission. Fix the fixtures, not the refuser.
 
 ## NC-69 — concurrent remote-gate runs from one controller checkout share the temporary ref `refs/remote-gate/base`
 
