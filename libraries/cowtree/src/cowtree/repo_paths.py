@@ -13,6 +13,7 @@ and the subvolume and sets its property, and it uses ``cowtree.detect.detect``, 
 """
 from __future__ import annotations
 
+import errno
 import os
 import re
 import shlex
@@ -25,7 +26,7 @@ from pathlib import Path
 
 from .backends import LinuxOps, Ops
 from .detect import ENV_MODE, ENV_ROOT, _read_mountinfo, detect
-from .errors import BackendFailed, PathRefused, RepoPathsInvalid, RootInvalid, UsageError
+from .errors import BackendFailed, InspectionFailed, PathRefused, RepoPathsInvalid, RootInvalid, UsageError, _os_error_text
 from .paths import mount_fstype, normalized_absolute
 
 CONFIG_NAME = "cowtree.toml"
@@ -43,6 +44,9 @@ COMPRESSIONS = ("none", "zstd")
 _BRACES = re.compile(r"[{}]")
 _BAD_SEGMENTS = ("", ".", "..")
 _SUBVOLUME_INODE = 256
+#: The errno values an inspection may return that do prove the path is absent: no such entry, or a non-directory
+#: component above it. Every other OS error (EACCES, ESTALE, EIO, ENOMEM ...) proves nothing about existence.
+_ABSENT_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR})
 
 Capture = Callable[[Sequence[str]], tuple[int, str]]
 
@@ -245,21 +249,25 @@ def _configured_root(cow: str | None, environ: Mapping[str, str] | None) -> str 
     return None if mode == "off" or not root else root
 
 
-def _is_directory(path: str | os.PathLike[str]) -> bool:
-    """True for an existing directory; any OS error while looking (EACCES for another uid, ESTALE, EIO) is False."""
+def _is_directory(path: str | os.PathLike[str], *, what: str, root: str) -> bool:
+    """True for an existing directory. A confirmed absence (``ENOENT``/``ENOTDIR``) is False; any other OS error while
+    looking (EACCES for another uid, ESTALE, EIO) raises ``InspectionFailed``, because it does not prove the target is
+    missing and the plain answer would send the caller's data into the checkout instead of the configured folder."""
     try:
         return stat.S_ISDIR(os.stat(path).st_mode)
-    except OSError:
-        return False
+    except OSError as exc:
+        if exc.errno in _ABSENT_ERRNOS:
+            return False
+        raise InspectionFailed(what, os.fspath(path), exc, root=root) from exc
 
 
 def _readonly_area_root(cow: str | None, environ: Mapping[str, str] | None, ops: Ops | None) -> str | None:
     """The CoW area root for a plain lookup, using no write. None (plain) when the entry has no ``cow``, the mode
-    is off, ``MDT_COW_ROOT`` is unset or empty, or a PermissionError while ``stat``-ing the root itself hides it
-    (the caller then also treats any OS error on the folder below the root as plain, see ``_is_directory``). Any
-    other set value must be an absolute, symlink-free, existing directory on btrfs, exactly as ``detect()``
-    requires: a relative path, a symlink, a missing directory or another filesystem type raises ``RootInvalid``
-    (a silent plain answer would hide a mis-mount)."""
+    is off, or ``MDT_COW_ROOT`` is unset or empty. Any other set value must be an absolute, symlink-free, existing
+    directory on btrfs, exactly as ``detect()`` requires: a relative path, a symlink, a missing directory or another
+    filesystem type raises ``RootInvalid`` (a silent plain answer would hide a mis-mount), and an OS error that does
+    not prove it is missing (``EACCES`` for another uid, ``ESTALE``, ``EIO`` ...) raises ``InspectionFailed`` naming
+    ``MDT_COW_ROOT`` and the root: an inspection failure is not a plain host."""
     root = _configured_root(cow, environ)
     if root is None:
         return None
@@ -270,10 +278,10 @@ def _readonly_area_root(cow: str | None, environ: Mapping[str, str] | None, ops:
     operations = ops or LinuxOps()
     try:
         is_directory = stat.S_ISDIR(operations.stat(root).st_mode)
-    except PermissionError:
-        return None
-    except OSError:
-        is_directory = False
+    except OSError as exc:
+        if exc.errno not in _ABSENT_ERRNOS:
+            raise InspectionFailed("MDT_COW_ROOT", root, exc) from exc
+        raise RootInvalid(f"MDT_COW_ROOT is not an existing directory: {root!r}") from None
     if not is_directory:
         raise RootInvalid(f"MDT_COW_ROOT is not an existing directory: {root!r}")
     fs_type = _fs_type(root, operations)
@@ -337,27 +345,34 @@ class RepoPaths:
     ) -> Resolved:
         """``cow`` mode only when the entry has ``cow``, ``MDT_COW_ROOT`` names a valid btrfs CoW area and
         ``<area>/<repo>/<cow>`` (``repo`` from the config, the same for every worktree) is a btrfs subvolume; a
-        missing target is the plain path inside this checkout or worktree. An existing directory that is not a
-        subvolume raises ``PathRefused`` because silently using it would claim CoW without CoW semantics. Performs no
-        write at all (no ``detect()``): it checks that ``MDT_COW_ROOT`` is an absolute, symlink-free, existing
-        directory whose filesystem is btrfs. A set ``MDT_COW_ROOT`` that fails that raises ``RootInvalid``; a
-        PermissionError on the root, or any OS error (such as EACCES for another uid) while checking the folder or
-        its subvolume inode is not an error, the answer is plain."""
+        confirmed absent target is the plain path inside this checkout or worktree. An existing directory that is not
+        a subvolume raises ``PathRefused`` because silently using it would claim CoW without CoW semantics, and an OS
+        error that does not prove absence raises ``InspectionFailed`` (naming the target, the configured root and the
+        OS error) because "could not look" is not "no CoW configured". Performs no write at all (no ``detect()``): it
+        checks that ``MDT_COW_ROOT`` is an absolute, symlink-free, existing directory whose filesystem is btrfs. A set
+        ``MDT_COW_ROOT`` that fails that raises ``RootInvalid``; an inspection failure on the root or on the target is
+        ``InspectionFailed``."""
         _entry, repo, cow = self._expand(name, project)
         area_root = _readonly_area_root(cow, environ, ops)
         if area_root is not None and cow is not None:
             target = Path(area_root) / self.repo / cow
-            if _is_directory(target):
+            what = f"the CoW target for {name!r}"
+            if _is_directory(target, what=what, root=area_root):
                 try:
                     subvolume = _is_subvolume(target)
-                except OSError:
-                    return Resolved(self.root / repo, "plain", name, project)
-                if not subvolume:
-                    raise PathRefused(
-                        f"{name}: {str(target)!r} is an existing plain directory, not a btrfs subvolume; "
-                        f"run {_provision_command(name, project)} once the directory is empty or moved away"
-                    )
-                return Resolved(target, "cow", name, project)
+                except OSError as exc:
+                    if exc.errno not in _ABSENT_ERRNOS:
+                        raise InspectionFailed(
+                            f"the btrfs subvolume inode of {name!r}", str(target), exc, root=area_root
+                        ) from exc
+                else:
+                    if not subvolume:
+                        raise PathRefused(
+                            f"{name}: {str(target)!r} is an existing plain directory, not a btrfs subvolume; "
+                            f"run {_provision_command(name, project)} once the directory is empty or moved away"
+                        )
+                    return Resolved(target, "cow", name, project)
+                # The target vanished between the directory read and the inode read: it is absent now.
         return Resolved(self.root / repo, "plain", name, project)
 
     def survey_cow_paths(
@@ -369,8 +384,12 @@ class RepoPaths:
     ) -> dict[str, object]:
         """Report every declared CoW target without writes; a plain target is an explicit hazard.
 
-        This report requires an active CoW root. If checking that root is denied, its targets are still listed as
-        ``unreadable`` where their own read-only lookups fail. Per-project entries require the caller's project.
+        This report requires an active CoW root. Each row's status is ``cow``, ``missing`` (confirmed absent: the
+        plain-path state ``resolve`` answers for the same target), ``plain`` (an existing target that is not a btrfs
+        subvolume) or ``unreadable``; an unreadable row carries an ``error`` naming the OS error, and the report carries
+        ``root_error`` when the root itself could not be inspected. Inspection failures are never reported as
+        ``missing``, agreeing with ``resolve``, which raises ``InspectionFailed`` for the same failure instead of
+        answering plain. Per-project entries require the caller's project.
         """
         names = sorted(name for name, entry in self.entries.items() if entry.cow is not None)
         if not names:
@@ -379,22 +398,39 @@ class RepoPaths:
         configured_root = _configured_root(self.entries[names[0]].cow, environ)
         if configured_root is None:
             raise UsageError("repo-path survey requires COWTREE_MODE=auto and a non-empty MDT_COW_ROOT")
-        area_root = _readonly_area_root(self.entries[names[0]].cow, environ, ops) or configured_root
+        root_error = None
+        try:
+            area_root = _readonly_area_root(self.entries[names[0]].cow, environ, ops)
+        except InspectionFailed as exc:
+            # A report lists every target; name the root's failure instead of letting it read as "no CoW area".
+            root_error = str(exc)
+            area_root = None
+        if area_root is None:
+            area_root = configured_root
         rows: list[dict[str, str]] = []
         for name in names:
             _entry, _repo, cow = self._expand(name, project)
             assert cow is not None
             target = Path(area_root) / self.repo / cow
+            row = {"name": name, "path": str(target)}
             try:
                 info = os.lstat(target)
-            except FileNotFoundError:
-                status = "missing"
-            except OSError:
-                status = "unreadable"
+            except OSError as exc:
+                if exc.errno in _ABSENT_ERRNOS:
+                    row["status"] = "missing"
+                else:
+                    row["status"] = "unreadable"
+                    row["error"] = _os_error_text(exc)
             else:
-                status = "cow" if stat.S_ISDIR(info.st_mode) and info.st_ino == _SUBVOLUME_INODE else "plain"
-            rows.append({"name": name, "path": str(target), "status": status})
-        return {"entries": rows, "plain_hazards": sum(row["status"] == "plain" for row in rows)}
+                row["status"] = "cow" if stat.S_ISDIR(info.st_mode) and info.st_ino == _SUBVOLUME_INODE else "plain"
+            rows.append(row)
+        report: dict[str, object] = {
+            "entries": rows,
+            "plain_hazards": sum(row["status"] == "plain" for row in rows),
+        }
+        if root_error is not None:
+            report["root_error"] = root_error
+        return report
 
     def provision(
         self,
