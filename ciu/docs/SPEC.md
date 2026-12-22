@@ -2043,21 +2043,23 @@ build-tool-agnostically; CIU carries no npm/Vite/uvicorn specifics (CIU-5).
     `run_cmd(binary=True)` is the byte-preserving arm for a caller that judges
     BYTES (the committed-root marker grammar: a NUL byte or invalid UTF-8 is a
     fact to REFUSE, and decoding it would turn that refusal into acceptance).
-  - **No interrupted child outlives its caller.** When the caller has its own
-    Python SIGTERM/SIGHUP handler, `run_cmd` captures in a joined helper thread
-    (CIU-232) instead of letting `procio`'s `_SignalScope` replace that handler —
-    `_SignalScope.__enter__` installs handlers on the MAIN thread only, so
-    inside a worker nothing is installed and `run_capture`'s own exception arm
-    can never reap. `run_cmd` therefore records the supervised child's process
-    group while the worker runs, and on a `BaseException` from the join it
-    SIGTERMs every recorded group, waits procio's own term grace, SIGKILLs only
-    groups that still hold a member, joins the worker, and re-raises. The
-    caller sees exactly the exception it would have seen, and no orphan.
-    **This branch is a NAMED WORKAROUND with a removal condition:** it is
-    deleted in a later package once a released `cli-extended` installs the
-    caller's signal handler inside the worker (CLI-EXT-51) and that release is
-    what CIU's gate image and `cli-extended>=0.8.1` floor carry. Until then the
-    reap is REQUIRED evidence, not a leftover.
+  - **No interrupted child outlives its caller.** A captured `run_cmd` call
+    runs on the MAIN thread, and that is a requirement of this contract, not an
+    implementation detail: `procio`'s `_SignalScope` installs its handlers from
+    the main thread only, and on that thread it takes over only a DEFAULT
+    disposition — so a caller's own SIGTERM/SIGHUP handler SURVIVES
+    (CLI-EXT-51) and `run_capture`'s own exception arm still reaps the child
+    group before the exception propagates. The caller sees exactly the
+    exception it would have seen, and no orphan.
+    **CIU-234's helper-thread branch and its `/proc` reap ARE REMOVED**
+    (2026-12-22, L2; `bcaca136c` deletes the machinery, `8b07fe515` rewrites
+    the four contract arms). The release that licensed the removal is
+    **cli-extended 0.8.1**: it is what the CIU gate image carries (verified on
+    both gate hosts) and what the `cli-extended>=0.8.1` dependency floor names.
+    A capture MUST NOT be moved back into a worker. 0.8.1 installs nothing in a
+    worker at all, so the release alone fixes nothing for that path; the deleted
+    branch existed only to reap, from the main thread, a child group that
+    nothing inside the worker could reap.
 - **S8.2** The compose process environment is exactly: `os.environ`
   (facts seeded from the generated TOML tables, never from `ciu.env`) + `PWD` +
   `COMPOSE_PROFILES`
