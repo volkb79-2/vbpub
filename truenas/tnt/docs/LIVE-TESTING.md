@@ -137,7 +137,7 @@ The phase values form a fixed sequence:
 | `TNT_LIVE_UPDATE_PHASE` | Required host before this phase | Lane behavior |
 |---|---|---|
 | `vanilla-v27` | Vanilla v27 | Verifies that the requested update profile is available and selects it through a typed tnt plan if needed; verifies that the update check offers the exact requested v27 nightly train/version before creating a fixture; checks the boot-pool refusal; downloads and applies the exact update through tnt; requests reboot through tnt; verifies READY, expected version, a new boot ID, a changed boot environment, and unchanged canonical dataset/snapshot records. |
-| `patched-v27` | Patched v27 | Repeats the same profile preflight, optional selection, user-data, and tnt update flow for the selected v28 version. Apply the v27 patch through `scripts/truenas/boot-pool-patch` before this phase; do not implement the patch in tnt. |
+| `patched-v27` | Patched v27 | Repeats the same profile preflight, optional selection, user-data, and tnt update flow for the selected v28 version. Apply the v27 patch through `truenas/unchained/boot-pool-patch` before this phase; do not implement the patch in tnt. |
 | `patched-v28` | Patched v28 | Opens tnt's restricted read-only v28 verifier and compares the recorded dataset/snapshot canonical digest and exact version. Apply the v28 patch through the companion patch CLI before this phase. |
 
 The tnt fixture is the uniquely named dataset identity record plus its snapshot record, selected through

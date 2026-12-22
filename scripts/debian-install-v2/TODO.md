@@ -127,6 +127,28 @@ by completed state or the fixed installer-only disk-work marker. The third-party
 because it observes only `stage2_done`; it can report success when stage two failed. Moving that poller to the
 installer-only evidence needs its own change and witness.
 
+## OPEN (DIV2-BL-32, 2026-12-22): the advertised completion marker lives under `state_dir`, so a rollback changes its meaning
+
+The operator ruled (2026-12-22) that this is an immediate follow-up behind DIV2-BL-31, not part of it: BL-31 is
+being merged for a different reason, and folding a path change into an already-refused commit would widen it and
+move `_refuse_completed_install`'s gross behaviour in the same change that renames the marker.
+
+**Problem.** BL-31 makes `build_customscript_bundle` advertise `f"{config.state_dir}/stage1_done"`. On a btrfs
+root that path is inside the running `@os-*` state, and this repo says so itself (`README.md:641`): markers
+"live under `/var/lib` inside the OS state and **roll back with it**". A rollback therefore erases or resurrects
+the guard while **nothing errors** — the silent-degrade shape the project forbids. Three consumers read the same
+file with three meanings (the stage-two unit's positive `ConditionPathExists`; an external poller's `test -f`;
+`_refuse_completed_install`'s exists⇒refuse), so coupling a lifecycle predicate to rolling data makes it lie at
+both edges, and no consumer can detect that it has.
+
+**Wanted.** Move the advertised `completionMarker` to a fixed path outside `state_dir` (the precedent already
+exists: `INSTALL_COMPLETE_MARKER = "/var/lib/vbpub/install-v2-complete"`, `installer.py:526`, and `@root` is
+its own subvolume outside every state, so a marker there survives a rollback by construction). Write it at the
+same point in the sequence BL-31 round 3 establishes, keep the same cleanup on step/reboot failure, and leave
+`stage2_done`, the installer sentinel, `ExecStartPost` cleanup and `_refuse_completed_install` keyed exactly as
+they are. Replace the `README.md:641` sentence with the new contract and add a witness that a btrfs rollback
+does not change the marker's meaning. Do not widen this into the rollback-side marker story.
+
 ## IMPLEMENTED, REMOTE GATE PASSED (DIV2-BL-30, 2026-12-14): the ext-only shrink-safety probe DID run on a btrfs root before the fix
 
 **Implemented in `45b41090d`, with the fixed/swap cause refusal in `05878af2e`,
