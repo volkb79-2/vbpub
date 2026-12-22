@@ -100,6 +100,24 @@ def _producer_imports():
         raise
 
 
+def _producer_marker_sources():
+    package_root, added, *_producer_api = _producer_imports()
+    try:
+        from debian_install_v2.config import Config
+        from debian_install_v2.templates import STAGE1_COMPLETE_MARKER
+
+        return Config, STAGE1_COMPLETE_MARKER
+    finally:
+        if added:
+            try:
+                sys.path.remove(str(package_root))
+            except ValueError:
+                pass
+
+
+_Config, STAGE1_COMPLETE_MARKER = _producer_marker_sources()
+
+
 def _embedded_config(custom_script: str, *, host: str, expected_branch: str, load_config, ConfigError):
     try:
         tokens = shlex.split(custom_script)
@@ -319,7 +337,7 @@ def _wizard_argv(
     bundle_path: Path,
     run_dir: Path,
     *,
-    completion_marker: str,
+    completion_marker: str = f"{_Config().state_dir}/{STAGE1_COMPLETE_MARKER}",
     ssh_key_ids: list[int],
     dry_run: bool = False,
 ) -> list[str]:
