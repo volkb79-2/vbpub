@@ -53,8 +53,9 @@ fix-direction list) is IMPLEMENTED, not yet witnessed live.** The sentinel is
 (btrfs in `_stage2_btrfs()` and ext4 in `resume()`) write it, and `disable-stage2` writes it because disabling
 means "stage two must never run again".
 
-`stage2_done` remains the caller-facing completion marker: the bundle's `completionMarker`, the unit's
-`ExecStartPost` cleanup, and `_refuse_completed_install()` all keep using it. Bootstrap's resume shortcut and
+Before DIV2-BL-31, `stage2_done` was the bundle's caller-facing completion marker. That conflation is superseded
+below by the separate customScript and stage-one markers; the unit's `ExecStartPost` cleanup and
+`_refuse_completed_install()` still use `stage2_done`. Bootstrap's resume shortcut and
 `Installer.resume()` now share ONE predicate: stage two is complete iff the installer sentinel exists OR
 `stage2_done` exists AND either the fixed `/var/lib/vbpub/install-v2-complete` marker and a
 `cloud_init_cache_cleanup` step in `success`/`skipped` exist, or saved `phase == "done"` AND
@@ -117,11 +118,12 @@ and the disk gained `@cow`, a grown root and the `/srv/cow` row. So (a) is a wor
 
 ## IMPLEMENTED (DIV2-BL-31, 2026-12-22): the bundle advertises stage-one completion and an unobserved marker fails loudly
 
-**Implemented 2026-12-22.** `STAGE1_COMPLETE_MARKER = "stage1_done"` is now the
-single producer constant. `build_customscript_bundle` advertises
-`<state_dir>/stage1_done`, the installer writes and renders the stage-two unit
-from that same constant, and the Netcup preflight validates the bundle's
-regenerated `completionMarker` without reconstructing its path.
+**Implemented 2026-12-22.** The stage-two unit's in-guest resume condition is
+`STAGE1_COMPLETE_MARKER = "stage1_done"`. The caller-facing bundle instead
+advertises `CUSTOMSCRIPT_COMPLETE_MARKER = "customscript_done"`, written by the
+generated command's outermost launcher after the bootstrap exits successfully.
+The Netcup preflight validates the bundle's regenerated `completionMarker`
+without reconstructing its path.
 `install-host.py` still uses `test -f` as its probe, but now exits 1 when the
 declared marker was not observed after monitoring. The local controller key is
 still retained on that path.
@@ -139,6 +141,15 @@ when the transient timer named by `systemd-run` is active; a non-active timer
 raises and removes it. A monitoring interrupt with a declared marker records the
 marker as unobserved and exits 1, while a marker-less interrupt keeps its prior
 return.
+
+**Round 6 separates the two receivers.** The old `stage1_done` file cannot mean
+both "the in-guest unit may resume stage two" and "the provider-side
+customScript poller observed success": the installer writes it before the outer
+bootstrap can still fail. The generated command now owns a distinct
+`customscript_done` marker, clears it before its download, and writes it only
+after the child bootstrap exits 0. It also clears stale `stage1_done` evidence
+before its download unless completed-install state or markers are present; the
+installer repeats that clear after its refusal check for direct callers.
 
 DIV2-BL-29's unit-side question is **not** closed here: a caller that separately
 writes `stage2_done` can still create the old false-green artifact. What this
@@ -163,13 +174,11 @@ The operator ruled (2026-12-22) that this is an immediate follow-up behind DIV2-
 being merged for a different reason, and folding a path change into an already-refused commit would widen it and
 move `_refuse_completed_install`'s gross behaviour in the same change that renames the marker.
 
-**Problem.** BL-31 makes `build_customscript_bundle` advertise `f"{config.state_dir}/stage1_done"`. On a btrfs
+**Problem.** BL-31 makes `build_customscript_bundle` advertise `f"{config.state_dir}/customscript_done"`. On a btrfs
 root that path is inside the running `@os-*` state, and this repo says so itself (`README.md:641`): markers
 "live under `/var/lib` inside the OS state and **roll back with it**". A rollback therefore erases or resurrects
-the guard while **nothing errors** — the silent-degrade shape the project forbids. Three consumers read the same
-file with three meanings (the stage-two unit's positive `ConditionPathExists`; an external poller's `test -f`;
-`_refuse_completed_install`'s exists⇒refuse), so coupling a lifecycle predicate to rolling data makes it lie at
-both edges, and no consumer can detect that it has.
+the guard while **nothing errors** — the silent-degrade shape the project forbids. Coupling the external
+poller's lifecycle predicate to rolling data makes it lie at both edges, and no consumer can detect that it has.
 
 **Wanted.** Move the advertised `completionMarker` to a fixed path outside `state_dir` (the precedent already
 exists: `INSTALL_COMPLETE_MARKER = "/var/lib/vbpub/install-v2-complete"`, `installer.py:526`, and `@root` is

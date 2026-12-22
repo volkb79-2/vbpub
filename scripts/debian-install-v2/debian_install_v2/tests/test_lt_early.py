@@ -125,6 +125,9 @@ def test_a_raise_inside_show_plan_is_handled(tmp_path, host, monkeypatch):
 
 def test_a_raise_while_inspecting_the_host_is_handled(tmp_path, host, monkeypatch):
     actions, posts = host
+    marker = tmp_path / "state" / "stage1_done"
+    marker.parent.mkdir(parents=True)
+    marker.touch()
 
     def boom(self):
         raise InstallerError("unsupported or undetected Debian release: 'sid'")
@@ -132,6 +135,7 @@ def test_a_raise_while_inspecting_the_host_is_handled(tmp_path, host, monkeypatc
     monkeypatch.setattr(Installer, "_detect_release", boom)
     assert main(["install", "--config", _write(tmp_path), "--yes"]) != 0
     _assert_failed_with_cause(tmp_path, actions, posts, "undetected Debian release")
+    assert not marker.exists()
 
 
 def test_an_unexpected_non_domain_exception_in_show_plan_is_handled_too(tmp_path, host, monkeypatch):

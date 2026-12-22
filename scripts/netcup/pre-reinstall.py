@@ -104,9 +104,9 @@ def _producer_marker_sources():
     package_root, added, *_producer_api = _producer_imports()
     try:
         from debian_install_v2.config import Config
-        from debian_install_v2.templates import STAGE1_COMPLETE_MARKER
+        from debian_install_v2.templates import CUSTOMSCRIPT_COMPLETE_MARKER
 
-        return Config, STAGE1_COMPLETE_MARKER
+        return Config, CUSTOMSCRIPT_COMPLETE_MARKER
     finally:
         if added:
             try:
@@ -115,7 +115,7 @@ def _producer_marker_sources():
                 pass
 
 
-_Config, STAGE1_COMPLETE_MARKER = _producer_marker_sources()
+_Config, CUSTOMSCRIPT_COMPLETE_MARKER = _producer_marker_sources()
 
 
 def _embedded_config(custom_script: str, *, host: str, expected_branch: str, load_config, ConfigError):
@@ -337,7 +337,7 @@ def _wizard_argv(
     bundle_path: Path,
     run_dir: Path,
     *,
-    completion_marker: str = f"{_Config().state_dir}/{STAGE1_COMPLETE_MARKER}",
+    completion_marker: str = f"{_Config().state_dir}/{CUSTOMSCRIPT_COMPLETE_MARKER}",
     ssh_key_ids: list[int],
     dry_run: bool = False,
 ) -> list[str]:

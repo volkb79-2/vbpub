@@ -961,15 +961,16 @@ For a hoster custom-command field, first generate the provider-neutral bundle:
 ```
 
 The JSON result contains the validated config, `customScript` command, and
-`completionMarker`. For v2 the marker is `<state_dir>/stage1_done`: it means
-stage-one setup and configured reboot handling succeeded, with an automatic
-delayed-reboot timer active or the reboot explicitly deferred, not that stage
-two completed. The command’s bootstrap URL is derived from the selected
-repository branch. A non-default repository must be paired with an explicit
-`--bootstrap-url`; do not let a branch/repository mismatch silently target an
-unrelated endpoint. The generated command downloads and executes the bootstrap
-with Python’s standard-library HTTPS client; a failed or empty download exits
-nonzero before the installer runs.
+`completionMarker`. For v2 the marker is `<state_dir>/customscript_done`: the
+generated command clears it before the bootstrap download and writes it only
+after the customScript exits successfully. It does not mean stage two completed.
+The stage-two systemd unit separately uses `<state_dir>/stage1_done` as its
+in-guest resume condition. The command’s bootstrap URL is derived from the
+selected repository branch. A non-default repository must be paired with an
+explicit `--bootstrap-url`; do not let a branch/repository mismatch silently
+target an unrelated endpoint. The generated command downloads and executes the
+bootstrap with Python’s standard-library HTTPS client; a failed or empty download
+exits nonzero before the installer runs.
 
 For a Netcup-style replacement of the controller SSH-key marker:
 

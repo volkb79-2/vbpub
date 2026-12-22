@@ -490,7 +490,7 @@ def test_install_stage2_systemd_credentials(tmp_path):
     assert installer.actions.files["/etc/vbpub/credentials/telegram_bot_token"].decode() == "123:token\n"
     assert installer.actions.files["/etc/vbpub/credentials/telegram_chat_id"].decode() == "456\n"
     # Unit setup alone does not yet certify stage one: reboot handling runs and
-    # must succeed before the wrapper writes the advertised completion marker.
+    # must succeed before the installer writes the stage-two resume marker.
     assert not (Path(installer.config.state_dir) / "stage1_done").exists()
 
 

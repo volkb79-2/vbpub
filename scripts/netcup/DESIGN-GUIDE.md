@@ -60,11 +60,11 @@ Netcup only expands the provider-neutral
 `{{CONTROLLER_SSH_PUBKEY}}` marker and optionally waits for a declared
 `completionMarker`. A marker is usable because its producer writes it after the
 remote work it certifies has finished; a file that also controls whether that
-work runs is not a completion marker. Debian-v2 declares `stage1_done`, which
-proves its stage-one setup finished and configured reboot handling succeeded
-(an active delayed timer or an explicit defer); it proves nothing about stage
-two. A plain image install can therefore complete without any temporary
-controller key.
+work runs is not a completion marker. Debian-v2 declares `customscript_done`,
+written by the outer customScript after its bootstrap exits successfully. Its
+separate in-guest `stage1_done` remains the stage-two unit's resume condition.
+A plain image install can therefore complete without any temporary controller
+key.
 
 ## Generated target and source selection
 
@@ -177,9 +177,9 @@ later installation. A producer may declare a generic completion marker; only
 after that marker is observed can `--local-controller-key remove` delete the
 local key. Failure to observe it exits 1 and always retains the key, so the
 operator can inspect the host. The marker's meaning is still the producer's:
-Debian-v2's `stage1_done` does not prove stage two ran. Without the marker, the
-key remains for diagnosis and reuse. The remote key policy is not a Netcup
-concern.
+Debian-v2's `customscript_done` proves its outer customScript succeeded, not
+that stage two ran. Without the marker, the key remains for diagnosis and reuse.
+The remote key policy is not a Netcup concern.
 
 Ctrl-C is not a terminal provider state, so it cannot supply a completion
 verdict. When a marker was declared, the monitor records it as unobserved and

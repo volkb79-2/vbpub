@@ -1092,11 +1092,16 @@ class Installer:
 
     def install(self) -> None:
         with self.failure_guard("stage1"):
-            self._refuse_completed_install()
+            self.prepare_fresh_install()
             # LT-F-r1002-03: before state init / plan code that can fail early
             # (stage1 repeats it; it is idempotent).
             self._secure_bootstrap_files()
             self._install_guarded()
+
+    def prepare_fresh_install(self) -> None:
+        """Refuse a completed host, then discard stale stage-one resume evidence."""
+        self._refuse_completed_install()
+        self._remove_stage1_complete_marker()
 
     def _refuse_completed_install(self) -> None:
         """Prevent a replayed cloud-init seed from starting a second disk install."""

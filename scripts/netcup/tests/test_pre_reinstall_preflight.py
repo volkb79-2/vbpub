@@ -531,18 +531,18 @@ def test_wizard_argv_uses_explicit_ssh_key_ids_and_reviewed_commit_hash(tmp_path
     assert argv[argv.index("--ssh-key-id", argv.index("--ssh-key-id") + 1) + 1] == "27182"
 
 
-def test_wizard_argv_default_completion_marker_matches_stage1_producer_bundle():
+def test_wizard_argv_default_completion_marker_matches_customscript_producer_bundle():
     preflight = _load_preflight()
     package_root = NETCUP_DIR.parent / "debian-install-v2"
     sys.path.insert(0, str(package_root))
     try:
         from debian_install_v2.config import Config
         from debian_install_v2.customscript import build_customscript_bundle
-        from debian_install_v2.templates import STAGE1_COMPLETE_MARKER
+        from debian_install_v2.templates import CUSTOMSCRIPT_COMPLETE_MARKER
     finally:
         sys.path.remove(str(package_root))
 
-    expected_marker = f"{Config().state_dir}/{STAGE1_COMPLETE_MARKER}"
+    expected_marker = f"{Config().state_dir}/{CUSTOMSCRIPT_COMPLETE_MARKER}"
     default_marker = preflight._wizard_argv.__kwdefaults__["completion_marker"]
     assert default_marker == expected_marker
     assert default_marker == build_customscript_bundle(Config())["completionMarker"]
@@ -592,7 +592,7 @@ def test_run_reinstall_passes_the_bundle_nondefault_completion_marker(tmp_path):
 
     assert result == 0
     assert len(wizard_calls) == 2
-    assert bundle_marker == "/var/lib/custom-state/stage1_done"
+    assert bundle_marker == "/var/lib/custom-state/customscript_done"
     for argv in wizard_calls:
         assert argv[argv.index("--completion-marker") + 1] == bundle_marker
 

@@ -28,6 +28,10 @@ def _launcher_from_command(command):
     return environment, tokens[python_index + 2]
 
 
+def _marker_config(state_dir):
+    return Config(state_dir=str(state_dir), credential_mode="systemd")
+
+
 def test_bundle_uses_valid_config_and_resolves_the_configured_bootstrap_source():
     config = load_config(
         raw_json=json.dumps({
@@ -39,7 +43,8 @@ def test_bundle_uses_valid_config_and_resolves_the_configured_bootstrap_source()
     bundle = build_customscript_bundle(config, repo_branch="feature/install-v2")
 
     assert bundle["config"]["run_docker_install"] is False
-    assert bundle["completionMarker"] == "/srv/vbpub/state/stage1_done"
+    assert bundle["completionMarker"] == "/srv/vbpub/state/customscript_done"
+    assert not bundle["completionMarker"].endswith("stage1_done")
     assert not bundle["completionMarker"].endswith("stage2_done")
     command = bundle["customScript"]
     assert "feature/install-v2/scripts/debian-install-v2/bootstrap-remote.py" in command
@@ -134,8 +139,12 @@ def test_python_launcher_rejects_an_empty_download(monkeypatch):
     assert "downloaded bootstrap source was empty" in stderr.getvalue()
 
 
-def test_python_launcher_executes_downloaded_bootstrap(monkeypatch, capsys):
-    bundle = build_customscript_bundle(Config())
+def test_python_launcher_executes_downloaded_bootstrap_and_marks_success(
+    monkeypatch, capsys, tmp_path,
+):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    bundle = build_customscript_bundle(_marker_config(state_dir))
     _environment, launcher = _launcher_from_command(bundle["customScript"])
 
     class Response:
@@ -150,11 +159,116 @@ def test_python_launcher_executes_downloaded_bootstrap(monkeypatch, capsys):
             return b"print('bootstrap source executed')"
 
     monkeypatch.setattr(urllib.request, "urlopen", lambda *args, **kwargs: Response())
-    exec(compile(launcher, "<generated-bootstrap-launcher>", "exec"), {
-        "__name__": "__main__",
-        "__file__": "<generated-bootstrap-launcher>",
-    })
+    with pytest.raises(SystemExit) as error:
+        exec(compile(launcher, "<generated-bootstrap-launcher>", "exec"), {
+            "__name__": "__main__",
+            "__file__": "<generated-bootstrap-launcher>",
+        })
+    assert error.value.code == 0
     assert capsys.readouterr().out.strip() == "bootstrap source executed"
+    assert Path(bundle["completionMarker"]).exists()
+
+
+def test_python_launcher_clears_stale_markers_before_download_failure(
+    monkeypatch, tmp_path,
+):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    bundle = build_customscript_bundle(_marker_config(state_dir))
+    marker = Path(bundle["completionMarker"])
+    marker.touch()
+    stage1_marker = state_dir / "stage1_done"
+    stage1_marker.touch()
+    _environment, launcher = _launcher_from_command(bundle["customScript"])
+
+    def fail_download(*args, **kwargs):
+        raise OSError("network unavailable")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail_download)
+    with pytest.raises(SystemExit) as error:
+        exec(compile(launcher, "<generated-bootstrap-launcher>", "exec"), {
+            "__name__": "__main__",
+            "__file__": "<generated-bootstrap-launcher>",
+        })
+
+    assert error.value.code == 1
+    assert not marker.exists()
+    assert not stage1_marker.exists()
+
+
+def test_python_launcher_preserves_stage1_marker_for_completed_install(
+    monkeypatch, tmp_path,
+):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    (state_dir / "state.json").write_text(
+        json.dumps({"phase": "done", "status": "success"}), encoding="utf-8",
+    )
+    stage1_marker = state_dir / "stage1_done"
+    stage1_marker.touch()
+    bundle = build_customscript_bundle(_marker_config(state_dir))
+    _environment, launcher = _launcher_from_command(bundle["customScript"])
+
+    def fail_download(*args, **kwargs):
+        raise OSError("network unavailable")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail_download)
+    with pytest.raises(SystemExit) as error:
+        exec(compile(launcher, "<generated-bootstrap-launcher>", "exec"), {
+            "__name__": "__main__",
+            "__file__": "<generated-bootstrap-launcher>",
+        })
+
+    assert error.value.code == 1
+    assert stage1_marker.exists()
+    assert not Path(bundle["completionMarker"]).exists()
+
+
+@pytest.mark.parametrize(
+    ("exit_expression", "exception_type", "expected_code"),
+    [
+        ("raise SystemExit(7)", SystemExit, 7),
+        ("raise KeyboardInterrupt()", KeyboardInterrupt, None),
+    ],
+)
+def test_python_launcher_never_marks_a_failed_bootstrap(
+    monkeypatch, tmp_path, exit_expression, exception_type, expected_code,
+):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    stage1_marker = state_dir / "stage1_done"
+    bundle = build_customscript_bundle(_marker_config(state_dir))
+    marker = Path(bundle["completionMarker"])
+    marker.touch()
+    _environment, launcher = _launcher_from_command(bundle["customScript"])
+    source = (
+        "from pathlib import Path\n"
+        f"Path({str(stage1_marker)!r}).touch()\n"
+        f"{exit_expression}\n"
+    ).encode()
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        @staticmethod
+        def read():
+            return source
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *args, **kwargs: Response())
+    with pytest.raises(exception_type) as error:
+        exec(compile(launcher, "<generated-bootstrap-launcher>", "exec"), {
+            "__name__": "__main__",
+            "__file__": "<generated-bootstrap-launcher>",
+        })
+
+    if expected_code is not None:
+        assert error.value.code == expected_code
+    assert stage1_marker.exists()
+    assert not marker.exists()
 
 
 def test_bundle_can_emit_provider_replacement_marker():
