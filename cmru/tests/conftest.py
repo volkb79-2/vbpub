@@ -8,6 +8,7 @@ the session unless every active reviewed case links a collected test through
 """
 import contextlib
 import os
+import signal
 import sys
 from pathlib import Path
 
@@ -61,6 +62,11 @@ pytest_plugins = ["cli_extended.pytest_plugin", "estate_test_policy.plugin"]
 
 #: The process environment when the session started (before any test ran).
 SESSION_START_ENVIRON = dict(os.environ)
+#: The signal dispositions when the session started (before any test ran).
+SESSION_START_SIGNAL_DISPOSITIONS = {
+    signum: signal.getsignal(signum)
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+}
 
 
 @pytest.fixture
@@ -207,6 +213,40 @@ def _pytest_disables_detached_git_maintenance():
 def _versions_resume_cache_in_tmp(tmp_path_factory, monkeypatch):
     """`cmru versions resolve` keeps its interrupted-run resume file under XDG_CACHE_HOME."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path_factory.mktemp("xdg-cache")))
+
+
+#: Signals a test can leave installed in the pytest process. The installer tests ``exec`` the
+#: rendered ``get.py``, whose module body calls ``signal.signal(SIGINT|SIGTERM, _cleanup_on_signal)``;
+#: ~40 such ``exec`` sites across the installer test modules share this process.
+_PROCESS_SIGNAL_DISPOSITIONS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+@pytest.fixture(autouse=True)
+def _restore_signal_dispositions():
+    """Restore signal dispositions around every test, so no test can inherit a handler.
+
+    ``cli_extended.procio._SignalScope`` deliberately never replaces a handler the caller
+    installed (CLI-EXT-51: "a caller's own handler, ``SIG_IGN`` and a handler not installed
+    from Python stay"). That contract is right, but it means ONE test that installs a handler
+    silently breaks any LATER test which asserts a scope takes a signal over. Measured
+    2026-12-22: an installer test's ``exec`` of the rendered ``get.py`` left
+    ``_cleanup_on_signal`` on SIGTERM, and
+    ``test_terminate_as_exit_installs_and_restores_handlers_and_tolerates_other_threads``
+    then failed with ``<function _cleanup_on_signal at ...> is not <function ...>`` — in the
+    full suite only, in both this devcontainer and the gate container. Restoring at every
+    test boundary is the only place that covers all the ``exec`` sites.
+    """
+    before = {signum: signal.getsignal(signum) for signum in _PROCESS_SIGNAL_DISPOSITIONS}
+    try:
+        yield
+    finally:
+        for signum, handler in before.items():
+            try:
+                signal.signal(signum, handler)
+            except (ValueError, OSError):
+                # signal.signal() is main-thread only; a test that ran the body in a
+                # worker thread cannot have changed the disposition from there.
+                continue
 
 
 @pytest.fixture(autouse=True)

@@ -39,7 +39,7 @@ not transfer (section 6).
 | D12 | The ZFS cache (ARC) should adapt to the host's memory demand, not be capped hard. Hosts run memory-overcommitted with about twice RAM as swap, plus zswap; the target is low memory pressure (PSI), and the OOM killer is not expected to act. |
 | D13 | A mirrored (RAID1) root pool is nice to have, not needed now. |
 | D14 | The filesystem (btrfs or ZFS) is **not decided**. It is decided after the experiments in [EXPERIMENTS.md](EXPERIMENTS.md). |
-| D15 | The VM launcher in `scripts/truenas/tcg_vm.py` becomes a general tool in its own directory and stops being TrueNAS-specific (section 9). |
+| D15 | The VM launcher in `truenas/unchained/tcg_vm.py` becomes a general tool in its own directory and stops being TrueNAS-specific (section 9). |
 | D16 | Historical 2026-11-18 scheduling rule: keep planning until a host is free. Superseded by D21, which makes r1002 and v1001 available for this work without another approval request. |
 | D17 | VM files (decided 2026-11-17, estate rule in AGENTS.md "Directory conventions and VM files"): project VMs in `<project>/vm-lab/`, ISOs in `downloads/iso/`, shared qemu base images in `downloads/vm-images/`. Raw disks on btrfs, per-VM disks as reflink copies of a base, zstd compression (storage is scarce; the random-write concern is kept in mdt-cockpit `BTRFS-COW-OPTIONS.md` 4.6, no benchmark yet). Run disks use `cache=unsafe`, **including the rollback experiments**: the host page cache survives a killed QEMU, so a hard power cut of the guest stays testable; a host crash is out of scope. |
 | D18 | Operator 2026-11-18: outside the snapshot by default are `/home`, `/root`, `/srv`, `/var/www`, `/var/lib/docker`, `/var/lib/containers`, `/var/log`, `/var/lib/postgresql`, `/var/lib/mysql`. `/opt` is inside by default (it usually holds software that must match the OS state; opt-out per host in the install config). `/etc` stays inside: boot and system configuration (systemd units and slices, apt configuration) changes together with apt install/remove and must roll back with it. `/usr/local` stays outside (not asked, left as in this section). |
@@ -266,7 +266,7 @@ Three ways onto a disk, one installer core:
 
 Reuse from this repository:
 
-- `scripts/truenas/golden-iso` builds a Debian Live ISO that restores a
+- `truenas/unchained/golden-iso` builds a Debian Live ISO that restores a
   captured disk image with no interaction and reports by webhook. The same
   pipeline fits, with one change: it writes a fixed-size image and never grows
   it; ours runs the installer from the live system (partition, create the
@@ -293,7 +293,7 @@ Things in the existing estate the design must respect:
 
 ## 9. Test bed: a general VM tool
 
-`scripts/truenas/tcg_vm.py` (1627 lines) runs QEMU in a Docker container
+`truenas/unchained/tcg_vm.py` (1627 lines) runs QEMU in a Docker container
 without KVM. It already provides what boot-menu and rollback tests need:
 
 - UEFI firmware (OVMF) with a variable store per guest, so boot entries and
@@ -315,7 +315,7 @@ What is TrueNAS-specific or missing:
 - no reset command, no boot-loop detection, no failure injection.
 
 Decision D15: lift the generic part into the top-level project `vm-lab/`, a general VM
-launcher and controller with no TrueNAS knowledge. `scripts/truenas` and this
+launcher and controller with no TrueNAS knowledge. `truenas/unchained` and this
 project become its consumers; the existing Debian harness
 (`scripts/debian-install-v2/testing/vm/vmctl`, BIOS only, no keyboard control)
 can follow. Per the repository rule each VM keeps exactly one owning project

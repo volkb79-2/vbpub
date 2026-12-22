@@ -19,7 +19,7 @@ On `main`:
 | Research, decisions, experiment plans | `scripts/debian-rollback/docs/` | Q4 answered, Q5 partly |
 | General VM tool | `vm-lab/` | start/stop/resume, UEFI, console keys, reset, recorder, typing, `console text`, `console wait-for-text` |
 | Exact console text library | `libraries/vmscreen/` | has `--qemu-dump-dir` for container guests; not installed anywhere |
-| TrueNAS front of the VM tool | `scripts/truenas/tcg_vm.py` | behaviour unchanged |
+| TrueNAS front of the VM tool | `truenas/unchained/tcg_vm.py` | behaviour unchanged |
 
 Not done, in one sentence each:
 
@@ -259,7 +259,7 @@ reader against the design guide for contradictions.
 
 ### DR-02 Live ISO that runs the installer unattended (L)
 
-Modelled on `scripts/truenas/golden-iso` (read its three steps and its
+Modelled on `truenas/unchained/golden-iso` (read its three steps and its
 tests). Debian Live, UEFI boot, ZFS module for the live kernel built at image
 build time (F10), the install config and the installer on the image, result
 reported on serial and by webhook, power-off at the end. Built in a
