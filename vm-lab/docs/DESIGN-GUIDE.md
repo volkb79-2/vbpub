@@ -124,11 +124,12 @@ takes it. TrueNAS keeps its older default of `artifacts/vm-lab/<name>` beside
 (mdt-cockpit MDT-044 follow-up).
 
 The directory is not merely a caller-chosen output location: `status` resolves
-the supplied path and requires its identity label to match the container,
-refusing a missing directory or another guest's directory with `RunnerError`
-before emitting any status JSON. The lifecycle verbs `stop`,
-`terminate-paused`, `force-stop` and `quit` make that check when the container
-is running; an already-stopped container returns early instead.
+the supplied path and requires the container's identity label to match the
+identity computed from that resolved path, refusing a missing directory or
+another guest's directory with `RunnerError` before emitting any status JSON.
+The lifecycle verbs `stop`, `terminate-paused`, `force-stop` and `quit` make
+that check when the container is running; an already-stopped container returns
+early instead.
 
 ## Host publication is explicit and default-off
 
