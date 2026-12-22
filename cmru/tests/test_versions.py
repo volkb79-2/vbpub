@@ -4607,7 +4607,12 @@ age_source = "fixture"
     ) == 2
     error = capsys.readouterr().err
     assert "targets.pypi.requests.resolved.internal = true has no " in error
-    assert "targets.pypi.requests.oci table to declare it internal" in error
+    # KI-250: the refusal no longer says "has no ...oci table to declare it internal";
+    # it names BOTH declaring tables and the value to set, because an own-tools wheel
+    # target declares the zero window through `.github-release` instead of `.oci`.
+    assert "has no source table declaring it internal" in error
+    assert "targets.pypi.requests.oci.internal = true" in error
+    assert "targets.pypi.requests.github-release.internal = true" in error
     assert "oci.internal = false" not in error
 
 
