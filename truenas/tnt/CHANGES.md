@@ -9,6 +9,9 @@
 - `run-gate.toml` lanes `r0-r1`, `ux-focused`, `live-v27` and `live-update` put `{worktree}/libraries/cowtree/src` on the pytest PYTHONPATH (`tnt/_paths.py` imports `cowtree`; the run-gate-project estate guard was red on `main`); `PYTHONDONTWRITEBYTECODE=1` is exported just before the pytest command instead of set inline, with the same effect on pytest
 - Tests: the old-config-name test now goes through `tnt._paths` (the consumer's refusal), and the hardening test scans `tnt/_paths.py` for VM-state constants (`TNT_VM`, `VM_LAB...`) again, as it scans the other sources
 
+### Fixed
+- F5: `tnt files put` falls through to a lower-priority source only when a higher-priority folder is **confirmed absent**. A folder that cannot be inspected (an OS access or I/O error, or a path component that is not a directory), a folder path that exists but is not a directory, or a candidate file that cannot be inspected, is refused with `upload-source` naming that folder and the file, instead of uploading a same-named file from `vm-images/` or the flat `downloads/` top level. A genuinely absent folder still falls back, and the "does not exist in any searched folder" refusal keeps its old shape.
+
 <!-- cmru: release history -->
 
 ## [0.4.2] - 2026-11-07
