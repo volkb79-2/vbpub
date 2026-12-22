@@ -772,6 +772,35 @@ def _http_failure_message(exc: HTTPStatusError) -> str:
     return message
 
 
+def _raise_attempt_bound_lock_refusal(
+    args: argparse.Namespace,
+    server_id: int,
+    *,
+    cause: HTTPStatusError,
+) -> None:
+    """Refuse a token-bound reattach and prescribe checking the existing task."""
+    if not (
+        getattr(args, "completion_marker", None)
+        and getattr(args, "completion_attempt_token", None)
+    ):
+        return
+    raise CliFailure(
+        "Server is locked by an existing task. This install declares an "
+        "attempt-token-bound completion marker, and Netcup does not expose the "
+        "existing task's original attempt token, so refusing to reattach and "
+        "monitor a task that cannot be proven to belong to this attempt. Before "
+        "rerunning anything, inspect the task list for this server: GET "
+        f"/api/v1/tasks?serverId={server_id}&limit=50 (the same list the "
+        "presence-only reattach path uses). Identify the running or most recently "
+        "finished image-install task and check its final state. If it is still "
+        "running, wait for it to finish. If it finished successfully, the host is "
+        "already installed and there is nothing to rerun. Only if it failed and "
+        "the host is uninstalled should you submit a new install; if either fact "
+        "is not established, do not resubmit.",
+        exit_code=1,
+    ) from cause
+
+
 def _should_monitor(args: argparse.Namespace) -> bool:
     """Whether a started task should be followed by this process."""
     return not getattr(args, "no_monitor", False) and (
@@ -2350,6 +2379,20 @@ def install_from_payload(
                 _apply_local_controller_retention(getattr(args, "ssh_identity_file", None), task_result)
                 _enforce_custom_script_completion(task_result)
     except HTTPStatusError as exc:
+        if getattr(exc, "status", None) == 409:
+            try:
+                error_data = json.loads(exc.body) if getattr(exc, "body", "") else None
+            except Exception:
+                error_data = None
+            if (
+                isinstance(error_data, dict)
+                and error_data.get("code") == "server.lock.error"
+            ):
+                _raise_attempt_bound_lock_refusal(
+                    args,
+                    int(server_id),
+                    cause=exc,
+                )
         raise CliFailure(_http_failure_message(exc)) from exc
 
 
@@ -3354,20 +3397,11 @@ def _run_install_workflow_body(args, runtime):
                     # cannot restore the running task's original binding, so
                     # monitoring it with this request's token would reject a
                     # successful foreign-attempt marker as unobserved.
-                    if (
-                        getattr(args, "completion_marker", None)
-                        and getattr(args, "completion_attempt_token", None)
-                    ):
-                        raise CliFailure(
-                            "Server is locked by an existing task. This install "
-                            "declares an attempt-token-bound completion marker, "
-                            "and Netcup does not expose the existing task's "
-                            "original attempt token, so refusing to reattach and "
-                            "monitor a task that cannot be proven to belong to "
-                            "this attempt. Wait for the existing task to finish, "
-                            "then rerun this install when the server is free.",
-                            exit_code=1,
-                        )
+                    _raise_attempt_bound_lock_refusal(
+                        args,
+                        int(server_id),
+                        cause=e,
+                    )
                     active_task = _find_active_task_for_server(client, int(server_id))
                     if active_task and isinstance(active_task.get("uuid"), str):
                         task_uuid = active_task["uuid"]

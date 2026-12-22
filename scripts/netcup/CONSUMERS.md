@@ -406,9 +406,16 @@ the install.
 
 If a token-bound submission receives Netcup's `409 server.lock.error`, do not
 attach this run's new token to the older live task. The command refuses reattach,
-keeps the local controller key, and asks you to wait for the existing task to
-finish before rerunning. A marker configured without `attemptToken` is
-presence-only and keeps the legacy best-effort reattach behavior.
+keeps the local controller key, and makes checking the existing task the
+prerequisite to any new submission: query
+`GET /api/v1/tasks?serverId=<server-id>&limit=50` (the presence-only reattach
+path's task list), identify the running or most recently finished image-install
+task, and inspect its final state. If it is still running, wait for it to
+finish. If it succeeded, the host is already installed and there is nothing to
+rerun. If it failed and the host is uninstalled, a new install is appropriate;
+if either fact is not established, do not resubmit. A marker configured without
+`attemptToken` is presence-only and keeps the legacy best-effort reattach
+behavior.
 
 After the maintenance window is approved, repeat the same preflight with
 `--yes`, the recorded hash, commit, and SSH-key ID. The wrapper repeats all

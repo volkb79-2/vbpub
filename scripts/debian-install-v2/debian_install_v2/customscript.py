@@ -26,6 +26,7 @@ CONTROLLER_SSH_PUBKEY_MARKER = "{{CONTROLLER_SSH_PUBKEY}}"
 ATTEMPT_TOKEN_HEX_DIGITS = 32
 ATTEMPT_TOKEN_PLACEHOLDER = "0" * ATTEMPT_TOKEN_HEX_DIGITS
 _ATTEMPT_TOKEN_RE = re.compile(rf"[0-9a-f]{{{ATTEMPT_TOKEN_HEX_DIGITS}}}")
+_PYTHON_LINE_END_RE = re.compile(r"\r\n|\r|\n")
 
 
 def _validate_source(value: str, name: str, *, url: bool = True) -> str:
@@ -120,8 +121,12 @@ def _ast_node_offsets(source: str, node: ast.AST) -> tuple[int, int]:
     ):
         raise ValueError("generated launcher attempt_token assignment has no source range")
     line_starts = [0]
-    for line in source.splitlines(keepends=True):
-        line_starts.append(line_starts[-1] + len(line.encode("utf-8")))
+    line_start = 0
+    byte_offset = 0
+    for match in _PYTHON_LINE_END_RE.finditer(source):
+        byte_offset += len(source[line_start:match.end()].encode("utf-8"))
+        line_starts.append(byte_offset)
+        line_start = match.end()
     try:
         start = line_starts[node.lineno - 1] + node.col_offset
         end = line_starts[node.end_lineno - 1] + node.end_col_offset

@@ -80,11 +80,15 @@ Netcup does not expose a task's launch-time attempt token in its task list.
 Consequently, a `409 server.lock.error` response to an attempt-token-bound
 submission refuses to reattach rather than selecting the newest non-terminal
 task and monitoring it with the rejected request's newly materialized token.
-The refusal tells the operator to wait for the existing task and rerun when the
-server is free. This deliberately gives up convenience reattach for token-bound
-markers because the provider cannot prove task identity; a presence-only
-marker, which promises no attempt identity, retains the legacy best-effort
-reattach.
+The refusal sends the operator to the same task list used by presence-only
+reattach (`GET /api/v1/tasks?serverId=<server-id>&limit=50`) and requires
+checking the running or most recently finished image-install task's final state
+before any new submission. A successful task means the host is already
+installed and there is nothing to rerun; a failed task with an uninstalled host
+is the only state in which a new install is appropriate. This deliberately
+gives up convenience reattach for token-bound markers because the provider
+cannot prove task identity; a presence-only marker, which promises no attempt
+identity, retains the legacy best-effort reattach.
 
 ## Generated target and source selection
 

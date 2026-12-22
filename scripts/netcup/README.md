@@ -318,9 +318,15 @@ If Netcup answers a submission with `409 server.lock.error`, an
 attempt-token-bound install refuses to reattach to the existing task: Netcup's
 task list does not persist the task's original attempt token, so monitoring it
 with the rejected request's new token could falsely report a successful task as
-unobserved. Wait for the existing task to finish, then rerun the install when
-the server is free. A presence-only marker has no attempt identity and keeps
-the legacy best-effort reattach behavior.
+unobserved. Before rerunning anything, query
+`GET /api/v1/tasks?serverId=<server-id>&limit=50` -- the same task list used by
+presence-only reattach -- and identify the running or most recently finished
+image-install task for that server. Check its final state: if it is still
+running, wait for it to finish; if it finished successfully, the host is already
+installed and there is nothing to rerun; only if it failed and the host is
+uninstalled should a new install be submitted. If either fact is not
+established, do not resubmit. A presence-only marker has no attempt identity
+and keeps the legacy best-effort reattach behavior.
 
 Host/local policy (2x2): host `remove` + local `retain` (default), host `remove`
 + local `remove`, and host `retain` + local `retain` are valid. Host `retain` +
