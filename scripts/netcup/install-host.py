@@ -867,9 +867,9 @@ def _wait_for_completion_marker(
     """Wait for an opaque customScript's declared completion marker.
 
     ``test -f`` is sufficient only because the producer writes this marker after
-    the remote work it certifies has finished. A marker that controls the same
-    work it purports to certify is not usable as its completion marker. The customScript is
-    opaque, so this producer/consumer contract is documented here rather than
+    the remote work it certifies has finished. Debian-v2 writes the advertised marker
+    only after the customScript succeeds; its stage-one resume marker is a separate
+    in-guest file. The customScript is opaque, so this producer/consumer contract is documented here rather than
     enforced by reaching into installer internals from the poller.
     """
     start = time.monotonic()

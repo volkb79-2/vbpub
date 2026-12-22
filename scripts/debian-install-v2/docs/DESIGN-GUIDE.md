@@ -637,12 +637,18 @@ caller-written marker beside stage-one's running state run stage two,
 including its snapshot once. When the command is absent or the root is
 unmanaged, v2 records a named skip rather than inventing a snapshot.
 
-The bundle's stage-one `completionMarker` has its own narrower meaning: fresh
-stage one first removes stale evidence, then writes it only after stage-two unit
-setup and configured reboot handling finish. For an automatic reboot the
-`systemd-run` timer unit named on stdout must also be active; an explicitly
-deferred reboot leaves the marker as the manual-resume condition. Resume never
-clears this marker, so a deferred host can still enter stage two.
+The bundle's `completionMarker` is `<state_dir>/customscript_done` and is written
+by the generated command's outermost launcher only after the bootstrap exits
+successfully. A stale copy is removed before the download, so failed inspection,
+fetching, installer execution, or outer cleanup cannot leave a false success.
+The outer preflight also removes a stale `stage1_done` unless completed-install
+state or markers prove the prior install already finished; the installer repeats
+that removal after its own refusal check for direct callers.
+The stage-two unit does not read this file. Its resume condition is the separate
+in-guest `<state_dir>/stage1_done`, written after stage-two unit setup and
+configured reboot handling finish. For an automatic reboot the `systemd-run`
+timer unit named on stdout must also be active; an explicitly deferred reboot
+leaves the in-guest marker as the manual-resume condition.
 
 For C4's rollback-to-the-pre-v2-initial-state boundary, v2's marker and saved
 done state are inside `/var/lib` and therefore roll back with the OS state.

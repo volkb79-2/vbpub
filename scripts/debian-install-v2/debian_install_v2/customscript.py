@@ -11,7 +11,8 @@ from dataclasses import asdict
 from typing import Any
 
 from .config import Config, validate_config
-from .templates import STAGE1_COMPLETE_MARKER
+from .installer import INSTALL_COMPLETE_MARKER, STAGE2_INSTALLER_COMPLETE_SENTINEL
+from .templates import CUSTOMSCRIPT_COMPLETE_MARKER, STAGE1_COMPLETE_MARKER
 
 REPO_URL_DEFAULT = "https://github.com/volkb79-2/vbpub"
 REPO_BRANCH_DEFAULT = "main"
@@ -61,21 +62,134 @@ def redact_url(url: str) -> str:
     return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
 
-def _bootstrap_launcher_source(bootstrap_url: str) -> str:
+def _bootstrap_launcher_source(
+    bootstrap_url: str,
+    completion_marker: str,
+    *,
+    completed_install_marker: str = INSTALL_COMPLETE_MARKER,
+) -> str:
     """Return a Python launcher that downloads and executes the bootstrap.
 
     Keep download errors concise and nonzero; unlike a shell pipeline, Python
     propagates the fetch failure instead of returning the last command's status.
+    This launcher is the advertised customScript's outermost layer: it clears
+    stale completion evidence before the download and writes the replacement
+    marker only after the bootstrap exits successfully. A completed install
+    keeps its stage-one marker: the launcher preserves it whenever completed
+    state or a completed-install marker is present. No outer process remains to
+    do fallible work after the success-marker write except raising its final
+    exit status.
     """
     return (
         # LT-F-r1002-03: first action, before the download can fail.
-        "import glob, os, sys\n"
+        "import glob, json, os, sys\n"
         "for _p in glob.glob('/root/custom_script*'):\n"
         "    try:\n"
         "        if os.path.isfile(_p) and not os.path.islink(_p):\n"
         "            os.chmod(_p, 0o600)\n"
         "    except OSError:\n"
         "        pass\n"
+        f"marker = {completion_marker!r}\n"
+        "try:\n"
+        "    os.unlink(marker)\n"
+        "except FileNotFoundError:\n"
+        "    pass\n"
+        "except OSError as exc:\n"
+        "    print(\n"
+        "        f'debian-install-v2: could not clear stale customScript marker: {exc}',\n"
+        "        file=sys.stderr,\n"
+        "    )\n"
+        "    raise SystemExit(1)\n"
+        f"stage1_marker = os.path.join(os.path.dirname(marker), {STAGE1_COMPLETE_MARKER!r})\n"
+        "state_path = os.path.join(os.path.dirname(marker), 'state.json')\n"
+        "stage2_done = os.path.join(os.path.dirname(marker), 'stage2_done')\n"
+        f"sentinel = os.path.join(os.path.dirname(marker), {STAGE2_INSTALLER_COMPLETE_SENTINEL!r})\n"
+        f"fixed_complete = {completed_install_marker!r}\n"
+        "def _stage1_is_completed_install_evidence():\n"
+        "    if any(os.path.lexists(path) for path in (fixed_complete, stage2_done, sentinel)):\n"
+        "        return True\n"
+        "    if not os.path.lexists(state_path):\n"
+        "        return False\n"
+        "    try:\n"
+        "        with open(state_path, encoding='utf-8') as handle:\n"
+        "            state = json.load(handle)\n"
+        "    except (OSError, UnicodeError, ValueError):\n"
+        "        return True\n"
+        "    return isinstance(state, dict) and (\n"
+        "        state.get('phase') == 'done' or state.get('status') == 'success'\n"
+        "    )\n"
+        "if not _stage1_is_completed_install_evidence():\n"
+        "    try:\n"
+        "        os.unlink(stage1_marker)\n"
+        "    except FileNotFoundError:\n"
+        "        pass\n"
+        "    except OSError as exc:\n"
+        "        print(\n"
+        "            f'debian-install-v2: could not clear stale stage-one marker: {exc}',\n"
+        "            file=sys.stderr,\n"
+        "        )\n"
+        "        raise SystemExit(1)\n"
+        "def _write_completion_marker():\n"
+        "    temporary = marker + f'.tmp-{os.getpid()}'\n"
+        "    try:\n"
+        "        os.unlink(temporary)\n"
+        "    except FileNotFoundError:\n"
+        "        pass\n"
+        "    except OSError as exc:\n"
+        "        print(\n"
+        "            f'debian-install-v2: could not clear temporary completion marker: {exc}',\n"
+        "            file=sys.stderr,\n"
+        "        )\n"
+        "        return False\n"
+        "    try:\n"
+        "        fd = os.open(temporary, os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600)\n"
+        "    except OSError as exc:\n"
+        "        print(\n"
+        "            f'debian-install-v2: could not write completion marker: {exc}',\n"
+        "            file=sys.stderr,\n"
+        "        )\n"
+        "        return False\n"
+        "    try:\n"
+        "        os.fsync(fd)\n"
+        "    except OSError as exc:\n"
+        "        try:\n"
+        "            os.close(fd)\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "        try:\n"
+        "            os.unlink(temporary)\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "        print(\n"
+        "            f'debian-install-v2: could not complete completion marker: {exc}',\n"
+        "            file=sys.stderr,\n"
+        "        )\n"
+        "        return False\n"
+        "    try:\n"
+        "        os.close(fd)\n"
+        "    except OSError as exc:\n"
+        "        try:\n"
+        "            os.unlink(temporary)\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "        print(\n"
+        "            f'debian-install-v2: could not close completion marker: {exc}',\n"
+        "            file=sys.stderr,\n"
+        "        )\n"
+        "        return False\n"
+        "    try:\n"
+        "        os.replace(temporary, marker)\n"
+        "    except OSError as exc:\n"
+        "        try:\n"
+        "            os.unlink(temporary)\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "        print(\n"
+        "            f'debian-install-v2: could not publish completion marker: {exc}',\n"
+        "            file=sys.stderr,\n"
+        "        )\n"
+        "        return False\n"
+        "    return True\n"
         "import urllib.request\n"
         f"url = {bootstrap_url!r}\n"
         "try:\n"
@@ -90,7 +204,17 @@ def _bootstrap_launcher_source(bootstrap_url: str) -> str:
         "    )\n"
         "    raise SystemExit(1)\n"
         "namespace = {'__name__': '__main__', '__file__': url}\n"
-        "exec(compile(source, url, 'exec'), namespace)\n"
+        "try:\n"
+        "    exec(compile(source, url, 'exec'), namespace)\n"
+        "except SystemExit as exc:\n"
+        "    exit_code = exc.code\n"
+        "    if exit_code not in (None, 0):\n"
+        "        raise\n"
+        "else:\n"
+        "    exit_code = 0\n"
+        "if not _write_completion_marker():\n"
+        "    raise SystemExit(1)\n"
+        "raise SystemExit(exit_code)\n"
     )
 
 
@@ -132,15 +256,13 @@ def build_customscript_bundle(
 ) -> dict[str, Any]:
     """Return validated v2 settings and a paste-ready cloud-init command.
 
-    ``completionMarker`` is the path the customScript's caller may wait for. It
-    is the positive ``ConditionPathExists`` of the stage-two unit, so callers
-    must NOT write it. The installer leaves it in place only after stage-one
-    setup and the configured reboot handling have succeeded: either its delayed
-    reboot timer was observed active or the reboot was explicitly deferred
-    (``NEVER_REBOOT`` or ``AUTO_REBOOT_AFTER_STAGE1=no``). A deferred reboot
-    waits for a manual stage-two resume. Observing the marker proves stage-one
-    setup and reboot handling succeeded, but proves nothing about stage two; the
-    installer-only stage-two truth is ``stage2_installer_complete``.
+    ``completionMarker`` is the path the customScript's caller may wait for. The
+    generated launcher clears it before its first network operation and writes
+    it only after the outermost bootstrap exits successfully. It therefore
+    proves the advertised customScript finished successfully, but proves
+    nothing about stage two. The separate in-guest ``stage1_done`` file remains
+    the stage-two unit's resume condition and may be written before the outer
+    process returns.
 
     ``repo_commit`` pins the exact commit the host runs: the bootstrap URL names
     it and ``REPO_COMMIT`` makes bootstrap-remote.py fetch and verify that commit
@@ -182,6 +304,7 @@ def build_customscript_bundle(
         )
 
     config_json = json.dumps(config_data, sort_keys=True, separators=(",", ":"))
+    completion_marker = f"{config.state_dir}/{CUSTOMSCRIPT_COMPLETE_MARKER}"
     env_parts = [
         "DR_STATE=none",
         f"REPO_URL={shlex.quote(repo_url)}",
@@ -194,13 +317,13 @@ def build_customscript_bundle(
             *env_parts,
             "python3",
             "-c",
-            shlex.quote(_bootstrap_launcher_source(remote_url)),
+            shlex.quote(_bootstrap_launcher_source(remote_url, completion_marker)),
         )
     )
     return {
         "config": config_data,
         "customScript": custom_script,
-        "completionMarker": f"{config.state_dir}/{STAGE1_COMPLETE_MARKER}",
+        "completionMarker": completion_marker,
     }
 
 
