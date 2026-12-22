@@ -71,8 +71,8 @@ def _status(callable_) -> Any:
 
 def run_install_host(
     mod, argv, *, tmp_path, monkeypatch, capsys, fake_client, scenario, monitor_calls=None,
-    create_inputs=True,
-    env=None,
+    monitor_result=None, create_inputs=True,
+    env=None, post_error=None, extra_get_responses=None,
 ):
     """Replay one install-host invocation.
 
@@ -81,6 +81,9 @@ def run_install_host(
     monitor_calls: a list that receives the keyword arguments of every
     ``monitor_task`` call; when given, the install POST answers with a task
     uuid and monitor_task is replaced by a recorder (no polling, no SSH).
+    monitor_result replaces that recorder's default completed-task result.
+    post_error substitutes a failing install POST. extra_get_responses appends
+    scripted API replies after each scenario's baseline responses.
     """
     _isolate(monkeypatch, tmp_path)
     # Keep wizard output inside the fake home so a live replay proves the
@@ -95,30 +98,59 @@ def run_install_host(
     allow = ("get", "get_user_info", "post") if live else ("get", "get_user_info")
     if scenario == "file":
         (tmp_path / "target-host.jsonc").write_text(json.dumps(CONFIG_PAYLOAD))
-        client = fake_client(get_responses=[dict(SERVER_RECORD)] * 3, allow=allow)
+        client = fake_client(
+            get_responses=[dict(SERVER_RECORD)] * 3 + list(extra_get_responses or ()),
+            allow=allow,
+        )
     elif scenario == "gather":
         monkeypatch.setenv("NETCUP_SCP_API_SERVER_NAME", "v42")
         flavours = [{"id": 2, "image": {"name": "Debian 13.2 UEFI amd64"}}]
         client = fake_client(
-            get_responses=[[{"id": 42, "name": "v42"}], dict(SERVER_RECORD), flavours, [], []],
+            get_responses=[
+                [{"id": 42, "name": "v42"}],
+                dict(SERVER_RECORD),
+                flavours,
+                [],
+                [],
+                *list(extra_get_responses or ()),
+            ],
             allow=allow,
         )
     elif scenario == "gather-id":
         flavours = [{"id": 2, "image": {"name": "Debian 13.2 UEFI amd64"}}]
         client = fake_client(
-            get_responses=[dict(SERVER_RECORD), flavours, [], []], allow=allow
+            get_responses=[
+                dict(SERVER_RECORD),
+                flavours,
+                [],
+                [],
+                *list(extra_get_responses or ()),
+            ],
+            allow=allow,
         )
     else:
-        client = fake_client(allow=())
+        client = fake_client(
+            get_responses=list(extra_get_responses or ()),
+            allow=("get",) if extra_get_responses else (),
+        )
     monkeypatch.setattr(mod, "NetcupSCPClient", lambda *a, **k: client)
     if monitor_calls is not None:
-        client._post_responses = [{"uuid": "task-1"}]
+        if post_error is None:
+            client._post_responses = [{"uuid": "task-1"}]
 
         def record_monitor(_client, task_uuid, poll_interval=5.0, **kwargs):
             monitor_calls.append({"task_uuid": task_uuid, "poll_interval": poll_interval, **kwargs})
+            if monitor_result is not None:
+                return monitor_result
             return {"custom_script_completed": True}
 
         monkeypatch.setattr(mod, "monitor_task", record_monitor)
+    if post_error is not None:
+        def failing_post(endpoint, data):
+            client.calls.append(("post", endpoint, data))
+            raise post_error
+
+        monkeypatch.setattr(client, "post", failing_post)
 
     # An explicit identity must name an existing file; the key itself is never
     # derived by a real ssh-keygen here.

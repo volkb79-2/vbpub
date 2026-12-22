@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
+import secrets
 import shlex
 import subprocess
 import urllib.parse
@@ -11,6 +13,8 @@ from dataclasses import asdict
 from typing import Any
 
 from .config import Config, validate_config
+from .installer import INSTALL_COMPLETE_MARKER, STAGE2_INSTALLER_COMPLETE_SENTINEL
+from .templates import CUSTOMSCRIPT_COMPLETE_MARKER, STAGE1_COMPLETE_MARKER
 
 REPO_URL_DEFAULT = "https://github.com/volkb79-2/vbpub"
 REPO_BRANCH_DEFAULT = "main"
@@ -19,6 +23,10 @@ BOOTSTRAP_URL_TEMPLATE = (
     "{branch}/scripts/debian-install-v2/bootstrap-remote.py"
 )
 CONTROLLER_SSH_PUBKEY_MARKER = "{{CONTROLLER_SSH_PUBKEY}}"
+ATTEMPT_TOKEN_HEX_DIGITS = 32
+ATTEMPT_TOKEN_PLACEHOLDER = "0" * ATTEMPT_TOKEN_HEX_DIGITS
+_ATTEMPT_TOKEN_RE = re.compile(rf"[0-9a-f]{{{ATTEMPT_TOKEN_HEX_DIGITS}}}")
+_PYTHON_LINE_END_RE = re.compile(r"\r\n|\r|\n")
 
 
 def _validate_source(value: str, name: str, *, url: bool = True) -> str:
@@ -28,6 +36,161 @@ def _validate_source(value: str, name: str, *, url: bool = True) -> str:
     if url and not value.startswith("https://"):
         raise ValueError(f"{name} must be an https:// URL without whitespace")
     return value
+
+
+def _validate_attempt_token(value: str | None) -> str:
+    """Return a lower-case attempt-token template or legacy anchor."""
+    if value is None:
+        return ATTEMPT_TOKEN_PLACEHOLDER
+    token = str(value).strip().lower()
+    if not _ATTEMPT_TOKEN_RE.fullmatch(token):
+        raise ValueError(
+            f"attempt_token must be exactly {ATTEMPT_TOKEN_HEX_DIGITS} hex characters"
+        )
+    return token
+
+
+def mint_attempt_token() -> str:
+    """Mint one launch-attempt token, never the bundle's replacement anchor."""
+    while True:
+        token = secrets.token_hex(ATTEMPT_TOKEN_HEX_DIGITS // 2)
+        if token != ATTEMPT_TOKEN_PLACEHOLDER:
+            return token
+
+
+def _launcher_source_from_command(custom_script: str) -> str:
+    """Return the generated Python launcher source from a customScript command."""
+    try:
+        tokens = shlex.split(custom_script)
+    except ValueError as exc:
+        raise ValueError("customScript has malformed shell quoting") from exc
+    positions = [index for index, token in enumerate(tokens) if token == "python3"]
+    if len(positions) != 1:
+        raise ValueError("customScript has no single generated python3 launcher")
+    index = positions[0]
+    if index + 2 >= len(tokens) or tokens[index + 1] != "-c":
+        raise ValueError("customScript has no generated python3 -c launcher")
+    return tokens[index + 2]
+
+
+def _attempt_contract_node(custom_script: str) -> tuple[str, str, ast.Assign]:
+    """Return the marker, anchor, and unique executable token assignment."""
+    source = _launcher_source_from_command(custom_script)
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        raise ValueError("generated launcher source does not parse") from exc
+    values: dict[str, str] = {}
+    assignment_node: ast.Assign | None = None
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target = node.targets[0]
+        if not isinstance(target, ast.Name) or target.id not in {"marker", "attempt_token"}:
+            continue
+        name = target.id
+        if name in values:
+            raise ValueError(f"generated launcher has duplicate {name} assignments")
+        try:
+            value = ast.literal_eval(node.value)
+        except (ValueError, TypeError) as exc:
+            raise ValueError(f"generated launcher {name} is not a string literal") from exc
+        if not isinstance(value, str):
+            raise ValueError(f"generated launcher {name} is not a string literal")
+        values[name] = value
+        if name == "attempt_token":
+            assignment_node = node
+    if set(values) != {"marker", "attempt_token"}:
+        raise ValueError("generated launcher has no complete attempt-token contract")
+    marker = values["marker"]
+    if not marker.startswith("/") or any(char in marker for char in "\r\n\x00"):
+        raise ValueError("generated launcher completion marker is not an absolute clean path")
+    anchor = _validate_attempt_token(values["attempt_token"])
+    if assignment_node is None:
+        raise ValueError("generated launcher has no attempt_token assignment node")
+    return marker, anchor, assignment_node
+
+
+def _ast_node_offsets(source: str, node: ast.AST) -> tuple[int, int]:
+    """Return UTF-8 byte offsets for one AST node's exact source range."""
+    if (
+        node.end_lineno is None
+        or node.end_col_offset is None
+        or node.lineno < 1
+        or node.end_lineno < node.lineno
+    ):
+        raise ValueError("generated launcher attempt_token assignment has no source range")
+    line_starts = [0]
+    line_start = 0
+    byte_offset = 0
+    for match in _PYTHON_LINE_END_RE.finditer(source):
+        byte_offset += len(source[line_start:match.end()].encode("utf-8"))
+        line_starts.append(byte_offset)
+        line_start = match.end()
+    try:
+        start = line_starts[node.lineno - 1] + node.col_offset
+        end = line_starts[node.end_lineno - 1] + node.end_col_offset
+    except IndexError as exc:
+        raise ValueError(
+            "generated launcher attempt_token assignment has an invalid source range"
+        ) from exc
+    if start >= end:
+        raise ValueError("generated launcher attempt_token assignment has an empty source range")
+    return start, end
+
+
+def customscript_attempt_contract(custom_script: str) -> tuple[str, str]:
+    """Return ``(completionMarker, replacementAnchor)`` from the launcher.
+
+    The generated launcher assigns both values as string literals before any
+    remote action. Parsing those assignments binds the consumer to the actual
+    script text it will send; the shell command and configuration are not
+    executed locally.
+    """
+    marker, anchor, _assignment_node = _attempt_contract_node(custom_script)
+    return marker, anchor
+
+
+def materialize_customscript_attempt(
+    custom_script: str,
+    *,
+    attempt_token: str | None = None,
+) -> tuple[str, str, str]:
+    """Replace the bundle anchor with one fresh launch-attempt identity.
+
+    ``attempt_token`` is an optional caller-minted 32-hex token. Omitting it
+    mints one here. The bundle's ``attemptToken`` is only the replacement
+    anchor and is never the identity a consumer validates.
+    """
+    marker, _anchor, assignment_node = _attempt_contract_node(custom_script)
+    token = mint_attempt_token() if attempt_token is None else _validate_attempt_token(
+        attempt_token
+    )
+    if token == ATTEMPT_TOKEN_PLACEHOLDER:
+        raise ValueError("attempt_token must be minted, not the bundle placeholder")
+    source = _launcher_source_from_command(custom_script)
+    # The AST contract parser already proves there is exactly one executable
+    # attempt_token assignment. Replacing its exact node range ignores comments
+    # and strings that happen to contain the old assignment text; the previous
+    # string-count check treated those as competing assignments and could
+    # approve a rewrite that left the executable identity unchanged.
+    start, end = _ast_node_offsets(source, assignment_node)
+    replacement = f"attempt_token = {token!r}"
+    encoded = source.encode("utf-8")
+    new_launcher_source = (
+        encoded[:start] + replacement.encode("utf-8") + encoded[end:]
+    ).decode("utf-8")
+    old_source_token = shlex.quote(source)
+    if custom_script.count(old_source_token) != 1:
+        raise ValueError("customScript's generated launcher source is not unique")
+    new_source = custom_script.replace(
+        old_source_token, shlex.quote(new_launcher_source)
+    )
+    if customscript_attempt_contract(new_source)[1] != token:
+        raise ValueError(
+            "materialized launcher did not adopt the requested attempt token"
+        )
+    return new_source, marker, token
 
 
 def validate_repo_commit(value: str | None) -> str | None:
@@ -60,21 +223,159 @@ def redact_url(url: str) -> str:
     return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
 
-def _bootstrap_launcher_source(bootstrap_url: str) -> str:
+def _bootstrap_launcher_source(
+    bootstrap_url: str,
+    completion_marker: str,
+    attempt_token: str,
+    *,
+    completed_install_marker: str = INSTALL_COMPLETE_MARKER,
+) -> str:
     """Return a Python launcher that downloads and executes the bootstrap.
 
     Keep download errors concise and nonzero; unlike a shell pipeline, Python
     propagates the fetch failure instead of returning the last command's status.
+    This launcher is the advertised customScript's outermost layer: it clears
+    stale completion evidence before the download and writes the replacement
+    marker, containing this launch's attempt token, only after the bootstrap
+    exits successfully. A completed install keeps its stage-one marker. The
+    launcher also preserves it for state that the installer's StateStore would
+    refuse; only a valid, accepted, unfinished manifest clears that marker. No
+    outer process remains to do fallible work after the success-marker write
+    except raising its final exit status.
     """
     return (
         # LT-F-r1002-03: first action, before the download can fail.
-        "import glob, os, sys\n"
+        "import glob, json, os, sys\n"
         "for _p in glob.glob('/root/custom_script*'):\n"
         "    try:\n"
         "        if os.path.isfile(_p) and not os.path.islink(_p):\n"
         "            os.chmod(_p, 0o600)\n"
         "    except OSError:\n"
         "        pass\n"
+        f"marker = {completion_marker!r}\n"
+        f"attempt_token = {attempt_token!r}\n"
+        f"if attempt_token == {ATTEMPT_TOKEN_PLACEHOLDER!r}:\n"
+        "    print(\n"
+        "        'debian-install-v2: completion token template was launched without materialization',\n"
+        "        file=sys.stderr,\n"
+        "    )\n"
+        "    raise SystemExit(1)\n"
+        "try:\n"
+        "    os.unlink(marker)\n"
+        "except FileNotFoundError:\n"
+        "    pass\n"
+        "except OSError as exc:\n"
+        "    print(\n"
+        "        f'debian-install-v2: could not clear stale customScript marker: {exc}',\n"
+        "        file=sys.stderr,\n"
+        "    )\n"
+        "    raise SystemExit(1)\n"
+        f"stage1_marker = os.path.join(os.path.dirname(marker), {STAGE1_COMPLETE_MARKER!r})\n"
+        "state_path = os.path.join(os.path.dirname(marker), 'state.json')\n"
+        "stage2_done = os.path.join(os.path.dirname(marker), 'stage2_done')\n"
+        f"sentinel = os.path.join(os.path.dirname(marker), {STAGE2_INSTALLER_COMPLETE_SENTINEL!r})\n"
+        f"fixed_complete = {completed_install_marker!r}\n"
+        "def _stage1_is_completed_install_evidence():\n"
+        "    if any(os.path.lexists(path) for path in (fixed_complete, stage2_done, sentinel)):\n"
+        "        return True\n"
+        "    try:\n"
+        "        os.lstat(state_path)\n"
+        "    except FileNotFoundError:\n"
+        "        return False\n"
+        "    except OSError:\n"
+        "        return True\n"
+        "    try:\n"
+        "        with open(state_path, encoding='utf-8') as handle:\n"
+        "            state = json.load(handle)\n"
+        "    except (OSError, UnicodeError, ValueError):\n"
+        "        return True\n"
+        "    # Mirror StateStore.load: every manifest it would refuse is completed-\n"
+        "    # install evidence here, so a refusal cannot lose stage1_done.\n"
+        "    if not isinstance(state, dict):\n"
+        "        return True\n"
+        "    if state.get('schema_version') != 1 or not isinstance(state.get('config'), dict):\n"
+        "        return True\n"
+        "    if 'steps' in state and not isinstance(state['steps'], dict):\n"
+        "        return True\n"
+        "    return state.get('phase') == 'done' or state.get('status') == 'success'\n"
+        "if not _stage1_is_completed_install_evidence():\n"
+        "    try:\n"
+        "        os.unlink(stage1_marker)\n"
+        "    except FileNotFoundError:\n"
+        "        pass\n"
+        "    except OSError as exc:\n"
+        "        print(\n"
+        "            f'debian-install-v2: could not clear stale stage-one marker: {exc}',\n"
+        "            file=sys.stderr,\n"
+        "        )\n"
+        "        raise SystemExit(1)\n"
+        "def _write_completion_marker():\n"
+        "    temporary = marker + f'.tmp-{os.getpid()}'\n"
+        "    try:\n"
+        "        os.unlink(temporary)\n"
+        "    except FileNotFoundError:\n"
+        "        pass\n"
+        "    except OSError as exc:\n"
+        "        print(\n"
+        "            f'debian-install-v2: could not clear temporary completion marker: {exc}',\n"
+        "            file=sys.stderr,\n"
+        "        )\n"
+        "        return False\n"
+        "    try:\n"
+        "        fd = os.open(temporary, os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600)\n"
+        "    except OSError as exc:\n"
+        "        print(\n"
+        "            f'debian-install-v2: could not write completion marker: {exc}',\n"
+        "            file=sys.stderr,\n"
+        "        )\n"
+        "        return False\n"
+        "    try:\n"
+        "        view = memoryview((attempt_token + '\\n').encode('utf-8'))\n"
+        "        while view:\n"
+        "            written = os.write(fd, view)\n"
+        "            if written <= 0:\n"
+        "                raise OSError('completion marker write made no progress')\n"
+        "            view = view[written:]\n"
+        "        os.fsync(fd)\n"
+        "    except OSError as exc:\n"
+        "        try:\n"
+        "            os.close(fd)\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "        try:\n"
+        "            os.unlink(temporary)\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "        print(\n"
+        "            f'debian-install-v2: could not complete completion marker: {exc}',\n"
+        "            file=sys.stderr,\n"
+        "        )\n"
+        "        return False\n"
+        "    try:\n"
+        "        os.close(fd)\n"
+        "    except OSError as exc:\n"
+        "        try:\n"
+        "            os.unlink(temporary)\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "        print(\n"
+        "            f'debian-install-v2: could not close completion marker: {exc}',\n"
+        "            file=sys.stderr,\n"
+        "        )\n"
+        "        return False\n"
+        "    try:\n"
+        "        os.replace(temporary, marker)\n"
+        "    except OSError as exc:\n"
+        "        try:\n"
+        "            os.unlink(temporary)\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "        print(\n"
+        "            f'debian-install-v2: could not publish completion marker: {exc}',\n"
+        "            file=sys.stderr,\n"
+        "        )\n"
+        "        return False\n"
+        "    return True\n"
         "import urllib.request\n"
         f"url = {bootstrap_url!r}\n"
         "try:\n"
@@ -89,7 +390,17 @@ def _bootstrap_launcher_source(bootstrap_url: str) -> str:
         "    )\n"
         "    raise SystemExit(1)\n"
         "namespace = {'__name__': '__main__', '__file__': url}\n"
-        "exec(compile(source, url, 'exec'), namespace)\n"
+        "try:\n"
+        "    exec(compile(source, url, 'exec'), namespace)\n"
+        "except SystemExit as exc:\n"
+        "    exit_code = exc.code\n"
+        "    if exit_code not in (None, 0):\n"
+        "        raise\n"
+        "else:\n"
+        "    exit_code = 0\n"
+        "if not _write_completion_marker():\n"
+        "    raise SystemExit(1)\n"
+        "raise SystemExit(exit_code)\n"
     )
 
 
@@ -128,8 +439,20 @@ def build_customscript_bundle(
     bootstrap_url: str | None = None,
     controller_ssh_placeholder: bool = False,
     repo_commit: str | None = None,
+    attempt_token: str | None = None,
 ) -> dict[str, Any]:
-    """Return validated v2 settings and a paste-ready cloud-init command.
+    """Return validated v2 settings and a materializable cloud-init command.
+
+    ``attemptToken`` is a launch-time replacement anchor, not the identity of
+    an attempt. Before each submission a consumer must call
+    :func:`materialize_customscript_attempt`, which mints a fresh 32-hex token
+    and replaces this anchor in the launcher. The launcher writes that fresh
+    token into ``completionMarker`` only after the outermost bootstrap exits
+    successfully. ``completionMarker`` therefore proves the advertised
+    customScript with that attempt's token finished successfully, but proves
+    nothing about stage one or stage two. The separate in-guest ``stage1_done``
+    file remains the stage-two unit's resume condition and may be written before
+    the outer process returns.
 
     ``repo_commit`` pins the exact commit the host runs: the bootstrap URL names
     it and ``REPO_COMMIT`` makes bootstrap-remote.py fetch and verify that commit
@@ -143,6 +466,7 @@ def build_customscript_bundle(
     repo_url = _validate_source(repo_url, "repo_url").rstrip("/")
     repo_branch = _validate_source(repo_branch, "repo_branch", url=False)
     repo_commit = validate_repo_commit(repo_commit)
+    attempt_token = _validate_attempt_token(attempt_token)
     remote_url = resolve_bootstrap_url(
         repo_url=repo_url,
         repo_branch=repo_branch,
@@ -171,6 +495,7 @@ def build_customscript_bundle(
         )
 
     config_json = json.dumps(config_data, sort_keys=True, separators=(",", ":"))
+    completion_marker = f"{config.state_dir}/{CUSTOMSCRIPT_COMPLETE_MARKER}"
     env_parts = [
         "DR_STATE=none",
         f"REPO_URL={shlex.quote(repo_url)}",
@@ -183,13 +508,16 @@ def build_customscript_bundle(
             *env_parts,
             "python3",
             "-c",
-            shlex.quote(_bootstrap_launcher_source(remote_url)),
+            shlex.quote(_bootstrap_launcher_source(
+                remote_url, completion_marker, attempt_token,
+            )),
         )
     )
     return {
         "config": config_data,
         "customScript": custom_script,
-        "completionMarker": f"{config.state_dir}/stage2_done",
+        "completionMarker": completion_marker,
+        "attemptToken": attempt_token,
     }
 
 

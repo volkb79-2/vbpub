@@ -298,8 +298,35 @@ in the Netcup account.
 
 The generic controller-key policy defaults to local `retain`. The consumed
 customScript owns any remote key cleanup. If its JSON bundle declares a
-`completionMarker`, the Netcup monitor can safely wait for that marker before
-applying `--local-controller-key remove`; without one, the local key is kept.
+`completionMarker`, the Netcup monitor can wait for that marker before applying
+`--local-controller-key remove`; without one, the local key is kept. The marker
+must be written after the remote work it certifies has finished. For
+debian-install-v2 it is `<state_dir>/customscript_done`, and the bundle's
+`attemptToken` is a replacement anchor, not the attempt identity. Netcup
+materializes one fresh 32-hex token immediately before every wizard or
+file-driven submission, substitutes it into the generated launcher, and
+monitors with that token. A file with another attempt's token is refused. A
+round-7 saved bundle is accepted the same way: its old random token is replaced
+on the next submission. The marker proves only that this launch's outer
+customScript finished successfully, not that stage one or stage two completed.
+The separate in-guest `<state_dir>/stage1_done` is the stage-two unit's resume
+condition. If monitoring finishes without observing the declared marker, the
+command exits 1 and retains the local key for diagnosis. Ctrl-C during
+monitoring is the same unobserved-marker failure: the task continues
+server-side, but the command exits 1 unless no completion marker was declared.
+If Netcup answers a submission with `409 server.lock.error`, an
+attempt-token-bound install refuses to reattach to the existing task: Netcup's
+task list does not persist the task's original attempt token, so monitoring it
+with the rejected request's new token could falsely report a successful task as
+unobserved. Before rerunning anything, query
+`GET /api/v1/tasks?serverId=<server-id>&limit=50` -- the same task list used by
+presence-only reattach -- and identify the running or most recently finished
+image-install task for that server. Check its final state: if it is still
+running, wait for it to finish; if it finished successfully, the host is already
+installed and there is nothing to rerun; only if it failed and the host is
+uninstalled should a new install be submitted. If either fact is not
+established, do not resubmit. A presence-only marker has no attempt identity
+and keeps the legacy best-effort reattach behavior.
 
 Host/local policy (2x2): host `remove` + local `retain` (default), host `remove`
 + local `remove`, and host `retain` + local `retain` are valid. Host `retain` +
@@ -335,9 +362,9 @@ preflight rationale is in the [design guide](DESIGN-GUIDE.md#guarded-destructive
 
 The wizard does not invent a customScript. Use `--custom-script-file` to
 consume a plain command or a JSON bundle with `customScript` (and optionally
-`completionMarker`). A file-driven install never loads a hidden recipe; it
-sends the one in the selected target file, if present. A file with no
-customScript also does not create a temporary controller key.
+`completionMarker` plus `attemptToken`). A file-driven install never loads a
+hidden recipe; it sends the one in the selected target file, if present. A file
+with no customScript also does not create a temporary controller key.
 
 To preview or repeat a gathered request explicitly, use the generated file:
 
@@ -783,14 +810,33 @@ elsewhere. Build with `--controller-ssh-placeholder`. Also note
 `main`) and warns when the local checkout is on another branch; pass
 `--repo-branch` to test unmerged code.
 
-If the bundle declares `completionMarker`, the wizard carries it into task
-monitoring. For a file-driven target, provide the same generic contract
-explicitly, for example:
+If the bundle declares `completionMarker`, the wizard carries it and any
+`attemptToken` into task monitoring. For a generated debian-install-v2 command,
+Netcup always materializes a new attempt token before submission; `attemptToken`
+in the saved file is only the replacement anchor. For a file-driven target, put
+the same marker metadata in the selected config file. A Debian-v2 marker without
+an anchor is refused, and the metadata is consumed locally rather than sent in
+the provider request. For a generic opaque producer, a token supplied in the
+config binds the marker; marker metadata with no token keeps its documented
+presence-only meaning. Example:
 
 ```bash
-./install-host.py install --config target-host.jsonc \
-  --completion-marker /var/lib/example/install-done
+./install-host.py install --config target-host.jsonc
 ```
+
+Add these fields to an otherwise complete target config:
+
+```jsonc
+{
+  "completionMarker": "/var/lib/example/install-done",
+  "attemptToken": "0123456789abcdef0123456789abcdef"
+}
+```
+
+A token-bound marker certifies only that the producer's matching customScript
+attempt completed; it is not a stage-two or full-install proof.
+For a producer whose marker is intentionally presence-only, omit `attemptToken`
+and keep only `completionMarker`.
 
 The rationale for this producer/consumer boundary is in
 [`DESIGN-GUIDE.md`](DESIGN-GUIDE.md).

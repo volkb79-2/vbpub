@@ -5349,13 +5349,35 @@ have different composers and must not share this fix.
 
 ## CTL-155 — an assay R2 lane cannot be SHARDED REMOTELY: run-gate's owned flags land AFTER its `--` marker
 
-**State:** OPEN, MEASURED 2026-12-22 on a real run (handed to agctl by the `ciu` peer; every claim
-re-verified against THIS tree before filing — no line number below is taken on trust).
-**Severity:** high for any SHARDED remote ciu campaign — the shards "succeed" but the flag is refused,
-so the campaign never recombines and it does not fail loudly.
-**Owner:** vbpub-agctl (`scripts/controller/remote-gate.sh`, `scripts/netcup/runner/remote-gate.py`);
-the RUN-GATE half is filed separately as `RG-345` (peer's recommendation, correct: the refusal lives
-in run-gate's surface, the placement in the renderer's).
+**State: DEMOTED 2026-12-22 — this is a DOC GAP plus a FEATURE GAP, not a defect to build. The
+"build both surfaces" framing is WITHDRAWN.**
+**The peer RETRACTED its generalisation and I RE-VERIFIED the retraction rather than accepting it** —
+accepting a retraction on trust is the same N=1 error committed from the other direction.
+
+### WHAT SURVIVES, after measuring BOTH claims in this tree
+- **The refusal is a LANE-KIND property, and that is correct behaviour.** `run_gate.py:23712` gates the
+  forward parser on `lane["kind"]`: a `command` lane takes `lane["_request_args"]` verbatim (no owned-flag
+  check at all); only an `assay` lane reaches `parse_assay_forward`, where `ASSAY_FORWARD_OWNED` refuses.
+  So `--shard` after `--` **works** for a command-kind lane and is **refused** for an assay lane. Measured
+  in the declarations: `ciu/run-gate.toml` declares `kind = "assay"` for `ciu` and `ciu-gate`; topos and
+  hostobs declare `kind = "command"`. **`remote-gate.py:942-944` is NOT wrong and `ASSAY_FORWARD_OWNED` is
+  NOT a bug.** The `ciu` campaign genuinely cannot be sharded remotely; a command-kind lane genuinely can.
+- **(a) THE ONLY DOC DEFECT, and it is a ONE-LINE ERRATUM.** `remote-gate.sh:10-14` says the
+  pass-through "delivers `--shard` to the lane's command flags (**a lane must declare `accepts_args = true**)".
+  That condition is true for a COMMAND lane and MISLEADING for an assay lane, where a Run-Gate-owned flag
+  after `--` is refused (exit 2) no matter what the lane declares. The doc is silent on the split; one
+  sentence naming it is the whole fix.
+- **(b) A REAL FEATURE GAP, not a defect:** the renderer has no way to place a flag BEFORE its `--` marker,
+  so a caller cannot say "this flag is for run-gate itself" through the `--` pass-through. That is a
+  capability request, not a bug — and it is NOT needed to make a command lane work today.
+- **The third/fourth surfaces filed with this ticket stand unchanged** (the silent-lane watchdog and the
+  malformed profile verdict); they are cmru/assay's, and they were measured independently.
+
+### The peer's own erratum, recorded because it is the SAME error this estate keeps making
+It generalised N=1 (`ciu` refused) to N=all ("remote shards are impossible"), and then quoted
+`run_gate.py:946` for a sentence that is not there — that line is `retained_record_problem`, about retained
+containers. **The counter-case was in the code it was reading.** The generalisation in this ticket followed
+it; both are now corrected here by measurement, not by trusting the correction.
 
 ### Measured, two surfaces of ONE fact
 1. **The parser refuses the flags AFTER `--`** — `run-gate-project/run_gate.py:16053-16057`:

@@ -212,17 +212,18 @@ def test_telegram_verbose_posts_only_the_failure_message_on_an_early_failure(tmp
 
 # --- S6: another run's state.json is never flipped to failed ---------------------------
 
-def _seed_other_run(tmp_path) -> dict:
+def _seed_other_run(tmp_path, *, completed=True) -> dict:
     config = Config(state_dir=str(tmp_path / "state"), log_dir=str(tmp_path / "logs"))
     old = StateStore.new(config)
-    old.update(status="success", phase="done")
+    if completed:
+        old.update(status="success", phase="done")
     StateStore(config.state_dir).save_new(old)
     return _state(tmp_path)
 
 
 def test_an_early_failure_leaves_a_pre_existing_other_run_state_untouched(tmp_path, host):
     actions, posts = host
-    before = _seed_other_run(tmp_path)
+    before = _seed_other_run(tmp_path, completed=False)
     assert main(["install", "--config", _write(tmp_path, preserve_root_size_gb=30), "--yes"]) != 0
     assert _state(tmp_path) == before  # no status flip, no step marks, no notifier mark
     assert len(posts) == 1
@@ -234,9 +235,12 @@ def test_completed_existing_run_refuses_a_new_install_without_overwriting_state(
     actions, posts = host
     _case_a(actions)
     old = _seed_other_run(tmp_path)
+    stage1_marker = tmp_path / "state" / "stage1_done"
+    stage1_marker.touch()
     assert main(["install", "--config", _write(tmp_path), "--yes"]) != 0
     state = _state(tmp_path)
     assert state == old
+    assert stage1_marker.exists()
     assert not recently_notified(state)
     assert len(posts) == 1
     assert "completed-install refusal" in posts[-1] and "left untouched" in posts[-1]

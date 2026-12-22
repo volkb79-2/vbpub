@@ -2415,7 +2415,7 @@ ran. `grep -rn '_wizard_argv(' tests/` before the change would have listed all s
 `grep` AFTER the change is the cheap guard.
 
 **Wanted.** Now fixed in BL-31 round 4 (PART A) by making the argument optional with a default that
-comes from the SAME `templates.STAGE1_COMPLETE_MARKER` constant and the same default `state_dir` source
+comes from the SAME `templates.CUSTOMSCRIPT_COMPLETE_MARKER` constant and the same default `state_dir` source
 the bundle uses, so it cannot drift from the advertised path — a hard-coded `/var/lib/vbpub/...` literal
 here would reintroduce exactly the defect round 2 fixed. Durable rule worth keeping: **a signature change
 to a shared helper must be grepped across every test module that calls it, not only the module being
