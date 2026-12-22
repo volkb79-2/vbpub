@@ -112,6 +112,31 @@ def test_round7_anchor_is_replaced_rather_than_reused():
     assert customscript_attempt_contract(second)[1] == "e" * 32
 
 
+def test_materialization_replaces_the_ast_assignment_despite_a_matching_comment():
+    bundle = build_customscript_bundle(Config())
+    _environment, launcher = _launcher_from_command(bundle["customScript"])
+    anchor_assignment = f"attempt_token = {bundle['attemptToken']!r}"
+    launcher_with_comment = launcher.replace(
+        "import glob, json, os, sys\n",
+        f"import glob, json, os, sys\n# {anchor_assignment}\n",
+        1,
+    )
+    custom_script_with_comment = bundle["customScript"].replace(
+        shlex.quote(launcher), shlex.quote(launcher_with_comment), 1
+    )
+
+    assert custom_script_with_comment.count(anchor_assignment) == 2
+    rewritten, marker, token = materialize_customscript_attempt(
+        custom_script_with_comment,
+        attempt_token="a" * 32,
+    )
+    rewritten_launcher = _launcher_from_command(rewritten)[1]
+
+    assert marker == bundle["completionMarker"]
+    assert f"# {anchor_assignment}" in rewritten_launcher
+    assert customscript_attempt_contract(rewritten)[1] == token == "a" * 32
+
+
 def test_generated_launcher_refuses_an_unmaterialized_bundle_anchor(monkeypatch):
     bundle = build_customscript_bundle(Config())
     _environment, launcher = _launcher_from_command(bundle["customScript"])

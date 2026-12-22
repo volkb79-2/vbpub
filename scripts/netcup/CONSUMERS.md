@@ -404,6 +404,12 @@ parsed wizard payload. Record the exact `BUNDLE_SHA256` as
 `HOST_REVIEWED_BUNDLE_SHA256`; the dry-run records `EXIT=0` and does not submit
 the install.
 
+If a token-bound submission receives Netcup's `409 server.lock.error`, do not
+attach this run's new token to the older live task. The command refuses reattach,
+keeps the local controller key, and asks you to wait for the existing task to
+finish before rerunning. A marker configured without `attemptToken` is
+presence-only and keeps the legacy best-effort reattach behavior.
+
 After the maintenance window is approved, repeat the same preflight with
 `--yes`, the recorded hash, commit, and SSH-key ID. The wrapper repeats all
 checks, including the wizard dry-run payload validation, before the submit

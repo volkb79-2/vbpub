@@ -72,20 +72,15 @@ def _launcher_source_from_command(custom_script: str) -> str:
     return tokens[index + 2]
 
 
-def customscript_attempt_contract(custom_script: str) -> tuple[str, str]:
-    """Return ``(completionMarker, replacementAnchor)`` from the launcher.
-
-    The generated launcher assigns both values as string literals before any
-    remote action. Parsing those assignments binds the consumer to the actual
-    script text it will send; the shell command and configuration are not
-    executed locally.
-    """
+def _attempt_contract_node(custom_script: str) -> tuple[str, str, ast.Assign]:
+    """Return the marker, anchor, and unique executable token assignment."""
     source = _launcher_source_from_command(custom_script)
     try:
         tree = ast.parse(source)
     except SyntaxError as exc:
         raise ValueError("generated launcher source does not parse") from exc
     values: dict[str, str] = {}
+    assignment_node: ast.Assign | None = None
     for node in tree.body:
         if not isinstance(node, ast.Assign) or len(node.targets) != 1:
             continue
@@ -102,12 +97,52 @@ def customscript_attempt_contract(custom_script: str) -> tuple[str, str]:
         if not isinstance(value, str):
             raise ValueError(f"generated launcher {name} is not a string literal")
         values[name] = value
+        if name == "attempt_token":
+            assignment_node = node
     if set(values) != {"marker", "attempt_token"}:
         raise ValueError("generated launcher has no complete attempt-token contract")
     marker = values["marker"]
     if not marker.startswith("/") or any(char in marker for char in "\r\n\x00"):
         raise ValueError("generated launcher completion marker is not an absolute clean path")
     anchor = _validate_attempt_token(values["attempt_token"])
+    if assignment_node is None:
+        raise ValueError("generated launcher has no attempt_token assignment node")
+    return marker, anchor, assignment_node
+
+
+def _ast_node_offsets(source: str, node: ast.AST) -> tuple[int, int]:
+    """Return UTF-8 byte offsets for one AST node's exact source range."""
+    if (
+        node.end_lineno is None
+        or node.end_col_offset is None
+        or node.lineno < 1
+        or node.end_lineno < node.lineno
+    ):
+        raise ValueError("generated launcher attempt_token assignment has no source range")
+    line_starts = [0]
+    for line in source.splitlines(keepends=True):
+        line_starts.append(line_starts[-1] + len(line.encode("utf-8")))
+    try:
+        start = line_starts[node.lineno - 1] + node.col_offset
+        end = line_starts[node.end_lineno - 1] + node.end_col_offset
+    except IndexError as exc:
+        raise ValueError(
+            "generated launcher attempt_token assignment has an invalid source range"
+        ) from exc
+    if start >= end:
+        raise ValueError("generated launcher attempt_token assignment has an empty source range")
+    return start, end
+
+
+def customscript_attempt_contract(custom_script: str) -> tuple[str, str]:
+    """Return ``(completionMarker, replacementAnchor)`` from the launcher.
+
+    The generated launcher assigns both values as string literals before any
+    remote action. Parsing those assignments binds the consumer to the actual
+    script text it will send; the shell command and configuration are not
+    executed locally.
+    """
+    marker, anchor, _assignment_node = _attempt_contract_node(custom_script)
     return marker, anchor
 
 
@@ -122,21 +157,35 @@ def materialize_customscript_attempt(
     mints one here. The bundle's ``attemptToken`` is only the replacement
     anchor and is never the identity a consumer validates.
     """
-    marker, anchor = customscript_attempt_contract(custom_script)
+    marker, _anchor, assignment_node = _attempt_contract_node(custom_script)
     token = mint_attempt_token() if attempt_token is None else _validate_attempt_token(
         attempt_token
     )
     if token == ATTEMPT_TOKEN_PLACEHOLDER:
         raise ValueError("attempt_token must be minted, not the bundle placeholder")
     source = _launcher_source_from_command(custom_script)
-    old_assignment = f"attempt_token = {anchor!r}"
-    if source.count(old_assignment) != 1:
-        raise ValueError("generated launcher attempt_token assignment is not unique")
-    new_source = source.replace(old_assignment, f"attempt_token = {token!r}")
+    # The AST contract parser already proves there is exactly one executable
+    # attempt_token assignment. Replacing its exact node range ignores comments
+    # and strings that happen to contain the old assignment text; the previous
+    # string-count check treated those as competing assignments and could
+    # approve a rewrite that left the executable identity unchanged.
+    start, end = _ast_node_offsets(source, assignment_node)
+    replacement = f"attempt_token = {token!r}"
+    encoded = source.encode("utf-8")
+    new_launcher_source = (
+        encoded[:start] + replacement.encode("utf-8") + encoded[end:]
+    ).decode("utf-8")
     old_source_token = shlex.quote(source)
     if custom_script.count(old_source_token) != 1:
         raise ValueError("customScript's generated launcher source is not unique")
-    return custom_script.replace(old_source_token, shlex.quote(new_source)), marker, token
+    new_source = custom_script.replace(
+        old_source_token, shlex.quote(new_launcher_source)
+    )
+    if customscript_attempt_contract(new_source)[1] != token:
+        raise ValueError(
+            "materialized launcher did not adopt the requested attempt token"
+        )
+    return new_source, marker, token
 
 
 def validate_repo_commit(value: str | None) -> str | None:

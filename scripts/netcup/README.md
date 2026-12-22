@@ -314,6 +314,13 @@ condition. If monitoring finishes without observing the declared marker, the
 command exits 1 and retains the local key for diagnosis. Ctrl-C during
 monitoring is the same unobserved-marker failure: the task continues
 server-side, but the command exits 1 unless no completion marker was declared.
+If Netcup answers a submission with `409 server.lock.error`, an
+attempt-token-bound install refuses to reattach to the existing task: Netcup's
+task list does not persist the task's original attempt token, so monitoring it
+with the rejected request's new token could falsely report a successful task as
+unobserved. Wait for the existing task to finish, then rerun the install when
+the server is free. A presence-only marker has no attempt identity and keeps
+the legacy best-effort reattach behavior.
 
 Host/local policy (2x2): host `remove` + local `retain` (default), host `remove`
 + local `remove`, and host `retain` + local `retain` are valid. Host `retain` +
@@ -816,12 +823,14 @@ Add these fields to an otherwise complete target config:
 ```jsonc
 {
   "completionMarker": "/var/lib/example/install-done",
-  "attemptToken": "<32-hex token or producer anchor, when the producer supplies one>"
+  "attemptToken": "0123456789abcdef0123456789abcdef"
 }
 ```
 
 A token-bound marker certifies only that the producer's matching customScript
 attempt completed; it is not a stage-two or full-install proof.
+For a producer whose marker is intentionally presence-only, omit `attemptToken`
+and keep only `completionMarker`.
 
 The rationale for this producer/consumer boundary is in
 [`DESIGN-GUIDE.md`](DESIGN-GUIDE.md).

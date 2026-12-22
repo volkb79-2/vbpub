@@ -354,6 +354,87 @@ def test_find_active_task_for_server_none_when_all_terminal(install_host_mod, fa
     assert install_host_mod._find_active_task_for_server(client, 1) is None
 
 
+def test_409_lock_error_refuses_attempt_bound_reattach_for_foreign_task(
+    install_host_mod, tmp_path, monkeypatch, capsys, fake_client
+):
+    """A rejected request's fresh token cannot observe a task launched under another token."""
+    state_dir = tmp_path / "bootstrap"
+    state_dir.mkdir()
+    bundle = _debian_v2_bundle(install_host_mod, monkeypatch, state_dir)
+    custom_script_file = tmp_path / "bundle.json"
+    custom_script_file.write_text(json.dumps(bundle), encoding="utf-8")
+
+    attempt_a = "a" * 32
+    attempt_b = "b" * 32
+    producer_module = install_host_mod._producer_customscript_module(
+        str(custom_script_file)
+    )
+    monkeypatch.setattr(producer_module.secrets, "token_hex", lambda _digits: attempt_b)
+    # Netcup's task list has no attempt-token field. The annotation records the
+    # fixture's launch provenance only; the production selection code ignores it.
+    live_task = {
+        "uuid": "task-launched-with-a",
+        "state": "RUNNING",
+        "name": "Image installation",
+        "attemptToken": attempt_a,
+    }
+    monitor_calls = []
+    observed_foreign_marker = {
+        "custom_script_completed": False,
+        "custom_script_completion_marker": bundle["completionMarker"],
+        "custom_script_completion_error": (
+            "customScript completion marker is present but does not contain "
+            "this attempt's token"
+        ),
+    }
+    lock_error = install_host_mod.HTTPStatusError(
+        409,
+        "Server is locked",
+        json.dumps({"code": "server.lock.error"}),
+    )
+
+    run = run_install_host(
+        install_host_mod,
+        [
+            "wizard", "--yes", "--monitor", "--image", "2",
+            "--custom-script-file", str(custom_script_file),
+        ],
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        capsys=capsys,
+        fake_client=fake_client,
+        scenario="gather",
+        monitor_calls=monitor_calls,
+        monitor_result=observed_foreign_marker,
+        create_inputs=False,
+        post_error=lock_error,
+        extra_get_responses=[[live_task]],
+    )
+
+    assert f"[payload] completion attempt token={attempt_b}" in run.out
+    assert run.status == 1
+    assert "refusing to reattach" in run.err
+    assert "Wait for the existing task to finish, then rerun" in run.err
+    assert monitor_calls == []
+    assert not any(
+        call[0] == "get" and call[1] == "/api/v1/tasks"
+        for call in run.calls
+    )
+    assert "customScript completion marker" not in run.err
+
+
+def test_readme_attempt_token_example_passes_the_consumer_validator(install_host_mod):
+    readme = Path(__file__).resolve().parents[1] / "README.md"
+    text = readme.read_text(encoding="utf-8")
+    sample = re.search(r'"attemptToken": "([^"]+)"', text)
+    assert sample is not None
+    assert (
+        install_host_mod._validate_completion_attempt_token(sample.group(1))
+        == sample.group(1)
+    )
+    assert "presence-only, omit `attemptToken`" in text
+
+
 # --- payload validation ---------------------------------------------------
 
 def test_validate_payload_allows_missing_image_and_ssh_keys(install_host_mod):
