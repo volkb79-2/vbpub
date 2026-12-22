@@ -17,15 +17,18 @@
   or 28.0.0-MASTER+20261014-230204". The vendored bytes are the registry's own
   six grouped patches and nineteen-target manifest, not a retyped subset; four of
   them are the grouped set the older `v27/` bundle predates.
-- Both 27.0.1 installer images are built from the checksum-pinned download and
-  their hashes are recorded in
-  [vanilla-iso-patcher/COMPATIBILITY.md](vanilla-iso-patcher/COMPATIBILITY.md):
-  `TrueNAS-27.0.1-bounded-16GiB.iso` (`67656dd3…46bb0fc`, 144,069-byte VCDIFF)
-  and `TrueNAS-27.0.1-unattended-relaxed-16GiB.iso` (`a8ff02c6…ad48a521`,
-  40,052,315-byte VCDIFF), both 2,727,995,392 bytes against input
-  `d12b027b…de4502`.
+- Both 27.0.1 installer images are built from the checksum-pinned download,
+  `TrueNAS-27.0.1-bounded-16GiB.iso` and
+  `TrueNAS-27.0.1-unattended-relaxed-16GiB.iso`, both 2,727,995,392 bytes.
+  [vanilla-iso-patcher/COMPATIBILITY.md](vanilla-iso-patcher/COMPATIBILITY.md)
+  owns the input and output hashes and the VCDIFF delta sizes; they are not
+  repeated here.
 
 ### Changed
+- The project lives at `truenas/unchained`; the pre-move `scripts/truenas` path
+  is gone, and the docs that describe the current tree, the gates and the
+  consumers address the new location. Dated records (`docs/evidence/`, the frozen
+  `boot-pool-patch/v27/` bundle) keep the old path as written.
 - The refused-flavor message lists the pinned releases from the pin map instead
   of repeating them as a literal, so adding a build cannot leave a stale list
   behind.
@@ -36,4 +39,7 @@
 - 27.0.1 has build and delta measurements only. Live install, the post-install
   adapter transaction, update/reapply survival, and API/UI acceptance are not
   recorded; `27.0.1` remains experimental in the vendored adapter metadata until
-  that run exists.
+  that run exists. The live proof named v1001, which is now a Debian 13 gate host,
+  so it depends on a peer-granted r1002 window; see
+  [KNOWN_ISSUES_TODO_BACKLOG.md](KNOWN_ISSUES_TODO_BACKLOG.md) TN-20 and the stale
+  banner on `boot-pool-patch/LIVE-V1001-HANDOFF.md`.
