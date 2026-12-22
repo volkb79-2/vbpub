@@ -1741,6 +1741,7 @@ def test_dockerignore_keeps_repository_only_trove_reports_out_of_the_wheel_sourc
 
 
 _GENERATED_BUILD_OUTPUT_RULES = ("**/build", "**/dist", "**/*.egg-info", "**/artifacts")
+_CHECKOUT_STATE_RULES = ("**/ciu.env", "**/logs", "**/evidence")
 
 
 @pytest.mark.parametrize("generated", [
@@ -1767,6 +1768,34 @@ def test_dockerignore_keeps_local_build_output_out_of_the_wheel_source_trees(gen
     for rule in _GENERATED_BUILD_OUTPUT_RULES:
         assert rule in [line.strip() for line in rules], rule
     assert not _dockerignore_included(generated, rules)
+
+
+@pytest.mark.parametrize("checkout_state", [
+    # The four `ciu.env` copies measured in a built image, one per whitelisted project.
+    "ciu/ciu.env",
+    "cmru/ciu.env",
+    "topos/ciu.env",
+    "nyxloom/ciu.env",
+    # `cmru/logs` (87 files) and `cmru/evidence` (20 files) measured in the same image.
+    "cmru/logs/gate-run.log",
+    "cmru/evidence/a-report.txt",
+    "assay/logs/lane-output.txt",
+])
+def test_dockerignore_excludes_gitignored_checkout_state_from_the_source_trees(checkout_state):
+    """Checkout state Git ignores must not reach a COPYed /src/<project> tree (KI-252).
+
+    `.dockerignore` never consults `.gitignore`, and a whitelisted directory arrives
+    WHOLESALE, so a project's local `ciu.env`, `logs/` and `evidence/` were copied into a
+    published image's source tree even though Git ignores every one of them. The rule is
+    the class, not a list, so a file that does not exist yet is excluded too. None of the
+    wheel inputs is affected.
+    """
+    rules = _dockerignore_rules()
+    for rule in _CHECKOUT_STATE_RULES:
+        assert rule in [line.strip() for line in rules], rule
+    assert not _dockerignore_included(checkout_state, rules)
+    for wheel_input in _cmru_wheel_inputs():
+        assert _dockerignore_included(wheel_input, rules), wheel_input
 
 
 def test_dockerignore_build_output_rules_hide_no_committed_context_path():

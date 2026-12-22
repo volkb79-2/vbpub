@@ -125,6 +125,16 @@ libraries/worktree/tests
 # release.json, evidence, wheels). Git ignores it (`**/artifacts/`); the build context must
 # too, or `COPY cmru/` carries a retained release record into the image's source tree.
 **/artifacts
+# Checkout state Git ignores but a whitelisted directory carries WHOLE: a project's
+# local `ciu.env`, and its `logs/` and `evidence/` output. Git ignores all three
+# (`ciu.env`, `**/logs/`, `**/evidence/`) and `.dockerignore` never consults
+# `.gitignore`, so `COPY ciu|cmru|assay|topos|nyxloom/` put the caller checkout's
+# copies into a published image's source tree (KI-252). None is a wheel or gate
+# input - docs/evidence documents are records, like the trove rule above, the
+# logs/ evidence/ names are output, and no wheel input uses any of these names.
+**/ciu.env
+**/logs
+**/evidence
 # cgprofile ships a built venv and captured runs; neither belongs in a
 # build context (the venv alone is 500 MB).
 cgprofile/venv
