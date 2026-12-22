@@ -9,7 +9,15 @@
 #
 # The `-- extra lane args...` pass-through is the LANE's own argv: the rendered host job puts run-gate's end-of-options
 # marker in front of it (scripts/netcup/runner/remote-gate.py, JOB_TEMPLATE `args=`), so `... -- --shard 2/8` delivers
-# `--shard` to the lane's command flags (a lane must declare `accepts_args = true`). ONE marker is enough, and the older
+# `--shard` to the lane's command flags (a lane must declare `accepts_args = true`).
+#
+# THIS WORKS FOR A COMMAND LANE (`kind = "command"`) AND IS REFUSED FOR AN ASSAY LANE, and the difference is
+# run-gate's, correctly so (CTL-155, measured 2026-12-22 after a peer generalised one lane to all). A command
+# lane takes the words after `--` verbatim. An assay lane forwards its OWN flags, and the three run-gate also
+# owns (`--jobs`, `--shard`, `--merge-shards`) are refused there with exit 2 ("is owned by Run-Gate"), because
+# assay does not own them. So `--shard` reaches topos/hostobs/cmru-command lanes and NOT to `ciu`/`ciu-gate`,
+# which declare `kind = "assay"`. The refusal is the tool behaving correctly; the mistake is assuming every
+# lane is command-kind. ONE marker is enough, and the older
 # two-marker spelling (`... -- --base X -- --shard 2/8`) means exactly the same thing: every leading `--` in the
 # pass-through is stripped (here and in the runner), so both spellings resolve to the same EXTRA array and the same
 # run-gate argv (AGC-54). run-gate's OWN options are NOT passable this way -- the ones a caller needs are named options

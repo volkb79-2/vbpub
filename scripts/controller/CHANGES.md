@@ -6,6 +6,24 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### CTL-155 DEMOTED: remote sharding is refused for ASSAY lanes only, and that is correct (2026-12-22)
+- **A peer reported "remote shards are impossible as the tooling ships"; that generalisation was WRONG, the
+  peer retracted it, and I RE-VERIFIED the retraction rather than accepting it** — trusting a retraction is
+  the same N=1 error from the other side.
+- **The refusal is a LANE-KIND property, correctly.** `run_gate.py:23712` gates the forward parser on
+  `lane["kind"]`: a `command` lane takes the words after `--` verbatim (no owned-flag check); only an
+  `assay` lane reaches `parse_assay_forward`, where `ASSAY_FORWARD_OWNED` refuses. So `--shard` after `--`
+  reaches topos/hostobs/command lanes and is refused for `ciu`/`ciu-gate`, which declare `kind = "assay"`.
+  **`remote-gate.py:942-944` is not wrong and `ASSAY_FORWARD_OWNED` is not a bug.**
+- **The real defect was ONE SENTENCE of documentation.** `remote-gate.sh:10-14` said the pass-through delivers
+  `--shard` to "the lane's command flags (a lane must declare `accepts_args = true`)" — true for a command
+  lane, misleading for an assay one. The docstring now names the split, which is the whole fix.
+- **The peer's erratum, kept because it is the estate's recurring error:** it generalised N=1 (`ciu` refused)
+  to N=all, then cited `run_gate.py:946` for a sentence that is not there — that line is
+  `retained_record_problem`, about retained containers. The counter-case was in the code it was quoting.
+- The ticket keeps a genuine FEATURE GAP (the renderer cannot place a flag BEFORE its `--` marker) but the
+  "build both surfaces" framing is WITHDRAWN; nothing is built.
+
 ### `ctl handoff`: prepend ONE handover block WITHOUT compacting (CTL-157, 2026-12-22)
 - **The gap:** `ctl compact --spec` was the only atomic handover form and it does EVERYTHING -- block +
   STATE rotation + resume prompt + pane compaction. A controller wanting to write a block and NOT compact
