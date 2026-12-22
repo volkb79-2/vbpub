@@ -5433,7 +5433,25 @@ where it currently exits 2.
 
 ## CTL-156 — `resume-read.sh` serves the OLDEST end of STATE.md, but `ctl compact` writes the NEWEST at the END; the reader's advice "shorten it" is not the fix
 
-**State:** OPEN, MEASURED 2026-12-22 in a scratch fixture AND on a real role (operator-reported).
+**State: FIXED on `main` 2026-12-22 (five mutants killed, three fixtures).** Was OPEN, MEASURED 2026-12-22
+in a scratch fixture AND on a real role (operator-reported).
+
+**THE FIX (`state_slice` + `state_body_direction` in `resume-read.sh`).** Direction is DERIVED from the
+file, never assumed: if the `## ` headings carry comparable timestamps, the end holding the maximum is
+the newest; a standing undated block above the first dated heading marks a hand-curated file, which is
+served from BOTH ends (header + newest log) with the middle omitted; otherwise the head is served.
+Every branch STATES which end it served and names what it omitted, and the over-cap advice is now
+the CONTROLLER-JUDGEMENT sentence naming `ctl persistence --release` as the ONE mechanical relief --
+`state_oversize` was DELETED rather than left dead carrying the rejected "shorten it" instruction.
+**THREE fixtures, all mutation-proven (five killed):** chronological newest-LAST serves the newest and
+names the omitted oldest; hand-curated standing block served from both ends; newest-FIRST serves the
+top. `blind-tail-slice` FAILS the standing fixture, `always-head` FAILS the chronological one — i.e.
+neither hard-coded direction can pass, which is the whole point.
+**Two test-quality notes worth keeping:** (1) mutation found an EQUIVALENT mutant — two branches both
+printed `head`, so removing one changed no test; they are now one branch, and the single print is
+mutant-killed. (2) `resume-read.sh` had no newest-first fixture at all, so that branch had NO witness.
+(3) `state_slice` reads its OWN buffer rather than the shared `$TMP`, because a slice that depends on
+what the previous slice left in a scratch file is a coupling that only shows up on a two-slice read.
 **Severity: high** — a successor is handed the least important bytes and loses the newest, which is
 exactly where the goal, the in-flight identifiers and the next action live.
 **Owner:** vbpub-agctl (`scripts/controller/resume-read.sh`, `scripts/controller/ctl-compact.py`).
