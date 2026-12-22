@@ -36,8 +36,8 @@ confirmed.
 | netcup provider snapshots revert the whole disk, and a provider reinstall deletes them | `scripts/netcup/CONSUMERS.md:97-136`, backlog NC-08 |
 | netcup console is browser VNC only, no serial API documented; rescue system is Grml; ISO attach and boot order are scriptable; uploaded ISOs are deleted after 48 h | `scripts/netcup/CONSUMERS.md:61-95`, `PROXMOX-VE.md` |
 | Debian VM harness: QEMU without KVM, BIOS boot only, no keyboard control, no failed-boot simulation | `scripts/debian-install-v2/testing/vm/vmctl:313-329` |
-| TrueNAS VM launcher: UEFI with per-guest variable store, sendkey, screendump, serial socket, extra disks | `scripts/truenas/tcg_vm.py` |
-| Unattended restore ISO builder (Debian Live plus restore service) | `scripts/truenas/golden-iso/` |
+| TrueNAS VM launcher: UEFI with per-guest variable store, sendkey, screendump, serial socket, extra disks | `truenas/unchained/tcg_vm.py` |
+| Unattended restore ISO builder (Debian Live plus restore service) | `truenas/unchained/golden-iso/` |
 | TrueNAS boot-environment handling in our tooling: activate, clone, keep; never destroy | `truenas/tnt/src/tnt/workflows.py:42-66` |
 
 The repository survey excluded `.worktrees/`, so an unmerged branch could hold

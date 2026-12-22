@@ -20,7 +20,7 @@ import pytest
 from vm_lab import core as vm_lab
 from vm_lab import GENERIC_PROFILE, RunnerError, VmProfile
 
-TRUENAS_FRONT = Path(__file__).resolve().parents[2] / "scripts" / "truenas" / "tcg_vm.py"
+TRUENAS_FRONT = Path(__file__).resolve().parents[2] / "truenas" / "unchained" / "tcg_vm.py"
 
 
 def load_truenas_front():
@@ -206,6 +206,54 @@ def test_forwards_stay_inside_the_container_network_and_are_never_published():
     assert "--publish" not in argv and "-p" not in argv
     assert not any(item.startswith("--publish") for item in argv)
     assert option_values(argv, "--network") == ["internal"]
+
+
+def test_publish_maps_a_named_forward_to_loopback_by_default():
+    args = parse_start(*SIZING, "--publish", "fwd1:22022")
+    profile = vm_lab.resolve_profile(GENERIC_PROFILE, args)
+    argv = create_argv(profile, {"fwd1": 2222})
+    assert option_values(argv, "--publish") == ["127.0.0.1:22022:2222"]
+
+
+def test_publish_host_wide_is_an_explicit_second_decision():
+    args = parse_start(*SIZING, "--publish", "fwd1:22022", "--publish-host-wide")
+    profile = vm_lab.resolve_profile(GENERIC_PROFILE, args)
+    argv = create_argv(profile, {"fwd1": 2222}, publish_host_wide=True)
+    assert option_values(argv, "--publish") == ["0.0.0.0:22022:2222"]
+
+
+def test_fixed_profile_publish_field_is_used_without_a_cli_override():
+    profile = dataclasses.replace(
+        TRUENAS,
+        publish=(vm_lab.PublishedPort("ssh", 22022),),
+    )
+    argv = create_argv(profile, {"ssh": 2222, "https": 8443})
+    assert option_values(argv, "--publish") == ["127.0.0.1:22022:2222"]
+
+
+@pytest.mark.parametrize(
+    ("publish", "message"),
+    [
+        ("ssh:22022", "does not name a forward"),
+        ("fwd1:0", "between 1 and 65535"),
+    ],
+)
+def test_publish_names_an_existing_forward_and_range_checks_the_host_port(publish, message):
+    args = parse_start(*SIZING, "--publish", publish)
+    with pytest.raises(RunnerError, match=message):
+        vm_lab.resolve_profile(GENERIC_PROFILE, args)
+
+
+def test_published_host_ports_must_be_unique():
+    args = parse_start(*SIZING, "--publish", "fwd1:22022", "--publish", "fwd1:22022")
+    with pytest.raises(RunnerError, match="published host ports must differ"):
+        vm_lab.resolve_profile(GENERIC_PROFILE, args)
+
+
+def test_publish_host_wide_without_publish_is_refused():
+    args = parse_start(*SIZING, "--publish-host-wide")
+    with pytest.raises(RunnerError, match="--publish-host-wide requires"):
+        vm_lab.resolve_profile(GENERIC_PROFILE, args)
 
 
 def run_guest_script(tmp_path: Path, profile: VmProfile, environment: dict[str, str]) -> list[str]:
@@ -705,6 +753,52 @@ def test_console_reset_is_also_available_through_the_truenas_front(monkeypatch, 
     assert args.func is vm_lab.cmd_console_reset
 
 
+def test_status_exposes_qmp_state_and_published_port_mapping(monkeypatch, tmp_path, capsys):
+    guest = labelled_guest(GENERIC_PROFILE, tmp_path)
+    guest["HostConfig"] = {
+        "PortBindings": {
+            "2222/tcp": [{"HostIp": "127.0.0.1", "HostPort": "22022"}],
+        },
+    }
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
+    monkeypatch.setattr(
+        vm_lab,
+        "qmp_command",
+        lambda _path, command, *_a, **_k: {"status": "running", "running": True} if command == "query-status" else None,
+    )
+    assert vm_lab.cmd_status(
+        GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(tmp_path))
+    ) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["qmp_status"]["status"] == "running"
+    assert result["qmp_state"] == "running"
+    assert result["published_ports"] == [{
+        "container_port": 2222,
+        "host_address": "127.0.0.1",
+        "host_port": 22022,
+    }]
+
+
+def test_quit_uses_qmp_quit_and_never_docker_kill(monkeypatch, tmp_path, capsys):
+    guests = iter([
+        labelled_guest(GENERIC_PROFILE, tmp_path),
+        labelled_guest(GENERIC_PROFILE, tmp_path, running=False),
+    ])
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: next(guests))
+    docker_calls: list[list[str]] = []
+    monkeypatch.setattr(vm_lab, "docker_run", lambda argv, **_k: docker_calls.append(argv))
+    qmp_calls: list[tuple[Path, str]] = []
+    monkeypatch.setattr(
+        vm_lab, "qmp_quit", lambda path, command="quit", *_a, **_k: qmp_calls.append((path, command))
+    )
+    monkeypatch.setattr(vm_lab.time, "sleep", lambda _seconds: None)
+    args = SimpleNamespace(name="deb1", state_dir=str(tmp_path))
+    assert vm_lab.cmd_quit(GENERIC_PROFILE, args) == 0
+    assert qmp_calls == [(tmp_path.resolve() / "qmp.sock", "quit")]
+    assert docker_calls == []
+    assert "[quit] deb1 QEMU exited after QMP quit" in capsys.readouterr().out
+
+
 def test_console_reset_refuses_a_container_without_the_profile_labels(monkeypatch, tmp_path):
     calls = record_qmp(monkeypatch)
     args = SimpleNamespace(name="deb1", state_dir=str(tmp_path))
@@ -732,7 +826,7 @@ def test_console_reset_refuses_wrong_state_dir_and_stopped_guest(monkeypatch, tm
     assert calls == []
 
 
-@pytest.mark.parametrize("command", ["status", "stop", "force_stop", "terminate_paused", "destroy"])
+@pytest.mark.parametrize("command", ["status", "stop", "force_stop", "quit", "terminate_paused", "destroy"])
 def test_single_guest_verbs_refuse_the_other_profiles_guest(command, monkeypatch, tmp_path):
     docker_calls: list[list[str]] = []
     monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: labelled_guest(TRUENAS, tmp_path))
