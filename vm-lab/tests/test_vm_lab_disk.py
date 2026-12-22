@@ -546,11 +546,21 @@ def test_adoption_raises_on_an_indeterminate_inspect_without_nonce_or_guest(
     assert host.docker_run_calls() == []
 
 
-def test_start_raises_on_an_indeterminate_final_inspect_without_a_guest(
-    rig, host, capsys, monkeypatch
+@pytest.mark.parametrize(
+    "daemon_error",
+    [
+        (
+            "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. "
+            "Is the docker daemon running?"
+        ),
+        "Error response from daemon: permission denied",
+    ],
+)
+def test_start_raises_on_indeterminate_presence_before_creating_identity(
+    rig, host, capsys, monkeypatch, daemon_error
 ):
     base = rig.base("base.raw", RAW_BYTES)
-    daemon_error = "Error response from daemon: permission denied"
+    identity_path = rig.state / vm_lab.STATE_IDENTITY_FILENAME
 
     def denied_inspect(argv, **_kwargs):
         if argv[:2] == ["docker", "inspect"]:
@@ -565,6 +575,40 @@ def test_start_raises_on_an_indeterminate_final_inspect_without_a_guest(
     ) as raised:
         vm_lab._cmd_start(profile, args)
     assert daemon_error in str(raised.value)
+    assert not identity_path.exists()
+    assert host.docker_run_calls() == []
+
+
+def test_start_refuses_confirmed_presence_before_creating_identity(
+    rig, host, capsys, monkeypatch
+):
+    base = rig.base("base.raw", RAW_BYTES)
+    identity_path = rig.state / vm_lab.STATE_IDENTITY_FILENAME
+    item = {
+        "Config": {
+            "Labels": {
+                GENERIC_PROFILE.vm_label: GENERIC_PROFILE.label_value,
+                GENERIC_PROFILE.state_label: "foreign-state",
+            }
+        },
+        "State": {"Running": False, "Status": "exited"},
+    }
+
+    def existing_container_inspect(argv, **_kwargs):
+        if argv[:2] == ["docker", "inspect"]:
+            return SimpleNamespace(returncode=0, stdout=json.dumps(item), stderr="")
+        return host(argv)
+
+    monkeypatch.setattr(vm_lab, "docker_run", existing_container_inspect)
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: item)
+    args = vm_lab.build_parser(GENERIC_PROFILE).parse_args(rig.argv(base))
+    profile = vm_lab.resolve_profile(GENERIC_PROFILE, args)
+    with pytest.raises(
+        RunnerError, match="Docker container 'deb1' already exists"
+    ) as raised:
+        vm_lab._cmd_start(profile, args)
+    assert "fresh start cannot create" in str(raised.value)
+    assert not identity_path.exists()
     assert host.docker_run_calls() == []
 
 
