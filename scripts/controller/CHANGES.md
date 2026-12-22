@@ -6,6 +6,76 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### `ctl handoff`: prepend ONE handover block WITHOUT compacting (CTL-157, 2026-12-22)
+- **The gap:** `ctl compact --spec` was the only atomic handover form and it does EVERYTHING -- block +
+  STATE rotation + resume prompt + pane compaction. A controller wanting to write a block and NOT compact
+  had no verb, so it hand-assembled the file. The `ciu` peer's exact one-liner (`tail -n +2` through a `>`)
+  chopped `#57`'s header with a dead `head -1` variable, **twice in one session, silently** -- the file
+  stays valid markdown, only the numbering is wrong, and the handoff has no second chance.
+- `ctl handoff --block-file <PATH>` **reuses `prepend_handover_block` verbatim** (it already inserts at the
+  top preserving the file, refuses a skipped/repeated number, refuses an already-applied payload with its
+  evidence, and writes atomically). The verb adds NOTHING to that logic; it only makes it **reachable
+  without compacting**. `--check` reports the ENUMERATED sequence and refuses a hole or a duplicate;
+  `--plan-only` previews.
+- **THE GATE ENUMERATES, IT DOES NOT COUNT** -- `#58 #56 #55` is three headings and a hole. The receipt
+  echoes the enumerated numbers so a caller sees the numbering it produced.
+- **A design flaw the verb found in its own gate, on this role's real HANDOFF:** first run refused with
+  `missing [1..18, 28, 41, 42, 44, 46, 62]` -- but handoffs are ROTATED, so a live file legitimately starts
+  at `#19`. Counting `1..highest` called archived history damage and would have refused every healthy file
+  in the estate. The window is now **LOWEST-present..highest**; the same run reports only the six REAL
+  holes (28, 41, 42, 44, 46, 62).
+- **The `tail -n +2` baseline is a FAILING test**, and its first draft was wrong in a way worth keeping: a
+  handoff WITH a `# handoff` preamble makes `tail -n +2` HARMLESS (it drops the preamble). The peer's file
+  began with a BLOCK HEADER, where line 1 carries the header AND its marker -- so #N vanishes whole while
+  `grep -c` still says 3. Both fixtures exist now.
+- **Six mutants killed.** One needed its own new test: hard-coding `contiguous: True` SURVIVED, because the
+  verb refuses to write a holed file, so every successful receipt is contiguous anyway. A flag nothing can
+  falsify is decoration; the falsifying path is a PRE-EXISTING hole whose next number is still highest+1.
+
+### STATE is served by the direction the FILE declares, and says which end it served (CTL-156, 2026-12-22)
+- **The defect was a DISAGREEMENT ABOUT DIRECTION, not a size.** `ctl compact`'s `append_state_section`
+  writes the newest section at the END; `resume-read.sh` served STATE as a HEAD slice. Over cap a successor
+  therefore got the OLDEST entries and lost the newest -- exactly where the goal, the in-flight identifiers
+  and the next action live. Reproduced in a 7-section fixture: served 1-5, omitted 6-7. On a real role the
+  cleared GOAL sat at the top precisely because it was written first.
+- **Direction is DERIVED from the file.** Dated headings: the end holding the maximum is the newest.
+  A standing undated block above the first dated heading marks a hand-curated STATE (this estate has them),
+  and that file is served from BOTH ends with the middle omitted. Everything else serves the head.
+- **`--` and NEITHER hard-coded direction passes:** a blind tail slice cuts the standing `## GOAL STATUS`
+  block; a blind head slice cuts the goal. Both are mutation-killed by their own fixture.
+- **Every over-cap slice now STATES which end it served and NAMES what it omitted**, and the advice is the
+  controller-judgement sentence: `ctl persistence --release` is the ONE mechanical relief; which of a
+  controller's own sections to retire is the controller's. `state_oversize` was DELETED rather than left
+  dead carrying the rejected "shorten it to what the next session needs".
+- **Test-quality findings kept deliberately:** mutation exposed an EQUIVALENT mutant (two branches both
+  printing `head`), now one branch and mutant-killed; the newest-FIRST branch had no fixture at all; and
+  `state_slice` reads its OWN buffer instead of the shared `$TMP`, because a slice whose output depends on
+  what the previous slice left in a scratch file is a coupling only a two-slice read reveals.
+
+### `ctl persistence --release`: a pointer stub is now removable by a VERB (CTL-153, 2026-12-22)
+- `--move` leaves a 175 B pointer stub in the live file, and the body it points at is already in the
+  archive. There was **no verb that removed the stub**, so a controller that compacted often accumulated
+  them: this role reached **21 stubs costing 3,607 B of a 22,338 B STATE (16%)**, with all 78 bodies sitting
+  in `STATE-archive.md`. The only way to shed one was to hand-edit the file — the operation this verb exists
+  to replace.
+- `--release` removes every stub whose body is **PROVABLY in the archive**, matched on the heading TEXT the
+  archive's own move header declares (the positive control). A stub whose body the archive does not name is
+  a **REFUSAL that names the section** — removing it would delete the only route to text that exists nowhere
+  else, and *what STATE keeps is the controller's judgement* (`docs/design/agctl/
+  DECISION-2026-12-22-state-is-judgement-not-quota.md`, point 2: mechanical only where provable).
+- Plan-then-apply holds: every stub is decided before the first byte changes, so a refusal releases nothing.
+  `--plan-only` reports the state the call WOULD leave. `--release` may share a call with `--move`, so a
+  section can be moved and an older stub shed in one claim.
+- **Applied live, lossless:** this role's STATE went **11,909 -> 5,733 B**. Verified INDEPENDENTLY of the
+  tool's own receipt: all 21 headings still have archive bodies, all 3 live sections survived byte-identically.
+- **Seven mutants killed**, each by an assertion that fails for its own reason: release-writes-nothing,
+  release-skips-the-positive-control, unprovable-stub-tolerated, preview-writes, release-eats-live-sections,
+  preview-geometry-reads-the-old-file, remaining-measured-on-unreleased-text.
+- **A test that spells a CAP is a test of the defaults file.** CTL-153's four pre-existing siblings failed on
+  clean `main` because they hardcoded `13,125`/`15,000` after the caps moved to `12,250`/`14,000`; they now
+  read `effective_state_cap()` from the one place the arithmetic lives, so a legitimate retune cannot break
+  the suite again.
+
 ### The resume-read caps are TARGETS, and the handover block gained its forward-oriented standard (2026-12-18)
 - **Operator rule, now doctrine and not just a comment:** every `RESUME_READ_CAP_*` is a TARGET. Nothing
   refuses a write on a byte count; a slice over its cap is printed with the cut announced (AGC-71), never
