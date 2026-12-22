@@ -220,8 +220,9 @@ verdict stays BLOCKED with its measurements rather than becoming an acceptance.
 
 ## TN-21 — Path A refuses any 27.0.1 build, and the fresh-install patch path has no 27.0.1 adapter
 
-**Status:** OPEN 2026-12-22; measured on a real guest, not read from code. Severity: Major for A7 — these are the
-two reasons the live 27.0.1 proof cannot complete, independent of the venue.
+**Status:** OPEN 2026-12-22; measured on a real guest, not read from code. Severity: Major — these two defects are
+why the live 27.0.1 proof stops at step 4, independent of venue. On the SAME guest, steps 1 (boot), 2 (install),
+3 (API) and Path B (partition + provision, idempotent) all PASSED; steps 4-6 are what these block.
 
 Both were measured on ONE bounded guest on r1002 holding **TrueNAS 27.0.1**, installed and root-shell verified
 (`serial.log` carries `TrueNAS 27.0.1`, `Installation complete`, `reboot`, and ends `root@truenas[/]#`).
@@ -264,16 +265,15 @@ and the patch path disagree about what a 27.0.1 install is, and the disagreement
   (`/root/truenas-path-b-backups/truenas-path-b-gpt-20261222T190047Z-0c1d73c5.bin`), boot-pool untouched, no pool created.
 - `lane-path-b-provision-2.log` **PASS** — pool created and middleware-imported, verified ONLINE on `/dev/vda4`,
   and a **repeat invocation made no changes** (idempotency proven).
-- `api-rest-version.json` = `404: Not Found` — **and this is NOT evidence the API was down.** The acceptance client
-  speaks to the **WebSocket** endpoint `/api/current` (`truenas_api_client.py` and
-  `golden-iso/step1-install-prepare-truenas.py` both build `wss://.../api/current`), so a plain HTTP GET to that
-  path returning 404 is the expected answer to a wrong-shaped request, not a reachability result. The guest is
-  gone, so the API step could not be re-probed: record it as **UNVERIFIED**, not as a failure. (Credited to
-  `vbpub-rollback`, who flagged that a negative result needs its own failure mode ruled out first.)
+- **Step 3 (API) PASSED — corrected twice, final state from the evidence.** `logs/api-jsonrpc.log` (18:51:36Z,
+  authenticated JSON-RPC over websocket to the same guest) carries `auth.login_ex` → `SUCCESS` (API key),
+  `system.version` → **`"TrueNAS-27.0.1"`**, and `system.info` → `version 27.0.1`, `boottime` matching the
+  install's boot at 18:32:05Z, `uptime 1170.7 s`. That is a reachable, authenticated API on the installed system,
+  so **the API step is PASS, not unevidenced and not failed.**
+  A separate file, `api-rest-version.json` = `404: Not Found`, is NOT a reachability result at all: it is a plain
+  HTTP GET to the **WebSocket** path `/api/current`, which 404s by design. (I first wrote "step 3 NOT evidenced"
+  from that 404, then "UNVERIFIED" after a peer's caution, and both were wrong for the same reason — **a
+  malformed probe is not a negative result, and I had the passing evidence in the same directory and did not
+  read it.**)
 
-### What would close it
 
-Make the Path A guard test adapter applicability, not a literal build string; and resolve the 27.0.1 adapter set
-so the registered `target_count` and the shipped bundle agree (either vendor the 19-target set for 27.0.1, or
-register 27.0.1 with the set the bundle actually carries). Both need a live confirmation on a guest — the log
-lines here are the witnesses for the defect, not for the fix.
