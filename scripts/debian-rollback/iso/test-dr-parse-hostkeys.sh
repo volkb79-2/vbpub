@@ -327,37 +327,104 @@ else
   ok_case
   [ "$(grep -Fxc -- 'trap finish_build_trace EXIT' "$builder_script")" = 1 ] \
     || bad "DR-159 builder does not install exactly one trace finalizer"
-
-  finish_helper=$WORK/dr159-finish-build-trace.sh
-  awk '
-    /^finish_build_trace\(\) \{$/ { copy=1 }
-    copy { print }
-    copy && /^}$/ { exit }
-  ' "$builder_script" >"$finish_helper"
   ok_case
-  [ -s "$finish_helper" ] || bad "DR-159 builder has no finish_build_trace function to exercise"
+  [ "$(grep -Fxc -- "trap 'finish_build_signal TERM 15' TERM" "$builder_script")" = 1 ] \
+    || bad "DR-159 builder does not route SIGTERM through the trace finalizer"
+  ok_case
+  [ "$(grep -Fxc -- "trap 'finish_build_signal INT 2' INT" "$builder_script")" = 1 ] \
+    || bad "DR-159 builder does not route SIGINT through the trace finalizer"
+  ok_case
+  [ "$(grep -Fxc -- "trap 'finish_build_signal HUP 1' HUP" "$builder_script")" = 1 ] \
+    || bad "DR-159 builder does not route SIGHUP through the trace finalizer"
 
-  run_trace_case() { # run_trace_case LABEL SERIAL LOG zero|nonzero
-    local label=$1 serial_path=$2 log_path=$3 want_status=$4 runner out err rc
+  trace_helper=$WORK/dr159-trace-helpers.sh
+  : >"$trace_helper"
+  for trace_function in tee finish_build_signal finish_build_trace; do
+    awk -v signature="$trace_function() {" '
+      $0 == signature { copy=1 }
+      copy { print }
+      copy && /^}$/ { exit }
+    ' "$builder_script" >>"$trace_helper"
+  done
+  ok_case
+  [ -s "$trace_helper" ] || bad "DR-159 builder has no trace helper functions to exercise"
+  ok_case
+  grep -Fq 'trace_drain_limit=5' "$builder_script" \
+    || bad "DR-159 builder does not state a five-second trace-drain bound"
+  ok_case
+  grep -Fq 'trace_kill_grace=1' "$builder_script" \
+    || bad "DR-159 builder does not state a one-second exact-writer kill grace"
+  trace_drain_limit=$(awk -F= '$1 == "trace_drain_limit" { print $2; exit }' "$builder_script")
+  trace_kill_grace=$(awk -F= '$1 == "trace_kill_grace" { print $2; exit }' "$builder_script")
+  ok_case
+  if [[ $trace_drain_limit =~ ^[1-9][0-9]*$ && $trace_kill_grace =~ ^[1-9][0-9]*$ ]]; then
+    trace_runner_timeout=$((trace_drain_limit + 2 * trace_kill_grace + 5))
+  else
+    bad "DR-159 trace bounds are not positive integer seconds: drain='$trace_drain_limit' kill='$trace_kill_grace'"
+    trace_drain_limit=5
+    trace_kill_grace=1
+    trace_runner_timeout=12
+  fi
+
+  write_trace_runner() { # write_trace_runner LABEL SERIAL LOG BODY-TYPE
+    local label=$1 serial_path=$2 log_path=$3 body_type=$4 runner runner_state
+    runner=$WORK/dr159-trace-$label.sh
+    runner_state=$WORK/dr159-trace-$label-
+    mkdir -p "$runner_state"
+    mkfifo "$runner_state/writer-pid" "$runner_state/writer-status"
+    case "$serial_path" in
+      "$WORK/dr159-blocked-serial"*)
+        [ -p "$serial_path" ] || mkfifo "$serial_path"
+        ;;
+    esac
+    {
+      printf '%s\n' '#!/usr/bin/env bash'
+      printf 'source %q\n' "$trace_helper"
+      printf 'trace_drain_limit=%q trace_kill_grace=%q trace_report_log=%q\n' \
+        "$trace_drain_limit" "$trace_kill_grace" "$log_path"
+      printf 'trace_pid_fifo=%q trace_status_fifo=%q\n' \
+        "$runner_state/writer-pid" "$runner_state/writer-status"
+      # shellcheck disable=SC2016  # these expressions expand in the generated runner
+      printf '%s\n' \
+        'exec 8<>"$trace_pid_fifo" 9<>"$trace_status_fifo"' \
+        'rm -f "$trace_pid_fifo" "$trace_status_fifo"' \
+        'rmdir "${trace_pid_fifo%/*}"' \
+        'build_signal=' \
+        'build_signal_status=0'
+      printf 'exec > >(tee %q %q >/dev/null) 2>&1\n' "$serial_path" "$log_path"
+      printf '%s\n' \
+        'tee_pid=$!' \
+        'trap finish_build_trace EXIT' \
+        "trap 'finish_build_signal TERM 15' TERM" \
+        "trap 'finish_build_signal INT 2' INT" \
+        "trap 'finish_build_signal HUP 1' HUP" \
+        'echo DR159-TRACE-PROBE'
+      case "$body_type" in
+        success) printf '%s\n' 'exit 0' ;;
+        exit-7) printf '%s\n' 'exit 7' ;;
+        set-e) printf '%s\n' 'set -e' 'false' ;;
+        signal) printf '%s\n' "kill -TERM \"\$BASHPID\"" ;;
+        *) bad "internal test error: unknown trace body $body_type" ;;
+      esac
+    } >"$runner"
+  }
+
+  run_trace_case() { # run_trace_case LABEL SERIAL LOG BODY-TYPE WANT-STATUS WANT-DRAIN
+    local label=$1 serial_path=$2 log_path=$3 body_type=$4 want_status=$5 want_drain=$6
+    local runner out err rc expected_signal=none
     runner=$WORK/dr159-trace-$label.sh
     out=$WORK/dr159-trace-$label.out
     err=$WORK/dr159-trace-$label.err
-    {
-      printf '%s\n' '#!/usr/bin/env bash'
-      printf 'source %q\n' "$finish_helper"
-      printf 'exec > >(tee %q %q >/dev/null) 2>&1\n' "$serial_path" "$log_path"
-      printf '%s\n' 'tee_pid=$!' 'trap finish_build_trace EXIT' 'echo DR159-TRACE-PROBE' 'exit 0'
-    } >"$runner"
-    bash "$runner" >"$out" 2>"$err"
+    [ "$body_type" != signal ] || expected_signal=TERM
+    write_trace_runner "$label" "$serial_path" "$log_path" "$body_type"
+    timeout --kill-after="${trace_kill_grace}s" "${trace_runner_timeout}s" \
+      bash "$runner" >"$out" 2>"$err"
     rc=$?
     ok_case
-    if [ "$want_status" = zero ]; then
-      [ "$rc" = 0 ] || bad "$label: the trace writer returned rc=$rc, want 0 ($(tr '\n' ' ' <"$err"))"
-    else
-      [ "$rc" != 0 ] || bad "$label: an unwritable trace destination still returned rc=0 ($(tr '\n' ' ' <"$err"))"
-    fi
+    [ "$rc" = "$want_status" ] || bad "$label: rc=$rc, want $want_status ($(tr '\n' ' ' <"$err"))"
     case "$serial_path" in
       /dev/full) ;;
+      "$WORK/dr159-blocked-serial"*) ;;
       *)
         ok_case
         grep -Fqx DR159-TRACE-PROBE "$serial_path" || bad "$label: the serial destination did not receive the marker"
@@ -367,15 +434,45 @@ else
       /dev/full) ;;
       *)
         ok_case
-        grep -Fqx DR159-TRACE-PROBE "$log_path" || bad "$label: the build log did not receive the marker"
+        case "$want_drain" in
+          complete)
+            grep -Fqx DR159-TRACE-PROBE "$log_path" || bad "$label: the build log did not receive the marker"
+            ;;
+          incomplete)
+            ! grep -Fqx DR159-TRACE-PROBE "$log_path" \
+              || bad "$label: a blocked writer nevertheless reported draining the probe"
+            ;;
+        esac
+        ok_case
+        if [ "$want_drain" = incomplete ]; then
+          grep -Fq "signal=$expected_signal drain=incomplete" "$log_path" \
+            || bad "$label: finalizer did not record the explicit incomplete-drain result"
+          if [ "$body_type" = signal ]; then
+            grep -Eq 'DR-BUILD-TRACE signal=TERM drain=incomplete trace_rc=(137|143)$' "$log_path" \
+              || bad "$label: finalizer did not record the reaped writer status after exact shutdown"
+          else
+            grep -Eq 'DR-BUILD-TRACE signal=none drain=incomplete trace_rc=(137|143)$' "$log_path" \
+              || bad "$label: finalizer did not record the reaped writer status after exact shutdown"
+          fi
+        else
+          grep -Fq 'DR-BUILD-TRACE signal=' "$log_path" \
+            || bad "$label: finalizer did not write its completion result to the log"
+          grep -Fq 'drain=complete' "$log_path" \
+            || bad "$label: a completed writer was not recorded as drain=complete"
+        fi
         ;;
     esac
   }
 
-  run_trace_case writable "$WORK/dr159-serial" "$WORK/dr159-log" zero
-  run_trace_case serial-unwritable /dev/full "$WORK/dr159-log-serial-fail" nonzero
-  run_trace_case log-unwritable "$WORK/dr159-serial-log-fail" /dev/full nonzero
-  run_trace_case both-unwritable /dev/full /dev/full nonzero
+  run_trace_case writable "$WORK/dr159-serial" "$WORK/dr159-log" success 0 complete
+  run_trace_case serial-unwritable /dev/full "$WORK/dr159-log-serial-fail" success 1 complete
+  run_trace_case log-unwritable "$WORK/dr159-serial-log-fail" /dev/full success 1 complete
+  run_trace_case both-unwritable /dev/full /dev/full success 1 complete
+  run_trace_case build-exit-7 "$WORK/dr159-serial-exit-7" "$WORK/dr159-log-exit-7" exit-7 7 complete
+  run_trace_case set-e-failure "$WORK/dr159-serial-set-e" "$WORK/dr159-log-set-e" set-e 1 complete
+  run_trace_case signal-writable "$WORK/dr159-serial-signal" "$WORK/dr159-log-signal" signal 143 complete
+  run_trace_case ordinary-blocked-writer "$WORK/dr159-blocked-serial-ordinary" "$WORK/dr159-log-blocked-ordinary" success 1 incomplete
+  run_trace_case signal-blocked-writer "$WORK/dr159-blocked-serial-signal" "$WORK/dr159-log-blocked-signal" signal 143 incomplete
 fi
 
 [ "$fail" = 0 ] && echo "test-dr-parse-hostkeys: OK ($cases cases)"
