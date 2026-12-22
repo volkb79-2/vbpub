@@ -85,6 +85,16 @@ split only where work must stop.
   Summarise in that same call and print only the verdict lines.
 - **Read the status from the job, never from the pager** (`cmd | tail` reports
   tail's status; use `pipefail` or capture the file).
+- **NEVER pipe a long-running command into `tail`/`head`, and never leave a
+  command that outlives its useful result.** `tail` cannot exit until its writer
+  closes, so `remote-gate.sh … | tail -25` with a one-hour timeout holds ONE tool
+  call for up to that hour — and **the controller cannot steer you until a tool
+  call returns**, so a blocked call makes the run unreachable (measured
+  2026-12-22 on L2: 25 minutes frozen on a lane that had ALREADY passed, the
+  steer sitting queued the whole time). Write the output to a FILE and read the
+  file afterwards, or bound the call well below the run's expected duration, or
+  let a monitor tell you when it ends. Redirecting to a file (`> out 2>&1`, then
+  a separate read) is always correct; a pipe is not.
 - **"Sequential" is a claim to state in one line**: name the result the next
   command depends on, then run the dependent steps together in the next call.
 

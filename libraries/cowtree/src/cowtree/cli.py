@@ -10,7 +10,7 @@ from collections.abc import Sequence
 
 from .cache import Cache
 from .detect import detect
-from .errors import CowError
+from .errors import CowError, UsageError
 from .gc import gc, gc_json, make_shared, survey
 from .provision import Settings, decide
 from .repo_paths import find_repo_root, load_repo_paths
@@ -28,6 +28,7 @@ _ERROR_EXIT_CODES = {
     "unrepairable": 11,
     "level-unavailable": 12,
     "key-collision": 13,
+    "inspection": 14,
     "usage": 2,
 }
 
@@ -39,6 +40,9 @@ def _parser() -> argparse.ArgumentParser:
     detect_parser.add_argument("--json", action="store_true")
     survey_parser = commands.add_parser("survey", help="report backend, available space, and run inventory")
     survey_parser.add_argument("--json", action="store_true")
+    survey_parser.add_argument("--repo-paths", action="store_true", help="survey each declared CoW location in cowtree.toml")
+    survey_parser.add_argument("--repo-root", metavar="DIR", help="directory holding cowtree.toml (default: searched upward)")
+    survey_parser.add_argument("--project", metavar="DIR", help="project directory for per-project CoW entries")
     gc_parser = commands.add_parser("gc", help="remove only dead, flock-owned runs")
     gc_parser.add_argument("--scan", metavar="DIR", help="scan a plain-mode run directory")
     gc_parser.add_argument("--json", action="store_true")
@@ -161,6 +165,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             _output(document, args.json)
             return 0
         if args.command == "survey":
+            if args.repo_paths:
+                root = find_repo_root(os.getcwd()) if args.repo_root is None else args.repo_root
+                report = load_repo_paths(root).survey_cow_paths(project=args.project)
+                if args.json:
+                    _output(report, True)
+                else:
+                    for row in report["entries"]:
+                        extra = "" if "error" not in row else f" error={row['error']}"
+                        print(f"{row['name']} path={row['path']} status={row['status']}{extra}")
+                    if "root_error" in report:
+                        print(f"root_error={report['root_error']}")
+                    print(f"plain_hazards={report['plain_hazards']}")
+                return 0
+            if args.repo_root is not None or args.project is not None:
+                raise UsageError("--repo-root and --project require survey --repo-paths")
             area = detect()
             if area is None:
                 document = {"backend": "off", "plain_dir": tempfile.gettempdir()}

@@ -76,6 +76,11 @@ class FakeHost:
             if partial:
                 destination.write_bytes(b"partial")
             return SimpleNamespace(returncode=1, stdout="", stderr=stderr)
+        if argv[0] == "zstd":
+            source = Path(argv[argv.index("--") + 1])
+            destination = Path(argv[argv.index("-o") + 1])
+            shutil.copyfile(source, destination)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         if argv[:2] == ["docker", "run"]:
             raise RunnerError("stop after capturing the run argv")
         if argv[:2] == ["docker", "inspect"]:
@@ -278,6 +283,33 @@ def test_a_raw_base_that_is_a_symlink_is_refused(rig, host, capsys):
     assert host.cp_calls() == [] and list(rig.state.iterdir()) == []
 
 
+def test_host_wide_publish_prints_a_warning_and_reaches_docker_argv(rig, host, capsys):
+    base = rig.base("base.raw", RAW_BYTES)
+    assert rig.start(base, "--publish", "fwd1:22022", "--publish-host-wide") == 1
+    captured = capsys.readouterr()
+    assert "[publish] WARNING: host-wide binding" in captured.out
+    [docker_run] = host.docker_run_calls()
+    values = [docker_run[index + 1] for index, item in enumerate(docker_run) if item == "--publish"]
+    assert values == ["0.0.0.0:22022:2222"]
+
+
+def test_publish_refuses_a_host_port_used_by_a_running_managed_guest(rig, host, capsys):
+    other = rig.root / "other-state"
+    other.mkdir()
+    running_guest_on(host, other)
+    [item] = host.running.values()
+    item["HostConfig"] = {
+        "PortBindings": {
+            "2222/tcp": [{"HostIp": "127.0.0.1", "HostPort": "22022"}],
+        },
+    }
+    base = rig.base("base.raw", RAW_BYTES)
+    assert rig.start(base, "--publish", "fwd1:22022") == 1
+    err = capsys.readouterr().err
+    assert "published host port 22022 for the vm-lab profile conflicts with running guest deb1" in err
+    assert host.cp_calls() == [] and host.docker_run_calls() == []
+
+
 # --- clone failure -----------------------------------------------------------------------
 
 
@@ -456,6 +488,7 @@ def test_status_prints_the_disk_format_and_file(host, tmp_path, capsys, monkeypa
     assert vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(tmp_path))) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["disk_format"] == "raw" and result["disk_file"] == str(tmp_path / "disk.raw")
+    assert result["qmp_state"] is None
 
     other = tmp_path / "overlay-guest"
     other.mkdir()
@@ -768,6 +801,91 @@ def test_promote_removes_both_files_when_the_digest_cannot_be_written(promote_ri
     assert list(promote_rig.dest.iterdir()) == []
 
 
+@pytest.mark.parametrize("compressed", [False, True])
+def test_golden_promote_writes_a_private_self_contained_directory(
+    promote_rig, host, capsys, compressed
+):
+    secret = promote_rig.tmp / "secrets.toml"
+    secret.write_text("password = 'never-print-this-golden-secret'\n")
+    secret.chmod(0o600)
+    material = "source.raw.zst" if compressed else "source.raw"
+    extra = ["--golden", "--secrets", str(secret), *(["--zstd"] if compressed else [])]
+    assert promote(promote_rig, "truenas-golden", *extra) == 0
+    golden = promote_rig.dest / "truenas-golden"
+    assert golden.is_dir() and golden.stat().st_mode & 0o777 == 0o700
+    assert sorted(path.name for path in golden.iterdir()) == sorted([
+        material,
+        f"{material}.sha256",
+        "secrets.toml",
+    ])
+    expected = hashlib.sha256((golden / material).read_bytes()).hexdigest()
+    assert (golden / f"{material}.sha256").read_text() == f"{expected}  {material}\n"
+    assert secret.read_text() not in capsys.readouterr().out
+    for path in golden.iterdir():
+        assert path.stat().st_mode & 0o777 == 0o600
+    assert (golden / "secrets.toml").read_text() == secret.read_text()
+
+
+@pytest.mark.parametrize("problem", ["symlink", "mode", "owner"])
+def test_golden_refuses_unsafe_secret_sidecars_without_creating_the_directory(
+    promote_rig, host, monkeypatch, capsys, problem
+):
+    secret = promote_rig.tmp / "secrets.toml"
+    secret.write_text("password = 'secret'\n")
+    secret.chmod(0o600)
+    if problem == "symlink":
+        target = promote_rig.tmp / "secret-content"
+        secret.rename(target)
+        secret.symlink_to(target)
+    elif problem == "mode":
+        secret.chmod(0o640)
+    else:
+        monkeypatch.setattr(vm_lab.os, "geteuid", lambda: secret.stat().st_uid + 1)
+    assert promote(promote_rig, "golden", "--golden", "--secrets", str(secret)) == 1
+    err = capsys.readouterr().err
+    assert {
+        "symlink": "must not be a symlink",
+        "mode": "must have mode 0600",
+        "owner": "owned by uid",
+    }[problem] in err
+    assert host.cp_calls() == [] and not (promote_rig.dest / "golden").exists()
+
+
+def test_golden_refuses_an_existing_destination_directory(promote_rig, host, capsys):
+    (promote_rig.dest / "golden").mkdir()
+    (promote_rig.dest / "golden" / "keep").write_text("precious")
+    assert promote(promote_rig, "golden", "--golden") == 1
+    assert "refusing to overwrite existing" in capsys.readouterr().err
+    assert host.cp_calls() == []
+    assert (promote_rig.dest / "golden" / "keep").read_text() == "precious"
+
+
+def test_golden_copies_secrets_without_opening_them_in_vm_lab(promote_rig, host, monkeypatch):
+    secret = promote_rig.tmp / "secrets.toml"
+    secret.write_text("password = 'opaque'\n")
+    secret.chmod(0o600)
+    real_open = Path.open
+
+    def guarded_open(path, *args, **kwargs):
+        if path.name == "secrets.toml":
+            pytest.fail("vm-lab opened the secrets file instead of copying it externally")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", guarded_open)
+    assert promote(promote_rig, "golden", "--golden", "--secrets", str(secret)) == 0
+    copied = promote_rig.dest / "golden" / "secrets.toml"
+    assert copied.is_file() and copied.stat().st_mode & 0o777 == 0o600
+    secret_copy = next(call for call in host.cp_calls() if call[-1].endswith("/secrets.toml"))
+    assert secret_copy[:2] == ["cp", "--no-dereference"]
+
+
+def test_golden_failure_removes_its_directory_and_partials(promote_rig, host, capsys):
+    host.cp_plan = [(CROSS_DEVICE, True)]
+    assert promote(promote_rig, "golden", "--golden") == 1
+    assert "cannot reflink" in capsys.readouterr().err
+    assert list(promote_rig.dest.iterdir()) == []
+
+
 # --- help --------------------------------------------------------------------------------
 
 
@@ -777,11 +895,12 @@ def test_start_help_names_the_new_options_and_disk_promote_has_help(capsys):
         parser.parse_args(["start", "--help"])
     start_help = " ".join(capsys.readouterr().out.split())
     assert "--base-format {auto,qcow2,raw}" in start_help and "--allow-full-copy" in start_help
+    assert "--publish NAME:HOSTPORT" in start_help and "--publish-host-wide" in start_help
     assert "(default: auto)" in start_help
     with pytest.raises(SystemExit):
         parser.parse_args(["disk", "promote", "--help"])
     promote_help = " ".join(capsys.readouterr().out.split())
-    for option in ("--state-dir", "--dest-dir", "--name", "--allow-full-copy"):
+    for option in ("--state-dir", "--dest-dir", "--name", "--allow-full-copy", "--golden", "--zstd", "--secrets"):
         assert option in promote_help
     assert "truenas" not in start_help.lower() + promote_help.lower()
 
