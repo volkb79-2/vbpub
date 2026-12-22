@@ -637,18 +637,22 @@ caller-written marker beside stage-one's running state run stage two,
 including its snapshot once. When the command is absent or the root is
 unmanaged, v2 records a named skip rather than inventing a snapshot.
 
-The bundle's `completionMarker` is `<state_dir>/customscript_done` and is written
-by the generated command's outermost launcher only after the bootstrap exits
-successfully. Its content is the launch's 32-hex attempt token; consumers must
-compare that token instead of accepting a file by presence. The bundle carries
-an all-zero replacement anchor rather than an attempt identity because a file
-can be saved and submitted repeatedly. Consumer-side materialization replaces
-the anchor immediately before submission; the generated launcher refuses to
-start if that replacement did not happen. This binds the success record to the
-launch when one saved bundle is reused, executions overlap, or a retry's
-bootstrap never starts. A stale copy is removed before the download, so failed
-inspection, fetching, installer execution, or outer cleanup cannot leave a false
-success.
+The bundle's `completionMarker` is the fixed
+`/var/lib/vbpub/customscript-complete` path and is written by the generated
+command's outermost launcher only after the bootstrap exits successfully. It is
+outside the profile-selected `state_dir`, so a state replacement or rollback
+does not move its lifecycle predicate. The launcher carries `state_dir` as a
+separate explicit input for `stage1_done`, `state.json`, `stage2_done`, and
+`stage2_installer_complete`; those files remain state-relative. The marker
+content is the launch's 32-hex attempt token, and consumers must compare that
+token instead of accepting a file by presence. The bundle carries an all-zero
+replacement anchor rather than an attempt identity because a file can be saved
+and submitted repeatedly. Consumer-side materialization replaces the anchor
+immediately before submission; the generated launcher refuses to start if that
+replacement did not happen. This binds the success record to the launch when one
+saved bundle is reused, executions overlap, or a retry's bootstrap never starts.
+A stale copy is removed before the download, so failed inspection, fetching,
+installer execution, or outer cleanup cannot leave a false success.
 
 Round-7 saved bundles used a random bundle token. Migration is deliberately
 consumer-side: both new zero-anchor and old random-token bundles are accepted as
@@ -667,11 +671,13 @@ configured reboot handling finish. For an automatic reboot the `systemd-run`
 timer unit named on stdout must also be active; an explicitly deferred reboot
 leaves the in-guest marker as the manual-resume condition.
 
-For C4's rollback-to-the-pre-v2-initial-state boundary, v2's marker and saved
-done state are inside `/var/lib` and therefore roll back with the OS state.
-The unchanged install guard cannot prevent a replay there; only C4's deletion
-of the two files in `/root/.vbpub`, which live in `@root` outside every state,
-does.
+For C4's rollback-to-the-pre-v2-initial-state boundary, the caller-facing
+customScript marker is fixed outside the OS state, while the installer's
+`stage1_done` lifecycle evidence and saved done/success state remain
+state-relative. Replacing or rolling back an `@os-*` state can therefore change
+the installer evidence without changing the customScript marker's path or
+meaning. C4's deletion of the two files in `/root/.vbpub` remains the separate
+guard that prevents v2's install from replaying on that rollback.
 
 ## Data mount safety
 

@@ -19,6 +19,7 @@ from debian_install_v2.actions import ActionError, HostActions, PlannedAction
 from debian_install_v2.config import Config, ConfigError, load_config
 from debian_install_v2.customscript import build_customscript_bundle
 from debian_install_v2.installer import (
+    CUSTOMSCRIPT_COMPLETE_MARKER_PATH,
     CompletedInstallRefusal,
     INSTALL_COMPLETE_MARKER,
     ROLLBACK_STATE_COMMAND,
@@ -28,10 +29,7 @@ from debian_install_v2.installer import (
     InstallerError,
 )
 from debian_install_v2.state import StateStore
-from debian_install_v2.templates import (
-    CUSTOMSCRIPT_COMPLETE_MARKER,
-    STAGE1_COMPLETE_MARKER,
-)
+from debian_install_v2.templates import STAGE1_COMPLETE_MARKER
 
 
 COW_VOLUME = {"name": "@cow", "mount": "/srv/cow", "nocow": False}
@@ -2562,13 +2560,13 @@ def test_bundle_completion_marker_is_distinct_from_the_stage_one_unit_condition(
         line for line in unit.splitlines()
         if line.startswith("ConditionPathExists=") and not line.startswith("ConditionPathExists=!")
     )
-    expected_marker = f"{installer.config.state_dir}/{CUSTOMSCRIPT_COMPLETE_MARKER}"
-    assert bundle["completionMarker"] == expected_marker
+    assert bundle["completionMarker"] == CUSTOMSCRIPT_COMPLETE_MARKER_PATH
     assert stage_one_condition == (
         f"ConditionPathExists={installer.config.state_dir}/{STAGE1_COMPLETE_MARKER}"
     )
-    assert not Path(bundle["completionMarker"]).exists()
-    assert Path(bundle["completionMarker"]).name == CUSTOMSCRIPT_COMPLETE_MARKER
+    assert not Path(bundle["completionMarker"]).is_relative_to(
+        Path(installer.config.state_dir)
+    )
     assert Path(stage_one_condition.split("=", 1)[1]).exists()
 
 
