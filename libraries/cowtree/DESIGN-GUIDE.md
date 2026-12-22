@@ -155,14 +155,17 @@ stays inside the worktree. `MDT_COW_ROOT` is the one environment input; the earl
 relocates a declared path is superseded for this reason.
 
 The fallback is silent only for "there is no CoW area": an unset or empty `MDT_COW_ROOT`, `COWTREE_MODE=off`, an entry
-without `cow`, or a CoW folder that has not been provisioned yet; plus one kind of failure, an OS error such as EACCES while looking at the folder below the root, or a `PermissionError` on
+without `cow`, or a CoW folder that has not been provisioned yet; plus one kind of failure, an OS error such as EACCES while looking at the folder below the root or checking its inode, or a `PermissionError` on
 the root itself (the other-uid case), which gives the plain answer instead of an error. All of these are normal
 states (a plain host, a new repo, a second user), and the plain path is a correct answer. A configured but broken area is
 loud (BTRFS-COW.md sections 5 and 8: verify the filesystem type and refuse otherwise): a set `MDT_COW_ROOT` that is
 relative, not an existing directory, or on a filesystem other than btrfs raises `RootInvalid` naming what was found
 (and `provision` lets the `detect()` refusals through, and refuses a non-btrfs area the same way), because a silent fallback would send a VM disk
 to the checkout's filesystem while the operator believes it is on btrfs. `provision` refuses an existing plain
-directory at the CoW location rather than migrating it, since moving data is a separate, reviewable step.
+directory at the CoW location rather than migrating it, since moving data is a separate, reviewable step. `resolve`
+also refuses that directory: a CoW answer is a claim that the target is a btrfs subvolume, and directory existence
+alone cannot support that claim. It uses the existing read-only `lstat().st_ino == 256` check, so this distinction
+adds no probe or write.
 The module stays free of VM and Docker knowledge: names live only in the repository's file. A resolve performs no
 write at all, which is why it does not use `detect()` (that writes `.cowtree/` and probes with a throwaway
 subvolume and snapshot): it checks the environment, `stat` and the mountinfo filesystem type, so it is cheap
@@ -180,6 +183,15 @@ are untested), so the config takes only the two portable values; a level is a mo
 mounted without `compress=`, but on one mounted with `compress=zstd` a folder declared `none` and never given an explicit
 property would still compress; set the property explicitly there. COW-BL-01 (gitignored paths snapshotted into worktrees)
 is a different table with a different consumer and is not folded into this one.
+
+### Repo path survey
+
+The normal `survey` report keeps its backend and run-inventory shape. Operators who need a whole-repository check use
+`cowtree survey --repo-paths`, which reads every declared CoW target without calling `detect()` or writing state.
+The report distinguishes `cow` (inode 256 subvolume), `missing` (absent and provisionable), `plain` (the hazard),
+and `unreadable`; both text and JSON end with the `plain_hazards` count. This mode requires an active CoW root.
+Entries using `{project}` require an explicit `--project DIR`, because reporting a guessed project path would hide
+which per-project VM directory was inspected.
 
 ## Manifest fsync is not a correctness dependency
 

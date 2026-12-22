@@ -6,6 +6,7 @@ internal library, not a separately published release target.
 ## [Unreleased]
 
 ### Changed
+- Treat an existing plain directory at a declared CoW location as an error in `resolve`, give `provision` an empty-versus-populated repair instruction, and add `cowtree survey --repo-paths` for a read-only inventory of CoW target states.
 - Rename the repo config `vm-lab.toml` to `cowtree.toml` (`CONFIG_NAME`): the file declares CoW folder mappings, which
   is cowtree's mechanism; entries stay data owned by the declaring consumers, and the host owns `MDT_COW_ROOT` and
   `COWTREE_MODE` (SPEC "Ownership"). Migration hint: a repository that holds only `vm-lab.toml` is refused by
