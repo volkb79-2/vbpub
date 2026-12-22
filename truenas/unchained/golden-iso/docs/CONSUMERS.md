@@ -446,8 +446,8 @@ Ed25519 key pair, HTTPS webhook, and image basename; do not print the TOML.
 The source VM must be powered off before running step 1. It starts the installed
 20 GiB QCOW2 with loopback-only SSH/API forwards, updates the admin password,
 ensures root key access with SSH password authentication disabled, creates a
-TrueNAS API key with the requested expiry, validates it through the shared API
-client, and stores the one-time cleartext key in the TOML. It then shuts the VM
+TrueNAS API key with the requested expiry, validates it through `tnt`'s pinned
+transport, and stores the one-time cleartext key in the TOML. It then shuts the VM
 down cleanly, converts the whole QCOW2 disk to raw, compares every sector, and
 checks the GPT, EFI loader, size, and SHA-256:
 
@@ -790,19 +790,19 @@ mutating command before starting the next provider action:
 ```
 
 During the historical v3 Netcup test, the restored image did not yet contain
-the current API key, so I created a new 30-day `truenas_admin` key afterward,
-validated it through the WebSocket client, and saved it to the ignored
-mode-0600 `truenas/unchained/.env`. The current step 1 now creates and validates
-the key before capture and writes it to the mode-0600 sibling secrets file.
+the current API key, so a new 30-day `truenas_admin` key was created afterward,
+validated through the WebSocket client used at that time, and saved in the
+ignored mode-0600 `truenas/unchained/.env`. The current step 1 creates and
+validates the key through `tnt` before capture and writes it to the mode-0600 sibling secrets file.
 The v5 image therefore carries that API-key record; the v5 live test has not
 yet confirmed it on <host>. Pool, dataset, and VM list queries against the
 historical one-disk test host returned empty arrays, as expected.
 
-`truenas/unchained/truenas.toml` points the CLI at the host; TLS verification is
-disabled there only because this test host presents a self-signed certificate.
-The project client authenticated over WebSocket and `SCRAM`. VM creation was
-not attempted: this Netcup server has no nested virtualization and no data
-disk or data pool.
+The historical CLI read `truenas/unchained/truenas.toml`; that generic frontend
+has since been retired into `tnt`. TLS verification was disabled there then
+only because this test host presented a self-signed certificate. The historical
+client authenticated over WebSocket and `SCRAM`. VM creation was not attempted:
+this Netcup server has no nested virtualization and no data disk or data pool.
 
 For a time-limited key created with `midclt call api_key.create`, encode
 `expires_at` as TrueNAS EJSON `{"$date": <UTC epoch milliseconds>}`. The

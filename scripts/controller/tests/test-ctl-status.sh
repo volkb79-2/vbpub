@@ -26,8 +26,8 @@ git -C "$REPO" add README.md && git -C "$REPO" commit -qm baseline
 printf '{"hosts":{"runner-a":{"queue_lanes":["fake/project|suite"]}}}\n' > "$HOME_ROOT/hosts.local.json"
 
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-printf 'utc\thost\tlane\tcommit\trun_name\tverdict\tseconds\tlog\n' > "$HOME_ROOT/logs/host-sat-results.tsv"
-for n in 1 2; do printf '%s\trunner-a\tfake/project|suite\tdeadbeef\tsat-infra-%s\tINFRA:NO_FINISH\t1\tfake.log\n' "$now" "$n" >> "$HOME_ROOT/logs/host-sat-results.tsv"; done
+printf 'utc\thost\tlane\tcommit\trun_name\tverdict\tseconds\tlog\texit_code\n' > "$HOME_ROOT/logs/host-sat-results.tsv"
+for n in 1 2; do printf '%s\trunner-a\tfake/project|suite\tdeadbeef\tsat-infra-%s\tINFRA:NO_FINISH\t1\tfake.log\t-\n' "$now" "$n" >> "$HOME_ROOT/logs/host-sat-results.tsv"; done
 echo "$$" > "$HOME_ROOT/logs/host-sat-queue/runner-a.pid"
 printf 'sat-fake runner-a\n' > "$HOME_ROOT/logs/host-sat-queue/runner-a.current"
 printf 'host-sat queue self-pause\nby=queue-auto\nhost=runner-a\nlast_result=INFRA:NO_FINISH\n' > "$HOME_ROOT/host-sat-queue.disabled.runner-a"
@@ -45,7 +45,7 @@ CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO "$SRC" > "$ROOT/status-streak-o
 contains "$ROOT/status-streak-only.out" 'ATTENTION runner-a: INFRA streak=2' 'two INFRA results trigger attention without a pause flag'
 
 # A later PASS resets the streak, while a newer pause flag remains actionable.
-printf '%s\trunner-a\tfake/project|suite\tdeadbeef\tsat-pass\tPASS\t1\tfake.log\n' "$now" >> "$HOME_ROOT/logs/host-sat-results.tsv"
+printf '%s\trunner-a\tfake/project|suite\tdeadbeef\tsat-pass\tPASS\t1\tfake.log\t0\n' "$now" >> "$HOME_ROOT/logs/host-sat-results.tsv"
 touch -d "@$(( $(date +%s) + 5 ))" "$HOME_ROOT/host-sat-queue.disabled.runner-a"
 CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO "$SRC" > "$ROOT/status-after-pass.out" 2>&1
 contains "$ROOT/status-after-pass.out" 'INFRA streak=0' 'PASS resets the INFRA streak'

@@ -22,7 +22,8 @@ make_home() {
   local home=$1
   mkdir -p "$home/logs/host-sat-queue/runs"
   printf '{"hosts":{"runner-a":{"queue_lanes":["fake/project|suite"]}}}\n' > "$home/hosts.local.json"
-  printf 'utc\thost\tlane\tcommit\trun_name\tverdict\tseconds\tlog\n' > "$home/logs/host-sat-results.tsv"
+  printf 'utc\thost\tlane\tcommit\trun_name\tverdict\tseconds\tlog\texit_code\n' \
+    > "$home/logs/host-sat-results.tsv"
 }
 
 HOME_ROOT=$ROOT/metadata
@@ -211,4 +212,22 @@ CONTROLLER_HOME=$IDENTITY_HOME CONTROLLER_REPO=$ROOT/repo GIT_CALL_LOG=$CALL_LOG
   [[ ! -s $GIT_CALL_LOG ]] || exit 2
 ' _ "$SRC" || fail 'run_one did not stop before fetch/worktree when provider identity rejects the host'
 
-echo 'PASS queue: host config, alias and lane validation, provider identity, numeric probe, auto-pause, status, resume'
+RECORD_HOME=$ROOT/record
+make_home "$RECORD_HOME"
+CONTROLLER_HOME=$RECORD_HOME CONTROLLER_REPO=$ROOT/repo bash -c '
+  source "$1"
+  HOST=runner-a
+  # A row is ONE whole record: nine tab fields, the exit code last. The ledger is append-only, so
+  # the exit code was appended: rows written before it existed keep their first eight columns in
+  # place, where an inserted column would shift the historical seconds value into the new slot.
+  record "2026-12-22T00:00:00Z" runner-a fake/project:suite deadbeef sat-record PASS 3 fake.log 0 || exit 1
+  [[ $(awk -F "\t" "NR==1{print NF}" "$RESULTS") == 9 ]] || exit 2
+  [[ $(awk -F "\t" "NR==2{print NF}" "$RESULTS") == 9 ]] || exit 3
+  [[ -z $(awk -F "\t" "NR>2{print NF}" "$RESULTS") ]] || exit 4
+  # A caller that forgets the exit code must be REFUSED: a printf format shorter than its argv repeats,
+  # storing a short row plus a stray value on a line of its own, bound to nothing.
+  record "2026-12-22T00:00:01Z" runner-a fake/project:suite deadbeef sat-short PASS 3 fake.log && exit 5
+  exit 0
+' _ "$SRC" || fail 'record did not write one nine-field row, or accepted a record with no exit code'
+
+echo 'PASS queue: host config, alias and lane validation, provider identity, numeric probe, auto-pause, status, resume, results-row shape'
