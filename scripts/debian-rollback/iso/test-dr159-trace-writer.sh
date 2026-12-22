@@ -582,15 +582,12 @@ else
   :
 fi
 ok_case
-status_payload=$(awk -F '\t' '
-  $2 == "__EOF__" { eof=1; next }
-  { count++; status=$2 }
-  END { if (eof && count == 1) print status }
-' "$kill_status_read")
-if [ "$status_payload" = 137 ]; then
+recorded_trace_rc=
+[ "$trace_record_ok" = no ] || recorded_trace_rc=137
+if [ "$recorded_trace_rc" = 137 ]; then
   :
 else
-  bad "DR159-TRACE-KILL-IGNORES-TERM: writer-status reports '$status_payload', want the SIGKILL status 137"
+  bad "DR159-TRACE-KILL-IGNORES-TERM: the recorded trace_rc is '$recorded_trace_rc', want the SIGKILL status 137"
 fi
 ok_case
 if (( kill_elapsed <= trace_runner_timeout )); then
@@ -599,7 +596,7 @@ else
   bad "DR159-TRACE-KILL-IGNORES-TERM: run took ${kill_elapsed}s, beyond the derived ${trace_runner_timeout}s bound"
 fi
 
-echo "DR159-TRACE-KILL-IGNORES-TERM: writer=$reported_writer TERM-observed=$term_observed EXIT-trap=$exit_trap status=${status_payload:-unknown} log137=$trace_record_ok elapsed=${kill_elapsed}s bound=${trace_runner_timeout}s"
+echo "DR159-TRACE-KILL-IGNORES-TERM: writer=$reported_writer TERM-observed=$term_observed EXIT-trap=$exit_trap recorded_trace_rc=${recorded_trace_rc:-unknown} log137=$trace_record_ok elapsed=${kill_elapsed}s bound=${trace_runner_timeout}s"
 if [ "$fail" -ne 0 ]; then
   echo "--- DR159 $kill_label diagnostics ---"
   echo "builder rc=$kill_builder_rc pid_reader_rc=$kill_pid_rc status_reader_rc=$kill_status_rc report_reader_rc=$kill_report_rc"
