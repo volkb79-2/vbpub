@@ -556,14 +556,6 @@ def _make_installer_root(root: Path) -> Path:
     return root
 
 
-@pytest.mark.parametrize(
-    ("release", "adapter_id"),
-    [
-        ("27.0.0-RC.1", "v27"),
-        ("27.0.1", "v27-27.0.1"),
-        ("28.0.0-MASTER+20261014-230204", "v28-nightly-20261014"),
-    ],
-)
 def _patch_targets(patch: Path) -> set[str]:
     return {
         line[6:].strip()
@@ -608,6 +600,14 @@ def test_v27_271_vendored_adapter_is_the_registered_builds_own_bytes():
         assert _patch_targets(adapter / "ui-pools.patch").isdisjoint(_patch_targets(adapter / "zvol-blocksize.patch"))
 
 
+@pytest.mark.parametrize(
+    ("release", "adapter_id"),
+    [
+        ("27.0.0-RC.1", "v27"),
+        ("27.0.1", "v27-27.0.1"),
+        ("28.0.0-MASTER+20261014-230204", "v28-nightly-20261014"),
+    ],
+)
 def test_unattended_relaxed_profile_vendoring_is_pinned_and_fingerprinted(
     tmp_path, release, adapter_id
 ):
