@@ -4916,6 +4916,52 @@ functionality so prefer other harness)"*
    (`luna|sol|deepseek-volker|deepseek-github2`). That is WHY CTL-147 could happen: the probe names a
    ROUTE, never a provider+account+model, so it cannot say which service it asked.
 
+---
+
+## CTL-149 RECONCILIATION — 2026-12-22 — the branch is GREEN but **NOT independently mergeable**, and the reason is T4
+
+**Measured after merging today's `main` into `agc149-identity-axes` (`39117214e`, two parents
+`7b29fdd3f` + `ae1fc9d60`, clean).** `PYTHONPATH=<worktree>/agctl/src` verified first, then:
+
+- `agctl` suite: **1088 passed, 0 failed** (`agctl.__file__` confirmed the worktree source, not the
+  cockpit's editable install pointing at `agc44-fix`).
+- `test-route-resolve.sh`: **PASS**. **But its PASS certifies nothing about the rename**, because every
+  fixture in it declares the provider id as `openai-codex` — the RETIRED spelling. The test cannot see
+  the change it is supposed to protect (see the defect below).
+
+**THE DEFECT, measured on the real hot path, two forms of the SAME fact:**
+`route-resolve.sh impl-github2-luna` now exits **5 (ILLEGAL)** for every `auth_home` (subscription)
+route. Root cause, one line: `route-resolve.sh:158` sets `provider_token=$provider` — the REGISTRY
+provider id — and the branch renamed that value `openai-codex` → `openai`. But **pi's harness answers
+`set_model` to `openai-codex` and refuses `openai`**: measured directly,
+
+| provider handed to `agctl preflight` | pi's verdict |
+|---|---|
+| `openai` (the branch's new registry id) | **illegal** — `Model not found: openai/gpt-6-luna` |
+| `openai-codex` (pi's native token / the old id) | **legal**, effort `supported` |
+
+**WHY IT WAS MISSED, and this is the transferable lesson:** T2 DID build the translation — `pi.py:73`
+`PI_PROVIDER_TOKENS = {"openai": "openai-codex"}` with the contract *"the translation belongs HERE, at
+the adapter boundary, and exactly once: no consumer grows its own `if provider == …`"*. It is applied
+correctly at `cli.py:258` (whose comment literally says *"so `openai` becomes `openai-codex` here"*) and
+at `pi.py:222` (readiness). **`preflight_view` (`cli.py:554`) calls the same `rpc.introspect` WITHOUT it**,
+and `pi_rpc.introspect` (`:295`) passes the provider straight into `set_model`. One seam, two sibling
+call sites, one of them bypassed — the CTL-149 class repeating inside its own fix.
+
+**CONSEQUENCE FOR MERGING — the honest answer:** the branch is not a complete unit. The registries and
+Python are self-consistent, but the ONE hot-path consumer that joins a registry provider to a pi token is
+left re-deriving it in shell, and shell has no access to `pi.py`'s table. **The smallest unit that makes
+`main` safe is: (i) `preflight_view` applies `pi.provider_token`, and (ii) a test that FAILS today —
+asserting `preflight --provider openai` and `--provider openai-codex` produce the SAME legality verdict.**
+(i)+(ii) is a small, high-value, fast fix and belongs to the hot path, not to AGC-84. The rest of T4
+(one projection consumed by every launcher) is REFRAMED/SHRUNK by AGC-84 and can wait.
+
+**What the shell boundary SHOULD receive, when T4 does happen:** not `provider` alone. `preflight` takes a
+pi token and `route-resolve` derives it; the adapter's table is the only correct source. Either
+`routes --json`/`providers --json` surfaces the pi token (per-harness, like the accounts projection's
+`credentials[]`), or `route-resolve` stops deriving and calls `agctl pi-provider-token`. **Do not let shell
+re-implement `PI_PROVIDER_TOKENS`** — that is the four-places-one-fact defect this ticket exists to end.
+
 ## CTL-150 — a FINISHED remote-gate run looks DEAD locally; the host is fine and nothing says so
 
 **Measured 2026-12-22 on a real run, not reasoned from the code.** `rgw-20261219T001704-p3089244-ciu-gate-v1001`
@@ -4974,3 +5020,218 @@ controller is compacted, restarted or SIGKILLed mid-lane — i.e. the normal lif
 **Reproduction is cheap and needs no lane:** launch a lane on any host, kill the client after the
 heartbeat's first read, then compare the local run dir with `status <id>` on the host. The state file
 and this entry both name the shape.
+
+## CTL-151 — `ctl compact`'s DRAFT_RE reads IDE chrome as a typed draft; a THIRD site for CTL-82's defect class
+
+**Status:** OPEN 2026-12-22; filed by vbpub-truenas at the operator's direction (operator granted a one-off
+exception for filing it). Severity: Medium — it disables a controller's own self-compaction.
+
+**This is CTL-82's class in a third reader, not a new class.** CTL-82 (OPEN 2026-11-28) already records an
+IDE selection chip being mistaken for typed input, at `pane_state_of` (the resume helpers). `ctl-compact.py`
+carries its own copy of the same mistake, and neither ticket fixes the other site.
+
+### The measured mechanism
+
+`DRAFT_RE` (at `968ac42ff`; quote by identifier, not line — this region has drifted twice):
+
+```python
+DRAFT_RE = re.compile(r"^[│>❯]\s+[^\s?│❯].*$")
+```
+
+The harness renders an IDE linked-file marker on the prompt row when the operator has a file open
+(`[⧉ In Untitled-2]`, `[⧉ 1 line selected]`). That row is `❯` + space + a non-space character, so it
+**matches**, and the pattern is therefore testing "a non-space character follows the prompt glyph" rather
+than "the operator typed something". Measured against the shipped regex on the real strings:
+
+```
+'❯ [⧉ 1 line selected]' -> draft: True    <-- harness chrome
+'❯'                     -> draft: False
+'❯ hello'               -> draft: True    <-- a real draft
+```
+
+`pane_state_from_text` (`ctl-compact.py`, at `968ac42ff`) then sets `draft=True`, `idle_clean = idle and
+busy is None and not draft and not dialog` fails, and `ctl compact` **refuses to compact a controller's own
+pane** — the exact case the verb exists for — while the input row is genuinely empty.
+
+### The refusal MISDIRECTS, which is the half I would have missed
+
+The message is `pane %69 is not ready for compaction: busy (esc to interrupt); refusing to type into a
+running turn`. Nothing is generating. A refusal that names the TRUE reason (draft vs dialog vs busy) is
+worth as much as the detection fix; a wrong reason invites the operator to look for an interrupt that does
+not exist.
+
+Operator's report, verbatim: *"the input area was idle, just the harness in VS Code auto-linked an open file
+like `[⧉ In Untitled-2]` in the start. this might be a backlog for agctl (ignore/remove linked file)"*.
+
+### A SEPARATE hypothesis — do NOT fold it into this change
+
+`BUSY_MARKERS` (same file, `968ac42ff`) includes the bare phrase `"esc to interrupt"`, and the captured
+footer also carried `← 10 agents`. A footer line that merely DISPLAYS an interrupt hint or an agent counter
+may satisfy the busy test with no generating turn. That is a hypothesis about a DIFFERENT marker and
+needs its own measurement — the marker may be correct on a correct line that merely co-occurs with the
+counter. An agctl maintainer reviewing this entry declined to merge the two without measuring separately,
+and that is the right call.
+
+### WHAT WOULD CLOSE IT
+
+Distinguish harness chrome from typed text (an explicit chrome pattern, not a tightened `DRAFT_RE`), make
+the refusal name the reason it found, and cover all THREE sites (`pane_state_of`, `ctl-compact.py`, and
+whatever CTL-82's fix does not touch) — a fix at one site leaves the other two.
+
+**Witness a fix must satisfy:** with the input row genuinely EMPTY and an IDE linked-file marker present,
+`ctl compact` must compact (or refuse naming `draft`, not `busy`); with real text typed it must still
+refuse; and a footer carrying only `← 10 agents` and a displayed interrupt hint must not read as busy. A
+test that only asserts "refuses when busy" is already satisfied by the defect and passes vacuously.
+
+**Fixture the witness needs:** a captured footer line carrying `← 10 agents`. CTL-82 has a captured frame
+at `.controller-state/platform/smoke/evidence-20261128-ctl80/frame-ide-chip.ansi` (Claude Code 2.1.332)
+that is worth reusing rather than re-capturing.
+
+## CTL-153 — `ctl persistence --move` leaves a 175 B POINTER STUB that costs the new section its tail, and there is no verb to release it
+
+**Status:** OPEN 2026-22-12, filed by vbpub-agctl while troubleshooting something else. Severity: Low,
+but it grows monotonically — every compaction adds a permanent stub.
+
+**The measurement:** after a series of legitimate `ctl persistence --move` calls, this role's STATE.md
+carried **22 sections totalling 9,714 B, of which 21 were pointer stubs costing 3,669 B (38%)**. The
+stubs said almost nothing:
+
+> `Pointer: moved to STATE-archive.md by ctl persistence at <UTC> (<N> B, exact text there; resume-read.sh does not read that archive - open it for this section)`
+
+**The consequence, and why it is not merely untidy:** the stub is PERMANENT, so the cost compounds. Each
+`--move` makes the file smaller by the body and larger by 175 B forever, and a controller that compacts
+often ends with an almost-fully-stubbed STATE whose real content is a handful of recent sections. In the
+instance measured, the live file was 12,551 B against an effective cap of 12,250 B, so **301 B of the
+OLDEST stubs — the least informative bytes in the file — were cut from the reader's view by the head
+slice.** The newest section is at the head and stays served, so nothing important was lost THIS time;
+the defect is that the file cannot keep up as moves accumulate.
+
+**No verb releases a stub.** `ctl persistence` has `--move` and `--plan-only`; re-issuing the same
+`--move` is a no-op (`already moved`), so the stub is not removed by repeating the call. A controller
+therefore has exactly one way to shed a stub: hand-editing the file, which is the operation the tool
+exists to replace.
+
+**Fix shape (not implementation):**
+1. A `--release`/`--drop` disposition that REMOVES an existing pointer stub (the body is already in the
+   archive, so this is a pure delete of one line plus its heading).
+2. Or, better, `--move` writing a ONE-LINE pointer without its own `## <UTC> — <long title>` heading
+   (the heading duplicates the archive's own heading, which is the same text), which would cut the
+   cost from ~175 B to a few bytes and cap the growth.
+3. The archive already carries the exact text and the timestamp, so a stub need not restate either.
+
+**Witness a fix must satisfy:** a state dir with three moved sections must, after releasing them,
+(1) contain no pointer lines, (2) still have every body present in `STATE-archive.md`, and (3) leave a
+`ctl persistence --plan-only` report that is CLEAN. A fix that only shrinks the stub text would pass a
+byte count and still grow forever, so the witness must check the ABSENCE of stubs, not their size.
+
+## CTL-152 — `pi-run-ctl state` returns `status: "done"` when the run is ALIVE; one word, two subjects
+
+**Status:** OPEN 2026-12-22; filed by vbpub-truenas. Severity: Low-to-Medium — it is a defect in the CONSUMER'S
+reading, not a missing signal, which makes the fix cheap and the severity low.
+
+### The mechanism (verified in the driver and in real payloads, by identifier not line)
+
+`pi-rpc-driver.py`'s `handle_state` ends with:
+
+```python
+ok = bool(record.get("success"))
+self.write_result(identifier, {"id": identifier, "ok": ok,
+                               "status": "done" if ok else "failed", ...})
+```
+
+**`ok` is whether the state QUERY succeeded, not whether the run finished.** `done` there means "I answered your
+question". `pi-run-ctl.sh <run> state` then hands that object to a caller who reads `done` as "the run is over".
+
+Measured in existing payloads (`artifacts/release-program-20261027/codex/runs/L1-live-r1002.ctl/results/*.json`),
+no capture needed:
+
+```
+done   | streaming=True  | asstMsgs=34 | ok=True
+queued | streaming=None  | asstMsgs=None | ok=True
+queued | streaming=None  | asstMsgs=None | ok=True
+done   | streaming=True  | asstMsgs=38 | ok=True
+```
+
+The object is **self-contradictory within one JSON**: `status: done` beside `data.isStreaming: true`.
+
+### A THIRD meaning in the same field
+
+`queued` also appears in `status`: a steer that has been accepted but not yet submitted (this is how a steer
+sits behind a blocked tool call). So the field carries **at least three subjects** — "the query was answered",
+"the run is over", "the steer is waiting" — and `handle_abort`/`handle_compact` write `"done"` in the same slot
+with a fourth sense (the action completed).
+
+### WHAT IT COST, two ways in one session
+
+1. This controller read `status: done` for an agent that was **alive and 35 minutes into a single blocked tool
+   call**, twice, and nearly reported it as finished.
+2. A steer sent to that same run returned `{"status":"queued"}` and was **invisible** — the run had a tool call
+   open, so the queued steer could not land. Reading `queued` as "delivered" would be the same error from the
+   other side.
+
+**Second-order note, and it LOWERS the severity:** the same object carries `updated_epoch` and
+`assistantMessages`, which advance while the run is alive. A caller CAN detect the contradiction from the same
+payload. So this is not "agent liveness is unobservable"; it is "the one field a caller reaches for first
+answers a different question".
+
+### WHAT WOULD CLOSE IT
+
+A NAME, not a mechanism. The reply's own token should say what it means (`answered` / `queued` / `refused`), and
+the caller's OUTCOME must come from the `.done` marker plus the report — the two must not share a field. If a
+single field must keep `done`/`failed` for compatibility, then `state` must not also use it for "the query
+worked".
+
+**Witness a fix must satisfy:** a run that is streaming when `state` is asked must NOT report an outcome word at
+all; and `status` must be tested for its own meaning rather than the caller's. **A test asserting
+`status == 'done'` after a successful query PASSES on today's defect and certifies nothing** — that is the
+vacuous form to avoid.
+
+**Same family as AGC-82** ("which holdings survive a harness restart?"): both are "is this thing over / can I
+trust this signal", and both were answered today by `/proc` inspection rather than by the tool saying so.
+
+---
+
+## CTL-154 — the generated resume prompt GLUES text: a separator is lost between two units of the prompt
+
+**State: OPEN — operator caught it 2026-12-22 ("i noticed a few times"). FILED, NOT FIXED.**
+**The operator's words, verbatim:** *"i noticed a few times that space/delimitation is missing the the resume
+prompt, e.g. i see `FIRST ACTION, in ONE call: cd /workspaces/vbpub/scripts/controller && ./resume-read.sh
+agctlIt prints STATE (newest section authoritative) and HANDOFF's #153 block.Then: ...` - maybe because you
+removed new lines? but now things get glued together that shouldnt."*
+
+**The symptom is precise: CONJOINED TEXT, not truncation.** `agctlIt` joins a command to the sentence
+introducing the next paragraph; `block.Then:` joins the end of one statement to the start of the next.
+Nothing is MISSING at those points — a SEPARATOR between two units is.
+
+**MEASURED 2026-12-22 in `scripts/controller/hooks/ctx-hooks.py`. The obvious suspects are CLEARED so a
+successor does not re-clear them:**
+- The composer joins with NEWLINES, not glue: `session_start_text` ends `text = "\n".join(lines)` (`:1501`);
+  `read_order` likewise (`:1442`, `:1457`). That path is sound.
+- No destructive-join idiom exists in the tree: grepping `scripts/controller/*` and `agctl/src/agctl/*` for
+  `tr -d` of newline, `paste -sd ''`, `join('')`, `s/\n//g` returns **nothing**.
+- `bounded_line` (`:719`) DOES collapse whitespace (`" ".join(str(v or "").split())`) and is a genuine
+  candidate wherever a multi-line value is funnelled through it — but it is NOT yet shown to be ON the
+  resume path. Do not assume it is.
+- **Separate defect found in passing, do not conflate:** `bounded_note` (`:725`) cuts at a literal
+  `READ_ORDER_LIMIT = 9,000` while its own comment says *"hook stdout/additionalContext cap is 10,000
+  chars"*. 1,000 characters of headroom are surrendered. This is only reachable in the BOUNDED
+  (PostToolUse) mode; fixing CTL-154 will not necessarily fix it, and vice versa.
+
+**NOT YET ESTABLISHED — this is the work, and it must not be guessed:**
+1. **WHICH delivery path the operator saw.** Three exist and they are different code: (a) the SessionStart
+   hook (`session_start_text`, unbounded); (b) the PostToolUse `additionalContext` (`bounded_note`, 9,000
+   cap); (c) the controller's OWN hand-assembled prompt — which is where "FIRST ACTION, in ONE call" most
+   plausibly originated, since that phrase is authored prose, not hook output. **A fix aimed at the wrong
+   path certifies nothing.** First step: reproduce on the REAL path by capturing the exact emitted JSON (or
+   the exact bytes the controller pasted), not by re-reading source.
+2. **Whether the loss is at DELIVERY or at the CONSUMER'S RE-RENDERING.** The operator pasted a terminal
+   rendering of what the model received. If the newline survives in the JSON and only the display collapses
+   it, the ticket should be DOWNGRADED rather than "fixed". State which of the two it is before editing.
+
+**Why it matters more than it looks:** a conjoined resume prompt reads as ONE run-on instruction at exactly
+the moment a successor is least able to notice it. `resume-read` and `agctl` are the product's handover
+surface, and "the successor obeyed a glued instruction" has no second chance.
+
+**Witness a fix must satisfy:** a capture of the real delivery showing a separator preserved between the two
+units named above, taken from the path actually in use — and a statement of whether the earlier sightings
+were the same path or a different one.

@@ -5384,3 +5384,188 @@ busy. A test that only asserts "refuses when busy" is already satisfied by the d
 **Why it matters beyond comfort:** this verb is the controller's own context-lifecycle mechanism, and the case
 it exists for — a controller compacting its OWN pane — is exactly the case an IDE-linked file disables. The
 workaround costs the controller a hand-off to the operator at a fixed byte threshold.
+
+## AGC-82 — no proven-safe way to (self-)restart the harness without losing background agent work, and no route-change path
+
+**Status:** OPEN (filed 2026-12-22 by vbpub-truenas, at the operator's direction); Should-fix.
+
+Two distinct gaps, both measured today on a live run.
+
+**(a) A route change requires a harness restart, and the restart's effect on in-flight agents is UNPROVEN.**
+The operator needed to switch this controller's route from `opendesign_volker` to `opendesign_github2`
+mid-campaign. A harness restart does **not** move the in-flight agent: `pi-impl.sh` records the route it
+launched with, and the run reported `model: {'provider': 'opendesign_volker'}` after the operator proposed the
+restart. To actually change an agent's route it must be **relaunched**, which discards its work. So "restart
+the harness to change the route" is a real request that the tooling cannot satisfy for running agents.
+
+What *is* measured about survival:
+- the `pi-impl.sh` wrapper is a **session leader** (`ps -o pid,sid` → `PID 2592272, SID 2592272`) because the
+  Bash tool setsids it, so it is detached and takes no terminal HUP;
+- steering does **not** depend on controller memory — it goes through
+  `pi-run-ctl.sh <run> steer`, which talks RPC to `pi-rpc-driver.py` via the runs dir, so a *resumed* controller
+  can steer a run it did not launch in this process;
+- but whether the harness, on exit, reaps its **tracked** background tasks by pid is **not established**.
+  Detachment protects against terminal/session signals, not against a deliberate kill. Do not state either
+  way without a test.
+
+**Wanted.** A restart that is *proven* lossless for in-flight agents, or an explicit statement (in the doctrine
+and the verb's help) of which holdings survive a harness restart and which do not (subagents, monitors, tracked
+Bash tasks, detached wrappers, pi runs). Today the controller had to answer an operator's "can I restart you
+safely?" from `/proc` inspection rather than from a documented guarantee.
+
+**(b) Nothing watches the route's allowance and restarts the harness on a new route.** The operator's rule is
+that a route hitting its limit should move to another route. Today that is entirely manual: a `USAGE-LIMIT`
+death even writes `.done` (already recorded), so a run can "finish" having done no work, and nobody notices
+until the controller next measures. A route-aware supervisor needs: a cheap allowance probe, a decision to
+relaunch vs restart, and a refusal to launch on a route already known to be out (see the 2026-12-18
+`ctl-limits.sh` finding that the routes invert).
+
+**Witness a fix must satisfy:** with one tracked background agent and one detached pi run live, restart the
+harness by the documented path and prove (i) the detached run still steers from the resumed session, (ii) the
+tracked agent's fate is DETERMINED rather than assumed, and (iii) an exhausted route is detected before
+launch, naming the route it switched to.
+
+**MECHANICS MEASURED 2026-12-22, for whoever writes the restart path (a claim was stated too broadly and
+corrected by measurement — the correction is the usable form):**
+
+- **A `setsid nohup … &` inside an `&&` chain does NOT block its parent.** `true && setsid nohup sleep 30 &`
+  returns the invoking shell to the NEXT LINE with a free `wchan`. A first report claimed this shape left
+  the parent in `do_wait`; that is false as stated.
+- **A `wait` blocks in `do_wait`.** `… & ; wait` gives `wchan=do_wait` on the parent whether or not
+  the child was `setsid`'d. `wait` waits on a PID, not on a terminal.
+- **`SID == PID` proves a child escaped the SESSION. It does NOT prove the parent stopped waiting.** The
+  parent's `wchan` is the test; `do_wait` means a `wait` is outstanding SOMEWHERE in that shell. The
+  actionable instruction is "find the `wait`", never "restructure the `&&` chain".
+- **WHAT IS NOT ESTABLISHED, stated plainly so a later reader does not infer it:** a `wait` explains
+  every case we could CONSTRUCT, but it does **not** account for the live instance that prompted this
+  note. In that one the parent was in `do_wait` and **the `wait` was never located** — the run was
+  released by killing the exact server pid, not by finding the culprit. So "find the `wait`" is
+  guidance, not a diagnosis, and the cause of that instance remains **UNATTRIBUTED**. Two further
+  control results narrow it: backgrounding the WHOLE `&&` chain with the foreground continuing does
+  NOT block (`wchan=anon_pipe_read`, free), and `bash -c 'X & echo next; exit 0'` returns immediately,
+  so Bash does not implicitly wait for background children at exit. **Do not record this instance as
+  understood.**
+- **A `timeout` wrapping a BACKGROUNDED server is a BLOCKED-BUT-ALIVE state that neither `.done` nor
+  `pi-run-ctl state` expresses.** Measured on L2: `status: done`, `steer: {"status":"queued"}`, run
+  neither over nor reachable. Released by killing the exact server pid (the wrapper then left `do_wait`,
+  `tool_in_flight` went to `None`, and the steer became deliverable). **A restart path must have a
+  documented recovery for this state; it is currently an improvisation, and killing by pid is exactly
+  the operation the no-kill discipline makes hazardous.**
+
+### AGC-82 ADDENDUM — the RECOVERY PATH is documented from what WORKED, while the cause stays unattributed
+
+Measured 2026-12-22 on a live run (`L2-live-27.0.1`). The run's shell sat in `wchan=do_wait` on a backgrounded
+`timeout 2700 python3 -m http.server`, and the run was unreachable: `state` reported `status: done`, a queued
+steer returned `{"status":"queued"}` and could not land, and neither the `.done` marker nor a report existed.
+
+**What DID work, in this order — and the ORDER is the load-bearing part:**
+
+1. **Read `wchan` on the suspect shell**, do not infer from `SID == PID` or a cmdline pattern. `SID == PID`
+   on the child proves session escape ONLY. The parent's `wchan` is the test; `do_wait` means a `wait` is
+   outstanding somewhere.
+2. **Identify the exact child pid** and verify it is the one being waited on (`ps -o pid,ppid,comm --ppid <parent>`).
+3. **VERIFY THE ARTEFACT BEFORE KILLING.** The server was serving a bundle; killing it mid-serve is exactly
+   where data would be lost. Measured intact first: 43,185 B, `sha256 9c2c7109…`, and `tar tzf` listed all
+   five legacy patches. Only then:
+4. `kill <exact child pid>` — after which the parent's `do_wait` released, the parent exited, the port closed,
+   and the run's `tool_in_flight` went `None`, making the queued steer deliverable.
+
+**WHAT IS NOT ESTABLISHED, stated so it is not read as solved:** the general statement "a `wait` blocks in
+`do_wait`" explains every case we could CONSTRUCT (`true && setsid nohup X &` reaches the next line FREE;
+backgrounding the whole chain leaves the parent in `anon_pipe_read`; `bash -c 'X & echo next; exit 0'` returns
+in 0 s, so there is no implicit wait at shell exit) — but **it does not account for this live instance**, where
+the `wait` was never located and recovery came from killing the server, not from finding the culprit.
+**The cause of this instance is UNATTRIBUTED. Do not record it as understood.**
+
+**Why this belongs here rather than in a mechanism ticket:** a `timeout` wrapping a backgrounded server is a
+**blocked-but-alive** state that neither `.done` nor `state` expresses, and a supervisor deciding
+relaunch-vs-restart needs a documented path to it. The path above is usable NOW; the mechanism is not.
+
+## AGC-83 — self-compaction has no "harness restart after compaction" mode: it always executes the resume
+
+**Status:** OPEN (filed 2026-12-22 by vbpub-truenas, at the operator's direction); Should-fix.
+
+The operator wants a third outcome from self-compaction: **write me a resume prompt I can use to restart the
+session manually (on a different route), and do NOT execute it.** Today the verb's only modes end in it
+**launching the detached resume helper itself** — `ctl compact` writes the four files and starts
+`compact-resume.sh`, and the controller's own doctrine (the `controller-handover` skill §3a) describes
+detached self-launch as the DEFAULT and `/clear` as the alternative. There is no "prepare only" mode.
+
+Consequence measured today: to switch accounts the operator had to ask *"can I do this by restarting your
+harness?"* and the controller had to weigh an unproven restart against letting a live guest-driving agent
+finish first — because the compaction path has no way to say "hand me the prompt, I will do the restart
+myself". The gap is worse than inconvenience: the mode that is needed exists precisely for the case where the
+harness must change (a new route), and the current verb always ends by launching a resume on the **old**
+route.
+
+Required additions (shape, not implementation):
+1. A prepare-only mode — write `compact-{handover,guidance,prompt,state}` payload files, print the manual
+   resume command line to the operator, execute nothing, launch nothing.
+2. The prompt it emits must be **self-contained**: the exact harness command (account/route env included) plus
+   the read order, so a human can restart on a different route without reconstructing flags.
+3. The state it writes must be resumable **without** the helper: today `resume-read.sh <role>` already is that
+   reader, so the prompt should name it rather than duplicate its content.
+
+**Witness a fix must satisfy:** in a scratch state dir, the prepare-only mode must (i) create all four payload
+files, (ii) start NO process (`pgrep -af compact-resume` empty after the call), (iii) print a runnable command
+line, and (iv) leave the pane's own input untouched. A test that only checks the four files exist is satisfied
+by the current verb and would pass vacuously.
+
+**Why it matters beyond this incident:** the whole point of a controller's context lifecycle is to choose the
+moment of a context loss; a verb that can only end in a self-launch cannot express "stop here and let the
+operator change the environment".
+
+## AGC-84 — FEATURE: `agctl` hands out a HANDLE to a running, steerable agent (placement, not just resolution)
+
+**Status:** OPEN 2026-12-22, operator-directed and DECIDED in shape. **Priority: EARLY** — the operator's
+words were *"move it forward to get this feature early"*. Design record:
+`docs/design/agctl/DECISION-2026-12-22-agctl-owns-the-session.md` (the three decisions and their
+trade-offs). This EXTENDS `DECISION-2026-12-PRODUCT-SHAPE.md` §1 and supersedes the assumption that
+`agctl` is only a resolver.
+
+**The request, in the operator's words:** *"could we make the a optional path a controller can take,
+just talk to agctl to 'give me a handle to a steerable impl agent' (agctl selects harness x provider x
+account x model, start the tmux (or reuses given pane). we want agctl in the loop anyway for mechanical
+monitoring the sessions (e.g. command approval,...)"*
+
+**Shape:** `agctl` computes the tuple (the existing resolver, now the INNER call), ensures a session
+exists for it (new tmux window, or the caller's given pane), and returns a handle that can be steered,
+asked for state, and later restarted or compacted. `resolve` REMAINS as the pure compute-only form.
+**A hard structural requirement, because it is the drift risk of having two entry points: placement
+must CALL `resolve` internally, and a test must assert the handle's chosen tuple equals `resolve`'s
+output for the same request.** One selection rule, two surfaces — never two implementations.
+
+**The refusal rule is two-sided and must not be confused (operator, verbatim):** *"when specifically
+named and impossible (like exhausted) do return a error. but suppose controller wants a openai sol
+review, this would deviate from agctl default selection but honor the steering."*
+- explicitly named and **impossible** → **error**, naming both the ask and the obstacle;
+- explicitly named and **available but non-default** → **honoured**, never silently corrected;
+- a bare **preference/hint** → substitution is allowed and MUST be reported with its reason.
+The axis to encode is **NAMED vs HINTED**, not available vs unavailable. `selection.py` already holds
+the first half ("an explicit pin is audited identity … never swapped for another route").
+
+**Defaults this establishes:** the harness is PLUGGABLE and independent of provider/account/model (the
+handle is requested by capability; harness is a placement decision, and `codex` is last because it
+offers the least); on `opendesign`, `deepseek` (eco) is the DEFAULT model because it is offered at
+special rates — a price policy, so it must be DECLARED, not inferred from registry ordering.
+
+**What folds in rather than follows:** `AGC-82(b)`'s allowance-aware route supervisor (placement is
+where "exhausted → move or refuse" is answered) and `AGC-83` (a prepare-only compaction, which is what
+a handle path must offer when the harness has to change route). Also `CTL-152`'s finding: a supervisor
+must not read `pi-run-ctl state`'s `status` as an outcome — it reads `done` for four meanings.
+
+**Reframes an existing unit:** CTL-149's **T4** was "one declaration consumed by Bash". If Bash is no
+longer the launcher, T4 shrinks to keeping the wrappers working while the handle path grows, and a full
+Bash rewrite can wait for the feature that makes it unnecessary. T1–T3 are already landed and ARE the
+selection brain this feature calls.
+
+**What this does NOT include (own ticket):** agctl CREATING the per-provider harness config dirs. The
+CURRENT BOUND, stated so nobody assumes otherwise: agctl ASSUMES a harness already exists and is
+pre-configured with logged-in accounts; it reads `auth_home`/`key_var` and reports readiness, and it
+never creates credentials or config dirs.
+
+**Witness a fix must satisfy:** (i) a named-but-exhausted account REFUSES with exit 2 naming the
+obstacle; (ii) a named available non-default route (an `openai` sol review) actually starts ON that
+route; (iii) a hint with one candidate exhausted substitutes AND says so; (iv) the handle's tuple
+equals `resolve`'s for the same request, asserted mechanically; (v) the handle can be steered and
+asked about its own state from a session that did not create it.

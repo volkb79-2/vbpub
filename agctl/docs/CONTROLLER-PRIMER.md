@@ -72,9 +72,34 @@ states a gap you must know before planning pi work: agctl's CODE supports `pi` o
 
 ## 3. Persistence — the part sessions get wrong
 
-- **`STATE.md`** (cap 15,000 B) is your living state. Everything you must not lose goes there,
-  not in conversation. Keep a few-line facts header at the TOP, because a rotation can leave the
-  live file nearly empty while a size check still says "within cap".
+> **FIRST, THE DISTINCTION: `.controller-state/` IS OUR CONVERSATION; THE PROJECT'S DOCS ARE THE
+> PROJECT.** (operator 2026-12-22, verbatim: *"be sure to not only write our dicussion results to
+> controller state, this should probably go to projects cannonical docs. - controller state is only
+> our conversation, we did make decisions that belong in the project."*) The difference is AUDIENCE,
+> not durability — `.controller-state/` is git-ignored, so "durable" there means "until a `git clean`".
+> **The test: would a maintainer who never met you need this?** If yes it belongs in the repo — a
+> `docs/design/<project>/DECISION-*.md`, the project's `CHANGES.md`/backlog, or `AGENTS.md`/`docs/` —
+> and it is NOT done until committed. If it is only "what this session did and where it got to", it
+> is state. **A decision recorded only in `DECISIONS.md` is not recorded**: it is invisible to the
+> repo, to a reviewer, to another role's successor, and to whoever reads the product next. Publish
+> first, then have state quote the path and the sha. State may summarise a decision; it must never
+> hold the only copy.
+
+- **`STATE.md`** (cap 15,000 B, a TARGET) is your living state. Everything you must not lose goes
+  there, not in conversation. Keep a few-line facts header at the TOP, because a rotation can leave
+  the live file nearly empty while a size check still says "within cap".
+  **EVERY CAP HERE IS A TARGET, NEVER A HARD LIMIT** (operator 2026-12-18, twice: *"we already
+  discussed it should all be targets, not hard limits"* and *"some overshoot is cheaper than shave
+  iterations"*). Nothing refuses a write on a byte count; a slice over its cap is PRINTED with the
+  cut announced (AGC-71), not rejected. So the discipline is:
+  1. **Never shave bytes by hand.** Four shave iterations to fit a handover block bought nothing; the
+     operator's instruction is to MOVE content out with a verb (`ctl persistence --move`) or to
+     re-measure the SPLIT — every cap comes from ONE budget, so raising one lowers another.
+  2. **Overshoot is a cost, not a failure.** A block or a STATE file a few percent over may stay; the
+     newest section is at the head and is served whole.
+  3. **When the file cannot keep up, that is a DEFECT TO FILE**, not your tidiness problem — see
+     CTL-153 (`--move` leaves a permanent 175 B pointer stub and no verb releases it, so frequent
+     compactors accumulate stubs until the oldest are cut from the reader's view).
 - **`HANDOFF.md`** blocks are `## RESUME HERE #N (<UTC>, <role>)`, newest first; the newest block
   has its own cap. `resume-read.sh` picks the highest N — so insert at the TOP and keep the
   numbering CONTIGUOUS.
