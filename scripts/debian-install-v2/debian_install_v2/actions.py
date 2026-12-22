@@ -122,6 +122,7 @@ _SAFE_COMMANDS = {
         "daemon-reload",
         "disable",
         "enable",
+        "is-active",
         "reboot",
         "restart",
         "show",

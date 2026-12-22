@@ -2392,6 +2392,24 @@ def test_stage_one_setup_failure_leaves_no_stage1_done_marker(
     assert not marker.exists()
 
 
+def test_failed_retry_clears_stale_stage1_marker_at_stage_one_start(
+    tmp_path, monkeypatch,
+):
+    actions = BoundaryActions()
+    installer = _btrfs_installer(tmp_path, actions=actions)
+    marker = Path(installer.config.state_dir) / "stage1_done"
+    marker.touch()
+
+    def fail_early():
+        raise RuntimeError("early stage-one failure")
+
+    monkeypatch.setattr(installer, "_secure_bootstrap_files", fail_early)
+    with pytest.raises(RuntimeError, match="early stage-one failure"):
+        installer._stage1()
+
+    assert not marker.exists()
+
+
 def test_reboot_scheduling_failure_removes_stage1_done_marker(tmp_path):
     reboot_argv = (
         "/usr/bin/systemd-run",
@@ -2408,6 +2426,71 @@ def test_reboot_scheduling_failure_removes_stage1_done_marker(tmp_path):
         installer._install_stage2_and_reboot()
 
     assert not marker.exists()
+
+
+def test_marker_cleanup_oserror_does_not_mask_the_original_failure(
+    tmp_path, monkeypatch, caplog,
+):
+    reboot_argv = (
+        "/usr/bin/systemd-run",
+        "--on-active", "60",
+        "--", "/usr/bin/systemctl", "reboot",
+    )
+    actions = BoundaryActions(
+        errors={reboot_argv: ActionError("reboot scheduling failed")},
+    )
+    installer = _btrfs_installer(tmp_path, actions=actions)
+
+    def fail_cleanup():
+        raise OSError("cleanup failed")
+
+    monkeypatch.setattr(installer, "_remove_stage1_complete_marker", fail_cleanup)
+    with pytest.raises(ActionError, match="reboot scheduling failed"):
+        installer._install_stage2_and_reboot()
+
+    assert "could not remove the stage1 completion marker after failure" in caplog.text
+
+
+REBOOT_SCHEDULE_ARGV = (
+    "/usr/bin/systemd-run",
+    "--on-active", "60",
+    "--", "/usr/bin/systemctl", "reboot",
+)
+REBOOT_TIMER = "run-r1234567890abcdef.timer"
+REBOOT_ACTIVE_ARGV = ("/usr/bin/systemctl", "is-active", REBOOT_TIMER)
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=("real", "dry-run"))
+def test_successful_systemd_run_with_inactive_timer_fails_and_removes_marker(
+    tmp_path, dry_run,
+):
+    actions = BoundaryActions(
+        outputs={REBOOT_SCHEDULE_ARGV: f"Running timer as unit: {REBOOT_TIMER}\n"},
+        errors={REBOOT_ACTIVE_ARGV: ActionError("unit is inactive")},
+    )
+    actions.dry_run = dry_run
+    installer = _btrfs_installer(tmp_path, actions=actions)
+    marker = Path(installer.config.state_dir) / STAGE1_COMPLETE_MARKER
+
+    with pytest.raises(ActionError, match="unit is inactive"):
+        installer._install_stage2_and_reboot()
+
+    assert not marker.exists()
+    assert REBOOT_ACTIVE_ARGV in [action.argv for action in actions.planned]
+
+
+def test_active_scheduled_reboot_timer_leaves_stage1_marker(tmp_path):
+    actions = BoundaryActions(outputs={
+        REBOOT_SCHEDULE_ARGV: f"Running timer as unit: {REBOOT_TIMER}\n",
+        REBOOT_ACTIVE_ARGV: "active\n",
+    })
+    installer = _btrfs_installer(tmp_path, actions=actions)
+    marker = Path(installer.config.state_dir) / STAGE1_COMPLETE_MARKER
+
+    installer._install_stage2_and_reboot()
+
+    assert marker.exists()
+    assert REBOOT_ACTIVE_ARGV in [action.argv for action in actions.planned]
 
 
 def test_bundle_completion_marker_is_the_stage_one_unit_condition(tmp_path):

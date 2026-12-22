@@ -6715,7 +6715,7 @@ MaxFileSec=1month
         try:
             self._mark_step("stage2_unit", "success", f"{self.config.stage2_output}; {credential_note}")
         except BaseException:
-            self._remove_stage1_complete_marker()
+            self._remove_stage1_complete_marker_after_failure()
             raise
 
     def _remove_stage1_complete_marker(self) -> None:
@@ -6723,13 +6723,19 @@ MaxFileSec=1month
             return
         (Path(self.config.state_dir) / STAGE1_COMPLETE_MARKER).unlink(missing_ok=True)
 
+    def _remove_stage1_complete_marker_after_failure(self) -> None:
+        try:
+            self._remove_stage1_complete_marker()
+        except OSError as exc:
+            _LOG.warning("could not remove the stage1 completion marker after failure: %s", exc)
+
     def _install_stage2_and_reboot(self) -> None:
-        """Finish stage one, removing the positive marker if reboot setup fails."""
+        """Finish stage one, removing the positive marker if reboot preparation fails."""
         try:
             self._install_stage2()
             self._reboot()
         except BaseException:
-            self._remove_stage1_complete_marker()
+            self._remove_stage1_complete_marker_after_failure()
             raise
 
     def _mark_step(self, name: str, status: str, detail: str = "") -> None:
@@ -6838,6 +6844,9 @@ MaxFileSec=1month
     #: cleanly and cloud-init can report completion first. This constant
     #: mirrors v1's own default delay.
     _REBOOT_DELAY_SECONDS = 60
+    _REBOOT_TIMER_UNIT_RE = re.compile(
+        r"Running timer as unit: (?P<unit>[A-Za-z0-9_.@:-]+\.timer)"
+    )
 
     def _reboot(self) -> None:
         if self.config.never_reboot or not self.config.auto_reboot_after_stage1:
@@ -6876,7 +6885,7 @@ MaxFileSec=1month
         # bash/sh outright), so systemd-run -- a single, non-shell argv,
         # allowlisted like any other command -- is the idiomatic
         # equivalent here.
-        self._run(
+        scheduled = self._run(
             [
                 "/usr/bin/systemd-run",
                 "--on-active", str(self._REBOOT_DELAY_SECONDS),
@@ -6884,6 +6893,19 @@ MaxFileSec=1month
             ],
             "schedule delayed reboot into stage2 (avoids stranding the provider's cloud-init tracking)",
             dangerous=True,
+        )
+        if self.actions.dry_run and not scheduled:
+            # A dry run launched no transient unit, so there is nothing to inspect.
+            return
+        timer_units = set(self._REBOOT_TIMER_UNIT_RE.findall(scheduled))
+        if len(timer_units) != 1:
+            raise ActionError(
+                "systemd-run did not report exactly one transient delayed-reboot timer"
+            )
+        timer_unit = timer_units.pop()
+        self._run(
+            ["/usr/bin/systemctl", "is-active", timer_unit],
+            f"verify delayed reboot timer {timer_unit} is active",
         )
 
     def _configure_controller_ssh_key(self) -> None:
@@ -7041,6 +7063,9 @@ MaxFileSec=1month
                 _LOG.warning("could not chmod 0600 %s: %s", path, exc)
 
     def _stage1(self) -> None:
+        if not self.actions.dry_run:
+            # A retry must not inherit the previous run's stage-one evidence.
+            (Path(self.config.state_dir) / STAGE1_COMPLETE_MARKER).unlink(missing_ok=True)
         self._secure_bootstrap_files()
         self._configure_persistent_ssh_keys()
         self._configure_controller_ssh_key()

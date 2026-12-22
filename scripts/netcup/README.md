@@ -301,10 +301,13 @@ customScript owns any remote key cleanup. If its JSON bundle declares a
 `completionMarker`, the Netcup monitor can wait for that marker before applying
 `--local-controller-key remove`; without one, the local key is kept. The marker
 must be written after the remote work it certifies has finished. For
-debian-install-v2 it is `<state_dir>/stage1_done`: it proves the customScript's
-stage-one work finished and its reboot was scheduled or explicitly deferred,
-not that stage two ran. If monitoring finishes without observing the declared
-marker, the command exits 1 and retains the local key for diagnosis.
+debian-install-v2 it is `<state_dir>/stage1_done`: it proves stage-one setup
+finished and configured reboot handling succeeded (the delayed timer was active,
+or the reboot was explicitly deferred), not that stage two ran. If monitoring
+finishes without observing the declared marker, the command exits 1 and retains
+the local key for diagnosis. Ctrl-C during monitoring is the same
+unobserved-marker failure: the task continues server-side, but the command exits
+1 unless no completion marker was declared.
 
 Host/local policy (2x2): host `remove` + local `retain` (default), host `remove`
 + local `remove`, and host `retain` + local `retain` are valid. Host `retain` +

@@ -9,6 +9,13 @@ schedules a reboot; stage2 resumes automatically after that reboot and
 finishes the rest. Full success confirmed live end-to-end 2026-09-09 against
 both starting-disk shapes (see "Case A vs. Case B" below).
 
+Generated customScript bundles advertise `<state_dir>/stage1_done` as their
+completion marker. A fresh stage one clears stale marker evidence before it
+starts, and leaves the new marker only after stage-two unit setup and configured
+reboot handling succeed: an automatic delayed timer must be active, while an
+explicitly deferred reboot waits for manual stage-two resume. The marker proves
+stage-one setup and reboot handling succeeded, not stage-two completion.
+
 Design/status docs elsewhere in this tree, not duplicated here:
 `CASE-B-ROOT-SHRINK-DESIGN.md` (the offline root-shrink mechanism), `TODO.md`
 + `zswap-shrinker-threshold-feasibility.md` (open zswap-shrinker work),
