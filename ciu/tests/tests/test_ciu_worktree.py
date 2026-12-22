@@ -10127,6 +10127,8 @@ class TestCiu201SurvivorClosure:
 
         target = create_path(tmp_repo, "wt1", base="main")
         TestRemovalDryRunAndLeftoverAdoption._deregister(tmp_repo, "wt1")
+        TestRemovalDryRunAndLeftoverAdoption._pin_leftover_physical_root(monkeypatch)
+        TestRemovalDryRunAndLeftoverAdoption._clean_returns(monkeypatch)
         record_path = Path(
             worktree._shared_record_for_logical_name(tmp_repo, "wt1").record_path
         )
