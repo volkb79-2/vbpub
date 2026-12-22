@@ -261,6 +261,38 @@ Exit status: 0 ran and ok; 2 refused before queueing (nothing queued); 3 driver 
 rejected/failed or disappeared; 4 no answer within `--wait` — the command **stays queued**
 and may still run, so a later `state` observes its effect.
 
+### Steering only lands when a TOOL CALL RETURNS (measured 2026-12-22, L2 run)
+
+`state` reporting `pendingMessageCount: 1` with `isStreaming: true` means the steer is queued
+and **invisible to the model until its current tool call finishes**. A run inside a long call is
+therefore steer-immune, and this is indistinguishable from a stall if you read the counters.
+
+**The `.live` counters are NOT a liveness signal** — the DRIVER writes them, so they move (or
+freeze) independently of model output. `latest_total_tokens` / `assistant_turns` / `toolCalls`
+can sit unchanged for 25 minutes while the model is fine. The real signal is the **event
+stream** (`<run>.jsonl`): filter out every `"command": "get_state"|"get_session_stats"` line —
+your own probes — and read the tail. A last genuine event of
+`tool_execution_start … "timeout":3600` with no matching `tool_execution_end` is a **blocked
+call, not a dead run**.
+
+**The specific trap: `cmd | tail -N` in a long-running bash call.** `tail` cannot exit until its
+writer closes, so a remote-gate client that outlives its lane (its run dir may already hold
+`result.json` while the client lingers) holds the call for its full `timeout`. Measured here: a
+lane had PASSED at 15:37:37Z and the implementer was still blocked on `remote-gate.sh … | tail -25`
+from before that. When the call finally returned, the queued steer was delivered within the same
+sample and the counters jumped `112344 → 126579` / turns `33 → 40`.
+
+Diagnose with, in this order:
+```bash
+scripts/controller/pi-run-ctl.sh --wait 5 <run> state     # note pendingMessageCount + isStreaming
+grep -v '"command": "get_state"\|get_session_stats' "$RUNS/<run>.jsonl" | tail -2
+pgrep -af '<the command from that tool_execution_start>'   # is a client still holding a slot?
+scripts/controller/remote-gate.sh status --occupancy <host>
+```
+A slot shown HELD whose recorded pid is gone is a stale record, not a live lane (the record is
+advisory and compared against the flock). Prefer firing a monitor on **token movement** rather
+than on elapsed time, and never conclude "working" from `.live` alone.
+
 ## 3. Detecting a yield, and what it means
 
 A run has yielded when `<run>.done` exists **and** the last line of `<run>.last.txt`

@@ -2,7 +2,7 @@
 
 ## Why it exists
 
-`scripts/truenas/tcg_vm.py` launches QEMU guests without KVM inside a Docker
+`truenas/unchained/tcg_vm.py` launches QEMU guests without KVM inside a Docker
 container, so TCG CPU use and guest memory stay out of the interactive
 devcontainer. A second project, Debian snapshot and rollback, needs the same
 launcher with Debian guests. Copying the file would give two launchers to keep
