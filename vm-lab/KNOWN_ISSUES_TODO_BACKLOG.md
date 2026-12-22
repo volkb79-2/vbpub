@@ -267,3 +267,20 @@ requested container and the supplied path. Keep the running-only `qmp_status` pr
 the pinning assertion with the refusal case (mismatched dir ⇒ error), keep a passing same-identity case,
 and add a CHANGES entry. The `--state-dir` checks in the test that use an empty directory must still show
 no disk fields.
+
+## VML-BL-37 — Stopped lifecycle verbs skip the state-directory identity check
+
+**State:** OPEN (filed 2026-12-22 by vbpub-rollback, from the round-2 review) · **Severity:** low · **Owner:** rollback · **Links:** vm-lab/src/vm_lab/core.py (`cmd_stop`, `cmd_terminate_paused`, `cmd_force_stop`, `cmd_quit`), vm-lab/tests
+
+`cmd_stop`, `cmd_terminate_paused`, `cmd_force_stop` and `cmd_quit` return 0
+before resolving or checking `args.state_dir` when the container is already
+stopped. Measured scenario: `vm-lab quit --name a --state-dir <B's dir>` on a
+stopped container `a` exits 0 and prints `[aborted] a is already exited`, even
+though the directory belongs to `B`. The stopped branch takes the analogous
+`[stopped] a is already exited` line for `stop`.
+
+No disk is read and no destructive action occurs, which is why this is filed
+rather than treated as an urgent runtime defect. The fix direction is to move
+the identity check before the not-running early return, or perform the identity
+check in both the running and stopped branches, with boundary tests for all
+four verbs.

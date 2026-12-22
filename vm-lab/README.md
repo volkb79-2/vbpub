@@ -83,6 +83,13 @@ vm-lab <verb> [options]
 | `console wait-for-text PATTERN` | Poll the screen text until `PATTERN` (a regular expression) shows up; also stops on a fail pattern or a detected boot loop. With `--engine serial` it sees only text written after the wait began; in `auto` only while the serial log has new text (see `--since-mark`). |
 
 `--state-dir` is required on every verb that takes it (all except `destroy`).
+`status` resolves the supplied directory and requires its resolved path to
+match the container's `state-identity` label. A missing directory, or one that
+belongs to another guest, is a hard error: `status` exits non-zero with
+`RunnerError` and emits no status JSON. The lifecycle verbs `stop`,
+`terminate-paused`, `force-stop` and `quit` perform the same identity check only
+when the container is running; a stopped container takes their existing early
+return instead.
 
 ### Start one guest on a test host
 
