@@ -1430,6 +1430,30 @@ until this path behavior is verified live on a stack; current regression
 coverage uses physical-prefix Docker-label stubs. `--force` can still proceed
 after a failed clean, so the error says resources may be stranded.
 
+A DEREGISTERED LEFTOVER — a checkout Git no longer registers, whose `.git`
+pointer therefore dangles — is the one shape where "the first `rm` already
+cleaned it" used to stand in for proof: `rm NAME` deleted the directory and
+marked `resource_cleanup`/`lease_release` as `skipped-leftover`. That
+assumption was wrong in exactly the case the ticket describes: a leftover
+whose instance still had containers lost its checkout, and its port and lease
+records were never released, so the allocation leaked. The branch now applies
+the SAME identity-scoped seam as a markerless managed root instead of inventing
+a second cleanup path, and it refuses where that seam cannot prove ownership:
+the instance identity can only come from the shared record (Git is gone), so
+an absent record, an absent instance id, an unresolvable primary root, or a
+physical checkout that disagrees with the leftover's generated facts stops the
+removal before anything is deleted. A non-zero clean stops it too — a failed
+clean is precisely the state in which containers may still be running, which
+is why `--force` deliberately has no arm here (the sibling markerless arm
+consults it; this branch must not make a refusal force-able). The lease is
+released only AFTER that clean succeeded, because a failed clean must leave the
+lease exactly as it was — it is the evidence that something still owns those
+Docker resources. `release_own_lease` cannot serve this shape: its mirror step
+rediscovers the checkout's Git family through the very dangling `.git` pointer
+that defines a leftover, so the branch releases the shared record it already
+holds with the same lock-protected `release_lease` write the markerless arm
+uses once a record's own instance store is gone.
+
 The branch policy belongs in CIU because mergedness depends on its recorded
 base branch. A tip contained in that branch is deleted with an expected-tip
 compare so a concurrent ref move is preserved. An unmerged or unproven tip is
