@@ -14,7 +14,7 @@ Where it matters, "reviewer" below means that session.
 ## 1. The problem, with numbers
 
 - 173 worktrees under `.worktrees` hold 17 GB **[M]**, but source checkouts are tiny (an assay launcher worktree is 76 KB).
-  The weight is generated artifacts: the TrueNAS project (`scripts/truenas`) keeps ISOs of 2.3-2.7 GB, golden VM disks of
+  The weight is generated artifacts: the TrueNAS project (`truenas/unchained`) keeps ISOs of 2.3-2.7 GB, golden VM disks of
   16-20 GiB, qcow2 overlays, probe extractions of 230-280 MB per version, and about 88 GB of scratch in a temp directory.
 - Regular storage is a slow virtual disk (10-20 MB/s sustained writes), so copying one 2.5 GB ISO takes minutes and a 16 GiB raw
   disk takes 14-27 minutes. Heavy writes also stall latency-sensitive services through the shared ext4 journal.
@@ -25,7 +25,7 @@ Where it matters, "reviewer" below means that session.
 - The project already uses CoW-style techniques: qcow2 overlays on a backing disk (`tcg_vm.py`), patched ISOs stored as xdelta3
   deltas against the vanilla ISO, and a multisession-overlay proof of concept.
 - `vanilla-iso-patcher create` must run as root (unpack/repack of the live filesystem), which leaves root-owned trees in
-  worktrees; tracked in `scripts/truenas/TODO.md` (2026-10-22).
+  worktrees; tracked in `truenas/unchained/TODO.md` (2026-10-22).
 
 ## 2. Use cases (union of ours and the reviewer's)
 
@@ -138,7 +138,7 @@ What we proposed, in one place so it can be revived. Today `ciu worktree` create
 
 ```toml
 [ciu.storage.vm-disks]
-path = "scripts/truenas/.vm"     # relative to the ciu root; git-ignored; no '..', no symlink components
+path = "truenas/unchained/.vm"     # relative to the ciu root; git-ignored; no '..', no symlink components
 compression = "zstd"             # see 4.6
 retention = "volatile"           # volatile | cache | retained
 snapshot = true
@@ -168,7 +168,7 @@ snapshot = true
 
 ## 7. Per-project notes
 
-### 7.1 TrueNAS (`scripts/truenas`, from the user's proposal and the review)
+### 7.1 TrueNAS (`truenas/unchained`, from the user's proposal and the review)
 - One shared artifact location with checksum-verified upstream ISOs (TrueNAS 25.10.7, 27.0.0-RC.1, the exact 28 nightly of 2026-10-14, Debian
   Live 13.7.0 with checksum and signature). Resolve it from config (`${MDT_COW_ROOT}/shared/truenas/...`), **not** from "the main checkout":
   that path differs between host and container, while the CoW mount keeps one path.
@@ -187,7 +187,7 @@ snapshot = true
   (st_dev did not change across remounts here **[R-local]**, but its number comes from an allocator, so a reboot with other mounts could differ **[unv]**).
   `destroy` removes only the container and keeps state, and no verb prunes state directories (`.vm/` has 6, `qemu-test/` has 16): add a prune verb.
   Rebinding via hard links fails across subvolumes (`EXDEV`): add a `promote` helper (reflink, verify, unlink).
-- `vanilla-iso-patcher` root requirement: backlog in `scripts/truenas/TODO.md` (rootless options: squashfs-tools-ng tar streaming, fakeroot, rootful
+- `vanilla-iso-patcher` root requirement: backlog in `truenas/unchained/TODO.md` (rootless options: squashfs-tools-ng tar streaming, fakeroot, rootful
   throwaway container or VM, private work directory with a root cleanup helper).
 
 ### 7.2 assay

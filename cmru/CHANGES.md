@@ -37,6 +37,25 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: release history -->
 
+## [8.2.2] - 2026-12-22
+<!-- cmru: generated -->
+<!-- cmru: source-end=ae320a297d855c444f1bc8649c6997f23e02182c -->
+
+### Fixed
+- fix(cmru): no test may leave a signal handler for the next one (KI-251, mutant-proven) (3aaa12e48)
+- fix(cmru): the bootstrap pin test asserted a frozen version, so 994acf836 broke it silently (115a2f2fd)
+- fix(tester-unified): pin cli-extended 0.8.1 so lanes carry CLI-EXT-51 (994acf836)
+
+### Documentation
+- docs(cmru): file KI-253 -- the release watchdog is BELOW the lane runtime it watches (df30d3dc1)
+- docs(tester-unified,cmru): the `**/evidence` count, measured as the delta the rule adds (aaa5a16bc)
+- docs(cmru): KI-251 and KI-252 are FIXED, with the measured witnesses (583797742)
+- docs(cmru): file KI-252 — the tester-unified image ships the checkout's gitignored files (3a74a7558)
+- docs(cmru): file KI-250 — tester-* images hand-pin their tools, and cmru resolves OCI tags not wheels (d7ba5c6fb)
+- docs(cmru): file KI-249 — a release is skipped when only a vendored dependency moved (3c275abc3)
+- docs(cmru): file KI-248 — KI-241/242 are built and every project leaves them off (ef798ebbe)
+
+
 ## [8.2.1] - 2026-12-16
 <!-- cmru: generated -->
 <!-- cmru: source-end=489272aa3f0953457ecd13d9d91c045abd7d4201 -->

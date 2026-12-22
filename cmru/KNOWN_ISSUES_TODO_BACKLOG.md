@@ -14,6 +14,8 @@
 
 | ID | Status | Fix commit |
 | --- | --- | --- |
+| KI-254 | OPEN (filed 2026-12-22 by the cmru controller after a peer hit it): a READ-ONLY `cmru release --dry-run` takes the EXCLUSIVE release lock and refuses with "Another cmru release transaction is already running", so a precondition probe cannot run while any release is live. `cmru/src/cmru/cli.py:7871` opens `release_lock` unconditionally and the `if not vargs.dry_run:` guard is INSIDE that block (~:7845), while `transaction.py:449-465` takes `LOCK_EX|LOCK_NB`. The lock exists to serialize MUTATING transactions and a dry-run race nothing it protects. Remedy: move the planning path above `release_lock` (minimal), or use `LOCK_SH` for dry-run (weak -- still blocked by a live LOCK_EX). Not fixed here: attempt 6 was in flight; fix paired with KI-253's follow-up, both `cmru/src` and both owe an R2) | — |
+| KI-253 | **HALF FIXED at `ae320a297`** (config half; structural half OPEN). Filed 2026-12-22 from 8.2.2 attempt 5: cmru's `runner.no_progress_timeout_seconds` killed a HEALTHY assay lane at 1800 s of console silence at 86-92% CPU. assay captures the lane with `stdout=subprocess.PIPE` (`assay/runner.py:451`) so its output never reaches the watchdog, and `--progress-heartbeat` is "a pure time-based tick" (`assay/cli.py:721`) that reads identically over a DEAD child; the `progress_paths` seam exists and is passed empty (`runner.py:493`). FIXED HALF: `[steps.run-tests] no_progress_timeout_seconds = 3300` in cmru.toml (config only, `cmru/src` untouched) -- **8.2.2 then shipped 5/5 lanes PASS**. PROOF: attempt 6's baseline finished at **1187 s** vs attempt 5 dying at 1800 s mid-baseline, so the old bound sat under a healthy 19.8-min run. STILL OPEN: make the watchdog see real progress. Falsified en route: pytest does NOT buffer under a non-TTY pipe (679 B at 1.0 s) | `ae320a297` |
 | KI-245 | FIXED IN THIS BRANCH (filed 2026-12-16 from the same campaign's attempt 3: both local shards ended `shard_outcome=failed` with FOUR surviving mutants, all in `cmru/src/cmru/rollout.py` — `:71 boolop-swap And->Or`, `:124 boolop-swap Or->And`, `:158 compare-swap NotEq->Eq`, `:257 boolop-swap Or->And`. Each escaped for a structural reason a naive replacement test would repeat: a precedence flip `(A and B) or C` whose existing negative controls all falsify the third term; a `or`->`and` chain that only refuses when all three faults coincide AND whose only passing test is satisfied by a downstream guard; an inverted skip whose existing assertion is identical down both branches; and an f-string swap where only the message's second line was ever matched. `cmru/tests/test_rollout_operator_pins.py` pins all nine cases by calling the seam directly, and every mutant was applied in place and measured to fail its pins. Detail section has the per-site escape analysis) | `fcfa409e8` |
 | KI-244 | OPEN (filed 2026-12-16: a fixture-shape defect is INVISIBLE to the full-tests gate, because the gate judges a real git checkout while the mutation campaign judges a `git ls-files` copy with no `.git`. The `cmru-v8.2.0` R2 burned two attempts this way: attempt 1 failed in 30 s on KI-243's missing hook sources, attempt 2 spent 390.95 s to reach a test that needs `.git` and died there, and the gate was green on BOTH heads — `6857 passed` on `06c55cd32` while that same commit's control failed `1 failed, 3683 passed`. Remedy in the detail section: a campaign-shaped pre-flight and a canary for every guard that resolves `Path(__file__).resolve().parents[2]`) | — |
 | KI-243 | FIXED IN THIS BRANCH (filed 2026-12-15 after the cmru-v8.2.0 R2 campaign produced 8 shards / 8 FAIL / 0 outcomes: the mutation fixture omitted the two exact rollout-hook source files. `ROOT_CMRU_ARTIFACTS` now carries them; the positive copied-suite guard runs with `HOOK_ROLLOUT_SOURCE_ROOT` unset; the negative control omits one file and asserts the hook's setup refusal; and the fixture-closure scan parses the hook so a new source dependency is caught before R2. The copied-tree guards skip only when `.git` is absent, because that fixture cannot rebuild itself. The 8-shard R2 rerun remains campaign-level confirmation. Fixture/tooling only; no product source change or release is needed) | `f4b2203c2`, `34dee1b2b`, `177361a29`, `c75e4bd8b`, `2eec8a570` |
@@ -6095,3 +6097,129 @@ from cgprofile's own subdirectory context, which this file does not govern.
 `_copy_source_context_entries` call is at `:2393`) and `_copy_spec_outputs` (`:2514`, through
 `_cached_default_copy_source_context_entries` at `:2532`), so one context fix reconciles the pair and
 no test change was needed. The published image stays clean for the same reason plus the new rule.
+
+## KI-253 - the release gate's watchdog kills a HEALTHY assay lane at 1800 s, while the lane's own budget says it normally needs ~1930 s and its output never reaches the console
+
+**Status:** **HALF FIXED 2026-12-22 at `ae320a297`** — the config half shipped and 8.2.2 is CUT with it
+(attempt 6: `5/5` lanes PASS, tag `cmru-v8.2.2` -> `f608a81b7`). **The structural half is still OPEN**: the
+watchdog still cannot see real progress, so every long step remains bounded by console silence.
+Filed 2026-12-22 from attempt 5 (`cmru-release-20261222_170558-cmru-6dzwgf`, snapshot `5b29875b33c4`,
+candidate `4e4cbfbc0`); that attempt created no tag and its candidate is retained for retirement.
+
+**PROOF THE DIAGNOSIS WAS RIGHT, measured on the fix (attempt 6):** the baseline emitted
+`command_finished` at **1187 s**, `coverage_parsed` at **1187.8 s**, then `canary_attempt` -> lane PASS.
+Attempt 5 died at 1800 s still inside `command_running`. So the healthy baseline is ~19.8 min and the old
+1800 s silence bound sat **under** it: the lane was being killed for being slow, not for failing. The
+config half is what carried 8.2.2 to completion.
+
+**SYMPTOM.** `cmru release` ends with:
+
+```
+[ERROR] 'run-gate' produced no output for 1800s (default runner.no_progress_timeout_seconds = 1800);
+        last output line: assay: no judge_provenance recorded -- ...
+```
+
+That last line is emitted at **17:12:36**, before the lane's baseline command started. The kill is a
+watchdog firing on **console silence**, and it fired while the lane container was at **86-92% CPU**
+changing nothing about the console. `RELEASE_RC=1`, `coverage.json` was never written, so pytest never
+finished. The three preceding lanes passed (`release-preconditions` 556 passed in 199.55s, `ref-probe`,
+`installed-wheel-live`).
+
+**ROOT CAUSE — the watchdog's information source DOES NOT CARRY THE LANE'S OUTPUT.**
+1. **assay captures the lane command's output and never forwards it:** `assay/src/assay/runner.py:451-452`
+   spawns every lane command with `stdout=subprocess.PIPE, stderr=subprocess.PIPE`, read to completion.
+   Nothing the lane's pytest writes reaches run-gate's stdout, which is what cmru's watchdog watches.
+2. **assay's own progress stream is a PURE TIME TICK.** `assay/src/assay/cli.py:721` documents
+   `--progress-heartbeat` as "a pure time-based tick: it never reads the child's output, counts bytes,
+   or knows anything about the tool being run". So the 60 s heartbeat file WAS fresh during the run
+   (`command_running phase:baseline elapsed_s=1380` at 17:36:32) — and would have looked exactly as
+   fresh over a **dead** child. It is not evidence of liveness, and it is not consumable by cmru
+   anyway: `cmru/run-tests.log` shows `run-gate: effective per-attempt bound ... no stall_timeout is
+   declared, so its progress file is watched` — a DIFFERENT watchdog, which is why run-gate did not
+   fire.
+3. **cmru's watchdog has a `progress_paths` seam and passes it EMPTY:** `cmru/src/cmru/runner.py:493`
+   `progress_paths=()`. Every step therefore progresses only on stdout lines.
+
+**THE DECISIVE COMPARISON — the watchdog is below the lane's documented normal runtime.**
+`cmru/assay.toml:44-47` states the budget's own rationale: the baseline measured **lane-elapsed 901 s**
+(pytest 842 s + 59 s snapshot), one canary attempt is `~1020 s`, "so the lane needs **~1930 s** (~32 min)
+at the observed load", and `budget = "50m"`. cmru's watchdog fires at **1800 s** of console silence —
+**130 s SHORTER than the documented normal**, and far shorter than the 50 m the lane declares it needs.
+A watchdog set below the normal runtime of the thing it watches is a guaranteed false kill, not a
+contention-sensitive one. It did not fire in earlier attempts only because those failed earlier for a
+different reason.
+
+**WHY THIS IS THE SAME FAMILY AS THE `EXEC_FAILED` ATTEMPT.** Attempt 4 (`...163730-cmru-eeb4ar`) ended
+`assay: ERROR/EXEC_FAILED (exit 2)` naming **no test**; the exact argv re-run in that same snapshot did
+not reproduce. Both are "the reviewer tried to judge a lane and could not say WHAT it saw", because both
+share cause 1: the lane's output does not cross this boundary. The operator's instruction (2026-12-22)
+is to file this rather than retry it — a release gate that fails without naming an assertion is a defect
+in its own right.
+
+**FALSIFIED ALONG THE WAY (do not repeat).** "pytest buffers its progress dots under a non-TTY pipe" is
+**FALSE** and was measured: a 2 s test captured to a plain file wrote **679 B at 1.0 s, mid-run**, and
+777 B at the end. pytest flushes incrementally. The silence is created by assay's PIPE capture, not by
+pytest's buffering.
+
+**REMEDY (needs a decision, because the cheap half is in `cmru/src`, which carries an R2 obligation).**
+- **cmru-side (no released-source change):** declare the step's period to fit the declared lane budget.
+  `no_progress_timeout_seconds` is read from `steps.<step>.no_progress_timeout_seconds`, else
+  `[runner] no_progress_timeout_seconds`, else the 1800 s default (`runner.py:223-235`); both are
+  VALIDATED config keys (`config.py:1437-1440`, `:1518-1522`). The `run-tests` step declares none
+  (`cmru/cmru.toml:40-47`), so it silently takes the default. **This is the half that unblocks the
+  release**, and it is config, not `cmru/src`.
+- **structural (needs `cmru/src`, therefore an R2):** pass the lane's `--progress` file (or run-gate's
+  own) through `progress_paths` so a step progresses on real work rather than console lines;
+  alternatively have run-gate stream the lane's tail. Either makes the watchdog able to tell "working"
+  from "hung".
+
+**ACCEPTANCE.** A test that runs a step which is silent on stdout but demonstrably alive (a declared
+progress path that grows, or a lane at CPU) must NOT be killed at the period; and a genuinely hung step
+must still be killed, with the tree, at the declared period. The period must be >= the lane budget it
+encloses, enforced by `tests/test_gate_budgets.py`, which already keeps the exact lane pairing.
+
+## KI-254 - a READ-ONLY `cmru release --dry-run` takes the EXCLUSIVE release lock, so a precondition probe cannot run while any release is live
+
+**Status:** OPEN. Filed 2026-12-22 by the cmru controller after a peer (vbpub-ciu) hit it while re-checking
+its own preconditions during an in-flight cmru 8.2.2.
+
+**SYMPTOM.** With one release running, a read-only probe refused:
+
+```
+[INFO] Release handler preconditions: PASS (ciu).
+[ERROR] Another cmru release transaction is already running.
+```
+
+`--dry-run` writes nothing, allocates no candidate and creates no tag, yet it refuses with the exit-4
+lock refusal. The caller cannot re-check preconditions while anyone else releases, which is precisely
+the window in which a precondition probe is wanted.
+
+**ROOT CAUSE — the lock is taken BEFORE the dry-run branch.** `cmru/src/cmru/cli.py:7871` opens
+`with transaction.release_lock(transaction_root):` unconditionally; the `if not vargs.dry_run:` guard is
+at line ~7845, i.e. INSIDE that block. `transaction.release_lock` (`transaction.py:449-465`) takes
+`fcntl.LOCK_EX | fcntl.LOCK_NB` on `<common-dir>/cmru-release.lock` and raises `ReleaseLockHeld`
+(exit 4) on `BlockingIOError`. So the exclusive lock is held by a planning-only invocation.
+
+**WHY IT IS A DEFECT AND NOT CONSERVATISM.** The lock exists to serialize MUTATING transactions
+("Serialize local release transactions", `:449`). A `--dry-run` cannot race a real transaction for
+anything the lock protects: it reads config, resolves a version, and prints a plan. The one thing it
+could observe mid-release is a moving `origin/main`, and the code already handles a moved main on its
+own terms (`gate_snapshot.py:504` "main may advance normally, but must remain a fast-forward"), so
+that is not a reason to exclude it.
+
+**REMEDY (two shapes; the second is the better one).**
+1. Move the `dry_run` planning path ABOVE `release_lock`, so a dry-run never acquires it. This is the
+   minimal fix and matches "read-only verbs are safe to run any time" in the CLI skill.
+2. If a shared lock is preferred (to observe a consistent lock state), use `LOCK_SH` for `dry_run` and
+   keep `LOCK_EX` for real transactions. Note `LOCK_SH` still blocks against a live `LOCK_EX`, so this
+   shape only helps two concurrent dry-runs — worth stating so a later reader does not mistake it for
+   fix 1.
+
+**ACCEPTANCE.** A test that holds `release_lock` in one process must still let `release --dry-run`
+return its plan (exit 0) in another, and must still refuse a real `release` with exit 4. Existing
+coverage of the lock refusal (`test_cli_release_*`, `ReleaseLockHeld`) should be unchanged for the
+mutating path — this ticket must not weaken it.
+
+**NOT FIXED HERE.** 8.2.2 attempt 6 was in flight and the operator's route is a release, not a
+refactor; the fix belongs with KI-253's structural follow-up because both touch the same release
+control path and both owe an R2 (`cmru/src`).

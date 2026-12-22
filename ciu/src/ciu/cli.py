@@ -1563,6 +1563,12 @@ def _worktree(rest: list[str]) -> int:
                     print(f"would be refused: {blocker}")
                 for leak in document["leaks"]:
                     print(f"would leave behind: {leak['path']} ({leak['reason']})")
+                plan = document.get("resource_cleanup")
+                if plan is not None:
+                    if plan["status"] == "pending":
+                        print(f"would clean by identity first: {plan['command']}")
+                    else:
+                        print(f"would stop before removal: {plan['reason']}")
                 print("nothing was changed")
                 return 0
             print(f"removed: {document['removed_path']}")

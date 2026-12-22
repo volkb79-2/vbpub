@@ -2,7 +2,7 @@
 
 The modules are `vm_lab.core` (profiles, admission, start/stop, disks), `vm_lab.console` (QMP recorder and
 typing), `vm_lab.text` (screen text), and `vm_lab.cli` (the `vm-lab` command line). This package re-exports what
-profile fronts such as `scripts/truenas/tcg_vm.py` import by name. Monkeypatching a function (a test that
+profile fronts such as `truenas/unchained/tcg_vm.py` import by name. Monkeypatching a function (a test that
 replaces `docker_run`) must target `vm_lab.core`: the functions call each other through that module.
 """
 
@@ -18,6 +18,7 @@ from .core import (
     START_TIMEOUT_SECONDS,
     STOP_TIMEOUT_SECONDS,
     PortForward,
+    PublishedPort,
     RunnerError,
     VmProfile,
     build_parser,
@@ -76,6 +77,7 @@ __all__ = [
     "START_TIMEOUT_SECONDS",
     "STOP_TIMEOUT_SECONDS",
     "PortForward",
+    "PublishedPort",
     "RunnerError",
     "VmProfile",
     "build_parser",
