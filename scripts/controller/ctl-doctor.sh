@@ -89,6 +89,50 @@ tool_check jq FAIL jq 'JSON status and evidence helpers'
 tool_check docker WARN 'a docker CLI' 'local gate lanes, image check'
 tool_check shellcheck WARN shellcheck 'the controller suite lint step'
 
+# ---- agctl: WHICH ONE a session actually gets ---------------------------------------------------------------
+# The PostToolUse hook's estate collector derives `agctl estate --digest` from PATH. A fresh session in
+# this estate got `unrecognized arguments: --digest` (2026-12-22) and the report read it as an argparse
+# defect. It was not: the venv carried an EDITABLE install whose recorded source was a WORKTREE 665
+# commits behind (`file:///…/.worktrees/agc44-fix/agctl`), so every session in the estate resolved that
+# tree's agctl instead of `main`'s. A worktree that is a git worktree will not resolve away by itself,
+# and an old dev build silently LACKS surface that shipped since -- hence a check, not a repair.
+agctl_check() {
+  # TEST SEAM (the file's convention, as KEEPALIVE_PROC): AGCTL_RESOLVE_CMD prints the directory
+  # `import agctl` resolves to. The default is the real interpreter importing the real package, so a
+  # test may point it at a literal path without installing anything -- a synthetic answer would
+  # certify a resolution no session actually has.
+  local resolved version in_tree worktree
+  resolved=$(${AGCTL_RESOLVE_CMD:-python3 -c 'import agctl,pathlib; print(pathlib.Path(agctl.__file__).resolve().parent)'} 2>/dev/null)
+  if [[ -z $resolved ]]; then
+    record WARN agctl 'python3 cannot import agctl: the estate collector degrades to ESTATE FAILED in the PostToolUse hook' \
+      'install it into the estate venv: /opt/mdt/venv/bin/python -m pip install -e $CONTROLLER_REPO/agctl'
+    return
+  fi
+  version=$(python3 - <<'PY' 2>/dev/null
+import agctl
+from importlib.metadata import version as v
+try: print(v("agctl"))
+except Exception: print("unknown")
+PY
+)
+  # A resolution INSIDE a registered worktree is the measured failure: that tree is frozen at its own
+  # branch head, so the surface a session reads stops matching the repo it is working in.
+  worktree=''
+  case $resolved in
+    */\.worktrees/*) worktree=${resolved#*/.worktrees/}; worktree=${worktree%%/*} ;;
+  esac
+  if [[ -n $worktree ]]; then
+    record WARN agctl "resolves into a WORKTREE ($worktree) rather than the checked-out tree: $resolved; version $version" \
+      "repoint the editable install at the shared checkout: /opt/mdt/venv/bin/python -m pip install -e \${CONTROLLER_REPO}/agctl --no-build-isolation (a worktree's head is frozen, so its surface drifts from main)"
+  elif [[ -n ${CONTROLLER_REPO:-} && $resolved != "$CONTROLLER_REPO"/agctl/src/* ]]; then
+    record WARN agctl "resolves OUTSIDE the repo tree ($resolved; expected \${CONTROLLER_REPO}/agctl/src); version $version" \
+      "/opt/mdt/venv/bin/python -m pip install -e \${CONTROLLER_REPO}/agctl --no-build-isolation"
+  else
+    record OK agctl "resolves inside the repo tree: $resolved (version $version)"
+  fi
+}
+agctl_check
+
 # ---- $CONTROLLER_HOME and the host override file (.env.controller.local) ---------------------------------------------------------------------------
 home_in=${CONTROLLER_HOME:-${HOME:-}/controller}
 if [[ ! -d $home_in ]]; then

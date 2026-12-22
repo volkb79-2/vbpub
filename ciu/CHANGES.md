@@ -21,6 +21,49 @@ the technical detail below it.
 
 ## [Unreleased]
 
+<!-- cmru: release history -->
+
+## [7.31.2] - 2026-12-22
+<!-- cmru: generated -->
+<!-- cmru: source-end=73783c7ac30b767b9b3b3b2f3e3813b4ddc6df40 -->
+
+### Fixed
+- fix(ciu): the release gate's step outlives the runner watchdog (CIU-259) (73783c7ac)
+- fix(ciu): CIU-183 -- `rm` proves a leftover's resources before deleting it (20d511d9d)
+- fix(ciu): CIU-233 — bound workspace_env's eleven Docker probes (debt cleared) (c435e1297)
+- fix(ciu): CIU-233 — bound the Bake preview, enrollment probes and worktree Git/cleanup reads (dee2a38ab)
+- fix(ciu): CIU-233 — bound the diagnose and committed-root Git/Docker reads (13f4a996d)
+- fix(ciu): raise the cli-extended floor to >=0.8.1 for CLI-EXT-51 (a0ae35adc)
+- fix(ciu): CIU-234 — record the capture child's group while it runs, not after it exits (1ac6412e1)
+- fix(ciu): CIU-234 — an interrupted helper-thread capture terminates its child group (ce6899847)
+
+### Changed
+- tests(ciu): stub the identity clean for the CIU-201 adoption witness (73175cef3)
+- refactor(ciu): delete CIU-234's helper-thread capture branch and its /proc reap (bcaca136c)
+
+### Documentation
+- docs(ciu): CIU-183 -- the leftover identity clean, its refusal, and its dry run (cbc0b79f0)
+- docs(ciu): CIU-234 -> FIXED (DELETED), and SPEC S8.1b states the removal (830106a58)
+- docs(ciu): CIU-245 disposition matches the final doc wording (68a93dad7)
+- docs(ciu): CIU-245 — say CIU never injects the value into a container, not that it never arrives (c554f362d)
+- docs(ciu): CIU-245 and CIU-213 FIXED in the backlog, CIU-217 re-verified, CHANGES under [Unreleased] (819ed6b76)
+- docs(ciu): the cli-extended floor is >=0.8.1 everywhere it is claimed (d086b0964)
+- docs(ciu): CIU-245 — expose_env is a compose-process interpolation variable, and the example shows its consumer (a0d9283dd)
+- docs(ciu): CIU-111 is DECIDED out of scope -- iogovmon owns the host, mdt-cockpit owns dev-* slices (4122efce0)
+- docs(ciu): CIU-233 + CIU-234 — SPEC's captured-child contract, CHANGES, backlog (5e54490c9)
+- docs(ciu): CIU-217 index row was STALE — the body and the TREE both say FIXED (b40017209)
+
+### Testing
+- test(ciu): CIU-183 -- one witness per arm of the leftover identity clean (f69f0c1af)
+- test(ciu): the structural arm can actually go red, and no dead helper is left behind (18b7cd451)
+- test(ciu): the CIU-234 arms witness the main-thread capture, not the deleted reap (8b07fe515)
+- test(ciu): CIU-213 — both process-wide os.* fakes are scoped and delegate (9fb81ddd5)
+- test(ciu): the cli-extended floor oracle judges the floor, not a literal it has outgrown (748d4cfdd)
+- test(ciu): CIU-213 — witness the delegation the two os.* fakes owe every other caller (RED) (726335e10)
+- test(ciu): witness CIU-234's reap helpers and stop folding "unreadable" into "malformed" (e3315a96e)
+- test(ciu): witness run_cmd's binary arm on a real child, and group the imports (904550e03)
+
+<!-- cmru: pending release notes begin -->
 ### Fixed
 - **CIU-183 — `rm NAME` no longer deletes a deregistered leftover on the assumption that the first `rm` cleaned it.**
   `adopt_leftover` used to mark `resource_cleanup`/`lease_release` as
@@ -119,8 +162,7 @@ the technical detail below it.
 - The Documentation and Testing notes above are safe to ignore: docs and tests
   only, no CIU behaviour changes. Nothing a consumer types is affected;
   `expose_env` keeps its S4.19 meaning.
-
-<!-- cmru: release history -->
+<!-- cmru: pending release notes end -->
 
 ## [7.31.1] - 2026-12-18
 <!-- cmru: generated -->

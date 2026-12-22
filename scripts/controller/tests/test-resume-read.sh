@@ -680,7 +680,10 @@ bytes=$(wc -c < "$O")
 # The tail prints ONLY where the block was actually cut (the both-ways witnesses at :488-500 prove
 # that direction). Here the point is the BOUND: the widest read must still fit the budget with the
 # flag ON, which nothing measured before.
-contains "$O" '[STATE]' 'the opt-in read still prints its slices'
+# The STATE header now names the END it served and what it omitted (CTL-156), so the token is
+# `[STATE ...]` rather than the bare `[STATE]`. The assertion follows the header's real shape; the
+# bare form it used to match would also pass on the old head slice, so matching it proved little.
+grep -qE '\[STATE' "$O" || fail 'the opt-in read still prints its STATE slice'
 # UNDO THE SATURATION. The DECISIONS-absence assertions further down run on this same role, and a
 # DECISIONS.md left here would make them report a slice that is present by FIXTURE, not by defect.
 rm -f "$STATE/platform/DECISIONS.md"
@@ -693,10 +696,15 @@ rm -f "$STATE/platform/DECISIONS.md"
   for n in $(seq 1 60); do printf 'S8-LINE-%d\n' "$n"; done
   printf '## 9. After\nNINE-MARKER\n'
 } > "$PROG/PROGRAM.md"
-# the one-line STATE.md warning: it names the real size and the cap the owner has to fit
+# the one-line STATE.md warning: it names the real size, the cap, and -- since CTL-156 -- a
+# JUDGEMENT rather than the mechanical edit this line used to demand ("shorten it to what the next
+# session needs"). That instruction was the operator's explicit rejection: a byte count cannot
+# decide content. The assertion follows the doctrine, not the old wording.
 [[ $(grep -c 'WARN STATE.md is' "$O") == 1 ]] || fail 'an oversized STATE.md does not get exactly one WARN line'
-grep -E '^WARN STATE\.md is [0-9]+ B, cap [0-9]+ B: shorten it' "$O" > /dev/null \
-  || fail "the STATE.md WARN line does not carry the size, the cap and the instruction: $(grep 'WARN STATE' "$O")"
+grep -E '^WARN STATE\.md is [0-9]+ B, cap [0-9]+ B' "$O" > /dev/null \
+  || fail "the STATE.md WARN line does not carry the real size and cap: $(grep 'WARN STATE' "$O")"
+grep -q 'CONTROLLER judgement' "$O" \
+  || fail "the STATE.md warning must name the relief as JUDGEMENT, not prescribe a cut: $(grep 'WARN STATE' "$O")"
 { printf 'short\n'; } > "$STATE/platform/STATE.md"
 rr platform
 not_contains "$O" 'WARN STATE.md is' 'a STATE.md under its cap is not warned about'
@@ -746,5 +754,117 @@ rr_prime main
 [[ $RC == 2 ]] || fail "--prime main exited $RC, expected 2"
 rr_prime '../etc'
 [[ $RC == 2 ]] || fail '--prime accepted a traversal-shaped role name'
+
+
+# --- CTL-156: WHICH END of STATE.md the reader serves ------------------------------------------------
+# THE DEFECT: `ctl compact`'s `append_state_section` writes the NEWEST section at the END, while this
+# reader served STATE as a HEAD slice — so over cap a successor got the OLDEST entries and lost the
+# newest, which is exactly where the goal and the next action live. Reproduced in a 7-section fixture:
+# served SECTION 1-5, omitted 6-7.
+#
+# A BLIND TAIL SLICE IS NOT THE FIX, which is why direction must be DERIVED rather than chosen here.
+# Two authoring styles live in this estate: `ctl compact` writes newest-LAST, but a hand-curated STATE
+# legitimately keeps a standing `## GOAL STATUS` block at the TOP with its log below, and a tail slice
+# would cut exactly that block. Neither fixture may be served by the other's rule.
+#
+# THE VACUOUS FORM THIS AVOIDS: `contains "$O" 'SECTION' 'some sections appear'` passes on today's
+# defect. Each assertion names the section it REQUIRES and the ones the notice must call OUT.
+
+ctl156_chrono() {
+  local dir=$STATE/ctl156c
+  mkdir -p "$dir"
+  local n body
+  for n in 1 2 3 4 5 6 7; do
+    body=$(printf 'section-%d filler text of moderate length, repeated to fill the cap. ' "$n" | awk '{for(i=0;i<14;i++) printf "%s", $0}')
+    { printf '## 2026-12-%02dT10:00Z — SECTION-%02d MARCHING-%02d\n\n%s\n\n' "$n" "$n" "$n" "$body"; } >> "$dir/STATE.md"
+  done
+  printf 'PRIME KEEP\n' > "$dir/PRIME.md"
+  # SIZE THE CAP TO THE FIXTURE (never a literal): the file is measured, and the cap admits roughly
+  # the newest two sections -- so a HEAD slice loses the newest FIVE, and the direction defect is
+  # unmissable while a correct tail slice keeps the goal.
+  local bytes; bytes=$(wc -c < "$dir/STATE.md")
+  CHRONO_CAP=$(( bytes / 3 ))
+}
+ctl156_chrono
+rr ctl156c RESUME_READ_CAP_STATE="$CHRONO_CAP"
+[[ $RC == 0 ]] || fail "ctl156c exited $RC"
+O=$ROOT/out
+contains "$O" 'SECTION-07 MARCHING-07' 'CTL-156 chronological: the NEWEST section must be SERVED'
+contains "$O" 'SECTION-06 MARCHING-06' 'CTL-156 chronological: the second-newest must be SERVED'
+# The OLDEST must be CUT from the BODY while still being NAMED in the notice -- two facts about one
+# string, so the assertions must be scoped or they contradict each other (measured: the first draft
+# asserted both on the bare marker and failed on the notice's own honest mention of it).
+# The CUT is proved by the BODY: the oldest section's own body text must not be served.
+not_contains "$O" 'section-1 filler text' 'CTL-156 chronological: the OLDEST section BODY must be cut'
+not_contains "$O" 'MARCHING-01\n' 'CTL-156 chronological: the OLDEST section must not be SERVED as body'
+# The notice must NAME what it dropped: a successor told "old sections omitted" can decide to open the
+# file; one told nothing cannot know there is anything to open.
+contains "$O" 'MARCHING-01' 'CTL-156 chronological: the omission notice must NAME the cut OLDEST section'
+# And it must SAY which end it served — that is the operator's "inform how to treat it". The
+# assertion is on the HEADER's own sentence, because a looser match on "NEWEST" also passes when the
+# word appears in the omitted-heading list (measured: the mutant that stopped naming the end survived
+# a `served the NEWEST end` grep that the WARN line above also satisfied).
+grep -qF 'STATE -- served the NEWEST end (tail)' "$O" \
+  || fail 'CTL-156 chronological: the slice header must STATE which end it served: $(grep -m1 STATE\\ -- "$O")'
+
+# fixture 2: HAND-CURATED, standing block at the TOP with a log below. A tail slice would cut the
+# standing block, which is the whole reason a direction cannot be hard-coded.
+ctl156_standing() {
+  local dir=$STATE/ctl156s
+  mkdir -p "$dir"
+  {
+    printf '## GOAL STATUS\n\nSTANDING-GOAL goal is alive and must survive any truncation\n\n'
+    printf '## OPEN OPERATOR DECISIONS\n\nSTANDING-DECISION do not shave bytes by hand\n\n'
+    local n body
+    for n in 1 2 3 4 5 6 7; do
+      body=$(printf 'log-%d entry text of moderate length, repeated to fill the cap. ' "$n" | awk '{for(i=0;i<14;i++) printf "%s", $0}')
+      printf '## 2026-12-%02dT10:00Z — LOG ENTRY %02d\n\n%s\n\n' "$n" "$n" "$body"
+    done
+  } > "$dir/STATE.md"
+  printf 'PRIME KEEP\n' > "$dir/PRIME.md"
+  local bytes; bytes=$(wc -c < "$dir/STATE.md")
+  STANDING_CAP=$(( bytes / 3 ))
+}
+ctl156_standing
+rr ctl156s RESUME_READ_CAP_STATE="$STANDING_CAP"
+[[ $RC == 0 ]] || fail "ctl156s exited $RC"
+O=$ROOT/out
+contains "$O" 'STANDING-GOAL' 'CTL-156 hand-curated: a standing ## GOAL STATUS block at the TOP must be SERVED'
+contains "$O" 'STANDING-DECISION' 'CTL-156 hand-curated: the second standing block is served too (both fit the header share)'
+# The log entry that a TAIL-only slice would keep anyway, so this pairs with the standing assertion:
+# the two together state "both ends are served", which neither a head nor a tail slice can say.
+contains "$O" 'LOG ENTRY 07' 'CTL-156 hand-curated: the NEWEST log entry must be SERVED too'
+# And a MIDDLE log entry must be the part that is cut -- that is what makes this fixture prove the
+# standing-block carve-out rather than a lucky fit.
+not_contains "$O" 'log-4 entry text' 'CTL-156 hand-curated: a middle log entry is the text that is omitted'
+# THE POINT OF THE SECOND FIXTURE: the standing block survives even though a TAIL slice would have
+# cut it. An implementation that just flips `emit` to tail mode passes fixture 1 and FAILS here.
+grep -qE 'served ((the )?NEWEST end|the standing header)' "$O" \
+  || fail 'CTL-156 hand-curated: the slice must STATE which end it served'
+
+# fixture 3: NEWEST-FIRST authoring — the top IS the newest. `ctl compact` writes newest-LAST, but
+# `prepend_handover_block` and several hand-curated logs write newest-FIRST, and the direction is
+# derived from the FILE so both must work. Without this fixture the `first > last` branch has no
+# witness at all (measured: mutating it to a no-op left the suite GREEN).
+ctl156_newest_first() {
+  local dir=$STATE/ctl156f
+  mkdir -p "$dir"
+  local n body
+  for n in 7 6 5 4 3 2 1; do
+    body=$(printf 'nf-%d entry text of moderate length, repeated to fill the cap. ' "$n" | awk '{for(i=0;i<14;i++) printf "%s", $0}')
+    printf '## 2026-12-%02dT10:00Z — NF ENTRY %02d\n\n%s\n\n' "$n" "$n" "$body" >> "$dir/STATE.md"
+  done
+  printf 'PRIME KEEP\n' > "$dir/PRIME.md"
+  local bytes; bytes=$(wc -c < "$dir/STATE.md")
+  NEWEST_FIRST_CAP=$(( bytes / 3 ))
+}
+ctl156_newest_first
+rr ctl156f RESUME_READ_CAP_STATE="$NEWEST_FIRST_CAP"
+[[ $RC == 0 ]] || fail "ctl156f exited $RC"
+O=$ROOT/out
+contains "$O" 'NF ENTRY 07' 'CTL-156 newest-first: the newest entry at the TOP must be SERVED'
+not_contains "$O" 'nf-1 entry text' 'CTL-156 newest-first: the OLDEST at the END is the part that is cut'
+grep -qF 'STATE -- served the NEWEST end (head)' "$O" \
+  || fail 'CTL-156 newest-first: the header must say the NEWEST end is the TOP'
 
 echo 'PASS resume-read: slices per role, caps, MISSING, successor-newer rule, exit 2, read-only, --prime'

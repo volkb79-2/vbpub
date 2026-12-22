@@ -385,7 +385,11 @@ facts, are in [`docs/AGENT-INFRA-FACTS.md`](docs/AGENT-INFRA-FACTS.md)** — the
 exact `remote-gate.sh` command, how to choose a lane, which intermediate reds are
 normal (`UNCOVERED_LINES` on a code-before-tests commit, `COMMAND_FAILED` on a
 deliberately red-first one), why `pi-run-ctl.sh steer` refuses a `print`-transport
-run, what a YIELD looks like before you treat it as a failure, and — for the
+run, what a YIELD looks like before you treat it as a failure, **§1a's five
+proxies that get mistaken for the truth (a container's `Up` clock, assay's progress
+heartbeat, a remote run's frozen `heartbeat`, a lane summary line, a `head -N`
+listing) and the rule behind them — a LABEL or a NAME is not a BEHAVIOUR, so find
+the claim in the layer that OWNS it before repeating it**, and — for the
 session itself — **which of the three context numbers is actually yours**: the
 `autoCompactWindow` the harness reads at process start, the 200k/250k/300k
 pressure ladder that does *not* read it, and the pi yield thresholds. Read it

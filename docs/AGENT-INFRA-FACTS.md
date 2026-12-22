@@ -229,6 +229,63 @@ why the headline is "the code head" and not "HEAD".
   for children: /proc/5/task`. Both are cockpit limits, not product failures. Use
   `remote-gate.sh … cmru r0-r1 <sha>`.
 
+## 1a. Five proxies that have each been mistaken for the truth (measured 2026-12-22)
+
+Every one of these cost a real cycle on 2026-12-22, and the common shape is: **a derived value is
+cheap to read, so it gets read INSTEAD of the thing it is derived from.** Read the second column
+before acting on the first.
+
+| the proxy you will reach for | what is actually the authority |
+|---|---|
+| a container's `Up N minutes` | the work's OWN process: `docker exec <c> ps -eo pid,pcpu,etime,args`. Liveness = **CPU + a YOUNG child `etime`**. A container stays `Up` while its suite is dead. |
+| assay's `--progress-heartbeat` / `command_running` ticks | **a pure time-based tick** (`assay/src/assay/cli.py:721`); it reads identically over a **DEAD child**. assay captures its child with `stdout=subprocess.PIPE` (`assay/runner.py:451-452`), so lane output can never reach a watchdog. |
+| a remote run's local `heartbeat` file | the **HOST** (CTL-150, §1). A frozen heartbeat means "finished-uncollected OR dead", never "dead". |
+| a lane/campaign summary line ("first failing test: coverage", `NO_MUTANTS`) | the lane's own **event stream** (`.assay/progress-*.jsonl`) and the verdict JSON. `NO_MUTANTS` from a shard that selected 0 candidates is "no work", not a failure. |
+| a `ps … \| grep … \| head -N` listing | the COUNT. `head` truncates **oldest-first**, so the newest pid — the one you want — is exactly what falls off. `\| wc -l` first; if it exceeds N, you have not seen the item. |
+
+**The observer itself demonstrated the rule mid-run**: `run-gate: WARNING profiling: daemon watch
+reported lane 'ciu-gate' stalled: no progress-stream event for 316.8s (idle bound 300.0s) **while
+cpu grew 29.8s over the trailing 30s**` — the daemon disproved its own stall verdict in the same
+line. When a tool reports BOTH a proxy and the underlying measurement, believe the measurement.
+
+### A check phrased "if it reads X, stop" waves through a failure that reads Y
+
+The R2 plan said: *if the observer reads `NO_MEASUREMENT`/`CGROUP_OBSERVATION_UNAVAILABLE`, stop*.
+The lane failed with a THIRD string — `watch returned a malformed verdict — no profile recorded` —
+so the check would have passed a campaign carrying no resource profile. **Gate on the ABSENCE of
+a good signal, not the presence of one named bad one.** Concretely: grep the lane log for
+`WARNING|profiling|stalled|no profile` unconditionally, and treat "no profile recorded" as a
+failure whatever the surrounding wording.
+
+### A LABEL or a NAME is not a BEHAVIOUR — check the layer that owns the claim
+
+Three instances in one evening, all the same shape:
+
+- `vbpub-truenas` reasoned from `kind = "assay"` **on the `ciu-gate` lane** to "an assay lane cannot
+  be sharded", and told me my finding was wrong. The lane I sharded was `ciu`, and its own event
+  stream proved it (`{"event":"shard","shard_count":8,"shard_index":1}` on a verdict whose `lane` is
+  `ciu`). **It had checked a different object than the one under discussion.**
+- I claimed run-gate's help advertised `--shard` as a pass-through while its parser refused it.
+  `vbpub-agctl` refuted it in the tree: `SKILL.md:103` shows `--shard 1/3` in run-gate's **own** position,
+  and `add_argument("--shard", …)` exists at `run_gate.py:23114`. **No run-gate defect** — the
+  misleading text is `scripts/controller/remote-gate.sh:10-14`, our own front door.
+- The real mechanism in that case was a **flag-name OWNERSHIP tuple**
+  (`ASSAY_FORWARD_OWNED = ("--jobs", "--shard", "--merge-shards")`, `run_gate.py:15966`, refusal at
+  `:16053-16057`) — lane-agnostic, fired before any lane was consulted. The label (`kind`) and the
+  directory (`scripts/netcup/`) both pointed AWAY from the truth.
+
+**The discipline that survives: before repeating a claim, find the statement in the layer that
+OWNS it** — the `add_argument`, the config key, the event stream, the refusal message — not the
+prose that describes it, the directory it lives in, or the label on it. This applies equally to a
+peer's correction: **a correction can be measurably false; check its SUBJECT before acting on it.**
+
+### Logs and evidence: `/tmp` is not durable
+
+A release console in `/tmp` **vanished with its process** (2026-12-22), which made a killed run
+look like a mystery for several minutes. Put a long job's console under the controller's state
+directory (`.controller-state/<project>/logs/`), and copy a candidate's own
+`logs/…/run-tests.log` OUT before `cmru abandon`, which deletes the worktree and its logs.
+
 ## 1b. Before any image build, pull or push: the Docker credential socket
 
 **A dead `docker pull` with `error getting credentials - err: exit status 255` is not a
