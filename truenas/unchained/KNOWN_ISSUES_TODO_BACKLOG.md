@@ -29,6 +29,7 @@ detail lives. A FIXED entry means code, tests and docs landed together.
 | TN-19 | The frozen `vanilla-iso-patcher/adapters/v27/` bundle applies 14 of the 19 targets the registered `v27-rc1` build patches; decide whether that narrower set is deliberate, and re-vendor when a registered build's grouped patch set changes | Major | OPEN 2026-12-22 |
 | TN-17 | Acceptance uses a fixed release-program lock path with no alternate-home override | Minor | FIXED 2026-12-13 |
 | TN-18 | TrueNAS docs miss the read-only cgroup and D-Bus mount requirement inherited from vm-lab (tracked as `vm-lab` VML-BL-11) | Minor | FIXED 2026-12-13 |
+| TN-20 | A7's live proof for 27.0.1 named v1001 as its venue, and v1001 is now a Debian 13 gate host; the proof depends on a peer-granted r1002 window | Major | OPEN 2026-12-22 (A7 pending, live run in flight) |
 
 ### TN-19 the frozen `v27` adapter covers 14 of the registered 19 targets
 
@@ -85,7 +86,8 @@ measured details are also in `TODO.md`.
 
 ### TN-02 fold the shared API and VM CLIs into tnt
 
-FIXED 2026-12-13. `truenas/tnt` already owned the offline-tested TNT-60 VM device verbs and
+FIXED 2026-12-13. The capability lives in `truenas/tnt/src/tnt/`, which already
+owned the offline-tested TNT-60 VM device verbs and
 TNT-61 disk-image import/upload workflows (the TNT-61 live
 virtual-size/convert probe remains tracked in the `tnt` backlog), plus VM lifecycle, read views, jobs,
 transport, profiles, secrets, and guarded plan/apply. The remaining generic frontend
@@ -183,3 +185,35 @@ its read-only `/sys/fs/cgroup` and `/run/dbus/system_bus_socket` mounts.
 systemd/D-Bus inspector and proves TrueNAS start does not call
 `host_pid_cgroup` or depend on `/hostproc`. The exported helper retains its
 explicit `/hostproc/<pid>/cgroup` contract for standalone callers.
+
+### TN-20 A7's named live venue (v1001) no longer exists
+
+Found 2026-12-22. A7 is the goal's live-proof acceptance condition: "27.0.1 is proven
+on a guest, on the allowed hosts" — one bounded 27.0.1 guest that boots, answers
+the API, takes the patch (hash-verified), passes the Path A / Path B smoke, and
+survives one update/reapply cycle, evidenced by a run record with the guest,
+console capture, API transcript and patch state (`.controller-state/truenas/GOAL-2026-12-22.md`). The goal
+named **v1001** as that host. Measured the same day through
+`scripts/controller/hx.sh v1001`: v1001 is `Debian GNU/Linux 13 (trixie)`, a gate
+worker, with no `midclt`/`cli`/`zpool`, no `/data`, no `/dev/kvm`, no TrueNAS ISO
+in `/srv`, no `/srv/mdt-cockpit-cow`, and only the Docker images
+`tester-unified:local`, buildkit and `pwmcp:1.64.1-r9` — no QEMU image. The
+premise was false: the TrueNAS host this project's live lanes used no longer
+exists. `boot-pool-patch/LIVE-V1001-HANDOFF.md` is stale for the same reason and
+now carries a banner saying so.
+
+The devcontainer was rejected as an alternative on measurement: its 8-core
+daemon also runs two production `steamcmd` game-server containers (loadavg
+6.89/7.51/10.30, read in the devcontainer on 2026-12-22 with 8 cores), so a
+sustained TCG guest there spends production capacity. r1002 is the estate's only guest-capable daemon
+(`debian-install-vm:0715a6723676` + `vm-lab-qemu:local`, TCG only, no `/dev/kvm`),
+and A7 now depends on a peer-granted window there: a separately-named guest
+(`truenas-l1-2710`, removed when the run ends), single-guest, never concurrent
+with the peer's own witness, and the `debian-install-vm-harness-0715a6723676`
+apt-cacher-ng container left untouched.
+
+**A7 has not been claimed as run.** The implementer's live-run record
+(`L1-27.0.1-live.md` in the controller's gitignored `runs/` directory) did not
+exist when this entry was written, so the outcome is pending; the controller
+replaces this paragraph with the record's verdict and its pointer, and a BLOCKED
+verdict stays BLOCKED with its measurements rather than becoming an acceptance.

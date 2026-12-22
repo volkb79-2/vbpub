@@ -122,11 +122,16 @@ build, so there is no need to inventory this setting as missing from the UI.
 See the official [Preferences guide](https://www.truenas.com/docs/scale/27/toptoolbar/settings/)
 and [Advanced Settings guide](https://www.truenas.com/docs/scale/27/systemsettings/advanced/advancedsettings/).
 
-The current exact-build registry contains v27 RC.1, the single v27
-pre-RC.2 bridge nightly `27.0.0-MASTER+20261029-173417`, and only the latest
+The exact-build registry (`boot-pool-patch/supported-builds.json`) holds four
+builds today, and `27.0.1` is the current one: adapter `v27-27.0.1`, nineteen patch
+targets, registered 2026-12-22. `27.0.0-RC.1` stays registered while installed
+hosts still reapply it, beside the single v27 pre-RC.2 bridge nightly
+`27.0.0-MASTER+20261029-173417` and the latest
 v28 rolling nightly `28.0.0-MASTER+20261029-175210`. The earlier v27 Oct 27
 build passed the full Path A/B API/UI matrix; this does not certify the Oct 29
-adapter's UI. The generated
+adapter's UI, and `27.0.1` has build and delta measurements only; its live proof
+(A7) is still pending, tracked in
+[KNOWN_ISSUES_TODO_BACKLOG.md](KNOWN_ISSUES_TODO_BACKLOG.md) TN-20. The generated
 [acceptance index](docs/ACCEPTANCE-RESULTS.md) separates survival, API, UI,
 and adapter results by source state and target build. The updater creates a
 new stock `/usr`, copies a stale v27 record into the new BE's `/root`, leaves
@@ -163,7 +168,10 @@ flowchart LR
 
 - [Boot-pool patch](boot-pool-patch/README.md) adapts TrueNAS middleware and
   UI behavior to expose the selected Path A or Path B storage safely. It also
-  explores TCG VM support when KVM is unavailable. See its [design guide](boot-pool-patch/docs/DESIGN-GUIDE.md)
+  explores TCG VM support when KVM is unavailable. It registers exact builds as
+  one adapter per build (`boot-pool-patch/supported-builds.json`), and `27.0.1`
+  is the current one (`v27-27.0.1`, nineteen patch targets); `27.0.0-RC.1` is
+  kept while installed hosts still reapply it. See its [design guide](boot-pool-patch/docs/DESIGN-GUIDE.md)
   and [consumer guide](boot-pool-patch/docs/CONSUMERS.md).
 - [Golden ISO](golden-iso/README.md) configures a source installation, captures
   its whole disk with a sibling secret TOML, and builds an unattended restore
@@ -174,7 +182,10 @@ flowchart LR
   and [consumer guide](golden-iso/docs/CONSUMERS.md).
 - [Vanilla ISO patcher](vanilla-iso-patcher/README.md) edits a stock TrueNAS
   installer to cap partition 3 and leave a free tail for Path B. It does not
-  create a data partition or pool. See its [consumer procedure](vanilla-iso-patcher/CONSUMERS.md)
+  create a data partition or pool. It builds the default `bounded` flavor and the
+  `unattended-relaxed` one from a checksum-pinned local ISO (a local input needs
+  `--expected-input-sha256`); the pinned input and output hashes live in
+  [COMPATIBILITY.md](vanilla-iso-patcher/COMPATIBILITY.md). See its [consumer procedure](vanilla-iso-patcher/CONSUMERS.md)
   and the shared [bounded-install notes](docs/CONSUMERS.md#reserve-boot-pool-size-during-install).
 - TrueNAS API and VM lifecycle operations are provided by
   [`truenas/tnt`](../../truenas/tnt/README.md). The former shared API client,
