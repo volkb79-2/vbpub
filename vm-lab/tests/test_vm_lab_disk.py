@@ -445,29 +445,77 @@ def test_a_guest_recorded_before_raw_bases_existed_resumes_as_qcow2(tmp_path):
 # --- status ------------------------------------------------------------------------------
 
 
-def test_status_prints_the_disk_format_and_file(host, tmp_path, capsys, monkeypatch):
-    guest = {
-        "Config": {"Labels": {GENERIC_PROFILE.vm_label: GENERIC_PROFILE.label_value}},
+def stopped_status_guest(state_dir: Path | None = None) -> dict:
+    labels = {GENERIC_PROFILE.vm_label: GENERIC_PROFILE.label_value}
+    if state_dir is not None:
+        labels[GENERIC_PROFILE.state_label] = vm_lab.state_identity(state_dir)
+    return {
+        "Config": {"Labels": labels},
         "State": {"Running": False, "Status": "exited", "ExitCode": 0},
         "HostConfig": {},
     }
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
-    (tmp_path / "disk.raw").write_bytes(RAW_BYTES)
-    assert vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(tmp_path))) == 0
-    result = json.loads(capsys.readouterr().out)
-    assert result["disk_format"] == "raw" and result["disk_file"] == str(tmp_path / "disk.raw")
 
+
+def record_status_identity(monkeypatch) -> list[Path]:
+    calls: list[Path] = []
+    original = vm_lab.state_identity
+
+    def identity(path: Path) -> str:
+        calls.append(path)
+        return original(path)
+
+    monkeypatch.setattr(vm_lab, "state_identity", identity)
+    return calls
+
+
+def test_status_prints_the_disk_format_and_file_for_a_matching_stopped_guest(tmp_path, capsys, monkeypatch):
+    state = tmp_path / "owned"
+    state.mkdir()
+    (state / "disk.raw").write_bytes(RAW_BYTES)
+    guest = stopped_status_guest(state)
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
+    identity_calls = record_status_identity(monkeypatch)
+    assert vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(state))) == 0
+    assert identity_calls == [state]
+    result = json.loads(capsys.readouterr().out)
+    assert result["disk_format"] == "raw" and result["disk_file"] == str(state / "disk.raw")
+
+
+def test_status_refuses_another_guests_state_directory_for_a_stopped_guest(tmp_path, capsys, monkeypatch):
+    owned = tmp_path / "owned"
+    owned.mkdir()
     other = tmp_path / "overlay-guest"
     other.mkdir()
     (other / "disk-overlay.qcow2").write_bytes(QCOW2_BYTES)
-    vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(other)))
-    result = json.loads(capsys.readouterr().out)
-    assert result["disk_format"] == "qcow2" and result["disk_file"] == str(other / "disk-overlay.qcow2")
+    guest = stopped_status_guest(owned)
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
+    with pytest.raises(RunnerError) as raised:
+        vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(other)))
+    message = str(raised.value)
+    assert "container 'deb1'" in message and str(other) in message
+    assert capsys.readouterr().out == ""
 
+
+def test_status_reports_no_disk_from_a_matching_empty_state_directory(tmp_path, capsys, monkeypatch):
     empty = tmp_path / "empty"
     empty.mkdir()
+    guest = stopped_status_guest(empty)
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
+    identity_calls = record_status_identity(monkeypatch)
     vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(empty)))
+    assert identity_calls == [empty]
     assert "disk_format" not in json.loads(capsys.readouterr().out)
+
+
+def test_status_refuses_a_missing_state_directory(tmp_path, capsys, monkeypatch):
+    missing = tmp_path / "missing"
+    guest = stopped_status_guest()
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
+    with pytest.raises(RunnerError) as raised:
+        vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(missing)))
+    message = str(raised.value)
+    assert "state directory is missing" in message and str(missing) in message
+    assert capsys.readouterr().out == ""
 
 
 # --- the guest script --------------------------------------------------------------------
