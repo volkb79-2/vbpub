@@ -5452,6 +5452,35 @@ corrected by measurement — the correction is the usable form):**
   documented recovery for this state; it is currently an improvisation, and killing by pid is exactly
   the operation the no-kill discipline makes hazardous.**
 
+### AGC-82 ADDENDUM — the RECOVERY PATH is documented from what WORKED, while the cause stays unattributed
+
+Measured 2026-12-22 on a live run (`L2-live-27.0.1`). The run's shell sat in `wchan=do_wait` on a backgrounded
+`timeout 2700 python3 -m http.server`, and the run was unreachable: `state` reported `status: done`, a queued
+steer returned `{"status":"queued"}` and could not land, and neither the `.done` marker nor a report existed.
+
+**What DID work, in this order — and the ORDER is the load-bearing part:**
+
+1. **Read `wchan` on the suspect shell**, do not infer from `SID == PID` or a cmdline pattern. `SID == PID`
+   on the child proves session escape ONLY. The parent's `wchan` is the test; `do_wait` means a `wait` is
+   outstanding somewhere.
+2. **Identify the exact child pid** and verify it is the one being waited on (`ps -o pid,ppid,comm --ppid <parent>`).
+3. **VERIFY THE ARTEFACT BEFORE KILLING.** The server was serving a bundle; killing it mid-serve is exactly
+   where data would be lost. Measured intact first: 43,185 B, `sha256 9c2c7109…`, and `tar tzf` listed all
+   five legacy patches. Only then:
+4. `kill <exact child pid>` — after which the parent's `do_wait` released, the parent exited, the port closed,
+   and the run's `tool_in_flight` went `None`, making the queued steer deliverable.
+
+**WHAT IS NOT ESTABLISHED, stated so it is not read as solved:** the general statement "a `wait` blocks in
+`do_wait`" explains every case we could CONSTRUCT (`true && setsid nohup X &` reaches the next line FREE;
+backgrounding the whole chain leaves the parent in `anon_pipe_read`; `bash -c 'X & echo next; exit 0'` returns
+in 0 s, so there is no implicit wait at shell exit) — but **it does not account for this live instance**, where
+the `wait` was never located and recovery came from killing the server, not from finding the culprit.
+**The cause of this instance is UNATTRIBUTED. Do not record it as understood.**
+
+**Why this belongs here rather than in a mechanism ticket:** a `timeout` wrapping a backgrounded server is a
+**blocked-but-alive** state that neither `.done` nor `state` expresses, and a supervisor deciding
+relaunch-vs-restart needs a documented path to it. The path above is usable NOW; the mechanism is not.
+
 ## AGC-83 — self-compaction has no "harness restart after compaction" mode: it always executes the resume
 
 **Status:** OPEN (filed 2026-12-22 by vbpub-truenas, at the operator's direction); Should-fix.
