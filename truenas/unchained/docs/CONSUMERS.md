@@ -6,10 +6,21 @@ Use the local runner when API or patch acceptance needs a TrueNAS host. The
 runner starts a separate Docker container in the configured background slice,
 not a QEMU process inside the interactive devcontainer. It requires the
 environment values `CGROUP_PARENT_DEV_BACKGROUND` and
-`DOCKER_NETWORK_INTERNAL`, a running host cgroup inspector with system D-Bus
-access, an existing image containing QEMU, and local OVMF code and variable
-template files. The caller selects these explicitly so an absent or stale
-image or firmware file cannot silently choose a different build.
+`DOCKER_NETWORK_INTERNAL`, an existing image containing QEMU, and local OVMF
+code and variable template files. The caller selects these explicitly so an
+absent or stale image or firmware file cannot silently choose a different build.
+
+In cockpit mode, `tcg_vm.py` also needs exactly one running host cgroup
+inspector labelled `io.vbpub.hostctx=1`. The inspector must expose the host
+cgroup v2 filesystem at `/sys/fs/cgroup` and the system D-Bus socket at
+`/run/dbus/system_bus_socket`; every mount at or below those paths must be
+read-only. The runner refuses a missing, writable, or duplicate inspector.
+It resolves the launched Docker container's systemd scope through that D-Bus
+socket and reads the host cgroup filesystem, so `start` needs neither a host PID
+namespace nor `/hostproc`. The exported `host_pid_cgroup` helper still reads
+`/hostproc/<pid>/cgroup` when another caller invokes it, but no current TrueNAS
+start path does. Use `--plain-host` to check the local systemd manager,
+`/sys/fs/cgroup`, and `/proc/<pid>/cgroup` directly instead.
 
 Storage layout (estate convention, see the repository `AGENTS.md`): each guest's
 state directory defaults to `<vm-lab folder>/<name>/`, where the `vm-lab` folder of
@@ -265,161 +276,79 @@ disk. The install succeeded with a 16 GiB partition 3; `sgdisk -v` passed and
 reported 3.5 GiB of free space on the disk. The other release builds have not
 had a live installation acceptance.
 
-## Setup
+## TrueNAS API and VM operations
 
-From `truenas/unchained`, install the in-repository CLI framework and the pinned
-official TrueNAS API client into the Python environment used to run these
-scripts:
+Installable TrueNAS API and VM lifecycle operations are owned by
+[`truenas/tnt`](../../../truenas/tnt/README.md). The former local
+`truenas-api.py`, `install-vm.py`, and `truenas_api_client.py` were retired
+under TN-02 after their supported workflows moved into `tnt`.
+
+From `truenas/unchained`, install the in-repository CLI framework and `tnt`, then
+create its paired private configuration files:
 
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -e ../../libraries/cli-extended
-python -m pip install -r requirements-api.txt
-cp truenas.toml.example truenas.toml
-cp .env.example .env
+python -m pip install -e ../../truenas/tnt
+cp ../../truenas/tnt/tnt.toml.example tnt.toml
+cp ../../truenas/tnt/tnt.secrets.toml.example tnt.secrets.toml
+chmod 600 tnt.toml tnt.secrets.toml
 ```
 
-Edit `truenas.toml` (schema version 1) with the `wss://HOST/api/current`
-endpoint, API-key username, and TLS verification choice. Put the API key in
-`.env` or export `TRUENAS_API_KEY` in the process environment. Keep `.env` and
-`truenas.toml` local; they are ignored by Git. Help and version output work
-before setup.
+Edit the host entry and matching secret entry as shown in the
+[`tnt` consumer guide](../../../truenas/tnt/docs/CONSUMERS.md#configure-multiple-hosts).
+Do not put an API key in `tnt.toml`. The pinned official client uses SCRAM over
+TLS. Uploads use the separate HTTPS `/_upload` endpoint with a Bearer
+credential and require a certificate-verified profile and the TrueNAS
+`FULL_ADMIN` role. No SSH or SFTP service is needed to stage files.
 
-Create an API key with the permissions needed for the selected operations.
-The official client uses SCRAM-SHA-512 on TrueNAS 26 and later. Image upload
-uses the separate HTTPS `/_upload` endpoint with the key as a Bearer
-credential, so `api.verify_ssl` must be `true` for the install workflow. The
-`filesystem.put` API method requires the TrueNAS `FULL_ADMIN` role. The tools
-do not need SSH or SFTP for staging image files.
-
-## Explore the API and storage
+Use reviewed reads and workflows instead of arbitrary API calls:
 
 ```bash
-./truenas-api.py info
-./truenas-api.py info --json
-./truenas-api.py methods vm.
-./truenas-api.py vms
-./truenas-api.py jobs
-./truenas-api.py watch-job 153
-./truenas-api.py watch-event vm.query --timeout-seconds 60
-
-./install-vm.py pools
-./install-vm.py datasets
-./install-vm.py datasets tank
+tnt dashboard --host lab --json
+tnt doctor --online --host lab
+tnt jobs list --host lab --json
+tnt storage pools --host lab --json
+tnt dataset list --host lab --json
+tnt vm list --host lab --json
+tnt vm show guest --host lab --json
 ```
 
-`pools` reports pool status, health, and capacity. `datasets` lists filesystem
-datasets and ZVOLs with their full dataset id, type, pool, relative path, and
-mountpoint. Use the `relative_path` shown by `datasets POOL` as the
-`--dataset` value; it is the full dataset path below that pool.
-Machine-readable `--json` output converts middleware date/time values to
-ISO-8601 strings. A TrueNAS boot pool is not a substitute for a data pool for
-VM images; a host with no data pools reports an empty list from `pools`.
-
-Generic API parameters are a JSON array of positional arguments. Mutating calls
-require `--effect mutating` and a confirmation:
+Stage and import a VM disk image where the host lists the optional conversion
+methods:
 
 ```bash
-./truenas-api.py call vm.query --effect read
-./truenas-api.py call vm.device.convert \
-  '[{"source":"/mnt/tank/images/debian.qcow2","destination":"/dev/zvol/tank/vms/debian/root"}]' \
-  --effect mutating --job --dry-run
+tnt files put debian-13-genericcloud-amd64.qcow2 /mnt/tank/images --host lab --allow-write
+tnt vm disk-image-size /mnt/tank/images/debian-13-genericcloud-amd64.qcow2 --host lab
+tnt vm create guest --host lab --memory 2048 --vcpus 2 \
+  --disk-zvol tank/vms/guest-boot --disk-size 34359738368 \
+  --nic-attach br0 --no-autostart --allow-write
+tnt vm disk-import guest --host lab \
+  --source /mnt/tank/images/debian-13-genericcloud-amd64.qcow2 \
+  --zvol tank/vms/guest-image --size auto --order 2 --allow-write
+tnt vm start guest --host lab --allow-write
 ```
 
-The declared effect is the caller's classification. The client does not
-consult method metadata to verify it. Use the versioned server schema before
-calling an unfamiliar method.
+`files put` searches the repository `iso` and `vm-images` folders through the
+repo path config and requires the source's matching `.sha256`; it never
+overwrites a remote file. Import requires a stopped VM with autostart off,
+refuses boot-pool targets, and keeps all artifacts after a failed conversion.
+The imported zvol must be new; use the boot-order option and `vm device
+update` to place it relative to the VM's existing disks.
+The import does not create cloud-init metadata or resize guest filesystems.
+Create and apply that metadata separately before expecting remote guest
+access.
 
-## Install a Debian cloud image
-
-1. Choose an official Debian cloud image for the guest architecture. For an
-   x86-64 TrueNAS host, a `generic-amd64` QCOW2 image is a virtual disk. Debian
-   also publishes raw cloud images and other architectures on its
-   [cloud image page](https://www.debian.org/distrib/).
-2. Choose an ONLINE pool and inspect existing dataset paths:
-
-   ```bash
-   ./install-vm.py pools
-   ./install-vm.py datasets tank
-   ```
-
-3. Select the dataset path under the pool where the uploaded source image will
-   live. The path is relative to the pool. Missing components are created as
-   filesystem datasets. Choose a new ZVOL name and a virtual size large enough
-   for the source image. The installer does not infer virtual capacity from a
-   compressed QCOW2 file's byte size.
-4. Select a bridge or MACVLAN parent from
-   `vm.device.nic_attach_choices`, then review a dry-run plan:
-
-   ```bash
-   ./install-vm.py install debian13 \
-     --source-image ./debian-13-generic-amd64.qcow2 \
-     --pool tank \
-     --dataset vm-images/debian13 \
-     --zvol-name root \
-     --disk-size-gib 32 \
-     --memory-mib 2048 \
-     --vcpus 2 \
-     --nic-attach br0 \
-     --dry-run
-   ```
-
-5. Run the same command without `--dry-run`; confirm the operation when
-   prompted. The installer creates missing filesystem datasets, reads the
-   selected dataset's actual mountpoint from TrueNAS, uploads the local image
-   over verified HTTPS, creates the VM-managed ZVOL, converts the uploaded
-   image directly into that ZVOL, and attaches the network interface. Add
-   `--start` to start the VM and wait for `RUNNING`, or start it later with
-   `./install-vm.py start VM_ID`.
-6. Provide the Debian cloud image's cloud-init user-data and metadata through a
-   separately staged NoCloud seed or another guest-provisioning method. This
-   installer does not create a seed, set a guest password, or create a user.
-   Without guest provisioning, a successfully booted image may not be
-   remotely accessible.
-
-The QCOW2 image is not ISO media. It is transferred as a local file, then
-converted into a ZVOL used as the VM disk. TrueNAS's `filesystem.put` API job
-can also upload an ISO file, but this install command only converts virtual
-disk formats. To boot an ISO, a separate workflow must create a VM CD-ROM
-device pointing to the uploaded ISO and arrange an installer/unattended
-installation path.
-
-The upload and VM workflow is multi-step, not transactional. On failure the
-CLI reports the current stage plus any created datasets, uploaded image path,
-ZVOL, and VM id. It does not automatically remove artifacts because cleanup
-could delete operator data. The ZVOL size is an explicit input; if it is too
-small for the virtual source disk, TrueNAS conversion fails after earlier
-artifacts may already exist.
-
-Firmware choices are `UEFI` (default) and `UEFI_CSM`. The installer otherwise
-uses the host's default guest architecture. It does not resize guest
-partitions/filesystems or create cloud-init metadata.
-
-## Manage VM lifecycle
-
-```bash
-./install-vm.py list
-./install-vm.py status VM_ID
-./install-vm.py start VM_ID --timeout-seconds 180
-./install-vm.py watch VM_ID --until RUNNING --timeout-seconds 180
-./install-vm.py stop VM_ID
-./install-vm.py delete VM_ID
-```
-
-`watch --until` accepts `RUNNING`, `STOPPED`, or `SUSPENDED`. The default stop
-requests a graceful shutdown and follows the TrueNAS job's progress and
-completion. `stop --force` requests forced power-off. VM deletion requires
-confirmation and is allowed by default only after TrueNAS reports `STOPPED`.
-If status is null or the VM is running/suspended, stop it or pass `--force`
-after reviewing the state. Deletion retains storage by default; add
-`--delete-zvols` only when TrueNAS-managed ZVOLs should also be removed. The
-uploaded source image remains in the selected dataset and needs separate
-cleanup.
-
-Progress-reporting commands accept `--progress` with `auto`, `tty`, `plain`,
-`quiet`, or `rawjson`. `auto` is the default and selects a terminal or plain
-stream based on the output destination.
+VM stop, poweroff, suspend, delete, and device changes are reviewed plans.
+Destructive operations require `--confirm` with the exact displayed target;
+deleting a backing zvol needs a second confirmation naming the zvol. See the
+full [VM and disk-import examples](../../../truenas/tnt/README.md#use), the
+[`tnt` consumer guide](../../../truenas/tnt/docs/CONSUMERS.md#run-the-core-workflows),
+and its [lifecycle design](../../../truenas/tnt/docs/DESIGN.md#vm-and-container-lifecycle-contracts).
+The retired generic arbitrary-call and arbitrary-event verbs have no `tnt`
+replacement; add a reviewed, tested workflow when a specific operation is
+needed.
 
 ## Reapply the v27 adapter and verify reboot/import
 
@@ -467,12 +396,14 @@ for the complete recovery workflow and the
 ## Version scope
 
 These scripts require the modern `/api/current` JSON-RPC endpoint and target
-TrueNAS v27. The generic client passed a live smoke test against TrueNAS
-`27.0.0-RC.1` in both local QEMU and the Netcup host. The local test covered
-API-key authentication, runtime method discovery, event subscription, and one
-job's progress/completion. The Netcup test covered API-key authentication,
-`system.info`, and pool, dataset, and VM queries. VM installation has not been
-end-to-end tested with the Debian cloud-image upload workflow. Separate
+TrueNAS v27. Before TN-02, the retired generic client passed a live smoke test
+against TrueNAS `27.0.0-RC.1` in both local QEMU and the Netcup host. The local
+test covered API-key authentication, runtime method discovery, event
+subscription, and one job's progress/completion. The Netcup test covered
+API-key authentication, `system.info`, and pool, dataset, and VM queries. The
+`tnt` workflows carry the reviewed versions of that transport and behavior;
+VM disk-image import has not been end-to-end tested with the Debian cloud-image
+upload workflow. Separate
 patched-host tests created and started a TrueNAS VM through QEMU TCG; they did
 not boot the guest OS, select actual KVM, or exercise client share access.
 VM schemas have been reviewed against v28 docs, which are currently Preview.

@@ -616,9 +616,11 @@ limits. That path does not need a host PID namespace or writable access to host
 cgroups.
 `--plain-host` instead checks the loaded slice with the local systemd manager,
 reads `/sys/fs/cgroup` directly, and verifies the launched container through
-`/proc/<pid>/cgroup`. The TrueNAS live gate still resolves guest placement with
-`host_pid_cgroup` in cockpit mode, which reads `/hostproc/<pid>/cgroup` and so
-still needs `/hostproc` from the inspector.
+`/proc/<pid>/cgroup`. The current TrueNAS start path also resolves guest
+placement with the system D-Bus scope, so it does not read `/hostproc`.
+`host_pid_cgroup` remains available to callers that explicitly need a PID
+mapping; that helper reads `/hostproc/<pid>/cgroup` and requires the inspector
+to expose `/hostproc` read-only.
 
 All profiles share one start lock (in the repository's common Git directory, or
 in `--lock-dir` / `VM_LAB_ADMISSION_LOCK_DIR` from an installed wheel)

@@ -390,10 +390,22 @@ class Cache:
 
     # -- COMPLETE marker
     def _complete(self, key: str) -> dict[str, Any] | None:
+        """The verified manifest of *key*. ``None`` means no marker can exist at the key path (it is absent, or it is
+        not a directory, which ``ensure`` refuses) or the marker's content is malformed: a key that is not published.
+        Any other ``OSError`` means the marker exists but cannot be read, so the state is indeterminate and is raised
+        as ``BackendFailed``: folding it into "not published" would let an unreadable published key be rebuilt over
+        or removed by GC as if it were an incomplete build."""
+        path = os.path.join(self.key_path(key), "COMPLETE")
         try:
-            with open(os.path.join(self.key_path(key), "COMPLETE"), encoding="utf-8") as handle:
+            with open(path, encoding="utf-8") as handle:
                 document = json.load(handle)
-        except (OSError, ValueError):
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError as exc:
+            raise BackendFailed(
+                "complete-read", exc.errno, path, getattr(exc, "strerror", None) or str(exc)
+            ) from exc
+        except ValueError:
             return None
         if not isinstance(document, dict) or document.get("format") != COMPLETE_FORMAT or document.get("key") != key:
             return None
@@ -680,9 +692,20 @@ class Cache:
             if state == "invalid":
                 return CacheGcItem(name, "kept", ".lease is not a regular file or cannot be opened")
             try:
-                if self._complete(key) is None:
+                try:
+                    document = self._complete(key)
+                except BackendFailed as exc:
+                    # indeterminate, not unpublished: never GC-eligible while the marker cannot be read
+                    return CacheGcItem(name, "kept", f"cannot read COMPLETE: {exc}")
+                if document is None:
                     self._remove_entry(name)
                     return CacheGcItem(name, "removed", "no valid COMPLETE")
+                if state == "none":
+                    return CacheGcItem(
+                        name, "kept",
+                        f"published key {key!r} has no .lease pathname; a live lessee may still hold its flock on "
+                        "the unlinked inode, so a missing pathname is not proof of zero holders",
+                    )
                 idle = self._idle_seconds(key)
                 if idle < idle_seconds:
                     return CacheGcItem(name, "kept", f"idle {idle:.0f}s")

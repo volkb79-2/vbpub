@@ -32,6 +32,7 @@ def test_supported_build_manifest_covers_only_exact_registered_adapters() -> Non
     assert set(builds) == {
         "27.0.0-RC.1",
         "27.0.0-MASTER+20261029-173417",
+        "27.0.1",
         "28.0.0-MASTER+20261029-175210",
     }
     for version, build in builds.items():

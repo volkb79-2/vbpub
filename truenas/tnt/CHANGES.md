@@ -3,11 +3,19 @@
 ## [Unreleased]
 
 ### Changed
+- TN-02: `truenas/tnt` is now the single owner of TrueNAS API and VM lifecycle
+  frontends. The superseded `scripts/truenas/truenas-api.py`,
+  `install-vm.py`, and `truenas_api_client.py` plus their local config
+  examples and test are removed; golden-image step 1 validates its generated
+  API key through `tnt.profile` and `tnt.transport`.
 - TNT-59/TNT-61 (RP-03): ISO, base-image and VM-state folders come from the repository path config through the `cowtree` resolver (`tnt/_paths.py` is the one place that asks): `iso`, `vm-images`, `vm-lab` (project `truenas/tnt`) and `downloads`; a copy of tnt outside a checkout refuses with one line naming the missing config. The plain VM-state placeholder moved from `artifacts/vm-lab/` to `vm-lab/`.
 - `tnt files put NAME` takes a plain file name from the `iso` folder, else `vm-images`, else the flat `downloads/` top level (kept as a fallback for a file that is still flat; the old files themselves have moved into `iso/` and `vm-images/`, RP-06); the same traversal refusals as before, the refusal lists the folders searched and the plan names the folder (`Upload <folder>/<name>`). The `files put` help text now names the `iso` and `vm-images` folders of `cowtree.toml` instead of the old flat folder, and `docs/cli-surface.json` / `docs/CLI-SPEC.md` are regenerated with `cli-extended surface sync` (RP-06 follow-up, TNT-61).
 - RP-06: `tnt/_paths.py` refuses a repository that still holds only the pre-rename config file with cowtree's own one-line migration hint (`git mv <old> cowtree.toml`) instead of "not found"; `downloads/iso/` and `downloads/vm-images/` are committed placeholder folders (README + `.gitignore`), so a fresh checkout has them and the old files no longer sit flat in `downloads/`
 - `run-gate.toml` lanes `r0-r1`, `ux-focused`, `live-v27` and `live-update` put `{worktree}/libraries/cowtree/src` on the pytest PYTHONPATH (`tnt/_paths.py` imports `cowtree`; the run-gate-project estate guard was red on `main`); `PYTHONDONTWRITEBYTECODE=1` is exported just before the pytest command instead of set inline, with the same effect on pytest
 - Tests: the old-config-name test now goes through `tnt._paths` (the consumer's refusal), and the hardening test scans `tnt/_paths.py` for VM-state constants (`TNT_VM`, `VM_LAB...`) again, as it scans the other sources
+
+### Fixed
+- F5: `tnt files put` falls through to a lower-priority source only when a higher-priority folder is **confirmed absent**. A folder that cannot be inspected (an OS access or I/O error, or a path component that is not a directory), a folder path that exists but is not a directory, or a candidate file that cannot be inspected, is refused with `upload-source` naming that folder and the file, instead of uploading a same-named file from `vm-images/` or the flat `downloads/` top level. A genuinely absent folder still falls back, and the "does not exist in any searched folder" refusal keeps its old shape.
 
 <!-- cmru: release history -->
 
