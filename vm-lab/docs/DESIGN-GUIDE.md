@@ -136,8 +136,12 @@ unreachable daemon, or any other unrecognised nonzero result refuses the start;
 only Docker's exact typed absence diagnostic permits the state mutation. The
 same result is reused later in the start sequence rather than reclassified.
 Failed-start cleanup likewise treats only that typed absence as confirmed:
-unknown state attempts `docker kill`/`docker rm` and reports the inspect
-diagnostic instead of claiming the guest is absent.
+every indeterminate inspect result enters one shared force-cleanup path that
+attempts `docker kill` and `docker rm` and reports the inspect, kill and
+removal diagnostics. Indeterminate includes a nonzero inspect, a raised
+exception or timeout, malformed JSON, and valid JSON whose `State.Running`
+shape is wrong. Cleanup claims removal only after a checked zero `docker rm`
+exit or Docker's exact typed absence.
 
 Why not hash the pathname and `st_dev`/`st_ino`: the allocator may hand the same
 coordinates to a replacement directory at the same pathname after deletion.
