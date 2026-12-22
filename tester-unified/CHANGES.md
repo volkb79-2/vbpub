@@ -4,6 +4,16 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
+### Changed
+- feat(tester-unified): the cli-extended pin is the committed `resolved` record of
+  `[versions.targets."github-release.cli-extended"]` (KI-250), not the Dockerfile's `ARG` text.
+  `build-image.sh` passes the record's `url` + `sha256` as the build args, so a plain rebuild picks
+  up a newly resolved release with no Dockerfile edit; the `ARG` defaults stay as the fallback pin
+  and the fallback label source. Refreshing the record is an explicit
+  `cmru versions resolve <project> --target github-release.cli-extended`, and
+  `cmru versions drift --image REF` compares an image's `org.vbpub.cli-extended.wheel-sha256` label
+  with the record, exiting 4 on a disagreement.
+
 ### Fixed
 - fix(tester-unified): the `build-image.sh` refusal text no longer contains the literal
   `CGROUP_PARENT_DEV_GATES or --cgroup-parent is required`; `0a5312771` (2026-12-13) replaced it

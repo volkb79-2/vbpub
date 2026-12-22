@@ -177,6 +177,55 @@ manifest can opt into a Jinja2 output without adding a runtime dependency to ord
 See the consumer guide for output paths, template context, credential variable names, and the
 exact registry timestamp evidence.
 
+### A release asset is a source; the release's pointer is not
+
+A tool this estate builds is published to a *versioned* GitHub Release, never to an index:
+`cli-extended` is unclaimed on PyPI, and resolving it from there would be a
+dependency-confusion hole (CX-D2). The resolver therefore treats the release itself as the
+registry. Its tag names the version, its wheel asset names the file, and the `.sha256` sidecar
+uploaded beside the wheel states the digest.
+
+The obvious shortcut is the release's `latest.json` pointer, and it is rejected for one
+structural reason: the pointer and the bytes it names arrive over the same TLS channel, so the
+pointer can only vouch for itself. A resolve that reads it records a claim, not a fact. Instead
+the resolver downloads the asset it just selected and requires the bytes to hash to what the
+sidecar states -- so the recorded `sha256` is the digest of bytes that were verified in this
+process. That is also why the committed record carries `asset`, `url` and `sha256` rather than
+an OCI `digest`: a wheel is addressed by a file inside a release, not by a registry manifest.
+
+Cost is bounded deliberately. A single-source release target stops at the newest age-eligible
+version (`cutoff`, the same stop rule the OCI scan uses), so one resolve lists releases and
+downloads exactly one wheel; a listing still full after `MAX_RELEASE_PAGES` is refused instead
+of silently truncated, because a truncated listing would report an older release as the newest
+compatible one. `internal = true` on this source kind derives the zero age window exactly as
+`oci.internal` does: this estate adopts its own tools at their release.
+
+**Consumption, not resolution, is the consumer's job.** cmru resolves and records; the build
+reads the record. `tester-unified/build-image.sh` passes the record's URL and sha256 as the
+Dockerfile's `CLI_EXTENDED_WHEEL_URL` / `CLI_EXTENDED_WHEEL_SHA256` build args, so a plain
+rebuild picks up a newly resolved release with no Dockerfile edit. What stays explicit: nothing
+makes the pin self-updating. A newer release reaches the image only after someone runs
+`cmru versions resolve` and commits the record -- and the Dockerfile ARGs remain as the
+fallback pin (and the fallback LABEL source) for a checkout that has no record yet.
+
+### The drift check compares a label, not a default
+
+The failure that motivated KI-250 was not a wrong pin. The Dockerfile said 0.8.1 while the
+deployed image carried 0.8.0, and *nothing* reported it -- a resolver default cannot detect that
+history, because both values were legitimate at different times. What could detect it is a
+comparison of two recorded facts about the same artifact: the label the image carries
+(`org.vbpub.cli-extended.wheel-sha256`, written at build time) and the `sha256` the committed
+`resolved` block names. `cmru versions drift --image REF` reads that label with one
+`docker image inspect` and compares it with the record, reporting both values.
+
+Two design choices follow. A *missing* label, an image the daemon cannot find, and a `docker`
+that is not on `PATH` are different answers: the first two are a mismatch (the image is not the
+one the record describes), the third is a prerequisite failure (exit 3), because "I could not
+look" must never be reported as "nothing is wrong". And a run that finds no checkable target is
+refused rather than passed: an empty comparison that exits 0 is a false certification. A
+mismatch exits `4` (`REFUSED`) rather than warning, and that is the point -- a warning is what
+the ten-day drift had.
+
 ## Top-level version compatibility
 
 CMRU keeps its version verb and also accepts cmru --version at the top level.
