@@ -11,7 +11,16 @@ Rationale: `docs/design/agctl/DESIGN.md` **sections 6 and 6a** (controller conte
 
 The block lands in **the HANDOFF.md the reader will actually open** — and the verb of §3a PREPENDS it, numbered, newest first; you never append it by hand. For a profile-driven controller that is `<topic>/HANDOFF.md` (e.g. `.controller-state/agctl/HANDOFF.md`); for the main controller it is its OWN session directory — `.controller-state/sessions/<dir>/HANDOFF.md`, resolved through `.controller-state/sessions/index.tsv` — and the central `.controller-state/HANDOFF.md` is **frozen pre-migration lineage**, not the target. `resume-read.sh` decides from the file, not from a list: a topic that keeps a HANDOFF.md with a `## RESUME HERE #N` block gets it read, one without gets none.
 
-**"NEVER BY HAND" APPLIES TO EVERY REWRITE, INCLUDING THE BLOCK-ONLY CASE — so if you only want to add a block and not compact, WAIT for the tool, do not improvise a shell rewrite** (CTL-157, measured: a session did `{ cat block; tail -n +2 $H; } > new && mv`, which chopped an existing `## RESUME HERE #57` header because `tail -n +2` strips line 1 unconditionally, then a dead `head -1` variable meant it was dropped twice). The hazards a hand-rewrite reintroduces are exactly the ones the verb removes: a non-atomic `>` write (a failed `mv` leaves half a handover) and an unchecked number. **THE STANDALONE VERB NOW EXISTS — use it (CTL-157, shipped 2026-12-22):**
+**"NEVER BY HAND" APPLIES TO EVERY REWRITE, INCLUDING THE BLOCK-ONLY CASE — so if you only want to add a block and not compact, WAIT for the tool, do not improvise a shell rewrite** (CTL-157, measured: a session did `{ cat block; tail -n +2 $H; } > new && mv`, which chopped an existing `## RESUME HERE #57` header because `tail -n +2` strips line 1 unconditionally, then a dead `head -1` variable meant it was dropped twice). The hazards a hand-rewrite reintroduces are exactly the ones the verb removes: a non-atomic `>` write (a failed `mv` leaves half a handover) and an unchecked number. **ONE ORDERING RULE, measured the hard way (CTL-159):** `ctl handoff --block-file` and `ctl compact`
+cannot both carry the SAME block. If you prepend #N with the verb and then hand #N to `ctl compact`, the
+compact is REFUSED `ALREADY APPLIED` — correctly, because AGC-62 exists to stop a second compaction of a
+pane the first run just freed, and the two cases are indistinguishable from the state dir (both arrive
+with the block already in the file, and no record there says a launch happened). **The way out is ONE
+flow with TWO blocks:** prepend the block that orients the session now, then give `ctl compact` the NEXT
+number (#N+1) as new work. Or simply use `ctl compact --spec` and let it write the block itself. What
+you must not do is prepend #N and then compact #N.
+
+**THE STANDALONE VERB NOW EXISTS — use it (CTL-157, shipped 2026-12-22):**
 
 ```
 ctl handoff --block-file <PATH>     # prepend ONE block; no pane, no STATE rotation, no compaction
