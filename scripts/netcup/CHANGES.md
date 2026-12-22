@@ -7,9 +7,9 @@ All notable changes to scripts/netcup are recorded here.
 ### Fixed
 - 2026-12-22: debian-install-v2 bundles now return
   `<state_dir>/stage1_done` as `completionMarker`, proving only that the
-  customScript's stage-one work finished before its stage-two reboot. A live
-  install whose declared marker is not observed now exits 1 after monitoring
-  instead of silently returning success.
+  customScript's stage-one work finished and its reboot was scheduled or
+  explicitly deferred. A live install whose declared marker is not observed
+  now exits 1 after monitoring instead of silently returning success.
 - `remote-gate.py collect` applies the same commit binding as the controller
   wrapper: a `PASS` is accepted only when `job.log` contains the runner's whole
   timestamped line `^<UTC timestamp> checkout <path> at <sha>$` for this run's

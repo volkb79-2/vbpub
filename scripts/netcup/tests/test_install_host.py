@@ -1635,6 +1635,10 @@ def test_unobserved_stage1_marker_fails_the_install_command(
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(install_host_mod, "_wait_for_completion_marker", marker_never_appears)
+    identity = task_dir / "controller-key"
+    public_key = Path(f"{identity}.pub")
+    identity.write_text("private placeholder\n", encoding="utf-8")
+    public_key.write_text("ssh-ed25519 AAAAfakekey vbpub-test\n", encoding="utf-8")
     client = fake_client(get_responses=[{"state": "FINISHED"}], allow=("get",))
     observed = install_host_mod.monitor_task(
         client,
@@ -1651,7 +1655,13 @@ def test_unobserved_stage1_marker_fails_the_install_command(
 
     run = run_install_host(
         install_host_mod,
-        ["wizard", "--yes", "--monitor", "--completion-marker", marker, "--image", "2"],
+        [
+            "wizard", "--yes", "--monitor",
+            "--completion-marker", marker,
+            "--image", "2",
+            "--ssh-identity-file", str(identity),
+            "--local-controller-key", "remove",
+        ],
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,
         capsys=capsys,
@@ -1663,6 +1673,72 @@ def test_unobserved_stage1_marker_fails_the_install_command(
     assert run.status == 1
     assert f"customScript completion marker {marker!r} was not observed" in run.err
     assert marker_error in run.err
+    assert identity.exists()
+    assert public_key.exists()
+
+
+@pytest.mark.parametrize(
+    ("state", "expected_error"),
+    [
+        (
+            "ERROR",
+            "task ended in state ERROR; the declared customScript completion marker was not observed",
+        ),
+        (
+            "FINISHED",
+            "no SSH host was available to observe the declared customScript completion marker",
+        ),
+    ],
+)
+def test_terminal_task_without_observed_marker_fails_the_install_command(
+    install_host_mod, tmp_path, monkeypatch, capsys, fake_client,
+    state, expected_error,
+):
+    marker = str(tmp_path / "bootstrap" / "stage1_done")
+    (tmp_path / "bootstrap").mkdir()
+    monkeypatch.chdir(tmp_path)
+    client = fake_client(get_responses=[{"state": state}], allow=("get",))
+    observed = install_host_mod.monitor_task(
+        client,
+        "task-1",
+        poll_interval=1.0,
+        ssh_host=None,
+        attach_custom_script=False,
+        completion_marker=marker,
+        completion_wait_seconds=1.0,
+    )
+    assert observed["custom_script_completed"] is False
+    assert observed["custom_script_completion_marker"] == marker
+    assert observed["custom_script_completion_error"] == expected_error
+
+    run = run_install_host(
+        install_host_mod,
+        ["wizard", "--yes", "--monitor", "--completion-marker", marker, "--image", "2"],
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        capsys=capsys,
+        fake_client=fake_client,
+        scenario="gather",
+        monitor_calls=[],
+        monitor_result=observed,
+    )
+    assert run.status == 1
+    assert expected_error in run.err
+
+
+def test_completion_enforcement_uses_the_observed_flag(install_host_mod):
+    marker = "/var/lib/vbpub/bootstrap/stage1_done"
+    install_host_mod._enforce_custom_script_completion({
+        "custom_script_completed": True,
+        "custom_script_completion_marker": marker,
+        "custom_script_completion_error": "stale error",
+    })
+    with pytest.raises(CliFailure, match="no completion observation error was recorded"):
+        install_host_mod._enforce_custom_script_completion({
+            "custom_script_completed": False,
+            "custom_script_completion_marker": marker,
+            "custom_script_completion_error": "",
+        })
 
 
 def test_parse_args_exposes_only_long_help(install_host_mod, monkeypatch, capsys):

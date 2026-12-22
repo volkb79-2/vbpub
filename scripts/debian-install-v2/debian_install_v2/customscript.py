@@ -132,12 +132,14 @@ def build_customscript_bundle(
 ) -> dict[str, Any]:
     """Return validated v2 settings and a paste-ready cloud-init command.
 
-    ``completionMarker`` is the path the customScript's caller may wait for. The
-    installer writes it at the end of stage one, before the reboot that starts
-    stage two, so observing it proves the customScript finished but proves
-    nothing about stage two. Writing it yourself is harmless but proves nothing.
-    It must never be treated as proof that stage two ran; the installer-only
-    stage-two truth is ``stage2_installer_complete``.
+    ``completionMarker`` is the path the customScript's caller may wait for. It
+    is the positive ``ConditionPathExists`` of the stage-two unit, so callers
+    must NOT write it. The installer leaves it in place only after stage-one
+    setup and reboot scheduling have succeeded. When automatic reboot is deferred
+    (``NEVER_REBOOT`` or ``AUTO_REBOOT_AFTER_STAGE1=no``), stage two instead
+    waits for a manual resume. Observing the marker proves stage one completed
+    but proves nothing about stage two; the installer-only stage-two truth is
+    ``stage2_installer_complete``.
 
     ``repo_commit`` pins the exact commit the host runs: the bootstrap URL names
     it and ``REPO_COMMIT`` makes bootstrap-remote.py fetch and verify that commit

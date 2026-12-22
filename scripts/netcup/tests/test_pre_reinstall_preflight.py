@@ -523,11 +523,52 @@ def test_wizard_argv_uses_explicit_ssh_key_ids_and_reviewed_commit_hash(tmp_path
     preflight = _load_preflight()
     argv = preflight._wizard_argv(
         "v1001", tmp_path / "bundle.json", tmp_path / "run",
+        completion_marker="/var/lib/vbpub/bootstrap/stage1_done",
         ssh_key_ids=[31415, 27182], dry_run=False,
     )
     assert argv.count("--ssh-key-id") == 2
     assert argv[argv.index("--ssh-key-id") + 1] == "31415"
     assert argv[argv.index("--ssh-key-id", argv.index("--ssh-key-id") + 1) + 1] == "27182"
+
+
+def test_wizard_argv_passes_the_validated_nondefault_completion_marker(tmp_path):
+    preflight, config_path, _bundle_path = _build_valid_inputs(tmp_path)
+    config_data = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    config_data["state_dir"] = "/var/lib/custom-state"
+    custom_config_path = tmp_path / "custom-state.json"
+    custom_config_path.write_text(json.dumps(config_data), encoding="utf-8")
+
+    package_root = NETCUP_DIR.parent / "debian-install-v2"
+    sys.path.insert(0, str(package_root))
+    try:
+        from debian_install_v2.config import load_config
+        from debian_install_v2.customscript import build_customscript_bundle
+    finally:
+        sys.path.remove(str(package_root))
+    config = load_config(str(custom_config_path))
+    bundle_path = tmp_path / "custom-state-bundle.json"
+    bundle_path.write_text(
+        json.dumps(build_customscript_bundle(
+            config,
+            repo_branch="main",
+            controller_ssh_placeholder=True,
+            repo_commit=PIN,
+        )) + "\n",
+        encoding="utf-8",
+    )
+    checked = preflight.validate_bundle(
+        "v1001", custom_config_path, bundle_path,
+        disk_size="512GiB", root_start_sector=2_500_608, root_number=3,
+        repo_branch="main",
+    )
+    argv = preflight._wizard_argv(
+        "v1001", bundle_path, tmp_path / "run",
+        completion_marker=checked.bundle["completionMarker"],
+        ssh_key_ids=[31415], dry_run=False,
+    )
+
+    assert argv[argv.index("--completion-marker") + 1] == checked.bundle["completionMarker"]
+    assert checked.bundle["completionMarker"] == "/var/lib/custom-state/stage1_done"
 
 
 def test_wizard_stream_logs_task_id_immediately_and_interrupt_prints_follow_up(tmp_path, capsys):

@@ -302,9 +302,9 @@ customScript owns any remote key cleanup. If its JSON bundle declares a
 `--local-controller-key remove`; without one, the local key is kept. The marker
 must be written after the remote work it certifies has finished. For
 debian-install-v2 it is `<state_dir>/stage1_done`: it proves the customScript's
-stage-one work finished immediately before the stage-two reboot, not that stage
-two ran. If monitoring finishes without observing the declared marker, the
-command exits 1 and retains the local key for diagnosis.
+stage-one work finished and its reboot was scheduled or explicitly deferred,
+not that stage two ran. If monitoring finishes without observing the declared
+marker, the command exits 1 and retains the local key for diagnosis.
 
 Host/local policy (2x2): host `remove` + local `retain` (default), host `remove`
 + local `remove`, and host `retain` + local `retain` are valid. Host `retain` +

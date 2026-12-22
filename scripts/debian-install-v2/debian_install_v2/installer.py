@@ -6597,6 +6597,10 @@ MaxFileSec=1month
         )
 
     def _install_stage2(self) -> None:
+        marker = Path(self.config.state_dir) / STAGE1_COMPLETE_MARKER
+        # A retry in the same state directory must not reuse stale evidence.
+        if not self.actions.dry_run:
+            marker.unlink(missing_ok=True)
         python = shutil.which("python3") or "/usr/bin/python3"
         # installer.py lives at .../debian-install-v2/debian_install_v2/
         # installer.py, so parents[1] is the install directory: it holds the
@@ -6700,16 +6704,33 @@ MaxFileSec=1month
         )
         self.actions.write_file(f"/etc/systemd/system/{FAILED_UNIT_NAME}", failed_service)
         self.actions.write_file("/etc/systemd/system/vbpub-bootstrap-stage2.service", service)
-        # This is the bundle's advertised caller completionMarker, outside the
-        # installer's stage-two completion state. It is written last in stage
-        # one, immediately before reboot, so a poller that sees it knows the
-        # reboot-crossing stage-two work has not started yet.
-        marker = Path(self.config.state_dir) / STAGE1_COMPLETE_MARKER
-        if not self.actions.dry_run:
-            marker.touch(mode=0o600)
         self._run(["/usr/bin/systemctl", "daemon-reload"], "reload stage2 unit")
         self._run(["/usr/bin/systemctl", "enable", "vbpub-bootstrap-stage2.service"], "enable stage2 unit")
-        self._mark_step("stage2_unit", "success", f"{self.config.stage2_output}; {credential_note}")
+        # The bundle's advertised caller completionMarker is written only
+        # after every setup step that can fail has succeeded. Its positive
+        # ConditionPathExists starts stage two, so a failed retry must never
+        # leave this evidence behind.
+        if not self.actions.dry_run:
+            marker.touch(mode=0o600)
+        try:
+            self._mark_step("stage2_unit", "success", f"{self.config.stage2_output}; {credential_note}")
+        except BaseException:
+            self._remove_stage1_complete_marker()
+            raise
+
+    def _remove_stage1_complete_marker(self) -> None:
+        if self.actions.dry_run:
+            return
+        (Path(self.config.state_dir) / STAGE1_COMPLETE_MARKER).unlink(missing_ok=True)
+
+    def _install_stage2_and_reboot(self) -> None:
+        """Finish stage one, removing the positive marker if reboot setup fails."""
+        try:
+            self._install_stage2()
+            self._reboot()
+        except BaseException:
+            self._remove_stage1_complete_marker()
+            raise
 
     def _mark_step(self, name: str, status: str, detail: str = "") -> None:
         """Record a step, and - only when telegram_verbose_progress is on -
@@ -7051,8 +7072,7 @@ MaxFileSec=1month
         if self._is_btrfs_root():
             self._mark_btrfs_stage1_layout_skips()
             self._configure_control_plane_memory_min()
-            self._install_stage2()
-            self._reboot()
+            self._install_stage2_and_reboot()
             return
         # First validate any root shrink while the old swap backing is still
         # present. In particular, do not let deleting a swapfile lower the
@@ -7081,8 +7101,7 @@ MaxFileSec=1month
         self._configure_root_cap_boot_guards()
         self._plan_root_shrink(root_shrink_plan)
         self._configure_control_plane_memory_min()
-        self._install_stage2()
-        self._reboot()
+        self._install_stage2_and_reboot()
 
     def _mark_btrfs_stage1_layout_skips(self) -> None:
         """Record the one stage-one layout step a btrfs root cannot do.

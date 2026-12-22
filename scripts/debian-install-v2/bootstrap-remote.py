@@ -96,7 +96,9 @@ merged in last (wins over the named vars above):
              controller's own ephemeral, per-host bootstrap key. Installed as
              the very first stage1 step (before this key's own registration
              with the provider is even guaranteed to have taken effect) and
-             removed again after the install COMPLETES (stage2_done) unless
+             removed again when the stage-two compatibility/cleanup trigger
+             (stage2_done) appears; stage2_installer_complete is the
+             authoritative stage-two completion evidence. Unless
              RETAIN_CONTROLLER_SSH_KEY=yes (yes|no, default no) keeps it for
              post-reboot controller access. Never removed on a failed install. Leave unset to skip entirely; the
              operator's own persistent access key is never touched by this
