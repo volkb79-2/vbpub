@@ -298,7 +298,9 @@ def test_another_verb_is_not_refused_for_root(monkeypatch, tmp_path, capsys):
             "Labels": {
                 GENERIC_PROFILE.vm_label: GENERIC_PROFILE.label_value,
                 # Match this state directory so the status identity check passes.
-                GENERIC_PROFILE.state_label: vm_lab.state_identity(tmp_path),
+                GENERIC_PROFILE.state_label: vm_lab.initialize_state_identity(
+                    tmp_path, allow_existing_state=True
+                ),
             }
         },
         "State": {"Running": False, "Status": "exited", "ExitCode": 0},

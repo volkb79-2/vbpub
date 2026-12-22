@@ -253,7 +253,7 @@ reads the armed interface back out of the marker file.
 
 ## VML-BL-36 — `status` reports another guest's disk for a stopped container
 
-**State:** fixed · **Severity:** medium · **Owner:** rollback · **Links:** vm-lab/src/vm_lab/core.py (`cmd_status`), vm-lab/tests/test_vm_lab_disk.py, DR-193
+**State:** OPEN (still after round 7) · **Severity:** medium · **Owner:** rollback · **Links:** vm-lab/src/vm_lab/core.py (`cmd_status`, state identity), vm-lab/tests/test_vm_lab_disk.py, DR-193
 
 **Problem.** `cmd_status` reads the disk fields from the `--state-dir` it was handed (`describe_state_disk`,
 over an unrelated `state_dir`), and compares that directory's identity with the container's state label
@@ -294,6 +294,24 @@ immediately before the single open. Against the pre-round-6 `core.py` it fails w
 the command emitted the foreign QCOW2 fields; the fixed implementation refuses with exit 1. Running
 `status` QMP remains pathname-based under VML-BL-39, and the lifecycle/console reopen family is
 VML-BL-40.
+
+**Round 7 (2026-12-22).** Round 6's pathname+`st_dev`/`st_ino` digest was refused because inodes are
+reusable after deletion; a deterministic witness now stubs the coordinate pair, deletes/recreates the
+same pathname, and proves the coordinate digest is equal while the new identities differ. A fresh state
+directory now owns a random nonce in `.vm-lab-state-identity` (format
+`vm-lab-state-identity-v1`, 0600), read relative to the directory descriptor. Labels are versioned
+(`v2:<domain-separated sha256>`); unprefixed 64-hex values are legacy/unversioned and never grant a
+trusted read. Running `status` keeps the descriptor through the QMP connect via
+`/proc/self/fd/<fd>/qmp.sock`, so VML-BL-39 is fixed. `guests_running_on_state_dir` raises on a legacy
+or invalid label rather than returning an empty safe-looking result, which blocks promotion until the
+old container is recreated. `start --resume --adopt-unversioned-state` is the explicit migration path
+after the old container is removed.
+
+**Still open.** A separate directory that copies, reflinks or hard-links the nonce file has the same
+identity. A whole-state-directory clone or backup restore is indistinguishable from the original,
+although a rename preserving that file is the same logical state. The measured live legacy container
+also still needs a planned migration. The README records the exact one-container measurement and the
+fact that its host state path was unreachable from the devcontainer.
 
 ## VML-BL-37 — Stopped lifecycle verbs skip the state-directory identity check
 
@@ -339,9 +357,9 @@ distinguish a missing entry from a `stat` failure: reject a symlink and report
 an uninspectable disk explicitly rather than silently emitting no disk fields.
 Add boundary tests for both measured cases.
 
-## VML-BL-39 — Running `status` still resolves the QMP socket by pathname
+## VML-BL-39 — Running `status` QMP probe was reopened by pathname
 
-**State:** OPEN (filed 2026-12-22 during round-5 self-review) · **Severity:** low · **Owner:** rollback · **Links:** vm-lab/src/vm_lab/core.py (`cmd_status`, `qmp_command`), vm-lab/tests
+**State:** fixed (2026-12-22, VML-BL-36 round 7) · **Severity:** low · **Owner:** rollback · **Links:** vm-lab/src/vm_lab/core.py (`cmd_status`, `qmp_command`), vm-lab/tests
 
 The round-6 descriptor protects identity validation and disk discovery, but
 `cmd_status` closes it before the running-only probe. A replacement between that
@@ -355,6 +373,12 @@ defect.
 connect through a descriptor-relative alias, or teach the QMP path layer to
 accept `dir_fd`. Add a running-status replacement test that asserts the foreign
 QMP result is never emitted.
+
+**Closure.** `cmd_status` keeps the descriptor open through the QMP connection
+and passes `/proc/self/fd/<descriptor>/qmp.sock`. The replacement witness uses
+two real fake QMP Unix peers: the held directory's peer receives
+`query-status`, the replacement peer receives zero calls, and the command
+refuses at the final path witness without printing either QMP result.
 
 ## VML-BL-40 — Lifecycle and console verbs reopen a validated state pathname
 

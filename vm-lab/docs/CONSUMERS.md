@@ -42,17 +42,47 @@ repository, `start` refuses and names `--lock-dir` and the variable.
 The tool owns no paths. Pass `--state-dir` and `--base-disk` explicitly, taken
 from the repository's path resolver (entries declared in `cowtree.toml`) and never hardcoded.
 `status` opens `--state-dir` once, derives its resolved path and
-`state-identity` comparison from that descriptor, and reads disk entries
-through the same descriptor. The shared `vm_lab.state_identity` hashes the
-resolved path plus the directory's device and inode; a custom front should call
-that function rather than reproduce a path-only label. A path that is missing
-or not a directory, or one that belongs to another guest, is a hard
-`RunnerError` with a non-zero exit and no status JSON. An unreadable or
-permission-denied directory also refuses with `cannot inspect state directory
-…`. A mismatch names both the supplied and resolved paths. The lifecycle verbs
-`stop`, `terminate-paused`, `force-stop` and `quit` check identity only while
-the container is running; an already-stopped container takes its early return
-instead.
+`state-identity` comparison from that descriptor, reads disk entries through
+the same descriptor, and keeps it open through the QMP probe. A fresh start
+creates `.vm-lab-state-identity` (`vm-lab-state-identity-v1`, a random 32-byte
+nonce) and labels the container with `v2:` plus its domain-separated SHA-256.
+Custom fronts must call `vm_lab.initialize_state_identity` when creating state
+and `vm_lab.state_identity` when reading existing state; they must not
+reproduce the old path-only digest or round 6's path/device/inode digest. A
+path that is missing or not a directory, or one that belongs to another guest,
+or a legacy/unversioned label is a hard `RunnerError` with a non-zero exit and
+no status JSON. An unreadable or permission-denied directory also refuses with
+`cannot inspect state directory …`; a mismatch names both the supplied and
+resolved paths. Disk promotion and snapshot/restore also refuse when a running
+guest has a legacy or invalid state label instead of treating it as absent.
+
+Existing unversioned containers are not migrated implicitly. Once its live
+operation has finished, stop the old container with the launcher that created
+it, remove the stopped container with the current `destroy` (state is
+preserved), and resume the preserved directory explicitly:
+
+```
+vm-lab/vm-lab start --resume --adopt-unversioned-state \
+  --name "$NAME" --state-dir "$STATE" --base-disk "$BASE" \
+  --ovmf-code "$CODE" --ovmf-vars "$VARS" --plain-host \
+  --image "$IMAGE" --network "$NETWORK" --cgroup-parent "$SLICE" \
+  --cpu-shares "$SHARES"
+```
+
+Add the generic profile's required `--memory-mib`, `--cpus`, `--forward` and
+`--display-device` values; a profile front supplies its fixed sizing. The flag
+is accepted only with `--resume`, creates a new nonce after the old container is
+gone, and never treats the old path-only label as identity. It is for an
+existing, intentional state directory, not an automatic repair.
+
+The lifecycle verbs `stop`, `terminate-paused`, `force-stop` and `quit` check
+identity only while the container is running; an already-stopped container
+takes its early return instead (VML-BL-37/VML-BL-40).
+
+A separate directory whose identity file is copied, reflinked or hard-linked
+carries the same nonce and therefore the same identity. Whole-state-directory
+restores and clones are that case; a rename preserving the file is the same
+logical state. This copyability keeps VML-BL-36 OPEN.
 
 ```
 VM=$(libraries/cowtree/repo-path vm-lab --project scripts/debian-rollback) || exit 1

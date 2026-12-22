@@ -52,10 +52,30 @@ python3 tcg_vm.py status --name truenas-v27-path-b --state-dir vm-lab/v27-path-b
 ```
 
 `status` refuses a missing state directory, a non-directory, an unreadable or
-permission-denied directory, or a directory whose identity does not match the
-named container. These failures exit non-zero without status JSON; the
-unreadable case reports `cannot inspect state directory …`. A mismatch names
-both the supplied and resolved paths.
+permission-denied directory, a directory whose identity does not match the
+named container, or a legacy/unversioned container label. These failures exit
+non-zero without status JSON; the unreadable case reports
+`cannot inspect state directory …`, and a mismatch names both the supplied
+and resolved paths. A fresh start creates `.vm-lab-state-identity`
+(`vm-lab-state-identity-v1`, a 0600 random nonce) and labels the container
+`v2:<domain-separated sha256>`. The old path-only (and the rejected
+path/device/inode) digest is never accepted.
+
+For a pre-v2 TrueNAS container, let the live operation finish and stop it with
+the launcher version that created it, remove the stopped container with
+`destroy` (the state directory is kept), then on the host that owns the state
+path recreate it with:
+
+```bash
+python3 tcg_vm.py start --resume --adopt-unversioned-state --name "$NAME" ...
+```
+
+Use the same base, firmware, image, placement, network and ports as the removed
+container. The flag is valid only with `--resume`; it creates the nonce after
+the old container is gone and never trusts the old label. There is no
+automatic migration. An identity file that is copied, reflinked or hard-linked
+reproduces the same nonce and therefore the same identity, which is the
+documented residual keeping VML-BL-36 OPEN.
 
 Choose the `--image` value from an image already built for QEMU testing; list
 candidate images with `docker image ls debian-install-vm --format
