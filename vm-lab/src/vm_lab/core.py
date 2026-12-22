@@ -2804,15 +2804,23 @@ def cmd_status(profile: VmProfile, args: argparse.Namespace) -> int:
         "memory_swap_bytes": item.get("HostConfig", {}).get("MemorySwap"),
     }
     state_path = getattr(args, "state_dir", None)
-    if state_path:
-        disk_format, disk_file = describe_state_disk(Path(state_path))
+    state_dir: Path | None = None
+    if state_path is not None:
+        try:
+            state_dir = Path(state_path).resolve(strict=True)
+        except FileNotFoundError as exc:
+            raise RunnerError(f"state directory is missing: {state_path}") from exc
+        if labels.get(profile.state_label) != state_identity(state_dir):
+            raise RunnerError(f"state directory does not match container {args.name!r}: {state_path}")
+        disk_format, disk_file = describe_state_disk(state_dir)
         if disk_file is not None:
             result["disk_format"] = disk_format
             result["disk_file"] = str(disk_file)
     if state.get("Running"):
-        state_dir = Path(args.state_dir).resolve(strict=True)
-        if labels.get(profile.state_label) != state_identity(state_dir):
-            raise RunnerError(f"state directory does not match container {args.name!r}")
+        if state_dir is None:
+            state_dir = Path(args.state_dir).resolve(strict=True)
+            if labels.get(profile.state_label) != state_identity(state_dir):
+                raise RunnerError(f"state directory does not match container {args.name!r}")
         result["qmp_status"] = qmp_command(state_dir / "qmp.sock", "query-status")
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0

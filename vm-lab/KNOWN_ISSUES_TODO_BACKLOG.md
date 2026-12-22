@@ -245,7 +245,7 @@ reads the armed interface back out of the marker file.
 
 ## VML-BL-36 — `status` reports another guest's disk for a stopped container
 
-**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** vm-lab/src/vm_lab/core.py (`cmd_status`), vm-lab/tests/test_vm_lab_disk.py, DR-193
+**State:** fixed · **Severity:** medium · **Owner:** rollback · **Links:** vm-lab/src/vm_lab/core.py (`cmd_status`), vm-lab/tests/test_vm_lab_disk.py, DR-193
 
 **Problem.** `cmd_status` reads the disk fields from the `--state-dir` it was handed (`describe_state_disk`,
 over an unrelated `state_dir`), and compares that directory's identity with the container's state label

@@ -74,6 +74,13 @@ All notable changes to vm-lab are recorded here.
 - The unit lane is now `r0-r1` (`vm-lab/run-gate.toml`: coverage floor 72 %, measured 74.0 %), next to the new `r2` (assay mutation lane), `wheel` and `gate` lanes. A test builds a wheel from a copy of the project, so the lane first installs the pinned build tools (`setuptools==82.0.1`, `wheel==0.47.0`, `setuptools_scm==10.0.5`).
 
 ### Fixed
+- **Stopped `status` verifies the state directory (VML-BL-36).** A supplied
+  `--state-dir` is resolved and must match the container's state-identity label
+  before `status` reads or prints its disk fields, for running and stopped
+  containers alike. A mismatched directory is refused naming both the container
+  and the supplied path; a missing directory is refused explicitly instead of
+  being reported as a guest with no disk. The running-only QMP probe is
+  unchanged.
 - **Guest session review fixes (P-31a).** Serial patterns now search each
   rendered line unchanged, so realistic panic lines and inline regex flags
   work; implicit failure watches start at their own mark; and success/failure
