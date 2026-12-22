@@ -83,14 +83,18 @@ vm-lab <verb> [options]
 | `console wait-for-text PATTERN` | Poll the screen text until `PATTERN` (a regular expression) shows up; also stops on a fail pattern or a detected boot loop. With `--engine serial` it sees only text written after the wait began; in `auto` only while the serial log has new text (see `--since-mark`). |
 
 `--state-dir` is required on every verb that takes it (all except `destroy`).
-`status` resolves the supplied directory and requires the container's
-`state-identity` label to match the identity of that resolved path. It then
-refuses unless that path is a directory, before reading any disk field. A path
-that is missing or not a directory, or one that belongs to another guest, is a
-hard error: `status` exits non-zero with `RunnerError` and emits no status JSON.
-The lifecycle verbs `stop`, `terminate-paused`, `force-stop` and `quit` perform
-the same identity check only when the container is running; a stopped container
-takes their existing early return instead.
+`status` resolves and opens the supplied directory once, then binds the
+container's `state-identity` label and disk discovery to that opened directory.
+A rename or replacement cannot redirect the disk fields, because disk entries
+are inspected relative to the same descriptor and the pathname is checked
+against it again before disk fields enter the result. A path that is missing or
+not a directory, or one that belongs to another guest, is a hard error: `status`
+exits non-zero with `RunnerError` and emits no status JSON. An unreadable or
+permission-denied directory is the same hard error and reports `cannot inspect
+state directory …`. A mismatched directory error names both the supplied and
+resolved paths. The lifecycle verbs `stop`, `terminate-paused`, `force-stop` and
+`quit` perform the same identity check only while the container is running; an
+already-stopped container takes its early return instead.
 
 ### Start one guest on a test host
 

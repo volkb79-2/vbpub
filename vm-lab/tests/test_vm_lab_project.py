@@ -459,7 +459,48 @@ def test_the_user_documents_carry_the_status_directory_refusal():
     phrases = (
         (readme, "a path that is missing or not a directory, or one that belongs to another guest"),
         (consumers, "a path that is missing or not a directory, or one that belongs to another guest"),
-        (design, "refusing a missing path, a path that is not a directory, or another guest's directory"),
+        (
+            design,
+            "missing paths, paths that are not directories, unreadable or permission-denied "
+            "directories, changed pathnames, or another guest's directory",
+        ),
     )
     for document, phrase in phrases:
         assert phrase in " ".join(document.split()).lower(), phrase
+
+
+def test_the_user_documents_carry_the_status_permission_refusal():
+    documents = (
+        (PROJECT / "README.md").read_text(),
+        (PROJECT / "docs" / "CONSUMERS.md").read_text(),
+        (PROJECT / "docs" / "DESIGN-GUIDE.md").read_text(),
+        (REPO / "truenas" / "unchained" / "docs" / "CONSUMERS.md").read_text(),
+    )
+    for document in documents:
+        normalized = " ".join(document.split()).lower()
+        assert "unreadable or permission-denied" in normalized
+        assert "cannot inspect state directory" in normalized
+
+
+def test_the_user_documents_carry_the_status_mismatch_paths():
+    documents = (
+        (PROJECT / "README.md").read_text(),
+        (PROJECT / "docs" / "CONSUMERS.md").read_text(),
+        (PROJECT / "docs" / "DESIGN-GUIDE.md").read_text(),
+        (REPO / "truenas" / "unchained" / "docs" / "CONSUMERS.md").read_text(),
+    )
+    for document in documents:
+        normalized = " ".join(document.split()).lower()
+        assert "names both the supplied and resolved paths" in normalized
+
+
+def test_the_user_documents_carry_the_status_lifecycle_caveats():
+    documents = (
+        (PROJECT / "README.md").read_text(),
+        (PROJECT / "docs" / "CONSUMERS.md").read_text(),
+        (PROJECT / "docs" / "DESIGN-GUIDE.md").read_text(),
+    )
+    for document in documents:
+        normalized = " ".join(document.split()).lower()
+        assert "only while the container is running" in normalized
+        assert "already-stopped container takes its early return instead" in normalized

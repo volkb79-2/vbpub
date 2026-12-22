@@ -124,14 +124,23 @@ takes it. TrueNAS keeps its older default of `artifacts/vm-lab/<name>` beside
 (mdt-cockpit MDT-044 follow-up).
 
 The directory is not merely a caller-chosen output location: `status` resolves
-the supplied path and requires the container's identity label to match the
-identity computed from that resolved path. It then refuses unless that path is
-still a directory, before reading any disk field, refusing a missing path, a
-path that is not a directory, or another guest's directory with `RunnerError`
-before emitting any status JSON.
+the supplied path and opens its final component with
+`O_RDONLY|O_DIRECTORY|O_NOFOLLOW`. The opened descriptor, not a second pathname
+lookup, is the object used for disk discovery: identity matching is followed by
+a `(st_dev, st_ino)` binding check between the pathname and `fstat`, disk entries
+are inspected with `os.stat(..., dir_fd=...)`, and the binding is checked again
+before disk fields enter the result. A concurrent replacement therefore cannot
+redirect identity validation and disk inspection to different directories.
+Missing paths, paths that are not directories, unreadable or permission-denied
+directories, changed pathnames, or another guest's directory are refused with
+`RunnerError` before emitting any status JSON; an unreadable directory reports
+`cannot inspect state directory …`. A mismatch names both the supplied and
+resolved paths. `O_NOFOLLOW` applies only to the state-directory component; it
+does not change VML-BL-38's separate handling of a disk-entry symlink inside a
+legitimate state directory.
 The lifecycle verbs `stop`, `terminate-paused`, `force-stop` and `quit` make
-that check when the container is running; an already-stopped container returns
-early instead.
+that check only while the container is running; an already-stopped container
+takes its early return instead.
 
 ## Host publication is explicit and default-off
 

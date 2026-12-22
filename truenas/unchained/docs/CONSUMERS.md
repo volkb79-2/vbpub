@@ -51,6 +51,12 @@ python3 tcg_vm.py start \
 python3 tcg_vm.py status --name truenas-v27-path-b --state-dir vm-lab/v27-path-b
 ```
 
+`status` refuses a missing state directory, a non-directory, an unreadable or
+permission-denied directory, or a directory whose identity does not match the
+named container. These failures exit non-zero without status JSON; the
+unreadable case reports `cannot inspect state directory …`. A mismatch names
+both the supplied and resolved paths.
+
 Choose the `--image` value from an image already built for QEMU testing; list
 candidate images with `docker image ls debian-install-vm --format
 '{{.Repository}}:{{.Tag}}'`. The runner checks that QEMU tools exist in the
