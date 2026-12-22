@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 import os
 import runpy
@@ -11,7 +12,7 @@ import pytest
 from cowtree import cli
 from cowtree.detect import Area, Capabilities
 from cowtree.provision import LevelUnavailable
-from cowtree.errors import CacheBusy, KeyMissing, TreeInvalid, Unrepairable, BackendFailed, CowError, LeaseHeld, PathRefused, RootInvalid, SpaceRefused
+from cowtree.errors import CacheBusy, InspectionFailed, KeyMissing, TreeInvalid, Unrepairable, BackendFailed, CowError, LeaseHeld, PathRefused, RootInvalid, SpaceRefused
 from cowtree.gc import GcItem
 
 from .fakes import FakeBtrfs, FakeOps, btrfs_area, write_repo
@@ -54,6 +55,7 @@ def test_detect_cli_off_and_valid_area(monkeypatch, tmp_path, capsys):
         (TreeInvalid("bad"), 10),
         (Unrepairable("dir"), 11),
         (LevelUnavailable("none"), 12),
+        (InspectionFailed("the CoW target for 'iso'", "/area/myrepo/downloads/iso", OSError(errno.EACCES, "denied")), 14),
     ],
 )
 def test_detect_cli_maps_typed_errors_to_distinct_statuses(monkeypatch, capsys, error, status):
@@ -136,14 +138,31 @@ cow = "unreadable"
             {"name": "cow", "path": str(cow_target), "status": "cow"},
             {"name": "missing", "path": str(area / "myrepo" / "missing"), "status": "missing"},
             {"name": "plain", "path": str(plain_target), "status": "plain"},
-            {"name": "unreadable", "path": str(unreadable_target), "status": "unreadable"},
+            {"name": "unreadable", "path": str(unreadable_target), "status": "unreadable", "error": "EACCES (13): denied"},
         ],
         "plain_hazards": 1,
     }
     assert cli.main(["survey", "--repo-paths", "--repo-root", str(root), "--project", "scripts/x"]) == 0
     output = capsys.readouterr().out
     assert "plain path=" + str(plain_target) + " status=plain" in output
+    assert "unreadable path=" + str(unreadable_target) + " status=unreadable error=EACCES (13): denied" in output
     assert output.rstrip().endswith("plain_hazards=1")
+
+
+def test_repo_paths_survey_cli_reports_a_root_inspection_failure(tmp_path, monkeypatch, capsys):
+    report = {
+        "entries": [{"name": "iso", "path": "/area/myrepo/downloads/iso", "status": "unreadable", "error": "EACCES (13): denied"}],
+        "plain_hazards": 0,
+        "root_error": "cannot inspect MDT_COW_ROOT at '/area': EACCES (13): denied",
+    }
+    monkeypatch.setattr(cli, "load_repo_paths", lambda _root: SimpleNamespace(survey_cow_paths=lambda **_kwargs: report))
+    root = tmp_path / "repo"
+    root.mkdir()
+    assert cli.main(["survey", "--repo-paths", "--repo-root", str(root)]) == 0
+    output = capsys.readouterr().out
+    assert "status=unreadable error=EACCES (13): denied" in output
+    assert "root_error=cannot inspect MDT_COW_ROOT at '/area': EACCES (13): denied" in output
+    assert output.rstrip().endswith("plain_hazards=0")
 
 
 def test_repo_paths_survey_requires_a_configured_cow_root(tmp_path, monkeypatch):

@@ -129,8 +129,8 @@ Argparse reserves status `2` for syntax and usage errors. Cowtree maps each
 `CowError.code` to a separate nonzero status so a configured but invalid root
 cannot be mistaken for malformed command syntax: `cow` → `1`, `root-invalid`
 → `3`, `space` → `4`, `path` → `5`, `backend` → `6`, `lease` → `7`,
-`busy` → `8`, `key-missing` → `9`, `tree-invalid` → `10`, `unrepairable` → `11` and
-`level-unavailable` → `12`.
+`busy` → `8`, `key-missing` → `9`, `tree-invalid` → `10`, `unrepairable` → `11`,
+`level-unavailable` → `12` and `inspection` → `14`.
 The generic `cow` status `1` is also the fallback for an unknown subclass code.
 
 Default `gc` scans only the configured area's run directory. Plain-mode runs
@@ -155,9 +155,15 @@ stays inside the worktree. `MDT_COW_ROOT` is the one environment input; the earl
 relocates a declared path is superseded for this reason.
 
 The fallback is silent only for "there is no CoW area": an unset or empty `MDT_COW_ROOT`, `COWTREE_MODE=off`, an entry
-without `cow`, or a CoW folder that has not been provisioned yet; plus one kind of failure, an OS error such as EACCES while looking at the folder below the root or checking its inode, or a `PermissionError` on
-the root itself (the other-uid case), which gives the plain answer instead of an error. All of these are normal
-states (a plain host, a new repo, a second user), and the plain path is a correct answer. A configured but broken area is
+without `cow`, or a CoW folder that has not been provisioned yet (a confirmed absence: `ENOENT`/`ENOTDIR`). All of these
+are normal states (a plain host, a new repo) and the plain path is a correct answer. An **inspection failure is not one of
+them**: an OS error that does not prove absence (`EACCES` for another uid, `ESTALE`, `EIO` ...) on the root or on the
+target raises `InspectionFailed` (status 14) naming `MDT_COW_ROOT` or the exact target and preserving the `errno` and the
+OS error (`__cause__`). Folding "could not look" into "nothing there" is the same class of defect as claiming CoW without
+a subvolume: both hand the caller a confident answer that is not true, and the consumer then writes its VM disks or shared
+inputs into a checkout folder instead of the configured shared one, possibly filling that filesystem. A caller tells the
+states apart without guessing: the plain states return a `Resolved` with `mode="plain"`, and a permission, I/O or any
+other inability to inspect raises. A configured but broken area is
 loud (BTRFS-COW.md sections 5 and 8: verify the filesystem type and refuse otherwise): a set `MDT_COW_ROOT` that is
 relative, not an existing directory, or on a filesystem other than btrfs raises `RootInvalid` naming what was found
 (and `provision` lets the `detect()` refusals through, and refuses a non-btrfs area the same way), because a silent fallback would send a VM disk
@@ -170,9 +176,9 @@ The module stays free of VM and Docker knowledge: names live only in the reposit
 write at all, which is why it does not use `detect()` (that writes `.cowtree/` and probes with a throwaway
 subvolume and snapshot): it checks the environment, `stat` and the mountinfo filesystem type, so it is cheap
 enough for a hot loop and works for a uid other than the area's owner: such a uid can usually `stat` the area root but
-cannot enter it, so the `stat` of the folder below the root fails with EACCES and the answer is plain (any OS error on
-that folder is a plain answer, as is a `PermissionError` on the root itself; `resolve` also refuses a symlinked root, as
-`detect()` does). Only `provision` writes, and it does use `detect()`. Because the answer for a name flips from
+cannot enter it, so the `stat` of the folder below the root fails with EACCES and that is an `InspectionFailed` (it
+could not use that folder either, so refusing is the honest answer), exactly as a `PermissionError` on the root itself
+is; `resolve` also refuses a symlinked root, as `detect()` does). Only `provision` writes, and it does use `detect()`. Because the answer for a name flips from
 `plain` to `cow` once its folder is provisioned, anything a consumer wrote to the plain location earlier is no
 longer found: moving existing files is an explicit step of the consumer migration, never implied. Two rules about
 the `repo` key: it must be unique among the repositories of one user (two repositories with the same key would
@@ -188,8 +194,12 @@ is a different table with a different consumer and is not folded into this one.
 
 The normal `survey` report keeps its backend and run-inventory shape. Operators who need a whole-repository check use
 `cowtree survey --repo-paths`, which reads every declared CoW target without calling `detect()` or writing state.
-The report distinguishes `cow` (inode 256 subvolume), `missing` (absent and provisionable), `plain` (the hazard),
-and `unreadable`; both text and JSON end with the `plain_hazards` count. This mode requires an active CoW root.
+The report distinguishes `cow` (inode 256 subvolume), `missing` (confirmed absent and provisionable), `plain` (the hazard),
+and `unreadable`; both text and JSON end with the `plain_hazards` count. `missing` and `unreadable` keep the distinction
+`resolve` makes: a confirmed absence is a state (`missing` here, the plain answer there), while a failed lookup is named
+(`unreadable` with its OS `error` here, `InspectionFailed` there), and the report adds `root_error` when the root itself
+could not be inspected, because a report that let a denied root read as "no CoW area" would be the same silent degrade
+in report form. This mode requires an active CoW root.
 Entries using `{project}` require an explicit `--project DIR`, because reporting a guessed project path would hide
 which per-project VM directory was inspected.
 
