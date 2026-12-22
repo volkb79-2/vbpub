@@ -2410,7 +2410,7 @@ def test_failed_retry_clears_stale_stage1_marker_at_stage_one_start(
     assert not marker.exists()
 
 
-def test_reboot_scheduling_failure_removes_stage1_done_marker(tmp_path):
+def test_reboot_scheduling_failure_leaves_no_stage1_done_marker(tmp_path):
     reboot_argv = (
         "/usr/bin/systemd-run",
         "--on-active", "60",
@@ -2460,15 +2460,13 @@ REBOOT_TIMER = "run-r1234567890abcdef.timer"
 REBOOT_ACTIVE_ARGV = ("/usr/bin/systemctl", "is-active", REBOOT_TIMER)
 
 
-@pytest.mark.parametrize("dry_run", [False, True], ids=("real", "dry-run"))
-def test_successful_systemd_run_with_inactive_timer_fails_and_removes_marker(
-    tmp_path, dry_run,
+def test_inactive_reboot_timer_fails_before_stage1_marker_is_written(
+    tmp_path,
 ):
     actions = BoundaryActions(
         outputs={REBOOT_SCHEDULE_ARGV: f"Running timer as unit: {REBOOT_TIMER}\n"},
         errors={REBOOT_ACTIVE_ARGV: ActionError("unit is inactive")},
     )
-    actions.dry_run = dry_run
     installer = _btrfs_installer(tmp_path, actions=actions)
     marker = Path(installer.config.state_dir) / STAGE1_COMPLETE_MARKER
 
@@ -2477,6 +2475,21 @@ def test_successful_systemd_run_with_inactive_timer_fails_and_removes_marker(
 
     assert not marker.exists()
     assert REBOOT_ACTIVE_ARGV in [action.argv for action in actions.planned]
+
+
+def test_dry_run_does_not_probe_timer_status(tmp_path):
+    actions = BoundaryActions()
+    actions.dry_run = True
+    installer = _btrfs_installer(tmp_path, actions=actions)
+    marker = Path(installer.config.state_dir) / STAGE1_COMPLETE_MARKER
+
+    installer._install_stage2_and_reboot()
+
+    assert not [
+        action for action in actions.planned
+        if action.argv[:2] == ("/usr/bin/systemctl", "is-active")
+    ]
+    assert not marker.exists()
 
 
 def test_active_scheduled_reboot_timer_leaves_stage1_marker(tmp_path):
@@ -2493,10 +2506,44 @@ def test_active_scheduled_reboot_timer_leaves_stage1_marker(tmp_path):
     assert REBOOT_ACTIVE_ARGV in [action.argv for action in actions.planned]
 
 
-def test_bundle_completion_marker_is_the_stage_one_unit_condition(tmp_path):
-    actions = BoundaryActions()
+def test_stage1_marker_requires_successful_reboot_verification(tmp_path):
+    actions = BoundaryActions(outputs={
+        REBOOT_SCHEDULE_ARGV: f"Running timer as unit: {REBOOT_TIMER}\n",
+        REBOOT_ACTIVE_ARGV: "active\n",
+    })
     installer = _btrfs_installer(tmp_path, actions=actions)
+    marker = Path(installer.config.state_dir) / STAGE1_COMPLETE_MARKER
+
     installer._install_stage2()
+    assert not marker.exists()
+
+    installer._install_stage2_and_reboot()
+    assert marker.exists()
+    assert REBOOT_ACTIVE_ARGV in [action.argv for action in actions.planned]
+
+
+def test_deferred_reboot_writes_stage1_marker_for_manual_resume(tmp_path):
+    actions = BoundaryActions()
+    installer = _btrfs_installer(
+        tmp_path,
+        actions=actions,
+        config_overrides={"never_reboot": True},
+    )
+    marker = Path(installer.config.state_dir) / STAGE1_COMPLETE_MARKER
+
+    installer._install_stage2_and_reboot()
+
+    assert marker.exists()
+    assert not [action for action in actions.planned if action.argv[0] == "/usr/bin/systemd-run"]
+
+
+def test_bundle_completion_marker_is_the_stage_one_unit_condition(tmp_path):
+    actions = BoundaryActions(outputs={
+        REBOOT_SCHEDULE_ARGV: f"Running timer as unit: {REBOOT_TIMER}\n",
+        REBOOT_ACTIVE_ARGV: "active\n",
+    })
+    installer = _btrfs_installer(tmp_path, actions=actions)
+    installer._install_stage2_and_reboot()
 
     bundle = build_customscript_bundle(installer.config)
     unit = actions.files["/etc/systemd/system/vbpub-bootstrap-stage2.service"]

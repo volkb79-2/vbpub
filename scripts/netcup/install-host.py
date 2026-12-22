@@ -867,8 +867,8 @@ def _wait_for_completion_marker(
     """Wait for an opaque customScript's declared completion marker.
 
     ``test -f`` is sufficient only because the producer writes this marker after
-    the remote work it certifies has finished. A marker that is also a unit's
-    resume condition is not usable as a completion marker. The customScript is
+    the remote work it certifies has finished. A marker that controls the same
+    work it purports to certify is not usable as its completion marker. The customScript is
     opaque, so this producer/consumer contract is documented here rather than
     enforced by reaching into installer internals from the poller.
     """
