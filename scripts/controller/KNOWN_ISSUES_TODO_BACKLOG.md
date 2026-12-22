@@ -4916,6 +4916,52 @@ functionality so prefer other harness)"*
    (`luna|sol|deepseek-volker|deepseek-github2`). That is WHY CTL-147 could happen: the probe names a
    ROUTE, never a provider+account+model, so it cannot say which service it asked.
 
+---
+
+## CTL-149 RECONCILIATION — 2026-12-22 — the branch is GREEN but **NOT independently mergeable**, and the reason is T4
+
+**Measured after merging today's `main` into `agc149-identity-axes` (`39117214e`, two parents
+`7b29fdd3f` + `ae1fc9d60`, clean).** `PYTHONPATH=<worktree>/agctl/src` verified first, then:
+
+- `agctl` suite: **1088 passed, 0 failed** (`agctl.__file__` confirmed the worktree source, not the
+  cockpit's editable install pointing at `agc44-fix`).
+- `test-route-resolve.sh`: **PASS**. **But its PASS certifies nothing about the rename**, because every
+  fixture in it declares the provider id as `openai-codex` — the RETIRED spelling. The test cannot see
+  the change it is supposed to protect (see the defect below).
+
+**THE DEFECT, measured on the real hot path, two forms of the SAME fact:**
+`route-resolve.sh impl-github2-luna` now exits **5 (ILLEGAL)** for every `auth_home` (subscription)
+route. Root cause, one line: `route-resolve.sh:158` sets `provider_token=$provider` — the REGISTRY
+provider id — and the branch renamed that value `openai-codex` → `openai`. But **pi's harness answers
+`set_model` to `openai-codex` and refuses `openai`**: measured directly,
+
+| provider handed to `agctl preflight` | pi's verdict |
+|---|---|
+| `openai` (the branch's new registry id) | **illegal** — `Model not found: openai/gpt-6-luna` |
+| `openai-codex` (pi's native token / the old id) | **legal**, effort `supported` |
+
+**WHY IT WAS MISSED, and this is the transferable lesson:** T2 DID build the translation — `pi.py:73`
+`PI_PROVIDER_TOKENS = {"openai": "openai-codex"}` with the contract *"the translation belongs HERE, at
+the adapter boundary, and exactly once: no consumer grows its own `if provider == …`"*. It is applied
+correctly at `cli.py:258` (whose comment literally says *"so `openai` becomes `openai-codex` here"*) and
+at `pi.py:222` (readiness). **`preflight_view` (`cli.py:554`) calls the same `rpc.introspect` WITHOUT it**,
+and `pi_rpc.introspect` (`:295`) passes the provider straight into `set_model`. One seam, two sibling
+call sites, one of them bypassed — the CTL-149 class repeating inside its own fix.
+
+**CONSEQUENCE FOR MERGING — the honest answer:** the branch is not a complete unit. The registries and
+Python are self-consistent, but the ONE hot-path consumer that joins a registry provider to a pi token is
+left re-deriving it in shell, and shell has no access to `pi.py`'s table. **The smallest unit that makes
+`main` safe is: (i) `preflight_view` applies `pi.provider_token`, and (ii) a test that FAILS today —
+asserting `preflight --provider openai` and `--provider openai-codex` produce the SAME legality verdict.**
+(i)+(ii) is a small, high-value, fast fix and belongs to the hot path, not to AGC-84. The rest of T4
+(one projection consumed by every launcher) is REFRAMED/SHRUNK by AGC-84 and can wait.
+
+**What the shell boundary SHOULD receive, when T4 does happen:** not `provider` alone. `preflight` takes a
+pi token and `route-resolve` derives it; the adapter's table is the only correct source. Either
+`routes --json`/`providers --json` surfaces the pi token (per-harness, like the accounts projection's
+`credentials[]`), or `route-resolve` stops deriving and calls `agctl pi-provider-token`. **Do not let shell
+re-implement `PI_PROVIDER_TOKENS`** — that is the four-places-one-fact defect this ticket exists to end.
+
 ## CTL-150 — a FINISHED remote-gate run looks DEAD locally; the host is fine and nothing says so
 
 **Measured 2026-12-22 on a real run, not reasoned from the code.** `rgw-20261219T001704-p3089244-ciu-gate-v1001`
@@ -5142,3 +5188,50 @@ vacuous form to avoid.
 
 **Same family as AGC-82** ("which holdings survive a harness restart?"): both are "is this thing over / can I
 trust this signal", and both were answered today by `/proc` inspection rather than by the tool saying so.
+
+---
+
+## CTL-154 — the generated resume prompt GLUES text: a separator is lost between two units of the prompt
+
+**State: OPEN — operator caught it 2026-12-22 ("i noticed a few times"). FILED, NOT FIXED.**
+**The operator's words, verbatim:** *"i noticed a few times that space/delimitation is missing the the resume
+prompt, e.g. i see `FIRST ACTION, in ONE call: cd /workspaces/vbpub/scripts/controller && ./resume-read.sh
+agctlIt prints STATE (newest section authoritative) and HANDOFF's #153 block.Then: ...` - maybe because you
+removed new lines? but now things get glued together that shouldnt."*
+
+**The symptom is precise: CONJOINED TEXT, not truncation.** `agctlIt` joins a command to the sentence
+introducing the next paragraph; `block.Then:` joins the end of one statement to the start of the next.
+Nothing is MISSING at those points — a SEPARATOR between two units is.
+
+**MEASURED 2026-12-22 in `scripts/controller/hooks/ctx-hooks.py`. The obvious suspects are CLEARED so a
+successor does not re-clear them:**
+- The composer joins with NEWLINES, not glue: `session_start_text` ends `text = "\n".join(lines)` (`:1501`);
+  `read_order` likewise (`:1442`, `:1457`). That path is sound.
+- No destructive-join idiom exists in the tree: grepping `scripts/controller/*` and `agctl/src/agctl/*` for
+  `tr -d` of newline, `paste -sd ''`, `join('')`, `s/\n//g` returns **nothing**.
+- `bounded_line` (`:719`) DOES collapse whitespace (`" ".join(str(v or "").split())`) and is a genuine
+  candidate wherever a multi-line value is funnelled through it — but it is NOT yet shown to be ON the
+  resume path. Do not assume it is.
+- **Separate defect found in passing, do not conflate:** `bounded_note` (`:725`) cuts at a literal
+  `READ_ORDER_LIMIT = 9,000` while its own comment says *"hook stdout/additionalContext cap is 10,000
+  chars"*. 1,000 characters of headroom are surrendered. This is only reachable in the BOUNDED
+  (PostToolUse) mode; fixing CTL-154 will not necessarily fix it, and vice versa.
+
+**NOT YET ESTABLISHED — this is the work, and it must not be guessed:**
+1. **WHICH delivery path the operator saw.** Three exist and they are different code: (a) the SessionStart
+   hook (`session_start_text`, unbounded); (b) the PostToolUse `additionalContext` (`bounded_note`, 9,000
+   cap); (c) the controller's OWN hand-assembled prompt — which is where "FIRST ACTION, in ONE call" most
+   plausibly originated, since that phrase is authored prose, not hook output. **A fix aimed at the wrong
+   path certifies nothing.** First step: reproduce on the REAL path by capturing the exact emitted JSON (or
+   the exact bytes the controller pasted), not by re-reading source.
+2. **Whether the loss is at DELIVERY or at the CONSUMER'S RE-RENDERING.** The operator pasted a terminal
+   rendering of what the model received. If the newline survives in the JSON and only the display collapses
+   it, the ticket should be DOWNGRADED rather than "fixed". State which of the two it is before editing.
+
+**Why it matters more than it looks:** a conjoined resume prompt reads as ONE run-on instruction at exactly
+the moment a successor is least able to notice it. `resume-read` and `agctl` are the product's handover
+surface, and "the successor obeyed a glued instruction" has no second chance.
+
+**Witness a fix must satisfy:** a capture of the real delivery showing a separator preserved between the two
+units named above, taken from the path actually in use — and a statement of whether the earlier sightings
+were the same path or a different one.
