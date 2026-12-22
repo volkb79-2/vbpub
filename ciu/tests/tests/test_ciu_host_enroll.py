@@ -1205,6 +1205,25 @@ class TestStep2:
 # ---------------------------------------------------------------------------
 
 
+def _interrupting_replace(target: Path):
+    """The ``os.replace`` fake a writer test installs (CIU-213).
+
+    ``write_host_row`` renames a temp file onto *target*; this fake shows what
+    happens when that rename is interrupted. CIU-213: it affects ONLY the
+    destination under test and delegates every other rename to the real
+    ``os.replace``, so pytest's capture/teardown and any parallel machinery
+    renaming a file while it is installed still work.
+    """
+    real_replace = os.replace
+
+    def boom(src, dst):
+        if Path(dst) == target:
+            raise OSError("interrupted")
+        return real_replace(src, dst)
+
+    return boom
+
+
 class TestRoundTripWriter:
     def test_append_into_a_missing_file_creates_it(self, tmp_path):
         path = tmp_path / ".ciu.hosts.toml"
@@ -1334,14 +1353,32 @@ class TestRoundTripWriter:
         path.write_text('[deploy.hosts.x]\nssh_host = "x"\n', encoding="utf-8")
         before = path.read_bytes()
 
-        def boom(_src, _dst):
-            raise OSError("interrupted")
-
-        monkeypatch.setattr(os, "replace", boom)
+        monkeypatch.setattr(os, "replace", _interrupting_replace(path))
         with pytest.raises(OSError, match="interrupted"):
             write_host_row(path, "h", {"ssh_host": "a"})
         assert path.read_bytes() == before
         assert list(tmp_path.iterdir()) == [path]
+
+    def test_the_replace_guard_delegates_for_an_unrelated_destination(
+        self, tmp_path, monkeypatch
+    ):
+        """CIU-213: the fake refuses the destination under test ONLY.
+
+        pytest's capture/teardown and any other machinery renaming a file
+        while a writer test has the fake installed must still work; a
+        process-wide fake breaks them. This goes red if the delegation to the
+        real ``os.replace`` is removed.
+        """
+        path = tmp_path / ".ciu.hosts.toml"
+        path.write_text('[deploy.hosts.x]\nssh_host = "x"\n', encoding="utf-8")
+        monkeypatch.setattr(os, "replace", _interrupting_replace(path))
+
+        src = tmp_path / "unrelated.toml"
+        src.write_text("x", encoding="utf-8")
+        dst = tmp_path / "renamed.toml"
+        os.replace(src, dst)  # an unrelated rename, delegated to the real one
+        assert dst.read_text(encoding="utf-8") == "x"
+        assert not src.exists()
 
 
 class TestRoundTripInternals:
