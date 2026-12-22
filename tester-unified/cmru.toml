@@ -85,3 +85,44 @@ released_at = "2026-10-28T08:46:29Z"
 age_source = "oci-image-created-fallback"
 tag = "0.2.0"
 digest = "sha256:940c7f7ab4a4860c7a27453db4aa2a1c5ad98175ef5c95e7247ab3fc84b4b7f1"
+
+# cli-extended is OUR tool and it is published to a versioned GitHub Release, never
+# to PyPI (the bare name is unclaimed there: a dependency-confusion hole, CX-D2).
+# This target resolves it from the release's own assets: the wheel named by `asset`
+# and the `.sha256` sidecar published beside it. `latest.json` is deliberately NOT a
+# source -- a pointer served over the same channel as the bytes it names could only
+# vouch for itself. `internal = true` derives the zero age window (KI-229): ours is
+# meant to be adopted at its release.
+#
+# The committed `resolved` block is the build input: scripts/release_image.py and
+# build-image.sh read the recorded url + sha256 and pass them as the Dockerfile's
+# CLI_EXTENDED_WHEEL_URL / CLI_EXTENDED_WHEEL_SHA256 build args. That makes a plain
+# rebuild pick up a newly resolved release with NO Dockerfile edit; it does NOT make
+# the pin self-updating -- refreshing it is one explicit `cmru versions resolve`
+# (`cmru versions drift` reports an image built from an older record).
+[versions.targets."github-release.cli-extended"]
+mode = "single"
+constraint = ">=0.8.0,<0.9.0"
+
+[versions.targets."github-release.cli-extended".github-release]
+repository = "volkb79-2/vbpub"
+release_tag = "cli-extended-v{version}"
+asset = "cli_extended-{version}-py3-none-any.whl"
+internal = true
+
+[versions.targets."github-release.cli-extended".resolved]
+version = "0.8.1"
+resolved_at = "2026-12-22T15:17:55Z"
+age_cutoff = "2026-12-22T15:17:55Z"
+age_window_days = 0
+internal = true
+resolved_regime = "released"
+
+[versions.targets."github-release.cli-extended".resolved.sources.github-release]
+version = "0.8.1"
+released_at = "2026-12-18T20:44:10Z"
+age_source = "github-release-published-at"
+tag = "cli-extended-v0.8.1"
+asset = "cli_extended-0.8.1-py3-none-any.whl"
+url = "https://github.com/volkb79-2/vbpub/releases/download/cli-extended-v0.8.1/cli_extended-0.8.1-py3-none-any.whl"
+sha256 = "47ee68abf26ba418dde8122db9a87dc1ed1a3e318128c27b75de903f6b51353f"
