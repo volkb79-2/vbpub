@@ -62,21 +62,45 @@ def source_folders() -> list[SourceFolder]:
 
 
 def _locate(relative: str, folders: Sequence[SourceFolder]) -> tuple[SourceFolder, Path, Path]:
-    """The first folder holding *relative*: (folder, resolved folder, path). A refusal names every folder searched."""
+    """The first folder holding *relative*: (folder, resolved folder, path). A refusal names every folder searched.
+
+    Only a confirmed absence lets the search fall through to the next folder. An inspection failure on a
+    higher-priority folder (an OS error from resolving it) is refused, and so is a folder that resolves but is
+    not a directory: a same-named file in a lower-priority folder is then not known to be the right source."""
     notes = []
+
+    def uninspectable(where: str, exc: OSError) -> Refused:
+        return Refused(
+            "upload-source",
+            f"cannot inspect {where} for {relative}: {getattr(exc, 'strerror', None) or str(exc)}; "
+            "refusing to fall back to a lower-priority folder",
+        )
+
     for folder in folders:
         flat = " (file names only)" if folder.flat_only else ""
         try:
             root = Path(folder.path).resolve(strict=True)
-        except OSError:
-            root = None
-        if root is None or not root.is_dir():
+        except FileNotFoundError:
             notes.append(f"{folder.label} ({folder.path}, missing){flat}")
             continue
+        except OSError as exc:
+            raise uninspectable(f"the {folder.label} folder ({folder.path})", exc) from None
+        if not root.is_dir():
+            raise Refused(
+                "upload-source",
+                f"the {folder.label} folder ({folder.path}) is not a directory; refusing to fall back to a "
+                f"lower-priority folder for {relative}",
+            )
         notes.append(f"{folder.label} ({folder.path}){flat}")
-        path = root.joinpath(*PurePosixPath(relative).parts)
-        if (folder.flat_only and "/" in relative) or not os.path.lexists(path):
+        if folder.flat_only and "/" in relative:
             continue
+        path = root.joinpath(*PurePosixPath(relative).parts)
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise uninspectable(f"{folder.label}/{relative}", exc) from None
         return folder, root, path
     raise Refused("upload-source", f"{relative} does not exist in any searched folder: {'; '.join(notes)}")
 

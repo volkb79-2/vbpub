@@ -1,6 +1,7 @@
 """TNT-56 fake validation, TNT-60 VM device list/update/delete, TNT-61 disk-image import and verified upload."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -741,8 +742,44 @@ def test_verify_download_refuses_links_empty_files_directories_and_a_missing_fol
         uploads.verify_download("x", in_(tmp_path / "nope"))
     afile = tmp_path / "afile"
     afile.write_text("x")
-    with pytest.raises(Refused, match=r"afile, missing\)"):
+    with pytest.raises(Refused, match="afile") as not_a_folder:
         uploads.verify_download("x", in_(afile))
+    assert "not a directory" in str(not_a_folder.value)
+
+
+def test_an_uninspectable_higher_priority_folder_never_falls_back(tmp_path, monkeypatch):
+    """A higher-priority folder that cannot be inspected is not a missing folder: never upload from a lower one."""
+    images, _, _ = make_downloads(tmp_path / "img", name="both.bin", content=b"image-bytes")
+    (tmp_path / "afile").write_text("x")  # a path component that is a file: inspection fails with ENOTDIR
+    folders = [uploads.SourceFolder("iso", tmp_path / "afile" / "iso"), uploads.SourceFolder("vm-images", images)]
+    with pytest.raises(Refused, match="upload-source") as err:
+        uploads.verify_download("both.bin", folders)
+    text = str(err.value)
+    assert "iso" in text and "both.bin" in text and "Not a directory" in text
+    assert (images / "both.bin").read_bytes() == b"image-bytes"  # the lower candidate is a valid upload on its own
+
+    not_a_folder = tmp_path / "iso-file"
+    not_a_folder.write_text("x")  # present, but a file: a type error, not an absent folder
+    with pytest.raises(Refused, match="upload-source") as typed:
+        uploads.verify_download("both.bin", [uploads.SourceFolder("iso", not_a_folder),
+                                              uploads.SourceFolder("vm-images", images)])
+    assert "iso" in str(typed.value) and "not a directory" in str(typed.value)
+
+    entries = tmp_path / "iso-entries"  # the folder exists; its candidate cannot be inspected
+    entries.mkdir()
+    (entries / "both.bin").write_bytes(b"iso-bytes")
+    real_lstat = os.lstat
+
+    def denied(path, *args, **kwargs):
+        if os.path.dirname(os.fspath(path)) == str(entries):
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(uploads.os, "lstat", denied)
+    with pytest.raises(Refused, match="upload-source") as candidate:
+        uploads.verify_download("both.bin", [uploads.SourceFolder("iso", entries),
+                                              uploads.SourceFolder("vm-images", images)])
+    assert "iso" in str(candidate.value) and "Permission denied" in str(candidate.value)
 
 
 def test_uploads_search_iso_then_vm_images_then_the_flat_downloads_top_level(tmp_path):
