@@ -1288,8 +1288,6 @@ def test_cleanup_failed_start_attempts_removal_when_initial_inspect_is_indetermi
     assert "already absent" not in result
     assert "indeterminate" in result
     assert daemon_error in result
-    assert "container state is indeterminate" in result
-    assert "container absence confirmed by docker rm exited 0" in result
     assert ["docker", "kill", "deb1"] in docker_calls
     assert ["docker", "rm", "deb1"] in docker_calls
 
@@ -1315,6 +1313,8 @@ def test_cleanup_failed_start_attempts_removal_when_post_kill_inspect_is_indeter
     assert "already absent" not in result
     assert "indeterminate" in result
     assert daemon_error in result
+    assert "container state is indeterminate" in result
+    assert "container absence confirmed by docker rm exited 0" in result
     assert ["docker", "kill", "deb1"] in docker_calls
     assert ["docker", "rm", "deb1"] in docker_calls
 
