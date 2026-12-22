@@ -62,12 +62,12 @@ session opener so tests substitute a fake-server-backed one.
   `--insecure`, and the TUI then shows a red banner on every screen.
 - Errors from the client are wrapped into one `TransportError(kind, message)` with configured credentials scrubbed.
 
-### 2.2 Boundary with `scripts/truenas`
+### 2.2 Boundary with `truenas/unchained`
 
-The `scripts/truenas` utility is a separate subproject, even though it also wraps the official `truenas_api_client`.
+The `truenas/unchained` utility is a separate subproject, even though it also wraps the official `truenas_api_client`.
 It has its own CLI lifecycle and currently targets a broader API-generation boundary. tnt is an installable product
 targeting vanilla v27, with a guarded plan/apply surface, a multi-host TUI, and a paired config/secrets contract. It
-does not import `scripts/truenas` or copy its environment-based credential handling. Both projects use the same
+does not import `truenas/unchained` or copy its environment-based credential handling. Both projects use the same
 upstream transport implementation; that is the shared protocol boundary.
 
 If a later change needs common code, first extract a small neutral package with its own tests and dependency contract.

@@ -819,7 +819,7 @@ it for successful-install poweroff.
 
 ```bash
 ./install-restore-iso.py install 804027 \
-  --iso ../truenas/vanilla-iso-patcher/artifacts/TrueNAS-27-unattended-relaxed.iso \
+  --iso ../../truenas/unchained/vanilla-iso-patcher/artifacts/TrueNAS-27-unattended-relaxed.iso \
   --state-file <temp-path> \
   --yes
 ```
