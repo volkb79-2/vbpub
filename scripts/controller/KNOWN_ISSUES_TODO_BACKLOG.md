@@ -5087,6 +5087,60 @@ test that only asserts "refuses when busy" is already satisfied by the defect an
 at `.controller-state/platform/smoke/evidence-20261128-ctl80/frame-ide-chip.ansi` (Claude Code 2.1.332)
 that is worth reusing rather than re-capturing.
 
+## CTL-158 — the estate venv carries an EDITABLE install pinned to a WORKTREE, and NOTHING deploys the dev build it should carry
+
+**State: CHECK shipped 2026-12-22 (four mutants killed); the DEPLOY half is OPEN.**
+**Measured 2026-12-22, reported by a fresh session, verbatim:** *"the PostToolUse hook fired an estate
+collector that exited 2 — `agctl estate: unrecognized arguments: --digest` … an arg-parser/signature
+mismatch, not a data problem."* **It was NOT an argparse defect.** `--digest` has been in
+`main`'s `cli.py` for a long time; the session was running a DIFFERENT `agctl`.
+
+**The mechanism, measured:**
+- `/opt/mdt/venv/lib/python3.14/site-packages/__editable__.agctl-*.pth` contained the single line
+  `/workspaces/vbpub/.worktrees/agc44-fix/agctl/src`, and the dist-info's `direct_url.json` recorded
+  `file:///workspaces/vbpub/.worktrees/agc44-fix/agctl`.
+- That worktree's `agctl/src` head `48cb9f80e` is an ancestor of `main` and **665 commits behind** it;
+  its `cli.py` has **0** occurrences of `--digest` (main has 1).
+- So `import agctl` resolved there **from every cwd** — `/tmp` included — and the PostToolUse collector
+  the hook derives from PATH (`agctl estate --digest`) died for every session in the estate. Reproduced
+  from `/tmp` before the fix; `estate --digest` works from `/tmp` after it.
+
+**Also measured while reproducing, and worth knowing:** a **symlinked** `python3` (the shape the doctor's
+own test fixture builds) ALREADY loses this venv's `site-packages` — `ModuleNotFoundError: No module
+named 'agctl'` under a symlink-only PATH, while the real `/opt/mdt/venv/bin/python3` imports it fine.
+That is why the doctor's new check reports `EGG` honestly under the fixture rather than assuming.
+
+**WHAT IS NOW CHECKED (`ctl-doctor.sh`, four summons killed):** the check resolves the directory
+`import agctl` returns and reports `OK` inside the repo tree, **`WARN` naming the worktree** when it
+resolves into `.worktrees/<name>` (the measured failure — a frozen branch head whose surface drifts
+from `main`), `WARN` outside the repo tree, and `WARN` when agctl cannot be imported at all (the
+collector then degrades to `ESTATE FAILED`). `AGCTL_RESOLVE_CMD` is the test seam, the same convention
+`KEEPALIVE_PROC` holds.
+
+**WHAT IS STILL OPEN — the operator's actual requirement.** Verbatim: *"afaik we want to deploy the
+latest (dev) build to our standard venv"* and *"usually cmru does our estate build, local deploy and
+release. eventually agctl needs to use this as well. on every dev build we want to use, it needs to be
+deployed. check that this is known and done."*
+- **Known? PARTIALLY.** `pip install -e` IS the documented install for cmru (`README.md` §Install,
+  developer checkout) and topos, and `AGENTS.md` names `/opt/mdt/venv` as the estate venv — but
+  **nothing in the estate RUNS that step**: `grep -rn "pip install -e"` finds only prose. `cmru build`
+  is the artifact builder (`cmru.release.console.log`), and `cmru versions --dev-build` is the regime
+  a release RECORDS for internal targets — neither is "deploy this checkout into the venv".
+- **Done? NO.** The install that pointed at `agc44-fix` was thus drifted with **no owner and no check**,
+  and the fix this session was a manual `pip install -e /workspaces/vbpub/agctl` — a one-off, which is
+  exactly the shape that regressses.
+- **What should close it:** ONE verb that deploys the current dev build of each in-house package
+  (`agctl`, `cmru`, `cli-extended`) into the estate venv, run after every build and checked by
+  `ctl-doctor` — the natural home is cmru (it already owns estate build/release), with agctl as a
+  CLIENT of it, matching the operator's "eventually agctl needs to use this as well".
+- **The trap to encode:** the venv is in the container's writable layer, so a container recreate loses
+  it; `AGENTS.md` says the durable form is the image wheel list (`mdt-cockpit/pip/wheels.list`), and
+  **agctl is NOT in that list** (only `cli-extended`, `ciu`, `cmru`, `topos`, `run-gate`, `cgprofile`).
+
+**Witness a fix must satisfy:** a fresh container reaches `ctl-doctor` `OK agctl` WITHOUT a manual
+install step; `ctl-doctor` FAILS when the venv resolves into a worktree (already witness-tested, four
+mutants killed); and the deploy verb is exercised at least once end to end, not just documented.
+
 ## CTL-153 — `ctl persistence --move` leaves a 175 B POINTER STUB that costs the new section its tail, and there is no verb to release it
 
 **State: FIXED on `main` 2026-12-22 (seven mutants killed; applied to this role's own STATE, 11,909 -> 5,733 B).**
