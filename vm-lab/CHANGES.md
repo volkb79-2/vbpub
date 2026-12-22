@@ -96,9 +96,12 @@ All notable changes to vm-lab are recorded here.
   nonce now performs one container-scoped presence check before writing it;
   confirmed presence and indeterminate inspect results refuse without creating
   `.vm-lab-state-identity`. Failed-start cleanup now shares the exact typed
-  absence classifier, attempts `docker kill`/`docker rm` for unknown inspect
-  results, and reports the daemon diagnostic instead of claiming an unknown
-  state is already absent.
+  absence classifier. Every indeterminate inspect result, including a raised
+  runner exception or timeout and malformed or wrong-shaped JSON, enters one
+  shared force-cleanup path that attempts `docker kill` and `docker rm` and
+  reports the command diagnostics. Cleanup claims removal only after a checked
+  zero exit or Docker's exact typed absence; a failed kill or removal is
+  reported instead of being folded into a success claim.
 - **State identity is a versioned nonce, and running `status` is descriptor-relative
   through QMP (VML-BL-36 round 7, VML-BL-39).** A fresh state directory gets
   `.vm-lab-state-identity` (format `vm-lab-state-identity-v1`, a random 32-byte

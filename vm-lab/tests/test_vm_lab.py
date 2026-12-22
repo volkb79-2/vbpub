@@ -1325,3 +1325,184 @@ def test_cleanup_failed_start_skips_removal_only_for_typed_absence(monkeypatch, 
     result = vm_lab.cleanup_failed_start("deb1", tmp_path)
     assert result == "container is already absent"
     assert [call[:2] for call in calls] == [["docker", "inspect"]]
+
+
+def _cleanup_after_failed_initial_inspect(monkeypatch, tmp_path, failure):
+    docker_calls: list[list[str]] = []
+    first_inspect = {"pending": True}
+
+    def fake_docker(argv, **_kwargs):
+        docker_calls.append(argv)
+        if argv[:2] == ["docker", "inspect"] and first_inspect["pending"]:
+            first_inspect["pending"] = False
+            if isinstance(failure, BaseException):
+                raise failure
+            return failure
+        if argv[:2] == ["docker", "inspect"]:
+            return _FakeInspect(0, _state_json(False))
+        if argv[:2] == ["docker", "kill"]:
+            return _FakeInspect(1, "", "docker kill permission denied")
+        if argv[:2] == ["docker", "rm"]:
+            return _FakeInspect(1, "", "docker rm permission denied")
+        raise AssertionError(f"unexpected Docker call: {argv}")
+
+    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
+    result = vm_lab.cleanup_failed_start("deb1", tmp_path)
+    assert ["docker", "kill", "deb1"] in docker_calls
+    assert ["docker", "rm", "deb1"] in docker_calls
+    assert "docker kill permission denied" in result
+    assert "docker rm permission denied" in result
+    assert "container absence confirmed" not in result
+    assert "stopped container removed" not in result
+    return result, docker_calls
+
+
+def test_cleanup_failed_start_attempts_force_cleanup_when_initial_inspect_raises_oserror(
+    monkeypatch, tmp_path
+):
+    result, _calls = _cleanup_after_failed_initial_inspect(
+        monkeypatch, tmp_path, OSError("inspect transport failed")
+    )
+    assert "indeterminate" in result
+    assert "inspect transport failed" in result
+
+
+def test_cleanup_failed_start_attempts_force_cleanup_when_initial_inspect_times_out(
+    monkeypatch, tmp_path
+):
+    timeout = subprocess.TimeoutExpired(["docker", "inspect"], 30)
+    result, _calls = _cleanup_after_failed_initial_inspect(monkeypatch, tmp_path, timeout)
+    assert "indeterminate" in result
+    assert "timed out" in result
+
+
+def test_cleanup_failed_start_attempts_force_cleanup_when_initial_inspect_is_malformed(
+    monkeypatch, tmp_path
+):
+    result, _calls = _cleanup_after_failed_initial_inspect(
+        monkeypatch, tmp_path, _FakeInspect(0, "{not-json")
+    )
+    assert "indeterminate" in result
+    assert "malformed" in result
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        json.dumps({}),
+        json.dumps({"State": {}}),
+        json.dumps({"State": []}),
+        json.dumps({"State": {"Running": "yes"}}),
+        json.dumps([]),
+    ],
+)
+def test_cleanup_failed_start_attempts_force_cleanup_when_initial_inspect_wrong_shape(
+    monkeypatch, tmp_path, payload
+):
+    result, _calls = _cleanup_after_failed_initial_inspect(
+        monkeypatch, tmp_path, _FakeInspect(0, payload)
+    )
+    assert "indeterminate" in result
+    assert "State.Running" in result
+
+
+def test_cleanup_failed_start_reports_an_initial_stopped_container_removal_error(
+    monkeypatch, tmp_path
+):
+    calls: list[list[str]] = []
+    removal_error = "Error response from daemon: permission denied"
+
+    def fake_docker(argv, **_kwargs):
+        calls.append(argv)
+        if argv[:2] == ["docker", "inspect"]:
+            return _FakeInspect(0, _state_json(False))
+        if argv[:2] == ["docker", "rm"]:
+            return _FakeInspect(1, "", removal_error)
+        raise AssertionError(f"unexpected Docker call: {argv}")
+
+    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
+    result = vm_lab.cleanup_failed_start("deb1", tmp_path)
+    assert ["docker", "rm", "deb1"] in calls
+    assert removal_error in result
+    assert "removal is indeterminate" in result
+    assert "stopped container removed" not in result
+
+
+def test_cleanup_failed_start_reports_a_graceful_removal_error(monkeypatch, tmp_path):
+    (tmp_path / "qmp.sock").touch()
+    calls: list[list[str]] = []
+    removal_error = "Error response from daemon: permission denied"
+
+    def fake_docker(argv, **_kwargs):
+        calls.append(argv)
+        if argv[:2] == ["docker", "inspect"]:
+            if argv[-1] == "{{json .}}":
+                return _FakeInspect(0, json.dumps({"State": {"Running": True}}))
+            return _FakeInspect(0, _state_json(False))
+        if argv[:2] == ["docker", "rm"]:
+            return _FakeInspect(1, "", removal_error)
+        raise AssertionError(f"unexpected Docker call: {argv}")
+
+    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
+    monkeypatch.setattr(vm_lab, "qmp_command", lambda *_a, **_k: {"running": True})
+    result = vm_lab.cleanup_failed_start("deb1", tmp_path, timeout=1)
+    assert ["docker", "rm", "deb1"] in calls
+    assert removal_error in result
+    assert "removal is indeterminate" in result
+    assert "stopped container removed" not in result
+
+
+def test_cleanup_failed_start_reports_a_force_stop_removal_error(monkeypatch, tmp_path):
+    calls: list[list[str]] = []
+    removal_error = "Error response from daemon: permission denied"
+    state = {"running": True}
+
+    def fake_docker(argv, **_kwargs):
+        calls.append(argv)
+        if argv[:2] == ["docker", "kill"]:
+            state["running"] = False
+            return _FakeInspect(0, "")
+        if argv[:2] == ["docker", "inspect"]:
+            value = json.dumps({"State": {"Running": state["running"]}})
+            if argv[-1] == "{{json .}}":
+                return _FakeInspect(0, value)
+            return _FakeInspect(0, _state_json(state["running"]))
+        if argv[:2] == ["docker", "rm"]:
+            return _FakeInspect(1, "", removal_error)
+        raise AssertionError(f"unexpected Docker call: {argv}")
+
+    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
+    result = vm_lab.cleanup_failed_start("deb1", tmp_path)
+    assert ["docker", "kill", "deb1"] in calls
+    assert ["docker", "rm", "deb1"] in calls
+    assert removal_error in result
+    assert "removal is indeterminate" in result
+    assert "stopped container removed" not in result
+
+
+def test_cleanup_failed_start_reports_a_force_stop_request_error(monkeypatch, tmp_path):
+    calls: list[list[str]] = []
+    kill_error = "Error response from daemon: permission denied"
+    state = {"running": True}
+
+    def fake_docker(argv, **_kwargs):
+        calls.append(argv)
+        if argv[:2] == ["docker", "kill"]:
+            state["running"] = False
+            return _FakeInspect(1, "", kill_error)
+        if argv[:2] == ["docker", "inspect"]:
+            value = json.dumps({"State": {"Running": state["running"]}})
+            if argv[-1] == "{{json .}}":
+                return _FakeInspect(0, value)
+            return _FakeInspect(0, _state_json(state["running"]))
+        if argv[:2] == ["docker", "rm"]:
+            state["running"] = False
+            return _FakeInspect(0, "")
+        raise AssertionError(f"unexpected Docker call: {argv}")
+
+    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
+    result = vm_lab.cleanup_failed_start("deb1", tmp_path)
+    assert ["docker", "kill", "deb1"] in calls
+    assert ["docker", "rm", "deb1"] in calls
+    assert kill_error in result
+    assert "force-stopped" not in result

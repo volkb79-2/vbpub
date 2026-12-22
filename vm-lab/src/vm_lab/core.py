@@ -1599,6 +1599,170 @@ def cmd_console_serial(profile: VmProfile, args: argparse.Namespace) -> int:
     return 0
 
 
+def _docker_result_diagnostic(result: subprocess.CompletedProcess[str]) -> str:
+    """Render both captured streams so a daemon error is not hidden by the other stream."""
+    details: list[str] = []
+    stderr = (result.stderr or "").strip()
+    stdout = (result.stdout or "").strip()
+    if stderr:
+        details.append(f"stderr={stderr}")
+    if stdout:
+        details.append(f"stdout={stdout}")
+    return "; ".join(details)
+
+
+def _run_cleanup_docker(
+    argv: list[str],
+) -> tuple[subprocess.CompletedProcess[str] | None, str]:
+    """Run a cleanup command without raising, retaining its exit and daemon diagnostics."""
+    command = shlex.join(argv)
+    try:
+        result = docker_run(argv, check=False)
+    except (OSError, RunnerError, subprocess.TimeoutExpired) as exc:
+        return None, f"{command} failed to run: {exc}"
+    diagnostic = _docker_result_diagnostic(result)
+    outcome = f"{command} exited {result.returncode}"
+    if diagnostic:
+        outcome = f"{outcome}; {diagnostic}"
+    return result, outcome
+
+
+def _docker_inspect_running(
+    payload: str, *, state_only: bool
+) -> tuple[bool | None, str | None]:
+    """Read an exact boolean Running state from either full or State-only inspect JSON."""
+    try:
+        decoded = json.loads(payload)
+    except json.JSONDecodeError as exc:
+        return None, f"Docker inspect output was malformed JSON ({exc}); output={payload!r}"
+    if state_only:
+        state = decoded
+        shape_problem = (
+            "" if isinstance(state, dict) else "the returned state is not an object"
+        )
+    else:
+        if not isinstance(decoded, dict):
+            state = None
+            shape_problem = "the returned document is not an object"
+        elif "State" not in decoded:
+            state = None
+            shape_problem = "State is missing"
+        else:
+            state = decoded["State"]
+            shape_problem = "" if isinstance(state, dict) else "State is not an object"
+    if shape_problem:
+        return (
+            None,
+            "Docker inspect returned valid JSON with the wrong shape at State.Running: "
+            f"{shape_problem}; output={payload!r}",
+        )
+    assert isinstance(state, dict)
+    if "Running" not in state:
+        return (
+            None,
+            "Docker inspect returned valid JSON with the wrong shape at State.Running: "
+            f"Running is missing; output={payload!r}",
+        )
+    running = state["Running"]
+    if not isinstance(running, bool):
+        return (
+            None,
+            "Docker inspect returned valid JSON with the wrong shape at State.Running: "
+            f"Running is not a boolean; output={payload!r}",
+        )
+    return running, None
+
+
+def _remove_stopped_container(name: str, prefix: str = "") -> str:
+    """Remove an already stopped container and report only a checked removal result."""
+    removed, removed_outcome = _run_cleanup_docker(["docker", "rm", name])
+    context = f"{prefix}; " if prefix else ""
+    if removed is not None and removed.returncode == 0:
+        return f"{context}stopped container removed; state files preserved"
+    if removed is not None and _docker_inspect_reports_container_absence(name, removed):
+        return f"{context}container is already absent"
+    return (
+        f"{context}stopped container removal is indeterminate ({removed_outcome}); "
+        "state files preserved"
+    )
+
+
+def _force_stop_and_remove(
+    name: str,
+    reason: str,
+    timeout: int,
+    *,
+    graceful_note: str = "",
+) -> str:
+    """Attempt kill and rm once, reporting every command outcome before any success claim."""
+    killed, killed_outcome = _run_cleanup_docker(["docker", "kill", name])
+    deadline = time.monotonic() + timeout
+    state_outcome = "indeterminate"
+    state_outcome_text = "no post-force-stop inspect completed before the deadline"
+    while time.monotonic() < deadline:
+        inspected, inspected_outcome = _run_cleanup_docker(
+            _docker_container_inspect_argv(name, "--format", "{{json .State}}")
+        )
+        if inspected is None:
+            state_outcome = "indeterminate"
+            state_outcome_text = inspected_outcome
+            break
+        if inspected.returncode:
+            if _docker_inspect_reports_container_absence(name, inspected):
+                state_outcome = "absent"
+            else:
+                state_outcome = "indeterminate"
+            state_outcome_text = inspected_outcome
+            break
+        running, shape_problem = _docker_inspect_running(
+            inspected.stdout, state_only=True
+        )
+        if shape_problem is not None:
+            state_outcome = "indeterminate"
+            state_outcome_text = f"{inspected_outcome}; {shape_problem}"
+            break
+        if running is False:
+            state_outcome = "stopped"
+            state_outcome_text = f"{inspected_outcome}; State.Running is false"
+            break
+        state_outcome = "running"
+        state_outcome_text = f"{inspected_outcome}; State.Running is true"
+        time.sleep(1)
+
+    removed, removed_outcome = _run_cleanup_docker(["docker", "rm", name])
+    removed_absent = (
+        removed is not None and _docker_inspect_reports_container_absence(name, removed)
+    )
+    removal_succeeded = (
+        (removed is not None and removed.returncode == 0)
+        or state_outcome == "absent"
+        or removed_absent
+    )
+    details = [
+        f"cleanup reason: {reason}",
+        killed_outcome,
+        state_outcome_text,
+        removed_outcome,
+    ]
+    if graceful_note:
+        details.insert(1, f"graceful phase: {graceful_note}")
+    detail = "; ".join(details)
+    if removal_succeeded and killed is not None and killed.returncode == 0:
+        return (
+            f"guest force-stopped and container absence confirmed ({detail}); "
+            "state files preserved"
+        )
+    if removal_succeeded:
+        return (
+            f"container absence confirmed after an unsuccessful docker kill ({detail}); "
+            "state files preserved"
+        )
+    return (
+        f"container cleanup is indeterminate and removal was not confirmed ({detail}); "
+        "state files preserved"
+    )
+
+
 def cleanup_failed_start(name: str, state_dir: Path, timeout: int = STOP_TIMEOUT_SECONDS) -> str:
     """Stop the container of a failed start: graceful first, then a bounded force-stop.
 
@@ -1606,35 +1770,36 @@ def cleanup_failed_start(name: str, state_dir: Path, timeout: int = STOP_TIMEOUT
     graceful path is not always available: a placement or network-identity failure
     can be detected before QMP is usable, and a guest with no working logind
     ignores ACPI entirely. So the graceful attempt is bounded, and anything still
-    running afterwards is force-stopped. The container is removed either way, and
-    the disk and firmware state are always preserved.
+    running afterwards is force-stopped. Cleanup checks every kill and removal
+    result before claiming success, and the disk and firmware state are always
+    preserved.
 
     Only Docker's exact container-absence diagnostic counts as absent. If an
-    inspect result is indeterminate, cleanup still attempts removal and returns
-    the daemon diagnostic rather than claiming that no guest exists.
+    inspect result is indeterminate, cleanup attempts both kill and removal and
+    returns the command diagnostics rather than claiming that no guest exists.
     """
-    inspected = docker_run(
+    inspected, inspected_outcome = _run_cleanup_docker(
         _docker_container_inspect_argv(name, "--format", "{{json .}}"),
-        check=False,
     )
+    if inspected is None:
+        return _force_stop_and_remove(
+            name, f"initial Docker inspect was indeterminate ({inspected_outcome})", timeout
+        )
     if inspected.returncode:
         if _docker_inspect_reports_container_absence(name, inspected):
             return "container is already absent"
-        detail = (inspected.stderr or inspected.stdout).strip()
-        killed = docker_run(["docker", "kill", name], check=False)
-        removed = docker_run(["docker", "rm", name], check=False)
-        return (
-            f"container absence is indeterminate (docker inspect exited "
-            f"{inspected.returncode}: {detail}); attempted docker kill "
-            f"(exit {killed.returncode}) and docker rm (exit {removed.returncode})"
+        return _force_stop_and_remove(
+            name, f"initial Docker inspect was indeterminate ({inspected_outcome})", timeout
         )
-    try:
-        item = json.loads(inspected.stdout)
-    except json.JSONDecodeError:
-        return "container remains for inspection; Docker inspect output was malformed"
-    if not item.get("State", {}).get("Running"):
-        docker_run(["docker", "rm", name], check=False)
-        return "stopped container removed; state files preserved"
+    running, shape_problem = _docker_inspect_running(inspected.stdout, state_only=False)
+    if shape_problem is not None:
+        return _force_stop_and_remove(
+            name,
+            f"initial Docker inspect was indeterminate ({inspected_outcome}; {shape_problem})",
+            timeout,
+        )
+    if running is False:
+        return _remove_stopped_container(name)
     socket_path = state_dir / "qmp.sock"
     graceful_note = ""
     if not socket_path.exists():
@@ -1650,56 +1815,35 @@ def cleanup_failed_start(name: str, state_dir: Path, timeout: int = STOP_TIMEOUT
     else:
         deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        inspected = docker_run(
-            _docker_container_inspect_argv(name, "--format", "{{json .State}}"),
-            check=False,
+        inspected, inspected_outcome = _run_cleanup_docker(
+            _docker_container_inspect_argv(name, "--format", "{{json .State}}")
         )
-        if inspected.returncode == 0:
-            try:
-                if not json.loads(inspected.stdout).get("Running"):
-                    docker_run(["docker", "rm", name], check=False)
-                    return "guest shut down gracefully; stopped container removed; state files preserved"
-            except json.JSONDecodeError:
-                pass
-        else:
-            if _docker_inspect_reports_container_absence(name, inspected):
-                return "container is already absent"
-            detail = (inspected.stderr or inspected.stdout).strip()
+        if inspected is None:
             graceful_note = (
-                "Docker inspect during graceful shutdown failed: "
-                f"exited {inspected.returncode}: {detail}"
+                "Docker inspect during graceful shutdown was indeterminate: "
+                f"{inspected_outcome}"
             )
             break
-        time.sleep(1)
-    # Bounded graceful attempt is over and the guest is still up: force-stop the
-    # exact managed container, then remove it. State files are never touched.
-    docker_run(["docker", "kill", name], check=False)
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        inspected = docker_run(
-            _docker_container_inspect_argv(name, "--format", "{{json .State}}"),
-            check=False,
-        )
         if inspected.returncode:
             if _docker_inspect_reports_container_absence(name, inspected):
                 return "container is already absent"
-            detail = (inspected.stderr or inspected.stdout).strip()
-            removed = docker_run(["docker", "rm", name], check=False)
-            reason = f"; graceful phase note: {graceful_note}" if graceful_note else ""
-            return (
-                f"container state is indeterminate after force-stop (docker inspect exited "
-                f"{inspected.returncode}: {detail}); attempted docker rm "
-                f"(exit {removed.returncode}){reason}"
+            graceful_note = (
+                "Docker inspect during graceful shutdown was indeterminate: "
+                f"{inspected_outcome}"
             )
-        try:
-            if not json.loads(inspected.stdout).get("Running"):
-                docker_run(["docker", "rm", name], check=False)
-                reason = f" ({graceful_note})" if graceful_note else " after the graceful timeout"
-                return f"guest force-stopped{reason}; stopped container removed; state files preserved"
-        except json.JSONDecodeError:
-            pass
+            break
+        running, shape_problem = _docker_inspect_running(inspected.stdout, state_only=True)
+        if shape_problem is not None:
+            graceful_note = (
+                "Docker inspect during graceful shutdown was indeterminate: "
+                f"{inspected_outcome}; {shape_problem}"
+            )
+            break
+        if running is False:
+            return _remove_stopped_container(name, "guest shut down gracefully")
         time.sleep(1)
-    return f"container {name} remains running after a force-stop request; it must be removed by hand"
+    reason = "graceful shutdown did not complete before the timeout"
+    return _force_stop_and_remove(name, reason, timeout, graceful_note=graceful_note)
 
 
 def validate_name(value: str) -> None:
