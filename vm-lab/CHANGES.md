@@ -92,6 +92,13 @@ All notable changes to vm-lab are recorded here.
 - The unit lane is now `r0-r1` (`vm-lab/run-gate.toml`: coverage floor 72 %, measured 74.0 %), next to the new `r2` (assay mutation lane), `wheel` and `gate` lanes. A test builds a wheel from a copy of the project, so the lane first installs the pinned build tools (`setuptools==82.0.1`, `wheel==0.47.0`, `setuptools_scm==10.0.5`).
 
 ### Fixed
+- **Round-10 absence handling.** Every start path that can create a state
+  nonce now performs one container-scoped presence check before writing it;
+  confirmed presence and indeterminate inspect results refuse without creating
+  `.vm-lab-state-identity`. Failed-start cleanup now shares the exact typed
+  absence classifier, attempts `docker kill`/`docker rm` for unknown inspect
+  results, and reports the daemon diagnostic instead of claiming an unknown
+  state is already absent.
 - **State identity is a versioned nonce, and running `status` is descriptor-relative
   through QMP (VML-BL-36 round 7, VML-BL-39).** A fresh state directory gets
   `.vm-lab-state-identity` (format `vm-lab-state-identity-v1`, a random 32-byte

@@ -75,6 +75,13 @@ is accepted only with `--resume`, creates a new nonce after the old container is
 gone, and never treats the old path-only label as identity. It is for an
 existing, intentional state directory, not an automatic repair.
 
+Every start path that can create identity checks the exact container name
+before writing anything. If that container exists, or Docker cannot determine
+whether it exists, `start` exits nonzero and leaves the state directory
+without a new `.vm-lab-state-identity`. Remove the exact container first;
+resume only with the state directory recorded by the container you intend to
+reuse.
+
 The lifecycle verbs `stop`, `terminate-paused`, `force-stop` and `quit` check
 identity only while the container is running; an already-stopped container
 takes its early return instead (VML-BL-37/VML-BL-40).

@@ -827,15 +827,25 @@ def _docker_container_inspect_argv(name: str, *options: str) -> list[str]:
     return ["docker", "inspect", "--type", "container", name, *options]
 
 
+def _docker_inspect_reports_container_absence(
+    name: str, result: subprocess.CompletedProcess[str]
+) -> bool:
+    """Return true only for Docker's exact typed container-absence diagnostic."""
+    if result.returncode == 0:
+        return False
+    detail = (result.stderr or result.stdout).strip()
+    match = _DOCKER_CONTAINER_ABSENCE_PATTERN.fullmatch(detail)
+    return match is not None and match.group("name") == name
+
+
 def _docker_container_absent(name: str) -> bool:
     """Return true only when Docker explicitly reports that the container is absent."""
     result = docker_run(_docker_container_inspect_argv(name), check=False)
     if result.returncode == 0:
         return False
-    detail = (result.stderr or result.stdout).strip()
-    match = _DOCKER_CONTAINER_ABSENCE_PATTERN.fullmatch(detail)
-    if match is not None and match.group("name") == name:
+    if _docker_inspect_reports_container_absence(name, result):
         return True
+    detail = (result.stderr or result.stdout).strip()
     raise RunnerError(
         f"cannot determine whether Docker container {name!r} exists: "
         f"docker inspect exited {result.returncode}: {detail!r}"
@@ -1598,13 +1608,26 @@ def cleanup_failed_start(name: str, state_dir: Path, timeout: int = STOP_TIMEOUT
     ignores ACPI entirely. So the graceful attempt is bounded, and anything still
     running afterwards is force-stopped. The container is removed either way, and
     the disk and firmware state are always preserved.
+
+    Only Docker's exact container-absence diagnostic counts as absent. If an
+    inspect result is indeterminate, cleanup still attempts removal and returns
+    the daemon diagnostic rather than claiming that no guest exists.
     """
     inspected = docker_run(
         _docker_container_inspect_argv(name, "--format", "{{json .}}"),
         check=False,
     )
     if inspected.returncode:
-        return "container is already absent"
+        if _docker_inspect_reports_container_absence(name, inspected):
+            return "container is already absent"
+        detail = (inspected.stderr or inspected.stdout).strip()
+        killed = docker_run(["docker", "kill", name], check=False)
+        removed = docker_run(["docker", "rm", name], check=False)
+        return (
+            f"container absence is indeterminate (docker inspect exited "
+            f"{inspected.returncode}: {detail}); attempted docker kill "
+            f"(exit {killed.returncode}) and docker rm (exit {removed.returncode})"
+        )
     try:
         item = json.loads(inspected.stdout)
     except json.JSONDecodeError:
@@ -1638,6 +1661,15 @@ def cleanup_failed_start(name: str, state_dir: Path, timeout: int = STOP_TIMEOUT
                     return "guest shut down gracefully; stopped container removed; state files preserved"
             except json.JSONDecodeError:
                 pass
+        else:
+            if _docker_inspect_reports_container_absence(name, inspected):
+                return "container is already absent"
+            detail = (inspected.stderr or inspected.stdout).strip()
+            graceful_note = (
+                "Docker inspect during graceful shutdown failed: "
+                f"exited {inspected.returncode}: {detail}"
+            )
+            break
         time.sleep(1)
     # Bounded graceful attempt is over and the guest is still up: force-stop the
     # exact managed container, then remove it. State files are never touched.
@@ -1649,7 +1681,16 @@ def cleanup_failed_start(name: str, state_dir: Path, timeout: int = STOP_TIMEOUT
             check=False,
         )
         if inspected.returncode:
-            return "container is already absent"
+            if _docker_inspect_reports_container_absence(name, inspected):
+                return "container is already absent"
+            detail = (inspected.stderr or inspected.stdout).strip()
+            removed = docker_run(["docker", "rm", name], check=False)
+            reason = f"; graceful phase note: {graceful_note}" if graceful_note else ""
+            return (
+                f"container state is indeterminate after force-stop (docker inspect exited "
+                f"{inspected.returncode}: {detail}); attempted docker rm "
+                f"(exit {removed.returncode}){reason}"
+            )
         try:
             if not json.loads(inspected.stdout).get("Running"):
                 docker_run(["docker", "rm", name], check=False)
@@ -2945,8 +2986,12 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
         raise RunnerError(f"state directory is not a directory: {state_dir}")
     if not os.access(state_dir, os.W_OK | os.X_OK):
         raise RunnerError(f"state directory is not writable: {state_dir}")
-    if args.resume and adopt_unversioned_state:
-        if not _docker_container_absent(args.name):
+    # A path that creates a nonce must first establish that this exact container
+    # name is absent. Reuse that one result below instead of checking again.
+    creates_state_identity = not args.resume or adopt_unversioned_state
+    container_absent = _docker_container_absent(args.name)
+    if creates_state_identity and not container_absent:
+        if adopt_unversioned_state:
             labels = container_labels(args.name)
             if labels.get(profile.vm_label) == profile.label_value:
                 raise RunnerError(
@@ -2958,6 +3003,14 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
                 f"cannot adopt state identity while Docker container {args.name!r} exists; "
                 "remove the container and retry"
             )
+        labels = container_labels(args.name)
+        if labels.get(profile.vm_label) != profile.label_value:
+            raise RunnerError(f"container name {args.name!r} is owned by another workload")
+        raise RunnerError(
+            f"Docker container {args.name!r} already exists; a fresh start cannot create "
+            "a state identity until that container is removed; use --resume only with "
+            "the state directory recorded by that container"
+        )
     with qmp_socket_address(state_dir / "qmp.sock"):
         pass
     try:
@@ -3058,7 +3111,7 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
         "memory-check=current-usage-plus-next-guest-cap",
         flush=True,
     )
-    if not _docker_container_absent(args.name):
+    if not container_absent:
         labels = container_labels(args.name)
         if labels.get(profile.vm_label) != profile.label_value:
             raise RunnerError(f"container name {args.name!r} is owned by another workload")

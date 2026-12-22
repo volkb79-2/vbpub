@@ -1588,6 +1588,7 @@ def test_stale_tester_recovery_removes_only_the_inspected_exited_identity(monkey
     def fake_docker_run(argv, *, check=True, timeout=30):
         calls.append(argv)
         if argv[1] == "inspect":
+            assert argv[2:4] == ["--type", "container"]
             assert argv[-2:] == ["--format", "{{json .}}"]
             return SimpleNamespace(returncode=0, stdout=json.dumps(item), stderr="")
         if argv[1] == "rm":
@@ -1598,8 +1599,8 @@ def test_stale_tester_recovery_removes_only_the_inspected_exited_identity(monkey
     monkeypatch.setattr(runner, "docker_run", fake_docker_run)
     assert runner.recover_stale_tester() == container_id
     assert [call[1] for call in calls] == ["inspect", "inspect", "rm"]
-    assert calls[0][2] == runner.TESTER_NAME
-    assert calls[1][2] == container_id
+    assert calls[0][4] == runner.TESTER_NAME
+    assert calls[1][4] == container_id
 
 
 def test_stale_tester_recovery_refuses_running_container(monkeypatch) -> None:
