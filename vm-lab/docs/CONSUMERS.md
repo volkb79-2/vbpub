@@ -41,15 +41,18 @@ repository, `start` refuses and names `--lock-dir` and the variable.
 
 The tool owns no paths. Pass `--state-dir` and `--base-disk` explicitly, taken
 from the repository's path resolver (entries declared in `cowtree.toml`) and never hardcoded.
-`status` resolves and opens `--state-dir` once, then requires the container's
-`state-identity` label to match that resolved directory and reads disk entries
-through the same opened descriptor. A path that is missing or not a directory,
-or one that belongs to another guest, is a hard `RunnerError` with a non-zero
-exit and no status JSON. An unreadable or permission-denied directory also
-refuses with `cannot inspect state directory …`. A mismatch names both the
-supplied and resolved paths. The lifecycle verbs `stop`, `terminate-paused`,
-`force-stop` and `quit` check identity only while the container is running; an
-already-stopped container takes its early return instead.
+`status` opens `--state-dir` once, derives its resolved path and
+`state-identity` comparison from that descriptor, and reads disk entries
+through the same descriptor. The shared `vm_lab.state_identity` hashes the
+resolved path plus the directory's device and inode; a custom front should call
+that function rather than reproduce a path-only label. A path that is missing
+or not a directory, or one that belongs to another guest, is a hard
+`RunnerError` with a non-zero exit and no status JSON. An unreadable or
+permission-denied directory also refuses with `cannot inspect state directory
+…`. A mismatch names both the supplied and resolved paths. The lifecycle verbs
+`stop`, `terminate-paused`, `force-stop` and `quit` check identity only while
+the container is running; an already-stopped container takes its early return
+instead.
 
 ```
 VM=$(libraries/cowtree/repo-path vm-lab --project scripts/debian-rollback) || exit 1

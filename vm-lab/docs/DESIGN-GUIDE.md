@@ -123,21 +123,24 @@ takes it. TrueNAS keeps its older default of `artifacts/vm-lab/<name>` beside
 `tcg_vm.py`, filled in by the TrueNAS front, until it moves to `vm-lab/`
 (mdt-cockpit MDT-044 follow-up).
 
-The directory is not merely a caller-chosen output location: `status` resolves
-the supplied path and opens its final component with
-`O_RDONLY|O_DIRECTORY|O_NOFOLLOW`. The opened descriptor, not a second pathname
-lookup, is the object used for disk discovery: identity matching is followed by
-a `(st_dev, st_ino)` binding check between the pathname and `fstat`, disk entries
-are inspected with `os.stat(..., dir_fd=...)`, and the binding is checked again
-before disk fields enter the result. A concurrent replacement therefore cannot
-redirect identity validation and disk inspection to different directories, and
-a changed binding detected at either check is refused. Missing paths, paths
-that are not directories, unreadable or permission-denied directories, or
-another guest's directory are refused with `RunnerError` before emitting any
-status JSON; an unreadable directory reports `cannot inspect state directory
-…`. A mismatch names both the supplied and resolved paths. `O_NOFOLLOW` applies
-only to the state-directory component; it does not change VML-BL-38's separate
-handling of a disk-entry symlink inside a legitimate state directory.
+The directory is not merely a caller-chosen output location: `status` opens the
+supplied path exactly once with `O_RDONLY|O_DIRECTORY|O_CLOEXEC`. It does not
+resolve the pathname first and open it later. The descriptor supplies the
+resolved path and the identity compared with the container's `state-identity`
+label; the shared identity hash covers that resolved path and the descriptor's
+`st_dev`/`st_ino`. A different directory at the same pathname therefore has a
+different label. Disk entries are inspected with `os.stat(..., dir_fd=...)`,
+and the descriptor identity is checked again before disk fields enter the
+result. A replacement after the open leaves disk reads on the descriptor's
+directory; a descriptor whose pathname moved fails the second identity check.
+Missing paths, paths that are not directories, unreadable or
+permission-denied directories, or another guest's directory are refused with
+`RunnerError` before emitting any status JSON; an unreadable directory reports
+`cannot inspect state directory …`. A mismatch names both the supplied and
+resolved paths. The running-only QMP probe is still reopened by pathname
+(VML-BL-39), and the lifecycle/console verbs still do so after validation
+(VML-BL-40). This does not change VML-BL-38's separate handling of a
+disk-entry symlink inside a legitimate state directory.
 The lifecycle verbs `stop`, `terminate-paused`, `force-stop` and `quit` make
 that check only while the container is running; an already-stopped container
 takes its early return instead.

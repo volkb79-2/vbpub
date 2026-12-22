@@ -276,11 +276,24 @@ the pinning assertion with the refusal case (mismatched dir ⇒ error), keep a p
 and add a CHANGES entry. The `--state-dir` checks in the test that use an empty directory must still show
 no disk fields.
 
-**Round 5 closure.** `cmd_status` now opens the resolved final directory once with
-`O_RDONLY|O_DIRECTORY|O_NOFOLLOW`, binds its `(st_dev, st_ino)` to the pathname before identity matching
-and again after disk discovery, and inspects disk names relative to that descriptor. The CLI-level
-replacement witness covers both a regular file and a foreign directory; against the old implementation
-both cases exit 0.
+**Round 5 diagnostic (superseded).** That change resolved the pathname and opened it as two separate
+lookups, then compared the pathname's `(st_dev, st_ino)` with the descriptor before and after disk
+discovery. A foreign directory moved onto the pathname between resolution and `os.open` made both
+stat/fstat comparisons describe the foreign directory. The path-only identity label also matched it.
+The round-5 CLI witnesses replace the directory only after the descriptor is open, so they did not cover
+this earlier boundary.
+
+**Round 6 closure.** `cmd_status` now opens the supplied path exactly once and derives both the resolved
+path and identity comparison from that descriptor; no pathname is re-resolved for identity or disk
+discovery. Disk names are inspected with `dir_fd` on the held descriptor, and the descriptor identity is
+checked before and after discovery. `state_identity` now hashes the descriptor's resolved path together
+with `st_dev`/`st_ino`; every in-repository producer and consumer uses that shared function, including
+the TrueNAS front, so a legitimate guest's start label and `status` comparison use the same derivation.
+The new `vm_lab.main()` witness moves a foreign directory with `disk-overlay.qcow2` into place
+immediately before the single open. Against the pre-round-6 `core.py` it fails with `assert 0 != 0` and
+the command emitted the foreign QCOW2 fields; the fixed implementation refuses with exit 1. Running
+`status` QMP remains pathname-based under VML-BL-39, and the lifecycle/console reopen family is
+VML-BL-40.
 
 ## VML-BL-37 — Stopped lifecycle verbs skip the state-directory identity check
 
@@ -330,15 +343,46 @@ Add boundary tests for both measured cases.
 
 **State:** OPEN (filed 2026-12-22 during round-5 self-review) · **Severity:** low · **Owner:** rollback · **Links:** vm-lab/src/vm_lab/core.py (`cmd_status`, `qmp_command`), vm-lab/tests
 
-The round-5 descriptor protects identity validation and disk discovery, but
-`cmd_status` closes it before the running-only probe
-(`core.py:3027-3036`). A replacement between the final directory binding and
-`qmp_command(state_dir / "qmp.sock", ...)` can therefore make `qmp_status` come
-from another guest's directory. Disk fields have already been found relative to
-the pinned descriptor, so this residual is limited to the QMP result; it does
-not restore the disk-byte confused-deputy defect.
+The round-6 descriptor protects identity validation and disk discovery, but
+`cmd_status` closes it before the running-only probe. A replacement between that
+descriptor's final identity check and `qmp_command(state_dir / "qmp.sock", ...)`
+can therefore make `qmp_status` come from another guest's directory. Disk
+fields have already been found relative to the pinned descriptor, so this residual
+is limited to the QMP result; it does not restore the disk-byte confused-deputy
+defect.
 
 **Fix direction.** Keep the directory descriptor open through the QMP probe and
 connect through a descriptor-relative alias, or teach the QMP path layer to
 accept `dir_fd`. Add a running-status replacement test that asserts the foreign
 QMP result is never emitted.
+
+## VML-BL-40 — Lifecycle and console verbs reopen a validated state pathname
+
+**State:** OPEN (filed 2026-12-22 from the round-6 review closure) · **Severity:** medium · **Owner:** rollback
+· **Links:** vm-lab/src/vm_lab/core.py (`cmd_stop`, `cmd_terminate_paused`, `cmd_force_stop`, `cmd_quit`,
+`validate_console_guest`, console QMP/serial callers), vm-lab/tests
+
+The running lifecycle verbs resolve and identity-check the state directory, then reopen
+`state_dir / "qmp.sock"` by pathname for their action. The console entry point
+`validate_console_guest` has the same shape: it resolves and checks a directory and returns the pathname,
+which later callers reopen for QMP, serial, screendump, typing, recording and screen reads. VML-BL-37
+covers only the stopped early return; VML-BL-39 covers only running `status` QMP.
+
+The review reproduced the lifecycle consequence through `vm_lab.main()`: a running guest A's label
+matched directory path `P`; a running directory B with a fake QMP server was moved onto `P` after validation;
+`stop` exited 0 and `system_powerdown` reached B's foreign QMP server. The same reopen window applies to:
+
+- `stop`: validation, then `qmp.sock` for `system_powerdown`.
+- `terminate-paused`: validation, then `qmp.sock` for `query-status`; a foreign paused result then
+  gates `docker kill` of A.
+- `force-stop`: validation, then `qmp.sock` for the informational query before `docker kill`.
+- `quit`: validation, then `qmp.sock` for QMP `quit`.
+- console validation followed by QMP for screendump, sendkey, reset, type and recording, or by the serial
+  socket path for `console serial`.
+
+**Fix direction.** Open the state directory once, hold that descriptor through the complete
+action, and address socket children through `/proc/self/fd/<fd>/<socket-name>` (or teach the socket and
+consumer layers an equivalent descriptor-relative interface). Do not close the directory descriptor until
+the QMP/serial action has connected. Add `vm_lab.main()` replacement witnesses for each family's
+externally consequential path: no foreign QMP action, no foreign paused result driving a local kill,
+and no foreign serial bytes. This is a separate unit of work from the round-6 `status` disk binding.

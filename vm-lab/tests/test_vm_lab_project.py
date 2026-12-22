@@ -504,3 +504,12 @@ def test_the_user_documents_carry_the_status_lifecycle_caveats():
         normalized = " ".join(document.split()).lower()
         assert "only while the container is running" in normalized
         assert "already-stopped container takes its early return instead" in normalized
+
+
+def test_the_serial_console_documents_name_the_guest_instance_method():
+    readme = (PROJECT / "README.md").read_text()
+    guest = importlib.import_module("vm_lab.guest")
+    assert not hasattr(guest, "serial_write")
+    assert hasattr(guest.Guest, "serial_write")
+    assert "vm_lab.guest.serial_write" not in readme
+    assert "vm_lab.guest.Guest.serial_write" in readme

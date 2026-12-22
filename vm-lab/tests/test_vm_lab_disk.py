@@ -491,13 +491,13 @@ def stopped_status_guest(state_dir: Path | None = None) -> dict:
 
 def record_status_identity(monkeypatch) -> list[Path]:
     calls: list[Path] = []
-    original = vm_lab.state_identity
+    original = vm_lab._state_identity_from_fd
 
-    def identity(path: Path) -> str:
-        calls.append(path)
-        return original(path)
+    def identity(fd: int) -> str:
+        calls.append(vm_lab._state_directory_from_fd(fd))
+        return original(fd)
 
-    monkeypatch.setattr(vm_lab, "state_identity", identity)
+    monkeypatch.setattr(vm_lab, "_state_identity_from_fd", identity)
     return calls
 
 
@@ -526,7 +526,7 @@ def test_status_prints_the_disk_format_and_file_for_a_matching_stopped_guest(tmp
     identity_calls = record_status_identity(monkeypatch)
     disk_calls = record_status_disk_description(monkeypatch)
     assert vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(state))) == 0
-    assert identity_calls == [state]
+    assert identity_calls == [state, state]
     assert disk_calls == [state]
     result = json.loads(capsys.readouterr().out)
     assert result["disk_format"] == "raw" and result["disk_file"] == str(state / "disk.raw")
@@ -573,6 +573,25 @@ def test_status_names_the_supplied_symlink_and_its_resolved_foreign_directory(
     assert capsys.readouterr().out == ""
 
 
+def test_status_accepts_a_supplied_symlink_to_the_matching_state_directory(
+    tmp_path, capsys, monkeypatch
+):
+    state = tmp_path / "owned"
+    state.mkdir()
+    (state / vm_lab.RAW_DISK_NAME).write_bytes(RAW_BYTES)
+    supplied = tmp_path / "supplied-link"
+    supplied.symlink_to(state, target_is_directory=True)
+    guest = stopped_status_guest(state)
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
+    code = vm_lab.main(
+        GENERIC_PROFILE, ["status", "--name", "deb1", "--state-dir", str(supplied)]
+    )
+    result = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert result["disk_format"] == "raw"
+    assert result["disk_file"] == str(state / vm_lab.RAW_DISK_NAME)
+
+
 def test_status_reports_a_matching_stopped_guests_qcow2_disk(tmp_path, capsys, monkeypatch):
     state = tmp_path / "owned"
     state.mkdir()
@@ -582,7 +601,7 @@ def test_status_reports_a_matching_stopped_guests_qcow2_disk(tmp_path, capsys, m
     monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
     identity_calls = record_status_identity(monkeypatch)
     assert vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(state))) == 0
-    assert identity_calls == [state]
+    assert identity_calls == [state, state]
     result = json.loads(capsys.readouterr().out)
     assert result["disk_format"] == "qcow2" and result["disk_file"] == str(overlay)
     assert result["qmp_state"] is None
@@ -610,7 +629,7 @@ def test_status_reports_no_disk_from_a_matching_empty_state_directory(tmp_path, 
     monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
     identity_calls = record_status_identity(monkeypatch)
     vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(empty)))
-    assert identity_calls == [empty]
+    assert identity_calls == [empty, empty]
     assert "disk_format" not in json.loads(capsys.readouterr().out)
 
 
@@ -622,6 +641,14 @@ def test_status_refuses_a_missing_state_directory(tmp_path, capsys, monkeypatch)
         vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(missing)))
     message = str(raised.value)
     assert "state directory is missing" in message and str(missing) in message
+    assert capsys.readouterr().out == ""
+
+
+def test_status_requires_a_state_directory(capsys, monkeypatch):
+    guest = stopped_status_guest()
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
+    with pytest.raises(RunnerError, match="status requires a state directory"):
+        vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=None))
     assert capsys.readouterr().out == ""
 
 
@@ -644,7 +671,7 @@ def test_status_refuses_a_regular_file_at_the_state_directory_path(
 ):
     state = tmp_path / "owned"
     state.write_bytes(b"not a directory")
-    guest = stopped_status_guest(state)
+    guest = stopped_status_guest()
     monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
     identity_calls = record_status_identity(monkeypatch)
     disk_calls = record_status_disk_description(monkeypatch)
@@ -665,22 +692,24 @@ def test_status_refuses_a_state_directory_that_disappears_after_identity(
     guest = stopped_status_guest(state)
     monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
     disk_calls = record_status_disk_description(monkeypatch)
-    original = vm_lab.state_identity
+    original = vm_lab._state_identity_from_fd
     identity_calls: list[Path] = []
 
-    def identity(path: Path) -> str:
-        result = original(path)
-        path.rmdir()
-        identity_calls.append(path)
+    def identity(fd: int) -> str:
+        result = original(fd)
+        identity_calls.append(vm_lab._state_directory_from_fd(fd))
+        if len(identity_calls) == 1:
+            state.rmdir()
         return result
 
-    monkeypatch.setattr(vm_lab, "state_identity", identity)
+    monkeypatch.setattr(vm_lab, "_state_identity_from_fd", identity)
     with pytest.raises(RunnerError) as raised:
         vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(state)))
     message = str(raised.value)
-    assert "state directory is not a directory" in message and str(state) in message
-    assert identity_calls == [state]
-    assert disk_calls == []
+    assert "state directory does not match container 'deb1'" in message
+    assert "supplied path" in message and str(state) in message
+    assert len(identity_calls) == 2
+    assert disk_calls == [state]
     assert capsys.readouterr().out == ""
 
 
@@ -714,13 +743,44 @@ def test_status_cli_refuses_a_path_replaced_between_validation_and_disk_discover
     captured = capsys.readouterr()
     assert code == 1
     assert captured.out == ""
-    expected = (
-        "state directory is not a directory"
-        if replacement == "regular-file"
-        else "state directory does not match container 'deb1'"
-    )
+    expected = "state directory does not match container 'deb1'"
     assert expected in captured.err
     assert disk_calls == [state]
+
+
+def test_status_cli_refuses_a_foreign_directory_swapped_in_before_the_open(
+    tmp_path, capsys, monkeypatch
+):
+    state = tmp_path / "owned"
+    state.mkdir()
+    (state / vm_lab.RAW_DISK_NAME).write_bytes(RAW_BYTES)
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (foreign / vm_lab.QCOW2_OVERLAY_NAME).write_bytes(b"FOREIGN-GUEST-DISK")
+    guest = stopped_status_guest(state)
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
+    moved_original = tmp_path / "moved-original"
+    original_open = vm_lab.os.open
+    swapped = False
+
+    def swap_before_open(path, flags, *args, **kwargs):
+        nonlocal swapped
+        if not swapped and Path(path) == state:
+            state.rename(moved_original)
+            foreign.rename(state)
+            swapped = True
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(vm_lab.os, "open", swap_before_open)
+    code = vm_lab.main(
+        GENERIC_PROFILE, ["status", "--name", "deb1", "--state-dir", str(state)]
+    )
+    captured = capsys.readouterr()
+    assert swapped
+    assert code != 0
+    assert captured.out == ""
+    assert '"disk_format": "qcow2"' not in captured.out
+    assert vm_lab.QCOW2_OVERLAY_NAME not in captured.out
 
 
 def test_status_cli_refuses_a_permission_denied_state_directory(tmp_path, capsys, monkeypatch):
