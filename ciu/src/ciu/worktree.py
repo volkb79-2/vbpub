@@ -8795,7 +8795,11 @@ def remove(
         }
         return path
 
-    def adopt_leftover(leftover: Path, logical_shared: object) -> Path:
+    def adopt_leftover(
+        leftover: Path,
+        logical_shared: object,
+        managed: WorktreeInstanceRecord | None,
+    ) -> Path:
         """CIU-182: finish a checkout that a failed `rm --force` deregistered.
 
         Git no longer knows the directory, so nothing about it can be read from
@@ -8803,6 +8807,14 @@ def remove(
         pointer, protected state is found by name, and tracked changes cannot be
         inspected, so both exact consents are required. Only the exact
         `<worktrees dir>/NAME` path is removed; the branch is always kept.
+
+        CIU-183: the callers' `managed` record is threaded in because it is the
+        ONLY thing that can name the dead instance's Docker/port records once
+        Git is gone. The checkout is not deleted until an identity-scoped
+        `ciu clean` has PROVED those resources are removable (the same seam the
+        no-marker arm of `remove` uses); a leftover whose instance CIU cannot
+        name, or whose cleanup failed, is REFUSED with the checkout left on
+        disk rather than deleted on an assumption.
         """
         shared = _shared_worktree()
         resolved = leftover.resolve()
@@ -8886,10 +8898,64 @@ def remove(
             for item in protected
         ] if consents["protected"] else []
         details["uncommitted_changes"] = []
+
+        def leftover_clean_plan() -> dict[str, Any]:
+            """CIU-183: what a real run must PROVE before it may delete this path.
+
+            Nothing here may consult Git: this branch is reached only when Git
+            no longer registers the checkout, so the instance identity comes
+            from the shared record (`managed`) alone. The identity-scoped clean
+            removes only Docker objects carrying BOTH the exact
+            `ciu.instance` id and the matching `ciu.repo-root` label, which is
+            why `--expected-checkout` must name the PHYSICAL path recorded in
+            the leftover's own generated facts.
+            """
+            if managed is None:
+                return {
+                    "status": "refused",
+                    "reason": (
+                        f"the shared record for {name!r} does not prove a "
+                        "managed CIU instance owns this leftover; CIU cannot "
+                        "verify resources to clean"
+                    ),
+                }
+            if not managed.instance_id:
+                return {
+                    "status": "refused",
+                    "reason": (
+                        "the shared worktree record has no instance id; CIU "
+                        "cannot verify resources to clean"
+                    ),
+                }
+            try:
+                primary_ciu_root = _primary_ciu_root_for_record(repo_root, managed)
+                expected_checkout = _physical_checkout_for_identity_clean(
+                    managed.ciu_root, managed.instance_id
+                )
+            except WorktreeError as exc:
+                return {"status": "failed", "reason": str(exc)}
+            return {
+                "status": "pending",
+                "instance_id": managed.instance_id,
+                "primary_ciu_root": str(primary_ciu_root),
+                "expected_checkout": str(expected_checkout),
+                "command": shlex.join([
+                    "ciu", "clean", "--root-folder", str(primary_ciu_root),
+                    "--identity", managed.instance_id,
+                    "--expected-checkout", str(expected_checkout),
+                    *(["--yes"] if yes else []),
+                ]),
+            }
+
+        # Computed BEFORE the dry-run return, because `--dry-run` must name this
+        # same prediction (CIU-182's promise: a dry run predicts and changes
+        # nothing). The plan is a pure read of the records and generated facts.
+        clean_plan = leftover_clean_plan()
         if dry_run:
             details["dry_run"] = {
                 "path": str(resolved), "adopt_leftover": True,
                 "blockers": blockers, "leaks": leaks,
+                "resource_cleanup": clean_plan,
             }
             return resolved
         if blockers:
@@ -8897,10 +8963,50 @@ def remove(
                 f"unregistered leftover {resolved} needs explicit consent: "
                 + "; ".join(blockers)
             )
+        if clean_plan["status"] != "pending":
+            mark("resource_cleanup", "failed")
+            raise fail(str(clean_plan["reason"]), phase="resource_cleanup")
+        try:
+            rc = _clean_with_primary_identity(
+                Path(clean_plan["primary_ciu_root"]),
+                clean_plan["instance_id"],
+                expected_checkout=Path(clean_plan["expected_checkout"]),
+                yes=yes,
+                **({"json_output": True} if _json_output else {}),
+            )
+        except WorktreeError as exc:
+            mark("resource_cleanup", "failed")
+            raise fail(str(exc)) from exc
+        if rc != 0:
+            mark("resource_cleanup", "failed")
+            raise fail(
+                f"`ciu clean --identity {clean_plan['instance_id']}` failed "
+                f"(exit {rc}) for the leftover {resolved}; NOT removing the "
+                "checkout, because its resources are unverified and may still "
+                "be running",
+                phase="resource_cleanup",
+            )
+        mark("resource_cleanup", "complete")
+        # Released only AFTER the clean above proved the resources are gone: a
+        # failed clean must leave the lease exactly as it was, because the lease
+        # is the evidence that something still owns those Docker resources. The
+        # shared record is the one this branch still holds — `release_own_lease`
+        # cannot serve here, because its mirror step rediscovers the checkout's
+        # Git family through the dangling `.git` pointer that DEFINES a leftover
+        # (this branch refuses a live administration above), so it would raise
+        # `[S16.9] could not update shared workspace lease` on every adoption.
+        # This is the same lock-protected `shared.release_lease(record)` write the
+        # no-marker arm performs once a record's own instance store is gone.
+        try:
+            shared.release_lease(logical_shared)
+        except Exception as exc:
+            mark("lease_release", "failed")
+            raise fail(
+                f"could not release the CIU worktree lease: {exc}"
+            ) from exc
+        mark("lease_release", "complete")
         from . import engine as engine_module
         mark("target_resolution", "complete")
-        mark("resource_cleanup", "skipped-leftover")
-        mark("lease_release", "skipped-leftover")
         mark("lifecycle_preflight", "complete")
         mark("checkout_deletion", "running")
         try:
@@ -8985,7 +9091,7 @@ def remove(
                 return resume_permission_retry(logical_shared, managed)
             leftover = repo_root / DEFAULT_WORKTREE_DIR / name
             if leftover.is_dir() and not leftover.is_symlink() and logical_shared is not None:
-                return adopt_leftover(leftover, logical_shared)
+                return adopt_leftover(leftover, logical_shared, managed)
             hint = (
                 f"; an unregistered leftover checkout directory exists at "
                 f"{leftover} but no shared record proves it belongs to {name!r}: "

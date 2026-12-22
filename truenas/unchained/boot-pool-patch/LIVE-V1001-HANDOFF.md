@@ -1,5 +1,26 @@
 # Live test host (Netcup v1001) handoff, 2026-10-27
 
+> **STALE — a dated record from 2026-10-27, no longer reproducible on v1001.**
+> This handoff described a Netcup VM (`v1001.vxxu.de`, server 804027) with a fresh
+> stock TrueNAS 27.0.0-RC.1 install; the patch, snapshot, ISO and rollback commands
+> below were its point. v1001 is now a **Debian 13 gate worker** where this
+> project's registered lanes run as `tester-unified` container jobs. Measured
+> 2026-12-22: no `midclt`/`cli`/`zpool`, no `/data`, no `/dev/kvm`, no TrueNAS ISO
+> in `/srv`, no `/srv/mdt-cockpit-cow`, and only the images `tester-unified:local`,
+> buildkit and `pwmcp:1.64.1-r9` — no QEMU image, so the guest instructions below
+> cannot run at all, and their commands would target a host that is not TrueNAS.
+> **Where this can run today:** r1002 is the estate's only guest-capable daemon
+> (`debian-install-vm:0715a6723676`, `vm-lab-qemu:local`, TCG only, no `/dev/kvm`),
+> via `scripts/controller/hx.sh r1002`; a guest there must be separately named and
+> must never touch `debian-install-vm-harness-0715a6723676` (an apt-cacher-ng other
+> runs may use). Not the devcontainer: its 8-core daemon also runs two production
+> `steamcmd` game-server containers (loadavg 6.89/7.51/10.30, read in the devcontainer on
+> 2026-12-22 with 8 cores), so a sustained TCG guest there spends production capacity.
+> Venue and ISO numbers: `.controller-state/truenas/runs/C1-27.0.1-CAPTURE.md` and
+> `.controller-state/truenas/STATE.md` ("A7 — live state on r1002").
+
+The body below is kept unchanged as the dated record it is.
+
 ## Goal
 Validate/fix/iterate the boot-pool relaxation patch (Path A `boot-pool/user-data`,
 Path B `boot-disk-data` on a reserved partition) for TrueNAS v27 and v28,

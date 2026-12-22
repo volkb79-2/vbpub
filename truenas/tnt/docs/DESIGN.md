@@ -64,16 +64,23 @@ session opener so tests substitute a fake-server-backed one.
 
 ### 2.2 Boundary with `truenas/unchained`
 
-The `truenas/unchained` utility is a separate subproject, even though it also wraps the official `truenas_api_client`.
+The `truenas/unchained` utility remains a separate subproject for ISO patching,
+golden-image capture/restore, local VM testing, and boot-pool acceptance. tnt
+is the single owner of installable TrueNAS API and VM lifecycle frontends: TN-02
+retired the separate generic API and VM clients (`truenas-api.py`,
+`install-vm.py`, `truenas_api_client.py`) after tnt's tested transport, device,
+disk-import, upload, and lifecycle workflows replaced them.
+
 It has its own CLI lifecycle and currently targets a broader API-generation boundary. tnt is an installable product
 targeting vanilla v27, with a guarded plan/apply surface, a multi-host TUI, and a paired config/secrets contract. It
 does not import `truenas/unchained` or copy its environment-based credential handling. Both projects use the same
 upstream transport implementation; that is the shared protocol boundary.
 
-If a later change needs common code, first extract a small neutral package with its own tests and dependency contract.
-Candidates are generic job tracking/progress helpers and the lazy loading pattern for the official client. Host
-selection, config search, credential storage, and error policy stay owned by tnt because their user and security
-contracts differ.
+The remaining golden-image step 1 imports only `tnt.profile` and
+`tnt.transport` for a narrow API-key authentication check. It does not import
+the CLI, VM policy, or host configuration. No `truenas/unchained` source imports
+tnt in reverse, so the dependency is one-way and tnt remains independently
+installable.
 
 ### 2.3 Version adapters and the method manifest
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import fcntl
 import json
 import multiprocessing
@@ -750,7 +751,7 @@ def test_shared_creation_wraps_oserror_and_preserves_typed_failures(tmp_path, mo
         make_shared(area, "cache")
 
 
-def test_survey_skips_non_directory_entries_and_absent_runs(tmp_path, monkeypatch):
+def test_survey_skips_non_directory_entries_and_absent_runs(tmp_path):
     area = _area(tmp_path / "area")
     (Path(area.runs_dir) / "plain-file").write_text("not a run")
     (Path(area.runs_dir) / "linked-run").symlink_to(Path(area.root), target_is_directory=True)
@@ -758,8 +759,44 @@ def test_survey_skips_non_directory_entries_and_absent_runs(tmp_path, monkeypatc
     assert {item["name"]: item["state"] for item in report["runs"]} == {
         "linked-run": "unknown", "plain-file": "unknown"
     }
-    monkeypatch.setattr(gc_module.os.path, "isdir", lambda _path: False)
-    assert survey(area)["runs"] == []
+    empty = _area(tmp_path / "empty")
+    os.rmdir(empty.runs_dir)  # a genuinely absent runs directory: an empty survey, not an error
+    assert survey(empty)["runs"] == []
+
+
+def test_survey_fails_when_the_runs_directory_cannot_be_inspected(tmp_path, monkeypatch):
+    """An unexplorable runs directory is not an area with no runs; the survey must fail and name the path."""
+    area = _area(tmp_path / "area")
+    runs_dir = area.runs_dir
+    real_stat = os.stat
+    real_scandir = os.scandir
+
+    def denied(path, *args, **kwargs):
+        if os.fspath(path) == runs_dir:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(gc_module.os, "stat", denied)
+    with pytest.raises(BackendFailed, match="survey-runs") as err:
+        survey(area)
+    assert runs_dir in str(err.value) and "Permission denied" in str(err.value)
+
+    monkeypatch.setattr(gc_module.os, "stat", real_stat)
+
+    def denied_scandir(directory):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(gc_module.os, "scandir", denied_scandir)
+    with pytest.raises(BackendFailed, match="survey-runs") as listing_err:
+        survey(area)
+    assert runs_dir in str(listing_err.value) and "Permission denied" in str(listing_err.value)
+
+    monkeypatch.setattr(gc_module.os, "scandir", real_scandir)
+    Path(runs_dir).rmdir()
+    Path(runs_dir).write_text("not a directory")  # present but not a directory: never "no runs"
+    with pytest.raises(BackendFailed, match="survey-runs") as err2:
+        survey(area)
+    assert runs_dir in str(err2.value) and "not a directory" in str(err2.value)
 
 
 def test_truncated_owner_manifest_is_untrusted_and_never_collected(tmp_path):

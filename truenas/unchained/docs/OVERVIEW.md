@@ -29,7 +29,8 @@ prefix or a nearby nightly is not accepted.
 | `27.0.0-RC.1` | Registered. Path A and Path B API/UI acceptance passed. | Guest OS boot under TCG, SMB/NFS client access, and real second-disk cache behavior are not covered. |
 | `27.0.0-MASTER+20261029-173417` | Registered as the one v27 nightly bridge while RC.2 is absent. Exact source verification, Path A update/reapply survival, patch checks, and API acceptance passed. | The latest UI lane hit the fresh-target guard and refused the survival run's existing VM record before making UI changes. Its Playwright pin now matches PWMCP. A clean-target UI run remains open; the Oct 27 UI pass is historical evidence only. |
 | `28.0.0-MASTER+20261029-175210` | Registered as the sole rolling v28 nightly. Its 19 exact source fingerprints and four patch dry-runs pass. The v28 adapter live run remains unverified; the RC.1→v28 update stopped before BE activation because the boot pool lacked 0.53 GiB of required free space. | A later nightly replaces this entry only after retargeting and acceptance. Older v28 nightlies are refused. |
-| v27 RC.2, GA, and later `27.0.x` | Not registered until an exact build passes the registration process. | Release-prefix matching does not extend support. |
+| `27.0.1` | Registered from exact source and build evidence. Its 19 pre-patch hashes match the released ISO's middleware tree, nine re-anchored hunks apply at zero fuzz, and the equivalence proof covers all 19 patched files. | No install, update/reapply, API/UI or boot acceptance yet; that is a separate package. |
+| v27 RC.2 and later unregistered `27.0.x` builds | Not registered until an exact build passes the registration process. | Release-prefix matching does not extend support. |
 
 RC.1 remains the v27 release base. We keep one rolling v27 nightly in scope as a
 pre-RC.2 bridge because the updater currently advertises it and the v27-to-v28
