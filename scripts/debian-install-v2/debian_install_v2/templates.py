@@ -1220,17 +1220,23 @@ blockdev --rereadpt "$DISK" 2>/dev/null || true
 """
 
 
-# The stage-two unit's retry guard must not trust stage2_done: that marker is
-# returned to customScript callers, who may write it after stage one and before
-# the reboot-crossing stage two has run. Only the installer writes this sentinel.
+# The stage-two unit's retry guard must not trust stage2_done: customScript
+# callers may write it after stage one and before the reboot-crossing stage two
+# has run. Only the installer writes this sentinel.
 STAGE2_INSTALLER_COMPLETE_SENTINEL = "stage2_installer_complete"
+
+# Written by the installer at the end of stage one on both filesystem paths,
+# immediately before the reboot that starts stage two. This is the bundle's
+# advertised completionMarker: it proves the customScript finished and proves
+# nothing about whether stage two ran.
+STAGE1_COMPLETE_MARKER = "stage1_done"
 
 STAGE2_SERVICE = """\
 [Unit]
 Description=vbpub debian install stage2
 After=network-online.target local-fs.target
 Wants=network-online.target
-ConditionPathExists={state_dir}/stage1_done
+ConditionPathExists={state_dir}/{stage1_complete_marker}
 ConditionPathExists=!{state_dir}/{installer_complete_sentinel}
 OnFailure={failed_unit}
 
@@ -1243,7 +1249,7 @@ Environment=DR_STATE=none
 # it on sys.path. `python3 -m debian_install_v2...` bypasses that and crashes
 # with ModuleNotFoundError: cli_extended (live v1001 2026-10-06).
 ExecStart={python} {entrypoint} resume --yes
-ExecStartPost=/bin/sh -c 'if [ -e {completion_marker} ]; then exec /usr/bin/rm -f -- /root/.vbpub/firstboot.json /root/.vbpub/firstboot.started; fi'
+ExecStartPost=/bin/sh -c 'if [ -e {stage2_done_marker} ]; then exec /usr/bin/rm -f -- /root/.vbpub/firstboot.json /root/.vbpub/firstboot.started; fi'
 TimeoutStartSec=infinity
 StandardOutput=append:{output}
 StandardError=append:{output}

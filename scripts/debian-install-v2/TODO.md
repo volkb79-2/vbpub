@@ -115,7 +115,28 @@ Either way it needs a witness: a caller writes `stage2_done` → the unit still 
 re-running against the `installed` checkpoint) produced a genuine stage two: the unit ran on the next boot
 and the disk gained `@cow`, a grown root and the `/srv/cow` row. So (a) is a workaround, not a fix.
 
-## OPEN (DIV2-BL-31, 2026-12-14): the Netcup poller still trusts caller-visible `stage2_done`
+## IMPLEMENTED (DIV2-BL-31, 2026-12-22): the bundle advertises stage-one completion and an unobserved marker fails loudly
+
+**Implemented 2026-12-22.** `STAGE1_COMPLETE_MARKER = "stage1_done"` is now the
+single producer/consumer constant. `build_customscript_bundle` advertises
+`<state_dir>/stage1_done`, the installer writes and renders the stage-two unit
+from that same constant, and the Netcup preflight validates the same value.
+`install-host.py` still uses `test -f` as its probe, but now exits 1 when the
+declared marker was not observed after monitoring. The local controller key is
+still retained on that path.
+
+The actual consumer defect was the silent exit 0 plus a marker that did not
+certify the consumed work — not a field that reported installation success:
+`custom_script_completed` has only the conservative local-key-retention
+consumer, and no output field meant "install complete". Tracking an unobserved
+marker changes the command status, not that field's meaning.
+
+DIV2-BL-29's unit-side question is **not** closed here: a caller that separately
+writes `stage2_done` can still create the old false-green artifact. What this
+ticket closes is that trigger in every bundle in this tree, because no
+`build_customscript_bundle` result now tells a caller to write `stage2_done`.
+
+**Original finding (retained verbatim as found on 2026-12-14):**
 
 This is pre-existing and is not part of DIV2-BL-29. `scripts/netcup/install-host.py` polls only the
 `completionMarker` returned by `build_customscript_bundle`, which remains `<state_dir>/stage2_done`. A failure

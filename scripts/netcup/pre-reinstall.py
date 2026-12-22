@@ -89,10 +89,12 @@ def _producer_imports():
         from debian_install_v2.config import ConfigError, load_config
         from debian_install_v2.customscript import build_customscript_bundle
         from debian_install_v2.plan_preview import PlanPreviewError, resolve_plan
+        from debian_install_v2.templates import STAGE1_COMPLETE_MARKER
 
         return (
             package_root, added, ConfigError, PlanPreviewError,
             load_config, resolve_plan, build_customscript_bundle,
+            STAGE1_COMPLETE_MARKER,
         )
     except Exception:
         if added:
@@ -142,6 +144,7 @@ def validate_bundle(
     (
         package_root, added, ConfigError, PlanPreviewError,
         load_config, resolve_plan, build_customscript_bundle,
+        stage1_complete_marker,
     ) = _producer_imports()
     try:
         try:
@@ -172,7 +175,7 @@ def validate_bundle(
         )
         if asdict(embedded_config) != asdict(bundle_config):
             raise PreflightError("customScript's embedded config does not match the bundle config")
-        expected_marker = f"{config.state_dir}/stage2_done"
+        expected_marker = f"{config.state_dir}/{stage1_complete_marker}"
         if bundle["completionMarker"] != expected_marker:
             raise PreflightError("customScript completionMarker does not match the validated config")
         try:
@@ -237,6 +240,7 @@ def validate_live_disk(output: str, *, disk_size: str, root_start_sector: int) -
     (
         package_root, added, _ConfigError, _PlanPreviewError,
         _load_config, _resolve_plan, _build_customscript_bundle,
+        _stage1_complete_marker,
     ) = _producer_imports()
     try:
         from debian_install_v2.plan_preview import disk_size_bytes
@@ -324,6 +328,19 @@ def _wizard_argv(
     dry_run: bool = False,
 ) -> list[str]:
     expected = HOSTS[host]
+    (
+        _package_root, _added, _ConfigError, _PlanPreviewError,
+        _load_config, _resolve_plan, _build_customscript_bundle,
+        stage1_complete_marker,
+    ) = _producer_imports()
+    try:
+        completion_marker = f"/var/lib/vbpub/bootstrap/{stage1_complete_marker}"
+    finally:
+        if _added:
+            try:
+                sys.path.remove(str(_package_root))
+            except ValueError:
+                pass
     return [
         sys.executable,
         str(NETCUP_DIR / "install-host.py"),
@@ -334,7 +351,7 @@ def _wizard_argv(
         "--server-id", str(expected.server_id),
         "--image", str(expected.image_id),
         "--custom-script-file", str(bundle_path),
-        "--completion-marker", "/var/lib/vbpub/bootstrap/stage2_done",
+        "--completion-marker", completion_marker,
         "--local-controller-key", "retain",
         "--ssh-identity-file", str(expected.ssh_key),
         "--ssh-host", expected.ipv4,
@@ -345,7 +362,10 @@ def _wizard_argv(
 
 
 def _current_remote_commit(repo_branch: str) -> str:
-    package_root, added, _ConfigError, _PlanPreviewError, _load_config, _resolve_plan, _build = _producer_imports()
+    (
+        package_root, added, _ConfigError, _PlanPreviewError, _load_config,
+        _resolve_plan, _build, _stage1_complete_marker,
+    ) = _producer_imports()
     try:
         from debian_install_v2.customscript import REPO_URL_DEFAULT
     finally:

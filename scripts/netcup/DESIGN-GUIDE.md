@@ -58,8 +58,12 @@ preview belong to the producer contract; Netcup documents the saved r1002 and
 v1001 adoption commands in its [consumer guide](CONSUMERS.md#install-time-disk-plan-debian-install-v2-partitioning).
 Netcup only expands the provider-neutral
 `{{CONTROLLER_SSH_PUBKEY}}` marker and optionally waits for a declared
-`completionMarker`. A plain image install can therefore complete without any
-temporary controller key.
+`completionMarker`. A marker is usable because its producer writes it after the
+remote work it certifies has finished; a file that also controls whether that
+work runs is not a completion marker. Debian-v2 declares `stage1_done`, which
+proves its stage-one customScript finished immediately before the stage-two
+reboot and proves nothing about stage two. A plain image install can therefore
+complete without any temporary controller key.
 
 ## Generated target and source selection
 
@@ -170,8 +174,11 @@ side effect of an install.
 The local controller key is retained by default so it can be reused for a
 later installation. A producer may declare a generic completion marker; only
 after that marker is observed can `--local-controller-key remove` delete the
-local key. Without the marker, the key remains for diagnosis and reuse. The
-remote key policy is not a Netcup concern.
+local key. Failure to observe it exits 1 and always retains the key, so the
+operator can inspect the host. The marker's meaning is still the producer's:
+Debian-v2's `stage1_done` does not prove stage two ran. Without the marker, the
+key remains for diagnosis and reuse. The remote key policy is not a Netcup
+concern.
 
 `netcup.toml` is the one API endpoint configuration source. `install-host.toml`
 contains installer/SSH policy only, and `monitor-task.toml` contains

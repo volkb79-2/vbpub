@@ -71,7 +71,7 @@ def _status(callable_) -> Any:
 
 def run_install_host(
     mod, argv, *, tmp_path, monkeypatch, capsys, fake_client, scenario, monitor_calls=None,
-    create_inputs=True,
+    monitor_result=None, create_inputs=True,
     env=None,
 ):
     """Replay one install-host invocation.
@@ -81,6 +81,7 @@ def run_install_host(
     monitor_calls: a list that receives the keyword arguments of every
     ``monitor_task`` call; when given, the install POST answers with a task
     uuid and monitor_task is replaced by a recorder (no polling, no SSH).
+    monitor_result replaces that recorder's default completed-task result.
     """
     _isolate(monkeypatch, tmp_path)
     # Keep wizard output inside the fake home so a live replay proves the
@@ -116,6 +117,8 @@ def run_install_host(
 
         def record_monitor(_client, task_uuid, poll_interval=5.0, **kwargs):
             monitor_calls.append({"task_uuid": task_uuid, "poll_interval": poll_interval, **kwargs})
+            if monitor_result is not None:
+                return monitor_result
             return {"custom_script_completed": True}
 
         monkeypatch.setattr(mod, "monitor_task", record_monitor)

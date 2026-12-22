@@ -864,7 +864,14 @@ def _wait_for_completion_marker(
     marker: str,
     monitor_log_path: Path,
 ) -> None:
-    """Wait for an opaque customScript's declared completion marker."""
+    """Wait for an opaque customScript's declared completion marker.
+
+    ``test -f`` is sufficient only because the producer writes this marker after
+    the remote work it certifies has finished. A marker that is also a unit's
+    resume condition is not usable as a completion marker. The customScript is
+    opaque, so this producer/consumer contract is documented here rather than
+    enforced by reaching into installer internals from the poller.
+    """
     start = time.monotonic()
     poll = max(1.0, float(poll_interval))
 
@@ -1347,6 +1354,7 @@ def monitor_task(
                 except Exception as exc:
                     task["custom_script_completed"] = False
                     task["custom_script_completion_error"] = str(exc)
+                    task["custom_script_completion_marker"] = completion_marker
             if follower:
                 follower.stop()
             # Print responseError if present
@@ -2251,6 +2259,18 @@ def _apply_local_controller_retention(
     _remove_local_controller_identity(identity_file)
 
 
+def _enforce_custom_script_completion(task: Optional[Dict[str, Any]]) -> None:
+    """Fail the command when a declared customScript marker was not observed."""
+    if not isinstance(task, dict) or "custom_script_completion_error" not in task:
+        return
+    error = str(task.get("custom_script_completion_error"))
+    marker = task.get("custom_script_completion_marker") or "declared customScript marker"
+    raise CliFailure(
+        f"customScript completion marker {marker!r} was not observed: {error}",
+        exit_code=1,
+    )
+
+
 def _peek_payload_host_label(payload_path: str) -> Optional[str]:
     """Cheap, local, no-API-call peek at a config file's own "hostname"
     (or "serverId", as "netcup<id>") so the per-host SSH identity file gets
@@ -2945,6 +2965,7 @@ def _run_install_workflow_body(args, runtime):
                         completion_wait_seconds=getattr(args, "completion_wait_seconds", 1800.0),
                     )
                     _apply_local_controller_retention(ssh_identity, task_result)
+                    _enforce_custom_script_completion(task_result)
         except HTTPStatusError as e:
             status = getattr(e, "status", None)
             if status == 409:
@@ -2975,6 +2996,7 @@ def _run_install_workflow_body(args, runtime):
                                 completion_wait_seconds=getattr(args, "completion_wait_seconds", 1800.0),
                             )
                             _apply_local_controller_retention(ssh_identity, task_result)
+                            _enforce_custom_script_completion(task_result)
                             return
 
                         print("Monitor progress with:")
