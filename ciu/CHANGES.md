@@ -21,6 +21,51 @@ the technical detail below it.
 
 ## [Unreleased]
 
+### Documentation
+- **CIU-245 — `expose_env` was documented as a container-env escape hatch; it is
+  a compose-process interpolation variable (PKG-18).** `docs/CIU.md` introduced
+  `expose_env` as an "opt-in escape hatch for images with no `*_FILE` support",
+  which reads as "the value lands in a container's environment". It does not:
+  `composefile.compose_process_env` puts the value in the environment the
+  `docker compose` PROCESS runs with, so only the stack's own compose template
+  interpolating `${LEGACY_PASS}` can put it into a container — and neither the
+  secret's table nor its service selects a target (S4.19). CIU injects no
+  container environment variable, and an image without `*_FILE` support needs
+  S4.18's wrapper pattern instead. The chapter now says that, names S4.18 as the
+  different mechanism, and its example carries a `services.legacy_app` block
+  with the `LEGACY_PASS=${LEGACY_PASS}` line the example secret exists for. No
+  source change: the implementation is S4.19-conformant.
+- **The `cli-extended>=0.8.1` floor is stated everywhere it is claimed
+  (PKG-18).** `a0ae35adc` raised `pyproject.toml`'s floor for CLI-EXT-51 and left
+  `ciu/assay.toml`, `docs/SPEC.md` (S14.8's named-workaround removal condition)
+  and `docs/RUNBOOK-CIU-215-LIVE-PROBE.md` saying `>=0.8.0`; all three now say
+  `>=0.8.1`; after this, searching the tree for the retired `cli-extended` floor
+  (`0.8.0`) finds nothing outside CIU-220's historical "Wanted" quote (deliberately not rewritten).
+
+### Testing
+- **CIU-213 — the last two process-wide `os.*` test fakes are scoped and
+  delegate (PKG-18).** `test_ciu_host_enroll.py`'s interrupted-rename fake raised
+  `OSError("interrupted")` for EVERY `os.replace` in the process, and
+  `test_ciu_dev.py`'s cwd fake answered a constant for every `os.getcwd`. Both now
+  affect only what they judge (the `.ciu.hosts.toml` destination; a call made
+  from CIU's own code) and delegate every other caller to the saved real
+  function, so pytest's capture/teardown and any library asking "where am I?"
+  keep the truth. The pre-existing short-write/temp-cleanup oracle and all six
+  parametrized conflicting-root call sites are unchanged and still pass.
+- **The `cli-extended` floor oracle no longer pins a literal it has outgrown
+  (PKG-18).** `test_cli_extended_floor_carries_the_shared_renderer_and_procio`
+  asserted the literal `>=0.8.0` was a member of the dependency list, so the
+  floor raise above turned the whole `ciu-gate` lane red on a correct tree (the
+  raise landed at 20:46Z; the first lane run to hit it was PKG-18's own RED run
+  at 22:40Z — the earlier `ciu-gate` PASS at 22:26Z judged a tree whose
+  `pyproject.toml` still said `>=0.8.0`). The oracle now parses the declared
+  floor and requires it to be at least `(0, 8, 0)`, so a later bump keeps it
+  honest and a downgrade below the renderer/procio floor still fails it.
+
+### Adoption / Migration Notes
+- Safe to ignore: docs and tests only, no CIU behaviour changes. Nothing a
+  consumer types is affected; `expose_env` keeps its S4.19 meaning.
+
 <!-- cmru: release history -->
 
 ## [7.31.1] - 2026-12-18
