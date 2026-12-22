@@ -50,6 +50,9 @@ SHA_RE = re.compile(r"^[0-9a-f]{40,64}$")
 DEFAULT_OUT = "/home/vscode/vbpub-release-program-20261027/remote-gates"
 DEFAULT_HOSTS = os.path.expanduser("~/.config/remote-gate/hosts.json")
 VERDICT_RE = re.compile(r"lane '?([A-Za-z0-9_.:-]+)'? verdict ([A-Z_]+)")
+# A sharded run's own verdict lines are named `<lane>.shard<K>of<N>`; scripts/controller/remote-gate.sh
+# accepts exactly those for the lane asked for, and `verdict_of` must not throw them away.
+SHARD_SUFFIX_RE = re.compile(r"^[0-9]+of[0-9]+$")
 CHECKOUT_LINE_RE = re.compile(
     r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z "
     r"checkout \S+ at ([0-9a-f]{40,64})$",
@@ -1410,9 +1413,32 @@ def follow(ctx: Ctx, host: Host, meta: dict, run_dir: Path, poll: float) -> int:
     return collect(ctx, host, meta, run_dir)
 
 
+def names_lane(line_lane: str, lane: str) -> bool:
+    """True when a verdict line's lane is this lane, or this lane's own shard (`<lane>.shard<K>of<N>`)."""
+    if line_lane == lane:
+        return True
+    prefix = lane + ".shard"
+    return line_lane.startswith(prefix) and bool(SHARD_SUFFIX_RE.match(line_lane[len(prefix):]))
+
+
 def verdict_of(text: str, lane: str) -> str:
-    found = VERDICT_RE.findall(text)
-    return found[-1][1] if found else "UNKNOWN"
+    """The verdict that belongs to `lane` -- UNKNOWN when the log carries none for it.
+
+    The old body returned `found[-1]`: the LAST verdict line in the file, whatever lane it named. A
+    lane log that also carried another lane's line therefore certified that other lane's verdict as
+    this one's (NC-68; a seeded store, a spliced lane, a shared log, a sub-lane). Only lines naming
+    the requested lane count now, and a foreign lane's verdict is never a fallback for a missing one.
+
+    Several lines for the SAME lane keep their last-wins reading, deliberately. The pre-existing test
+    pins it, and the controller wrapper's own parse (`scripts/controller/remote-gate.sh:928-951`) also
+    takes the last line it accepts -- a lane's verdict or one of its `<lane>.shard<K>of<N>` names -- so
+    the two surfaces agree instead of diverging. The alternatives are not this change's to pick:
+    refusing a log that holds more than one line for this lane would turn a run into UNKNOWN, and
+    worst-among-lines would override the reading the wrapper already acts on. NC-86 records the false
+    PASS that a multi-shard lane.log could still produce under this rule.
+    """
+    found = [v for (line_lane, v) in VERDICT_RE.findall(text) if names_lane(line_lane, lane)]
+    return found[-1] if found else "UNKNOWN"
 
 
 def job_binds_sha(job_log: str, sha: str) -> bool:

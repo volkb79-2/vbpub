@@ -343,6 +343,28 @@ def test_verdict_parser_takes_the_last_verdict_and_defaults_to_unknown():
     assert rg.verdict_of("nothing", "a") == "UNKNOWN"
 
 
+def test_verdict_parser_never_answers_with_another_lane_s_verdict():
+    """A lane log can carry a DIFFERENT lane's verdict line after its own (a seeded store, a
+    spliced lane, a shared log, a sub-lane). The order below puts the foreign lane last, which
+    is exactly the line the old unqualified last-wins read returned as this lane's verdict.
+    Asking for a lane that appears nowhere is UNKNOWN -- never another lane's verdict."""
+    log = ("run-gate: lane 'mine' verdict PASS; exit_code 0; log /tmp/m.log\n"
+           "run-gate: lane 'other' verdict FAIL; exit_code 1; log /tmp/o.log\n")
+    assert rg.verdict_of(log, "mine") == "PASS"
+    assert rg.verdict_of(log, "other") == "FAIL"
+    assert rg.verdict_of("run-gate: lane 'other' verdict FAIL; exit_code 1\n", "mine") == "UNKNOWN"
+
+
+def test_verdict_parser_accepts_this_lane_s_own_shard_names():
+    """`run-gate` labels a sharded run's verdicts `<lane>.shard<K>of<N>`, and the controller's
+    remote-gate.sh accepts exactly those for the lane asked for. Judging `suite` must not
+    throw its own shards away (and must not accept a shard-shaped foreign name)."""
+    log = ("run-gate: lane 'suite.shard1of2' verdict PASS\n"
+           "run-gate: lane 'suite.shard2of2' verdict FAIL\n")
+    assert rg.verdict_of(log, "suite") == "FAIL"
+    assert rg.verdict_of("run-gate: lane 'suite.shardXof2' verdict PASS\n", "suite") == "UNKNOWN"
+
+
 def test_checkout_binding_is_only_the_runner_timestamped_line():
     assert rg.job_binds_sha(f"2026-12-13T00:00:00Z checkout /x at {SHA}\n", SHA)
     assert not rg.job_binds_sha(f"2026-12-13T00:00:00Z run-gate argv checkout /x at {SHA}\n", SHA)

@@ -5,6 +5,24 @@ All notable changes to vm-lab are recorded here.
 ## [Unreleased]
 
 ### Added
+- **Explicit host publication for named forwards.** `start --publish
+  NAME:HOSTPORT` binds a named forwarded container port on the host. The
+  default binding is `127.0.0.1`; `--publish-host-wide` is the separate,
+  warning-printing opt-in for `0.0.0.0`. `VmProfile.publish` carries fixed
+  mappings for profile fronts. Published host ports are range-checked and
+  duplicate bindings are refused under the start admission boundary, while a
+  start without the option still publishes nothing. `status` reports Docker's
+  actual `published_ports` mapping.
+- **Golden directory mode for `disk promote`.** `--golden` writes
+  `<dest-dir>/<name>/` atomically with `source.raw`, its `.sha256`, and an
+  optional caller-supplied `secrets.toml`; `--zstd` stores
+  `source.raw.zst` instead. The directory is 0700 and its files are 0600.
+  The secrets input must be a caller-owned regular mode-0600 file and is never
+  read or printed by vm-lab. The default flat promote layout is unchanged.
+- **QMP console parity.** `quit` sends QMP `quit` and waits for QEMU to exit;
+  it never issues `docker kill`, unlike the separate `force-stop`. `status`
+  retains `qmp_status` and adds the scalar `qmp_state` field for consumer wait
+  loops. `console screendump` remains a state-directory-only PPM writer.
 - **Explicit Secure Boot intent on `start` (VML-BL-33).** `--secure-boot`
   requires `--ovmf-code` to resolve to `OVMF_CODE_4M.secboot.fd` and `--ovmf-vars`
   to contain Microsoft's enrolled PK/KEK/db marker. A mismatch refuses before
@@ -65,7 +83,7 @@ All notable changes to vm-lab are recorded here.
   `"mode": "cockpit" | "plain-host"`.
 - **Cockpit cgroup inspection without the host PID namespace.** Self-inspection now requires read-only host cgroup-v2 and system D-Bus mounts, a loaded and active Docker systemd scope with a readable nonzero `TasksCurrent`, and a well-formed 64-character container ID. It resolves the scope's cgroup through D-Bus and verifies that the scope lies within the selected slice. The Docker-scope path no longer needs a host PID namespace; `host_pid_cgroup` (used by the TrueNAS live gate) still needs `/hostproc` from the inspector. Mounts at or beneath the required paths must all be read-only, and the scope's cgroup path must end in `docker-<id>.scope`.
 - **vmscreen floor (VML-BL-03):** `dependencies = ["vmscreen>=0.1.0"]`, the first vmscreen release (`vmscreen-v0.1.0`, 2026-11-18), which has the `--qemu-dump-dir` option that `vm_lab.text` requires.
-- **vm-lab is a top-level project (RP-02, mdt-cockpit MDT-044).** The tool moved from `scripts/vm-lab/` (`vm_lab.py`, `vm_lab_console.py`, `vm_lab_text.py`) to `vm-lab/` with the package `vm_lab` in `src/` (`vm_lab.core`, `vm_lab.console`, `vm_lab.text`, `vm_lab.cli`), a `pyproject.toml` (name `vm-lab`, Python >= 3.11, dependency `vmscreen`, console script `vm-lab = vm_lab.cli:main`) and `python -m vm_lab`. History follows (`git mv`). Importers: `from vm_lab import core as vm_lab` for the functions tests patch; `from vm_lab import <name>` still works for the names `scripts/truenas/tcg_vm.py` re-exports. The TrueNAS front only changed its `sys.path` entry (`<repo>/vm-lab/src`) and its import lines.
+- **vm-lab is a top-level project (RP-02, mdt-cockpit MDT-044).** The tool moved from `scripts/vm-lab/` (`vm_lab.py`, `vm_lab_console.py`, `vm_lab_text.py`) to `vm-lab/` with the package `vm_lab` in `src/` (`vm_lab.core`, `vm_lab.console`, `vm_lab.text`, `vm_lab.cli`), a `pyproject.toml` (name `vm-lab`, Python >= 3.11, dependency `vmscreen`, console script `vm-lab = vm_lab.cli:main`) and `python -m vm_lab`. History follows (`git mv`). Importers: `from vm_lab import core as vm_lab` for the functions tests patch; `from vm_lab import <name>` still works for the names `truenas/unchained/tcg_vm.py` re-exports. The TrueNAS front only changed its `sys.path` entry (`<repo>/vm-lab/src`) and its import lines.
 - `python3 scripts/vm-lab/vm_lab.py <verb>` is gone; use `vm-lab/vm-lab <verb>` (a wrapper that sets `PYTHONPATH` to `vm-lab/src` relative to itself, so a bare checkout needs no install) or the installed `vm-lab` command.
 - The start refusal for an unset `DOCKER_NETWORK_INTERNAL` now says the value comes from the ciu stack environment or the devcontainer (`ciu env print`).
 - The `vm-lab` unit lane moved with the project (`vm-lab/run-gate.toml`, `cd {worktree}/vm-lab`; `pytest.ini` puts `src` and `tests` on the path).
@@ -81,6 +99,10 @@ All notable changes to vm-lab are recorded here.
   and the supplied path; a missing directory is refused explicitly instead of
   being reported as a guest with no disk. The running-only QMP probe is
   unchanged.
+- **VML-BL-34 regression retained.** `check_runner_manifest` still accepts
+  `allow_config_disk_omission=True`, and the regression test covers a resumed
+  guest whose recorded config disk is omitted while the record is kept for a
+  later start.
 - **Guest session review fixes (P-31a).** Serial patterns now search each
   rendered line unchanged, so realistic panic lines and inline regex flags
   work; implicit failure watches start at their own mark; and success/failure

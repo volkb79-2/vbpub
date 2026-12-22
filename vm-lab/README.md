@@ -8,7 +8,7 @@ media, and a QMP socket for keys, screenshots and reset. The default mode runs
 from a cockpit container; `--plain-host` runs directly on a local Docker host.
 
 A *profile* carries every product-specific value (labels, names, sizing,
-ports). `scripts/truenas/tcg_vm.py` is one profile front. A project without its
+ports). `truenas/unchained/tcg_vm.py` is one profile front. A project without its
 own front uses the command line here.
 
 Two TrueNAS traces remain in the launcher, on purpose, because the host cap is
@@ -63,14 +63,15 @@ vm-lab <verb> [options]
 | --- | --- |
 | `image build` | Build the QEMU image with `docker build` on the packaged `qemu-image/` (Debian trixie-slim, `qemu-system-x86`, `qemu-utils`; no OVMF, no KVM, no privileges). `--tag TAG` (default `vm-lab-qemu:local`), `--context DIR` (override; default is the `vm_lab/qemu-image` directory next to the module, which a checkout and an installed wheel both carry). |
 | `start` | Admit and start a guest. Needs `--name`, `--base-disk`, `--ovmf-code`, `--ovmf-vars`, `--state-dir`, `--memory-mib`, `--cpus` and at least one `--forward`. Add `--plain-host` when it runs directly on a local Docker host. |
-| `status` | Print container and QMP state as JSON, plus `disk_format` (`raw` or `qcow2`) and `disk_file` of the state directory. |
-| `disk promote` | Publish a stopped guest's raw disk as a read-only base image: `--state-dir`, `--dest-dir`, `--name` (and `--allow-full-copy`). Writes `<name>.raw` and `<name>.raw.sha256`, both mode 0444. Holds the start admission lock while it copies and hashes. SIGTERM and SIGHUP during a promote remove its partial files and exit 1; after SIGKILL, or a killed `start` (SIGTERM), remove the hidden `.<name>.partial` file by hand (see [docs/CONSUMERS.md](docs/CONSUMERS.md)). |
+| `status` | Print container state as JSON, plus `disk_format` (`raw` or `qcow2`), `disk_file`, Docker's `published_ports`, and `qmp_status` plus the scalar `qmp_state` when the guest is running. |
+| `disk promote` | Publish a stopped guest's raw disk either as the default flat base (`<name>.raw` plus 0444 `.sha256`) or, with `--golden`, as a private self-contained directory (`source.raw` or `source.raw.zst`, its `.sha256`, and optional `secrets.toml`). Both modes hold the start admission lock while copying and hashing. See [docs/CONSUMERS.md](docs/CONSUMERS.md#start-from-a-raw-base). |
 | `stop` | Ask the guest to power down (ACPI) and wait. Never force-kills. |
 | `force-stop` | Terminate an unresponsive guest that ignores ACPI (no logind, a panic, a wedged install). Verification and refusal rules are the same as `terminate-paused`, but the guest's QMP state is not required to be `paused`: a guest too wedged to answer QMP at all is exactly this verb's case. State is kept. |
+| `quit` | Send QMP `quit` to a managed running guest and wait for QEMU to exit. This asks QEMU itself to quit and never issues `docker kill`; `force-stop` is the separate kill path for an unresponsive QEMU. State is kept. |
 | `terminate-paused` | Stop the QEMU process of a guest QEMU reports as paused. State is kept. |
 | `destroy` | Remove a stopped container. Disk and firmware state are kept. |
 | `rebind-media` | Point a stopped guest at an ISO with identical bytes at a new path. |
-| `console screendump` | Save the current screen as a PPM file in the state directory. |
+| `console screendump` | Save the current screen as a PPM (P6) file in the state directory. `--filename` must be one simple filename, never an absolute or nested path. |
 | `console sendkey KEY` | Send one QEMU key name or a hyphen-separated combination. |
 | `console reset` | Hard-reset the guest (QMP `system_reset`), like the reset button. |
 | `console serial` | Attach the terminal to the guest serial socket. Leave with Ctrl-]. |
@@ -325,6 +326,16 @@ when the guest was too wedged to answer QMP, which is the case this verb exists
 for). It never removes the container, so the disk survives and a following
 `destroy` cleans up.
 
+Use `quit` instead when QEMU is responsive and should exit itself:
+
+```sh
+vm-lab/vm-lab quit --name "$GUEST" --state-dir "$STATE_DIR"
+```
+
+`quit` sends QMP `quit`, waits for the container to stop, keeps the disk and
+firmware state, and never calls `docker kill`. `force-stop` remains the
+explicit fallback for a wedged QMP.
+
 ### Drive a guest from Python
 
 `vm_lab.guest` is the driver API. It treats SSH as the command channel, the
@@ -403,6 +414,11 @@ only if this call made the connection.
 `console record` requires Pillow in the Python environment that runs the VM
 tool (`pip install 'vm-lab[record]'`; the core package does not depend on it).
 The other console verbs do not need it.
+
+`console screendump --filename NAME` writes `NAME` inside the guest state
+directory, never to an arbitrary host path: `NAME` must be one simple filename
+made of letters, digits, `.`, `_` or `-`. The output is an uncompressed P6 PPM.
+An existing file is refused, so choose a new name for each capture.
 
 | Verb | Option | Meaning |
 | --- | --- | --- |
@@ -493,7 +509,14 @@ needs `pwmcp` on PATH and pwmcp's OCR sidecar enabled. See
 - `--forward HOST:GUEST`: forward a TCP port of the container to a guest port.
   Repeat for more (up to 8). At least one is required. Nothing is forwarded by
   default. Ports are reachable at the container address on its Docker network.
-  They are not published on the host.
+  They are not published on the host unless `--publish` names one.
+- `--publish NAME:HOSTPORT`: publish a named `--forward` (or a fixed profile
+  forward) on the host. The container side is that forward's existing container
+  port; `HOSTPORT` is range-checked and duplicate published ports are refused.
+  Repeat for more. The default bind address is `127.0.0.1`.
+- `--publish-host-wide`: with at least one `--publish`, bind on `0.0.0.0`
+  instead of loopback. This prints a warning because it exposes the guest
+  beyond the host; use it only when host-wide reachability is deliberate.
 - `--display-device {std,virtio}`: required. `std` uses QEMU's standard VGA;
   `virtio` adds `virtio-vga`, needed when the standard device produces garbage
   screendumps for the guest's kernel console.
@@ -610,10 +633,19 @@ profile and no environment variable that selects one. Its fields are:
 - `max_concurrent_guests`, `default_max_concurrent_guests`.
 - `guest_memory_mib`, `cpus`, `forwards`: fixed sizing. With `sizing_from_cli=True`
   they come from `--memory-mib`, `--cpus` and `--forward` instead.
+- `publish`: fixed `PublishedPort(name, host_port)` host bindings for named
+  forwards. A start command's `--publish` overrides this tuple.
 - `display_device`: the fixed display device, or unset until a
   `sizing_from_cli=True` profile resolves the required `--display-device`.
 
 See [How a project defines its own profile](docs/CONSUMERS.md#define-a-profile-front-for-a-project).
+
+## Used by TrueNAS consumers
+
+The TrueNAS consolidation has one front for fixed product values and uses the
+generic publish, golden-directory and console capabilities here. Its consumer
+side is `truenas/unchained`; vm-lab remains local-only and contains no
+remote-host code.
 
 ## Tests
 

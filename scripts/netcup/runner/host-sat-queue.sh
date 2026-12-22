@@ -27,6 +27,11 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]] && ! git -C "$REPO" rev-parse --show-toplevel
 fi
 Q=$BASE/logs/host-sat-queue
 RESULTS=$BASE/logs/host-sat-results.tsv
+# One ledger row is ONE record of ONE verdict: utc host lane commit run_name verdict seconds log
+# exit_code. The exit code is the LAST field (F6), not one inserted beside the verdict, because this
+# ledger is append-only: rows written before it existed keep their first eight columns in place,
+# while an inserted column would shift every historical row's `seconds` into the new slot.
+RECORD_FIELDS=9
 HOSTS_FILE=$CONTROLLER_HOSTS_FILE
 REMOTE_GATE_HOSTS=${REMOTE_GATE_HOSTS:-$HOSTS_FILE}
 [[ $REMOTE_GATE_HOSTS == /* ]] || REMOTE_GATE_HOSTS=$CONTROLLER_HOME/$REMOTE_GATE_HOSTS
@@ -111,7 +116,14 @@ check_ok() {
 flag_set() { [[ -e $BASE/host-sat-queue.disabled || -e $BASE/host-sat-queue.disabled.$HOST ]]; }
 
 record() {
-  ( flock 8; printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$@" >> "$RESULTS" ) 8>>"$RESULTS.lock"
+  # A caller that forgets a field is REFUSED rather than written: printf repeats a format shorter than
+  # its argv, which would store a short row and put the stray value on a line of its own, bound to
+  # nothing. `log` needs $HOST, which every caller (run_one, write_auto_pause) has set.
+  if (( $# != RECORD_FIELDS )); then
+    log "record: refusing a row of $# fields; the ledger row is $RECORD_FIELDS fields (utc host lane commit run_name verdict seconds log exit_code)"
+    return 1
+  fi
+  ( flock 8; printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$@" >> "$RESULTS" ) 8>>"$RESULTS.lock"
 }
 
 write_auto_pause() {
@@ -134,7 +146,7 @@ write_auto_pause() {
   fi
   if ! mv -f -- "$tmp" "$flag"; then rm -f -- "$tmp"; log "could not install pause metadata at $flag"; return 1; fi
   why="queue-auto streak=$consec_infra last_result=${LAST_RESULT:-unknown} at=$at"
-  record "$at" "$HOST" "${LAST_LANE:-unknown}" '-' "${LAST_RUN:-unknown}" "PAUSED:$why" 0 "${LAST_LOG:-unknown}"
+  record "$at" "$HOST" "${LAST_LANE:-unknown}" '-' "${LAST_RUN:-unknown}" "PAUSED:$why" 0 "${LAST_LOG:-unknown}" '-'
   log "auto-paused; metadata written to $flag"
 }
 
@@ -150,8 +162,38 @@ queue_hosts() {
   done <<< "$hosts"
 }
 
+# THE VERDICT AND THE EXIT CODE IT CAME WITH, READ TOGETHER (F6). `run_one` used to read only
+# result.json's `verdict`, so a record saying `verdict: PASS` with `exit_code: 1` was stored as a clean
+# PASS and the ledger had no column that could contradict it later. Prints `verdict<TAB>exit_code`, with
+# `-` where the record states no exit code. A record that claims PASS without a 0 exit code is not a
+# pass: it becomes an INFRA-family result -- the backoff and the consecutive-INFRA pause already treat INFRA
+# as "no verdict" -- and the mismatch is logged. An INFRA verdict keeps its measured exit code so a
+# reader can see what the runner actually did.
+result_verdict() {
+  local res=$1 fields verdict=UNKNOWN exit_code=-
+  if [[ -f $res ]]; then
+    fields=$("$PY" - "$res" 2>/dev/null <<'PY' || true
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+v, c = d.get("verdict"), d.get("exit_code")
+print("%s\t%s" % (v if isinstance(v, str) else "UNKNOWN", c if type(c) is int else "-"))
+PY
+    )
+    [[ -n $fields ]] && IFS=$'\t' read -r verdict exit_code <<<"$fields"
+  fi
+  case $verdict in
+    PASS|FAIL) ;;
+    *) verdict="INFRA:$verdict" ;;
+  esac
+  if [[ $verdict == PASS && $exit_code != 0 ]]; then
+    log "refusing PASS with exit_code=$exit_code: recording INFRA:PASS_EXIT_MISMATCH"
+    verdict=INFRA:PASS_EXIT_MISMATCH
+  fi
+  printf '%s\t%s\n' "$verdict" "$exit_code"
+}
+
 run_one() {
-  local pdir=$1 lane=$2 ts name sha wt rg start rc secs verdict res
+  local pdir=$1 lane=$2 ts name sha wt rg start rc secs verdict res_exit res
   LAST_VERDICT=INFRA; LAST_LANE=''; LAST_RESULT=''; LAST_RUN=''; LAST_LOG=''
   controller_host_api_check "$HOST" >/dev/null 2>&1 || {
     log 'host API identity check failed; not launching'; LAST_VERDICT=SKIP; LAST_RESULT=SKIP; return;
@@ -175,7 +217,7 @@ run_one() {
   if [[ $rc -ne 0 ]] || ! grep -q '^started:' "$lg"; then
     secs=$(( $(date +%s) - start )); log "launch failed rc=$rc: $(tail -1 "$lg" | cut -c1-160)"
     LAST_LANE="$pdir:$lane"; LAST_RESULT=INFRA:LAUNCH_FAILED; LAST_RUN=$name; LAST_LOG=$lg
-    record "$(now)" "$HOST" "$LAST_LANE" "${sha:0:12}" "$name" "$LAST_RESULT" "$secs" "$lg"
+    record "$(now)" "$HOST" "$LAST_LANE" "${sha:0:12}" "$name" "$LAST_RESULT" "$secs" "$lg" '-'
     rm -f -- "$Q/$HOST.current"; return
   fi
   local st cancelled=0
@@ -193,12 +235,11 @@ run_one() {
   if [[ $st == *finished* ]]; then
     REMOTE_GATE_HOSTS=$REMOTE_GATE_HOSTS "$PY" "$rg" collect "$name" >>"$lg" 2>&1
     res=$BASE/remote-gates/$name/result.json
-    verdict=$([[ -f $res ]] && "$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["verdict"])' "$res" || echo UNKNOWN)
-    case $verdict in PASS|FAIL) ;; *) verdict="INFRA:$verdict";; esac
-  else verdict=INFRA:NO_FINISH; fi
+    IFS=$'\t' read -r verdict res_exit <<<"$(result_verdict "$res")"
+  else verdict=INFRA:NO_FINISH; res_exit=-; fi
   LAST_LANE="$pdir:$lane"; LAST_RESULT=$verdict; LAST_RUN=$name; LAST_LOG=$lg
-  record "$(now)" "$HOST" "$LAST_LANE" "${sha:0:12}" "$name" "$verdict" "$secs" "$lg"
-  echo "$verdict $secs" > "$Q/runs/$name.done"
+  record "$(now)" "$HOST" "$LAST_LANE" "${sha:0:12}" "$name" "$verdict" "$secs" "$lg" "$res_exit"
+  echo "$verdict $secs exit=$res_exit" > "$Q/runs/$name.done"
   rm -f -- "$Q/$HOST.current"
   log "done $name verdict=$verdict seconds=$secs"
   LAST_VERDICT=${verdict%%:*}
@@ -217,7 +258,7 @@ loop() {
   exec 9>"$Q/$HOST.lock"; flock -n 9 || { echo "queue for $HOST already running" >&2; exit 1; }
   echo $$ > "$Q/$HOST.pid"
   trap 'log "queue loop stopping (SIGTERM); in-flight remote run, if any, is left to finish"; rm -f -- "$Q/$HOST.pid"; exit 0' TERM INT
-  [[ -f $RESULTS ]] || printf 'utc\thost\tlane\tcommit\trun_name\tverdict\tseconds\tlog\n' > "$RESULTS"
+  [[ -f $RESULTS ]] || printf 'utc\thost\tlane\tcommit\trun_name\tverdict\tseconds\tlog\texit_code\n' > "$RESULTS"
   [[ ! -f $Q/$HOST.idx ]] || idx=$(<"$Q/$HOST.idx")
   [[ $idx =~ ^[0-9]+$ ]] || { echo "invalid queue index for $HOST" >&2; exit 2; }
   log "queue loop started pid=$$ lanes=${#configured[@]} idx=$idx"
