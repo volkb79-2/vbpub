@@ -56,7 +56,7 @@ inputs for D14.
 
 One flavor, timebox 6 to 8 hours, remastered from the official Debian 13
 netinst ISO promoted to `downloads/iso` (with `.sha256`), using the overlay
-pattern of `scripts/truenas/vanilla-iso-patcher` (copy the pattern; those files
+pattern of `truenas/unchained/vanilla-iso-patcher` (copy the pattern; those files
 belong to the controller's track and are not edited).
 
 | Aspect | Decision |
