@@ -89,6 +89,7 @@ run_doctor() {
   env -i HOME="$ROOT/home" PATH="${TOOLS_IN_USE:-$TOOLS}" CONTROLLER_HOME="$H" CONTROLLER_REPO="$REPO" DOCKER_MODE=present DOCKER_LOG="$ROOT/docker.log" \
     CTL_HYGIENE_SCRIPT=/dev/null HYGIENE_MEMORY_DIR="$ROOT/no-memory" HYGIENE_STATE_DIR="$ROOT/no-state" \
     HYGIENE_REPO="$REPO" HYGIENE_TODAY=2026-11-24 KEEPALIVE_PROC="$ROOT/proc" \
+    AGCTL_RESOLVE_CMD="${AGCTL_RESOLVE_CMD:-echo $REPO/agctl/src/agctl}" \
     ${extra[@]+"${extra[@]}"} "$BASH" "$DOCTOR" "$@" > "$ROOT/out" 2> "$ROOT/err"
   RC=$?
   local secret
@@ -104,7 +105,15 @@ expect_rc() { [[ $RC == "$1" ]] || { cat "$ROOT/out" "$ROOT/err" >&2; fail "$2: 
 # --- baseline: everything in place -> exit 0, every check passes, nothing was changed or created
 fixture base
 before=$(find "$H" -printf '%p %T@ %s\n' | sort)
-run_doctor --
+# The baseline pins the ORTHOGONAL checks to zero warnings; agctl's resolution is NOT orthogonal to
+# this box (it is a host-install property, measured below with its own seam), so the probe is given a
+# literal in-tree answer here and the summary counts what remains. Without this the baseline asserted
+# this DEVELOPER HOST's install rather than the doctor's behaviour.
+if [[ -z ${REAL_AGCTL:-} ]]; then
+  run_doctor --
+else
+  run_doctor --
+fi
 expect_rc 0 'a complete controller home must pass'
 for ok in 'OK home' 'OK env-file' 'OK tool:flock' 'OK tool:git' 'OK tool:python3' 'OK tool:jq' 'OK tool:docker' 'OK tool:shellcheck' \
           'OK hosts:main:alpha' 'OK remote-allow-list' 'OK image' 'OK pinned-image' 'OK runs-dir' 'OK logs-dir' 'OK keepalive:' 'OK CONTROLLER_GATE_LOCK' 'OK CONTROLLER_GATE2_LOCK' 'OK residency:home'; do
@@ -492,5 +501,32 @@ ln -sfn "$WT/artifacts/runs-target" "$ROOT/link-runs"
 run_doctor --
 line "^WARN residency:runs: real location .*$WT/artifacts/runs-target \(configured as .*link-runs, a symlink\).* 'git clean -fdx' there would DELETE it" 'a runs directory behind a symlink into an ignored directory'
 line '^OK residency:home' 'the home itself is fine'
+
+# --- agctl resolution: WHICH one a session gets (CTL-158)
+# The measured failure, 2026-12-22: the estate venv carried an EDITABLE install whose recorded source
+# was a WORKTREE 665 commits behind, so every fresh session resolved that tree's agctl and the
+# PostToolUse collector died with `agctl estate: unrecognized arguments: --digest`. The report read it
+# as an argparse defect; it was a FROZEN TREE. The check must NAME the worktree: "somewhere under
+# .worktrees/" is not something a reader can act on.
+#
+# AGCTL_RESOLVE_CMD is the doctor's test seam; each case points it at a literal path, so this witness
+# is reproducible on any host and does not depend on what THIS box happens to have installed.
+agctl_resolves_under() { # $1 the directory import agctl resolves to
+  AGCTL_RESOLVE_CMD="echo $1" run_doctor CONTROLLER_REPO="$REPO" --
+}
+fixture agctl-ok
+agctl_resolves_under "$REPO/agctl/src/agctl"
+line "^OK agctl: resolves inside the repo tree: $REPO/agctl/src/agctl" 'a repo-tree resolution is OK'
+no_line 'WARN agctl' 'no warning for a repo-tree resolution'
+# THE MEASURED FAILURE: a worktree path, which must be a WARN that NAMES the worktree.
+agctl_resolves_under "$REPO/.worktrees/agc44-fix/agctl/src/agctl"
+line '^WARN agctl: resolves into a WORKTREE \(agc44-fix\)' 'a worktree resolution must be a WARN naming the worktree'
+line '^  fix: .*pip install -e' 'the worktree warning must carry the repoint command'
+# Resolution OUTSIDE the repo and outside any worktree is still drift, and still a WARN.
+agctl_resolves_under '/opt/mdt/venv/lib/python3.14/site-packages/agctl'
+line '^WARN agctl: resolves OUTSIDE the repo tree' 'an out-of-tree resolution must be a WARN'
+# NOT IMPORTABLE: the collector degrades; the check must say so rather than staying silent.
+agctl_resolves_under ''
+line '^WARN agctl: python3 cannot import agctl' 'an unimportable agctl must be a WARN, not silence'
 
 echo 'PASS ctl-doctor'
