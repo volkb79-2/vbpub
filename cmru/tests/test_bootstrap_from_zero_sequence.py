@@ -358,7 +358,18 @@ def test_the_real_dockerfile_pin_is_readable_by_the_check(tmp_path):
     text = DOCKERFILE.read_text(encoding="utf-8")
     pinned = re.search(r"^ARG CLI_EXTENDED_WHEEL_SHA256=([0-9a-f]{64})$", text, re.MULTILINE).group(1)
     url = re.search(r"^ARG CLI_EXTENDED_WHEEL_URL=(\S+)$", text, re.MULTILINE).group(1)
-    assert "cli-extended-v0.8.0/cli_extended-0.8.0-py3-none-any.whl" in url
+    # The subject is READABILITY, not a frozen version: the ARGs must parse out and drive the
+    # pinned decision. It froze `v0.8.0` and broke the moment the pin moved to 0.8.1 (994acf836),
+    # which no lane collected because this file is not in `full-tests`. The shape asserted here
+    # is what the identity check consumes: a release-download URL whose file name is derived
+    # from the version segment (no hardcoded patch level, so the next pin bump cannot repeat it).
+    match = re.fullmatch(
+        r"https://github\.com/[^/]+/[^/]+/releases/download/"
+        r"cli-extended-v([0-9]+(?:\.[0-9]+)*)/cli_extended-([0-9]+(?:\.[0-9]+)*)-py3-none-any\.whl",
+        url,
+    )
+    assert match is not None, f"unexpected CLI_EXTENDED_WHEEL_URL shape: {url!r}"
+    assert match.group(1) == match.group(2), f"tag and asset versions disagree in {url!r}"
     _pointer(tmp_path / "latest.json", pinned, url)
 
     values = _parse(_identity(
