@@ -92,7 +92,11 @@ class FakeHost:
         if argv[:2] == ["docker", "run"]:
             raise RunnerError("stop after capturing the run argv")
         if argv[:2] == ["docker", "inspect"]:
-            return SimpleNamespace(returncode=1, stdout="", stderr="absent")
+            return SimpleNamespace(
+                returncode=1,
+                stdout="",
+                stderr=f"Error response from daemon: No such object: {argv[2]}",
+            )
         if argv[:3] == ["docker", "ps", "-q"]:
             wanted = argv[argv.index("--filter") + 1] if "--filter" in argv else ""
             ids = [cid for cid, item in self.running.items() if wanted in item["_ps_filters"]]
@@ -438,6 +442,19 @@ def test_first_start_creates_a_private_v1_nonce_and_labels_with_its_v2_identity(
     assert f"{GENERIC_PROFILE.state_label}={identity}" in run
 
 
+def test_state_identity_publication_enforces_exact_0600_under_a_restrictive_umask(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    previous = os.umask(0o777)
+    try:
+        identity = vm_lab.initialize_state_identity(state)
+    finally:
+        os.umask(previous)
+    identity_path = state / vm_lab.STATE_IDENTITY_FILENAME
+    assert identity.startswith("v2:")
+    assert stat.S_IMODE(identity_path.stat().st_mode) == 0o600
+
+
 def test_resume_without_a_versioned_identity_names_the_explicit_migration(
     rig, host, capsys
 ):
@@ -492,6 +509,61 @@ def test_adoption_refuses_before_creating_a_nonce_while_the_old_container_exists
     assert "cannot adopt state identity while managed container 'deb1' still exists" in err
     assert "remove the stopped container with `destroy`" in err
     assert not (rig.state / vm_lab.STATE_IDENTITY_FILENAME).exists()
+    assert host.docker_run_calls() == []
+
+
+def test_adoption_raises_on_an_indeterminate_inspect_without_nonce_or_guest(
+    rig, host, capsys, monkeypatch
+):
+    base = rig.base("base.raw", RAW_BYTES)
+    assert rig.start(base) == 1
+    capsys.readouterr()
+    identity_path = rig.state / vm_lab.STATE_IDENTITY_FILENAME
+    identity_path.unlink()
+    host.calls.clear()
+    daemon_error = (
+        "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. "
+        "Is the docker daemon running?"
+    )
+
+    def unreachable_inspect(argv, **_kwargs):
+        if argv[:2] == ["docker", "inspect"]:
+            return SimpleNamespace(returncode=1, stdout="", stderr=daemon_error)
+        return host(argv)
+
+    monkeypatch.setattr(vm_lab, "docker_run", unreachable_inspect)
+    args = vm_lab.build_parser(GENERIC_PROFILE).parse_args(
+        rig.argv(base, "--resume", "--adopt-unversioned-state")
+    )
+    profile = vm_lab.resolve_profile(GENERIC_PROFILE, args)
+    with pytest.raises(
+        RunnerError, match="cannot determine whether Docker container 'deb1' exists"
+    ) as raised:
+        vm_lab._cmd_start(profile, args)
+    assert daemon_error in str(raised.value)
+    assert not identity_path.exists()
+    assert host.docker_run_calls() == []
+
+
+def test_start_raises_on_an_indeterminate_final_inspect_without_a_guest(
+    rig, host, capsys, monkeypatch
+):
+    base = rig.base("base.raw", RAW_BYTES)
+    daemon_error = "Error response from daemon: permission denied"
+
+    def denied_inspect(argv, **_kwargs):
+        if argv[:2] == ["docker", "inspect"]:
+            return SimpleNamespace(returncode=1, stdout="", stderr=daemon_error)
+        return host(argv)
+
+    monkeypatch.setattr(vm_lab, "docker_run", denied_inspect)
+    args = vm_lab.build_parser(GENERIC_PROFILE).parse_args(rig.argv(base))
+    profile = vm_lab.resolve_profile(GENERIC_PROFILE, args)
+    with pytest.raises(
+        RunnerError, match="cannot determine whether Docker container 'deb1' exists"
+    ) as raised:
+        vm_lab._cmd_start(profile, args)
+    assert daemon_error in str(raised.value)
     assert host.docker_run_calls() == []
 
 
