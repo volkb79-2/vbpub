@@ -270,7 +270,11 @@ PROBE_TIMEOUT = 5.0    # the `extract --help` probe's share of the ONE build tim
 # help text records what it does). Order matters: it is the pass order and the
 # order of the `dropped` list.
 NEWER_OPTIONS = ("--tail-prose-tokens", "--goal-file", "--goal-prompt")
-READ_ORDER_LIMIT = 9_000  # hook stdout/additionalContext cap is 10,000 chars
+READ_ORDER_LIMIT = 10_000  # the REAL hook stdout/additionalContext cap, per the comment below and
+#                           the harness's documented 10,000-char limit. It was 9_000 with this same
+#                           comment beside it: 1,000 characters of handover/digest text surrendered for
+#                           nothing (CTL-154's separate defect). The test asserts a note sized between
+#                           the two is NOT cut, so the boundary is the cap, not the literal.
 # AGC-52: the estate digest delivered on the SAME PostToolUse path. The collector argv is the
 # caller's (or a derived `agctl estate --digest`), and the batch bucket is a controller-block
 # integer -- the one owner -- whose caller override is CTX_ESTATE_BATCH_SECONDS, so no script
@@ -1503,8 +1507,12 @@ def session_start_text(
         "ev": "SessionStart", "source": session_name, "readback": str(newest) if newest else "",
         "failed": newest is None,
     })
-    if len(text) > READ_ORDER_LIMIT:
-        return text[:READ_ORDER_LIMIT]
+    if len(text) > READ_ORDER_LIMIT - 1:
+        # One short of the cap: `print()` appends the trailing newline, and SessionStart's stdout as a
+        # WHOLE is measured against the same 10,000 characters (tests/test-ctx-hooks.sh asserts the
+        # printed bytes). `bounded_note` keeps the full cap because its newline sits OUTSIDE the JSON
+        # value the harness bounds. Same budget, two delivery shapes -- so the arithmetic differs by one.
+        return text[:READ_ORDER_LIMIT - 1]
     return text
 
 

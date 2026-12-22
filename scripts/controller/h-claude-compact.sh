@@ -78,8 +78,10 @@ fi
 lock_pane      # the keep-alive watcher pings under the same per-pane lock; a held lock is waited for (max 2 min)
 say "start pane=$pane guidance=$guidance_file prompt=$prompt_file"
 idle_or_exit "$idle_tries" 3 "pane never idle within 30 min"
-# The send types one literal line, so newlines become spaces. An EMPTY guidance_file means the
-# bare `/compact` (AGC-39): `guidance` stays empty and `send_chunks` is skipped below.
+# The GUIDANCE is typed as one literal LINE for `/compact`: newlines become spaces. An EMPTY
+# guidance_file means the bare `/compact` (AGC-39): `guidance` stays empty and `send_chunks` is
+# skipped below. The RESUME PROMPT (line ~151) is a DIFFERENT send (`send_paste`): it keeps its
+# own line breaks. Do not fold the two.
 guidance=''
 [[ -z $guidance_file ]] || { guidance=$(cat -- "$guidance_file") || { say "ERROR cannot read guidance: $guidance_file"; exit 2; }; guidance=${guidance//$'\n'/ }; }
 say "pane idle, input empty; footer before: $(foot | grep -o 'ctx [0-9?]*k\?' | tail -1)"
@@ -147,6 +149,14 @@ wait_idle "$done_tries" busy-only || { say "ERROR compaction not finished within
 say "compaction done; footer: $(foot | tr '\n' '|')"
 sleep "$settle"
 idle_or_exit "$idle_tries" 5 "pane busy for 30 min after the compaction; resume prompt NOT sent"
-send_text "$(cat -- "$prompt_file")"
+# CTL-154: the prompt is a multi-paragraph document whose OWN line breaks are part of its meaning
+# (`FIRST ACTION: …` on one line, `Then: …` on the next). `send_text "$(cat …)"` typed it as one
+# literal LINE under a command substitution, which strips trailing newlines and leaves the terminal
+# to render `cmd` glued to the next sentence (`agctlIt`, `block.Then:`) -- measured in the raw JSONL:
+# the delivered prompt carried ZERO newlines while an operator's own newline-typed message kept all
+# 43. `send_paste` delivers it as ONE bracketed paste, so the composer receives the file's real
+# structure, not one run-on line. (pi's helper is deliberately NOT this path: pi's editor drops LF,
+# so pi keeps `pi_send_text`'s flatten.)
+send_paste "$prompt_file"
 sleep "$final_wait"
 say "resume prompt sent; footer: $(foot | tr '\n' '|')"
