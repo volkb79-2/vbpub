@@ -799,6 +799,14 @@ def _print_dry_run_ssh_plan(args: argparse.Namespace, ip_address: Optional[str])
         f"wait up to {getattr(args, 'completion_wait_seconds', None)} seconds"
     )
     print(
+        "[dry-run] Completion marker ownership: "
+        + (
+            "attempt token declared"
+            if getattr(args, "completion_attempt_token", None)
+            else "presence only"
+        )
+    )
+    print(
         "[dry-run] Local controller key after the completion marker: "
         f"{getattr(args, 'local_controller_key', None)}"
     )
@@ -815,6 +823,7 @@ def _fmt_ts(ts: Optional[str]) -> str:
 
 
 _RE_TELEGRAM_BOT_TOKEN = re.compile(r"\b\d{6,}:[A-Za-z0-9_-]{30,}\b")
+_RE_ATTEMPT_TOKEN = re.compile(r"[0-9a-f]{32}")
 
 
 def _redact_secrets(text: str) -> str:
@@ -854,6 +863,38 @@ def _validate_completion_marker(marker: Optional[str]) -> Optional[str]:
     return marker
 
 
+def _validate_completion_attempt_token(token: Optional[str]) -> Optional[str]:
+    if token is None:
+        return None
+    token = str(token).strip().lower()
+    if not token:
+        return None
+    if not _RE_ATTEMPT_TOKEN.fullmatch(token):
+        raise ValueError("completion attempt token must be exactly 32 hex characters")
+    return token
+
+
+def _completion_marker_probe_command(marker: str, attempt_token: Optional[str]) -> str:
+    """Return a remote probe: 0 matches, 1 is absent, 2 is present but foreign."""
+    if attempt_token is None:
+        return f"test -f {shlex.quote(marker)}"
+    reader = (
+        "import pathlib, sys\n"
+        "path = pathlib.Path(sys.argv[1])\n"
+        "if not path.is_file() or path.is_symlink():\n"
+        "    raise SystemExit(1)\n"
+        "try:\n"
+        "    content = path.read_text(encoding='utf-8')\n"
+        "except (OSError, UnicodeError):\n"
+        "    raise SystemExit(2)\n"
+        "raise SystemExit(0 if content.strip() == sys.argv[2] else 2)\n"
+    )
+    return " ".join((
+        "python3", "-c", shlex.quote(reader),
+        shlex.quote(marker), shlex.quote(attempt_token),
+    ))
+
+
 def _wait_for_completion_marker(
     *,
     host: str,
@@ -863,14 +904,14 @@ def _wait_for_completion_marker(
     max_wait_seconds: float,
     marker: str,
     monitor_log_path: Path,
+    completion_attempt_token: Optional[str] = None,
 ) -> None:
-    """Wait for an opaque customScript's declared completion marker.
+    """Wait for a customScript completion marker owned by this attempt.
 
-    ``test -f`` is sufficient only because the producer writes this marker after
-    the remote work it certifies has finished. Debian-v2 writes the advertised marker
-    only after the customScript succeeds; its stage-one resume marker is a separate
-    in-guest file. The customScript is opaque, so this producer/consumer contract is documented here rather than
-    enforced by reaching into installer internals from the poller.
+    A token-bound producer writes its bundle's attempt token into the marker;
+    a regular file carrying any other token is a refusal, not completion. Plain
+    opaque customScripts without a token retain the legacy presence-only check.
+    Debian-v2's separate stage-one resume marker is never consulted here.
     """
     start = time.monotonic()
     poll = max(1.0, float(poll_interval))
@@ -887,7 +928,8 @@ def _wait_for_completion_marker(
 
     _emit(
         f"Waiting for customScript completion marker on {user}@{host}: {marker} "
-        f"(timeout {max_wait_seconds:.0f}s)"
+        f"(timeout {max_wait_seconds:.0f}s"
+        + (", attempt-token bound)" if completion_attempt_token else ")")
     )
     last_status = None
     while True:
@@ -899,7 +941,7 @@ def _wait_for_completion_marker(
         if not _tcp_port_open(host, 22, timeout=2.0):
             time.sleep(poll)
             continue
-        command = f"test -f {shlex.quote(marker)}"
+        command = _completion_marker_probe_command(marker, completion_attempt_token)
         try:
             result = subprocess.run(
                 _build_ssh_cmd_base(host, user, identity_file) + [command],
@@ -917,6 +959,11 @@ def _wait_for_completion_marker(
         if result is not None and result.returncode == 0:
             _emit("customScript completion marker present.")
             return
+        if result is not None and result.returncode == 2:
+            raise ValueError(
+                f"customScript completion marker {marker!r} is present but does "
+                "not contain this attempt's token"
+            )
         time.sleep(poll)
 
 
@@ -1234,6 +1281,7 @@ def monitor_task(
     ssh_identity_file: Optional[str] = None,
     attach_custom_script: bool = True,
     completion_marker: Optional[str] = None,
+    completion_attempt_token: Optional[str] = None,
     completion_wait_seconds: float = 1800.0,
 ) -> Dict[str, Any]:
     """Poll the provider task until it reaches a terminal state."""
@@ -1350,6 +1398,7 @@ def monitor_task(
                             max_wait_seconds=completion_wait_seconds,
                             marker=completion_marker,
                             monitor_log_path=monitor_log_path,
+                            completion_attempt_token=completion_attempt_token,
                         )
                         task["custom_script_completed"] = True
                     except Exception as exc:
@@ -1532,7 +1581,7 @@ def _reconcile_local_key_with_host(args: argparse.Namespace, custom_script: Opti
     _set_controller_retention_environment(args)
 
 
-def _load_custom_script_file(path: str) -> tuple[str, Optional[str]]:
+def _load_custom_script_file(path: str) -> tuple[str, Optional[str], Optional[str]]:
     """Read an opaque customScript command or a generator JSON bundle."""
     try:
         raw = Path(path).read_text(encoding="utf-8").strip()
@@ -1546,7 +1595,7 @@ def _load_custom_script_file(path: str) -> tuple[str, Optional[str]]:
         parsed = json.loads(raw)
     except json.JSONDecodeError:
         _customscript_v2_config(raw, source=path)
-        return raw, None
+        return raw, None, None
     if not isinstance(parsed, dict) or not isinstance(parsed.get("customScript"), str):
         raise CliFailure(
             "customScript JSON must be an object containing a string customScript field",
@@ -1559,6 +1608,12 @@ def _load_custom_script_file(path: str) -> tuple[str, Optional[str]]:
         completion_marker = _validate_completion_marker(parsed.get("completionMarker"))
     except (AttributeError, TypeError, ValueError) as exc:
         raise CliFailure(f"invalid completionMarker in {path}: {exc}", exit_code=2) from exc
+    try:
+        completion_attempt_token = _validate_completion_attempt_token(
+            parsed.get("attemptToken")
+        )
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise CliFailure(f"invalid attemptToken in {path}: {exc}", exit_code=2) from exc
     declared_config = parsed.get("config")
     embedded_config = _customscript_v2_config(custom_script, source=path)
     v2_config_markers = {
@@ -1599,7 +1654,18 @@ def _load_custom_script_file(path: str) -> tuple[str, Optional[str]]:
                     f"customScript bundle {path} config does not match its embedded v2 config",
                     exit_code=2,
                 )
-    return custom_script, completion_marker
+        if completion_marker and completion_attempt_token is None:
+            raise CliFailure(
+                f"debian-install-v2 bundle {path} declares completionMarker but "
+                "no attemptToken; a presence-only marker cannot certify this attempt",
+                exit_code=2,
+            )
+    if completion_attempt_token and not completion_marker:
+        raise CliFailure(
+            f"customScript bundle {path} declares attemptToken but no completionMarker",
+            exit_code=2,
+        )
+    return custom_script, completion_marker, completion_attempt_token
 
 
 def _load_v2_config(data: Any, *, source: str):
@@ -2086,6 +2152,7 @@ def install_from_payload(
                     ssh_identity_file=getattr(args, "ssh_identity_file", None),
                     attach_custom_script=getattr(args, "attach_custom_script", True),
                     completion_marker=getattr(args, "completion_marker", None),
+                    completion_attempt_token=getattr(args, "completion_attempt_token", None),
                     completion_wait_seconds=getattr(args, "completion_wait_seconds", 1800.0),
                 )
                 _apply_local_controller_retention(getattr(args, "ssh_identity_file", None), task_result)
@@ -2423,6 +2490,7 @@ def _prepare_runtime_arguments(cli_args, runtime):
     cli_args.config_path = getattr(cli_args, "config_path", None)
     cli_args.custom_script_file = getattr(cli_args, "custom_script_file", None)
     cli_args.completion_marker = getattr(cli_args, "completion_marker", None)
+    cli_args.completion_attempt_token = None
     try:
         cli_args.completion_marker = _validate_completion_marker(cli_args.completion_marker)
     except ValueError as exc:
@@ -2618,10 +2686,26 @@ def _run_install_workflow_body(args, runtime):
     wizard_custom_script = (
         _load_custom_script_file(args.custom_script_file)
         if not input_config_path and getattr(args, "custom_script_file", None)
-        else (None, None)
+        else (None, None, None)
     )
-    wizard_custom_script_text, wizard_completion_marker = wizard_custom_script
-    if wizard_completion_marker and not getattr(args, "completion_marker", None):
+    (
+        wizard_custom_script_text,
+        wizard_completion_marker,
+        wizard_completion_attempt_token,
+    ) = wizard_custom_script
+    if wizard_completion_attempt_token:
+        if (
+            getattr(args, "completion_marker", None)
+            and args.completion_marker != wizard_completion_marker
+        ):
+            raise CliFailure(
+                "--completion-marker disagrees with the token-bound marker in "
+                "the customScript bundle",
+                exit_code=2,
+            )
+        args.completion_marker = wizard_completion_marker
+        args.completion_attempt_token = wizard_completion_attempt_token
+    elif wizard_completion_marker and not getattr(args, "completion_marker", None):
         args.completion_marker = wizard_completion_marker
     # Before authentication and any key work: refuse host retain + local remove.
     _reconcile_local_key_with_host(
@@ -2988,6 +3072,7 @@ def _run_install_workflow_body(args, runtime):
                         ssh_identity_file=ssh_identity,
                         attach_custom_script=getattr(args, "attach_custom_script", True),
                         completion_marker=getattr(args, "completion_marker", None),
+                        completion_attempt_token=getattr(args, "completion_attempt_token", None),
                         completion_wait_seconds=getattr(args, "completion_wait_seconds", 1800.0),
                     )
                     _apply_local_controller_retention(ssh_identity, task_result)
@@ -3019,6 +3104,7 @@ def _run_install_workflow_body(args, runtime):
                                 ssh_identity_file=ssh_identity,
                                 attach_custom_script=getattr(args, "attach_custom_script", True),
                                 completion_marker=getattr(args, "completion_marker", None),
+                                completion_attempt_token=getattr(args, "completion_attempt_token", None),
                                 completion_wait_seconds=getattr(args, "completion_wait_seconds", 1800.0),
                             )
                             _apply_local_controller_retention(ssh_identity, task_result)

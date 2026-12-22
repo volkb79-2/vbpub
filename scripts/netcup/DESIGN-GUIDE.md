@@ -61,10 +61,13 @@ Netcup only expands the provider-neutral
 `completionMarker`. A marker is usable because its producer writes it after the
 remote work it certifies has finished; a file that also controls whether that
 work runs is not a completion marker. Debian-v2 declares `customscript_done`,
-written by the outer customScript after its bootstrap exits successfully. Its
-separate in-guest `stage1_done` remains the stage-two unit's resume condition.
-A plain image install can therefore complete without any temporary controller
-key.
+written by the outer customScript after its bootstrap exits successfully, and
+binds the pathname to an `attemptToken` in the bundle and marker content. The
+consumer refuses a present marker whose token belongs to another attempt; a
+pathname check alone cannot bind overlapping executions or a retry that never
+started its launcher. Its separate in-guest `stage1_done` remains the stage-two
+unit's resume condition. A plain image install can therefore complete without
+any temporary controller key.
 
 ## Generated target and source selection
 

@@ -9,16 +9,20 @@ schedules a reboot; stage2 resumes automatically after that reboot and
 finishes the rest. Full success confirmed live end-to-end 2026-09-09 against
 both starting-disk shapes (see "Case A vs. Case B" below).
 
-Generated customScript bundles advertise `<state_dir>/customscript_done` as
-their completion marker. The generated command's outermost launcher clears it
-before the bootstrap download and writes it only after the bootstrap exits
-successfully, so the marker certifies the customScript rather than a later stage.
-It also clears stale stage-one resume evidence unless completed-install state or
-markers prove that install already finished.
-`<state_dir>/stage1_done` is a separate in-guest marker: the installer leaves it
-after stage-two unit setup and configured reboot handling succeed, and the
-stage-two unit uses it as its resume condition. Either marker proves stage one
-only; neither proves stage-two completion.
+Generated customScript bundles carry a 32-hex `attemptToken` and advertise
+`<state_dir>/customscript_done` as their completion marker. The generated
+command's outermost launcher clears that marker before the bootstrap download
+and writes it, containing this bundle's exact attempt token, only after the
+bootstrap exits successfully. A consumer must compare that content; the file's
+presence alone can belong to another attempt.
+`customscript_done` certifies only that the generated outer customScript
+returned successfully; it does not prove stage one completed.
+`<state_dir>/stage1_done` remains the separate in-guest condition used to resume
+stage two. The installer leaves it after stage-two unit setup and configured
+reboot handling succeed. Neither marker proves stage-two completion.
+The launcher clears stale stage-one evidence only for `state.json` that the
+installer's `StateStore` accepts as valid and unfinished; completed or
+installer-refused state preserves both the refusal evidence and `stage1_done`.
 
 Design/status docs elsewhere in this tree, not duplicated here:
 `CASE-B-ROOT-SHRINK-DESIGN.md` (the offline root-shrink mechanism), `TODO.md`

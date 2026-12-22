@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import urllib.request
 from contextlib import redirect_stderr
@@ -16,6 +17,7 @@ from debian_install_v2.customscript import (
     build_customscript_bundle,
     resolve_bootstrap_url,
 )
+from debian_install_v2.state import StateError, StateStore
 
 
 def _launcher_from_command(command):
@@ -42,8 +44,10 @@ def test_bundle_uses_valid_config_and_resolves_the_configured_bootstrap_source()
     )
     bundle = build_customscript_bundle(config, repo_branch="feature/install-v2")
 
+    assert set(bundle) == {"config", "customScript", "completionMarker", "attemptToken"}
     assert bundle["config"]["run_docker_install"] is False
     assert bundle["completionMarker"] == "/srv/vbpub/state/customscript_done"
+    assert re.fullmatch(r"[0-9a-f]{32}", bundle["attemptToken"])
     assert not bundle["completionMarker"].endswith("stage1_done")
     assert not bundle["completionMarker"].endswith("stage2_done")
     command = bundle["customScript"]
@@ -55,6 +59,7 @@ def test_bundle_uses_valid_config_and_resolves_the_configured_bootstrap_source()
     assert load_config(raw_json=env["VBPUB_CONFIG_EXTRA_JSON"]) == config
     assert "urllib.request.urlopen" in launcher
     assert "exec(compile(source" in launcher
+    assert f"attempt_token = {bundle['attemptToken']!r}" in launcher
 
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -166,7 +171,9 @@ def test_python_launcher_executes_downloaded_bootstrap_and_marks_success(
         })
     assert error.value.code == 0
     assert capsys.readouterr().out.strip() == "bootstrap source executed"
-    assert Path(bundle["completionMarker"]).exists()
+    marker = Path(bundle["completionMarker"])
+    assert marker.read_text(encoding="utf-8") == bundle["attemptToken"] + "\n"
+    assert not (state_dir / "stage1_done").exists()
 
 
 def test_python_launcher_clears_stale_markers_before_download_failure(
@@ -222,6 +229,78 @@ def test_python_launcher_preserves_stage1_marker_for_completed_install(
     assert error.value.code == 1
     assert stage1_marker.exists()
     assert not Path(bundle["completionMarker"]).exists()
+
+
+@pytest.mark.parametrize(
+    ("state_bytes", "installer_refuses"),
+    [
+        (
+            json.dumps({
+                "schema_version": 1,
+                "config": {},
+                "phase": "stage1",
+                "status": "running",
+            }).encode(),
+            False,
+        ),
+        (b"[]", True),
+        (b'{"schema_version": 1,', True),
+        (b"\xff", True),
+        (
+            json.dumps({
+                "schema_version": 1,
+                "config": {},
+                "steps": [],
+            }).encode(),
+            True,
+        ),
+    ],
+)
+def test_launcher_preserves_stage1_exactly_when_the_installer_refuses_state(
+    monkeypatch, tmp_path, state_bytes, installer_refuses,
+):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    state_path = state_dir / "state.json"
+    state_path.write_bytes(state_bytes)
+    stage1_marker = state_dir / "stage1_done"
+    stage1_marker.touch()
+
+    if installer_refuses:
+        with pytest.raises(StateError):
+            StateStore(str(state_dir)).load()
+    else:
+        assert StateStore(str(state_dir)).load()["status"] == "running"
+
+    bundle = build_customscript_bundle(_marker_config(state_dir))
+    _environment, launcher = _launcher_from_command(bundle["customScript"])
+
+    def fail_download(*args, **kwargs):
+        raise OSError("network unavailable")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail_download)
+    with pytest.raises(SystemExit) as error:
+        exec(compile(launcher, "<generated-bootstrap-launcher>", "exec"), {
+            "__name__": "__main__",
+            "__file__": "<generated-bootstrap-launcher>",
+        })
+
+    assert error.value.code == 1
+    assert not Path(bundle["completionMarker"]).exists()
+    assert stage1_marker.exists() is installer_refuses
+
+
+def test_readme_does_not_claim_customscript_done_proves_stage_one():
+    readme = Path(__file__).resolve().parents[2] / "README.md"
+    text = " ".join(readme.read_text(encoding="utf-8").split())
+    assert (
+        "`customscript_done` certifies only that the generated outer customScript "
+        "returned successfully; it does not prove stage one completed."
+    ) in text
+    assert (
+        "`<state_dir>/stage1_done` remains the separate in-guest condition used to resume "
+        "stage two."
+    ) in text
 
 
 @pytest.mark.parametrize(

@@ -960,10 +960,12 @@ For a hoster custom-command field, first generate the provider-neutral bundle:
 ./debian-install-v2.py build-customscript --config target-host.json
 ```
 
-The JSON result contains the validated config, `customScript` command, and
-`completionMarker`. For v2 the marker is `<state_dir>/customscript_done`: the
-generated command clears it before the bootstrap download and writes it only
-after the customScript exits successfully. It does not mean stage two completed.
+The JSON result contains the validated config, `customScript` command,
+`completionMarker`, and `attemptToken`. For v2 the marker is
+`<state_dir>/customscript_done`: the generated command clears it before the
+bootstrap download and writes the bundle's exact attempt token into it only after
+the customScript exits successfully. A consumer must require both the file and
+matching token content. It does not mean stage one or stage two completed.
 The stage-two systemd unit separately uses `<state_dir>/stage1_done` as its
 in-guest resume condition. The command’s bootstrap URL is derived from the
 selected repository branch. A non-default repository must be paired with an
