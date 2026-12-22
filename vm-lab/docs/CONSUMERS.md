@@ -533,7 +533,7 @@ them on one guest together is untested.
 ## Define a profile front for a project
 
 Use a front when a project wants fixed sizing, its own names and labels, or its
-own default state directory. `scripts/truenas/tcg_vm.py` is the worked example.
+own default state directory. `truenas/unchained/tcg_vm.py` is the worked example.
 
 1. Put a small file in the project (for example `scripts/<project>/vm.py`).
 2. Make `vm-lab/src` importable by path from `__file__`, not by an
@@ -761,8 +761,8 @@ so an interactive session can spend minutes on a wrong step instead of hours on 
 
 ## TrueNAS
 
-TrueNAS guests are started with `scripts/truenas/tcg_vm.py`. See the
-[TrueNAS guide](../../scripts/truenas/docs/CONSUMERS.md#run-a-local-truenas-tcg-guest).
+TrueNAS guests are started with `truenas/unchained/tcg_vm.py`. See the
+[TrueNAS guide](../../truenas/unchained/docs/CONSUMERS.md#run-a-local-truenas-tcg-guest).
 
 ## Where vm-lab sits in the host stack (and what it must not grow)
 

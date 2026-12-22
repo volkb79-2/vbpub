@@ -79,9 +79,9 @@ Offer the QEMU image through a ciu service instead of a local `docker build`, so
 
 ## VML-BL-11 — TrueNAS docs miss the read-only cgroup and D-Bus mount requirement
 
-**State:** open · **Severity:** low · **Owner:** vm-lab · **Links:** scripts/truenas/docs/CONSUMERS.md, scripts/truenas/docs/DESIGN-GUIDE.md, scripts/truenas/tcg_vm.py
+**State:** open · **Severity:** low · **Owner:** vm-lab · **Links:** truenas/unchained/docs/CONSUMERS.md, truenas/unchained/docs/DESIGN-GUIDE.md, truenas/unchained/tcg_vm.py
 
-**Problem.** The TrueNAS docs (`scripts/truenas/docs/CONSUMERS.md`, `scripts/truenas/docs/DESIGN-GUIDE.md`) do not mention the read-only cgroup and D-Bus mount requirement that `tcg_vm.py` inherits from vm-lab. No TrueNAS test covers the new scope path, and `host_pid_cgroup` still needs `/hostproc`. **Wanted.** Document the mounts, add a test for the scope path, and decide whether `host_pid_cgroup` keeps the `/hostproc` requirement.
+**Problem.** The TrueNAS docs (`truenas/unchained/docs/CONSUMERS.md`, `truenas/unchained/docs/DESIGN-GUIDE.md`) do not mention the read-only cgroup and D-Bus mount requirement that `tcg_vm.py` inherits from vm-lab. No TrueNAS test covers the new scope path, and `host_pid_cgroup` still needs `/hostproc`. **Wanted.** Document the mounts, add a test for the scope path, and decide whether `host_pid_cgroup` keeps the `/hostproc` requirement.
 
 ## VML-BL-12 — Terminate an unresponsive guest
 
@@ -242,3 +242,28 @@ lease, and **self-proves** with `NO-DHCP-FIXTURE-ARMED iface=<name> egress_filte
 ingress_filters=<n>`, which must appear in the serial log of any run claiming no-DHCP. Teardown
 (`poc/dr189-review-fixture-teardown.sh`) had the same hard-coded `eth0` defect in its own right and now
 reads the armed interface back out of the marker file.
+
+## VML-BL-36 — `status` reports another guest's disk for a stopped container
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** vm-lab/src/vm_lab/core.py (`cmd_status`), vm-lab/tests/test_vm_lab_disk.py, DR-193
+
+**Problem.** `cmd_status` reads the disk fields from the `--state-dir` it was handed (`describe_state_disk`,
+over an unrelated `state_dir`), and compares that directory's identity with the container's state label
+**only inside `if state.get("Running")`**. For a stopped container the comparison is skipped entirely, so
+`vm-lab status deb1 --state-dir <another guest's dir>` exits 0 and reports that other guest's
+`disk_format`/`disk_file` as `deb1`'s. The identity comparison that would catch it already exists and is
+already used by `cmd_stop`; only the stopped `status` path omits it. The defect is **pinned by a test**:
+`test_status_prints_the_disk_format_and_file` (`test_vm_lab_disk.py:456-459`) calls `cmd_status` for a
+stopped `deb1` with a separate `overlay-guest` directory and *asserts* that its QCOW2 file is reported,
+so the wrong behaviour is certified rather than merely untested. Every other `state_dir` consumer
+(`start`, `stop`) resolves it `strict=True` and compares the label; `status` is the one that does not.
+**Blast:** an operator or script can associate another guest's disk with the named stopped guest and act
+on it — a backup from the wrong disk, a resume onto the wrong base, or a repair decision about a disk the
+named guest never had.
+
+**Wanted.** Resolve and identify the state directory whenever `state_dir` is supplied, for running AND
+stopped containers, and refuse a mismatch before any disk field is placed in the result, naming the
+requested container and the supplied path. Keep the running-only `qmp_status` probe where it is. Replace
+the pinning assertion with the refusal case (mismatched dir ⇒ error), keep a passing same-identity case,
+and add a CHANGES entry. The `--state-dir` checks in the test that use an empty directory must still show
+no disk fields.
