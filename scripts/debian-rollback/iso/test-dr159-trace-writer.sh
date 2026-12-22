@@ -582,8 +582,11 @@ else
   :
 fi
 ok_case
-status_payload=
-[ "$trace_record_ok" = no ] || status_payload=137
+status_payload=$(awk -F '\t' '
+  $2 == "__EOF__" { eof=1; next }
+  { count++; status=$2 }
+  END { if (eof && count == 1) print status }
+' "$kill_status_read")
 if [ "$status_payload" = 137 ]; then
   :
 else
