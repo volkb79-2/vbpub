@@ -2986,6 +2986,9 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
         raise RunnerError(f"state directory is not a directory: {state_dir}")
     if not os.access(state_dir, os.W_OK | os.X_OK):
         raise RunnerError(f"state directory is not writable: {state_dir}")
+    network_identity = inspect_network(network)
+    if plain_host:
+        validate_plain_host_network_identity(network, *network_identity)
     # A path that creates a nonce must first establish that this exact container
     # name is absent. Reuse that one result below instead of checking again.
     creates_state_identity = not args.resume or adopt_unversioned_state
@@ -3023,9 +3026,6 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
     except StateIdentityError as exc:
         raise RunnerError(str(exc)) from exc
 
-    network_identity = inspect_network(network)
-    if plain_host:
-        validate_plain_host_network_identity(network, *network_identity)
     selected_image_id = image_id(image)
     if plain_host:
         # The local Docker daemon sees the same namespace as this process.
