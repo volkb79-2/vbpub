@@ -1134,9 +1134,10 @@ def test_force_stop_reports_an_already_stopped_guest_and_does_nothing(monkeypatc
 class _FakeInspect:
     """A docker inspect result object with the two fields cleanup_failed_start reads."""
 
-    def __init__(self, returncode: int, stdout: str) -> None:
+    def __init__(self, returncode: int, stdout: str, stderr: str = "") -> None:
         self.returncode = returncode
         self.stdout = stdout
+        self.stderr = stderr
 
 
 def _state_json(running: bool) -> str:
@@ -1260,3 +1261,67 @@ def test_cleanup_failed_start_is_still_graceful_when_the_guest_answers(monkeypat
     assert ["docker", "rm", "deb1"] in docker_calls
     assert "shut down gracefully" in result
     assert len(docker_calls) <= 10
+
+
+def test_cleanup_failed_start_attempts_removal_when_initial_inspect_is_indeterminate(
+    monkeypatch, tmp_path
+):
+    docker_calls: list[list[str]] = []
+    daemon_error = "Error response from daemon: permission denied"
+
+    def fake_docker(argv, **_kwargs):
+        docker_calls.append(argv)
+        if argv[:2] == ["docker", "inspect"]:
+            return _FakeInspect(1, "", daemon_error)
+        return _FakeInspect(0, "")
+
+    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
+    result = vm_lab.cleanup_failed_start("deb1", tmp_path)
+    assert "already absent" not in result
+    assert "indeterminate" in result
+    assert daemon_error in result
+    assert ["docker", "kill", "deb1"] in docker_calls
+    assert ["docker", "rm", "deb1"] in docker_calls
+
+
+def test_cleanup_failed_start_attempts_removal_when_post_kill_inspect_is_indeterminate(
+    monkeypatch, tmp_path
+):
+    docker_calls: list[list[str]] = []
+    daemon_error = "Error response from daemon: permission denied"
+
+    def fake_docker(argv, **_kwargs):
+        docker_calls.append(argv)
+        if argv[:2] == ["docker", "kill"]:
+            return _FakeInspect(0, "")
+        if argv[:2] == ["docker", "inspect"]:
+            if argv[-1] == "{{json .}}":
+                return _FakeInspect(0, json.dumps({"State": {"Running": True}}))
+            return _FakeInspect(1, "", daemon_error)
+        return _FakeInspect(0, "")
+
+    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
+    result = vm_lab.cleanup_failed_start("deb1", tmp_path)
+    assert "already absent" not in result
+    assert "indeterminate" in result
+    assert daemon_error in result
+    assert ["docker", "kill", "deb1"] in docker_calls
+    assert ["docker", "rm", "deb1"] in docker_calls
+
+
+def test_cleanup_failed_start_skips_removal_only_for_typed_absence(monkeypatch, tmp_path):
+    calls: list[list[str]] = []
+
+    def fake_docker(argv, **_kwargs):
+        calls.append(argv)
+        assert argv[:5] == ["docker", "inspect", "--type", "container", "deb1"]
+        return _FakeInspect(
+            1,
+            "",
+            "Error response from daemon: No such container: deb1",
+        )
+
+    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
+    result = vm_lab.cleanup_failed_start("deb1", tmp_path)
+    assert result == "container is already absent"
+    assert [call[:2] for call in calls] == [["docker", "inspect"]]
