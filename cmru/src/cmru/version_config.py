@@ -28,7 +28,7 @@ SOURCE_FIELDS = {
     # `release_tag` and `asset` are `{version}` templates, and the digest is read
     # from the ``.sha256`` sidecar asset published beside the wheel.
     "github-release": {
-        "repository", "release_tag", "asset", "internal",
+        "repository", "release_tag", "asset", "internal", "label",
         "token_env", "username_env", "password_env",
     },
 }
@@ -42,6 +42,7 @@ _GO_MODULE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~/-]*$")
 _IMAGE = re.compile(r"^[a-z0-9.-]+(?::[0-9]+)?/[a-z0-9._/-]+$", re.IGNORECASE)
 _REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_LABEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _RESOLVED_REGIMES = {"dev-build", "released"}
 
 
@@ -256,6 +257,16 @@ def _source(raw: object, source_type: str, where: str, *, allow_partial: bool) -
             if key not in raw and allow_partial:
                 continue
             result[key] = _version_template(raw.get(key), f"{where}.{key}", suffix=suffix)
+        label = (
+            _nonempty(raw.get("label"), f"{where}.label")
+            if "label" in raw or not allow_partial else None
+        )
+        if label is not None:
+            if not _LABEL_NAME.fullmatch(label):
+                _fail(
+                    f"{where}.label must be an image label name (letters, digits, '.', '_', '-')"
+                )
+            result["label"] = label
     _validate_auth_fields(result, where, allow_partial=allow_partial)
     return result
 
