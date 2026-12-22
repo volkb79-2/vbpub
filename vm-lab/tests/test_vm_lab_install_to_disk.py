@@ -294,7 +294,13 @@ def test_root_refusal_happens_in_cockpit_mode_too(monkeypatch, tmp_path, capsys)
 def test_another_verb_is_not_refused_for_root(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(vm_lab, "current_uid", lambda: 0)
     guest = {
-        "Config": {"Labels": {GENERIC_PROFILE.vm_label: GENERIC_PROFILE.label_value}},
+        "Config": {
+            "Labels": {
+                GENERIC_PROFILE.vm_label: GENERIC_PROFILE.label_value,
+                # Match this state directory so the status identity check passes.
+                GENERIC_PROFILE.state_label: vm_lab.state_identity(tmp_path),
+            }
+        },
         "State": {"Running": False, "Status": "exited", "ExitCode": 0},
         "HostConfig": {},
     }
