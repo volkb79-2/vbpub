@@ -456,6 +456,13 @@ def test_409_lock_error_reattaches_presence_only_marker(
         json.dumps({"code": "server.lock.error"}),
     )
 
+    class PresenceOnlyClient(fake_client):
+        def get(self, endpoint, params=None):
+            if endpoint == "/api/v1/tasks":
+                self.calls.append(("get", endpoint, params))
+                return [live_task]
+            return super().get(endpoint, params)
+
     run = run_install_host(
         install_host_mod,
         [
@@ -465,11 +472,10 @@ def test_409_lock_error_reattaches_presence_only_marker(
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,
         capsys=capsys,
-        fake_client=fake_client,
+        fake_client=PresenceOnlyClient,
         scenario="gather",
         monitor_calls=monitor_calls,
         post_error=lock_error,
-        extra_get_responses=[[live_task]],
     )
 
     assert run.status == 0, run.err
