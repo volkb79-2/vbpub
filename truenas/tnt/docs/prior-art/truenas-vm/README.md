@@ -27,5 +27,9 @@ ISO with a Debian Trixie cloud image on TrueNAS, Proxmox/ZFS, or Hyper-V:
 > `vm.device.virtual_size` + `vm.device.convert`) are tracked as TNT-60 and
 > TNT-61 in `../../../BACKLOG.md`, to be re-implemented there with plan/apply.
 > The code is not part of any gate or release; do not extend it, and delete this
-> directory when TNT-60 and TNT-61 are done. Its error messages still name the
-> old `scripts/truenas` location.
+> directory when TNT-60 and TNT-61 are done. Its two disk-import failure
+> messages named the old `scripts/truenas` location until A2-RESIDUE
+> (2026-12-22) repointed them at the live
+> [`truenas/unchained/docs/CONSUMERS.md`](../../../../unchained/docs/CONSUMERS.md);
+> the disk-import recovery text written for this client is still the frozen
+> [`docs/CONSUMERS.md`](docs/CONSUMERS.md) in this directory.
