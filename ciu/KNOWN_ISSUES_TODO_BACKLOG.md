@@ -9705,3 +9705,59 @@ DIFFERENT router names.
 The live `/srv/wp-aio-instance` carries the per-instance naming as a hotfix in ITS OWN
 render-input `stack/ciu.compose.yml.j2` (survives `ciu up`, repo untouched). Shipping that to
 consumers needs the release. The stack is healthy and serves both domains over valid TLS.
+
+## CIU-258 — a shard count above `candidate_total` makes the campaign UNMERGEABLE, and a shard with no work reports it as an empty plan that reads like a crash
+
+**Status:** OPEN (filed 2026-12-22 by the `ciu` project controller, MEASURED — one real shard run).
+**Severity: High for any sharded ciu campaign** — it cannot fail loudly. The shards "succeed", the
+merge is STRICT, and the campaign never recombines.
+
+### Measured
+
+Run `ciu.shard1of8` on sha `06b5beecbd4d`, base `e7024877d`, 2026-12-22T18:18:18Z → 19:02:11Z
+(**43m53s**, `tester-unified:local`, observer mount present). Its own progress record
+(`.assay/progress-ciu.ciu.shard1of8.jsonl`) reported:
+
+```json
+{"event":"shard","candidate_total":6,"pending_total":0,"selected_total":0,"shard_count":8,"shard_index":1}
+```
+
+`refused_total: 0` — nothing was refused; the six candidates were **already judged**, so this
+shard legitimately had no work. Verdict on disk: `outcome INCONCLUSIVE`, `reason_code NO_MUTANTS`,
+`exit_code 5`, which run-gate printed as `lane 'ciu.shard1of8' verdict FAIL; exit_code 5`.
+Its shard store's `shard.manifest` recorded
+`{"candidate_total":0,"plan_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}`.
+**`e3b0c442…` is SHA256 of the EMPTY STRING** — the manifest of a shard that contributed nothing,
+presented with the same field names as a real plan.
+
+### Why it is a defect and not a caveat
+
+The campaign design is `candidate_total ≫ shard_count`. With 6 candidates and 8 shards, **two
+shards contribute nothing BY CONSTRUCTION**, and `--merge-shards 8` is **STRICT**: it refuses when
+any shard store is missing rather than merging a partial set. So the campaign's own shape dooms
+it, and the operator-visible sequence is: 8 shards run for most of an hour each, most report
+`FAIL exit 5`, the merge refuses, and nothing anywhere says "your N was too large".
+
+The misleading part is cost: 89% of the 43m53s was two legs unrelated to the empty slice
+(baseline **1324.9 s**, one canary control attempt **1294.5 s**; the mutation phase itself was
+**3.79 s**). So an operator pays an hour per shard to discover a planning error.
+
+### Fix direction (not prescribed in detail)
+
+1. **Refuse or warn at PLAN time:** after the baseline/plan event, if `shard_count > candidate_total`,
+   say so BEFORE dispatching any candidate, naming both numbers, and name the largest N that can
+   merge (N ≤ candidate_total). A warning that a specific K-of-N shard is a no-op would suffice.
+2. **Make the no-work outcome self-describing:** `INCONCLUSIVE/NO_MUTANTS` on a shard that had
+   `selected_total: 0` should say "nothing selected — this shard had no work", not read like a
+   mutation failure. Separately, an empty plan must not be filed under `plan_sha256` without a
+   marker distinguishing "no plan" from "a plan".
+3. **Acceptance:** a fixture where `candidate_total = 6` and `shard_count = 8` must FAIL plan
+   validation (or pass with the explicit warning above) — and must NOT produce eight silences.
+4. Document the N ≤ candidate_total rule where the campaign is described, so the next controller
+   does not have to measure it.
+
+### Where it was paid for
+
+`/workspaces/vbpub/.controller-state/ciu/reports/R2-shard1-verdict-20261222.md` (findings A and B;
+B is a separate surface: `WARNING profiling: daemon watch failed: watch returned a malformed verdict`,
+which is cgprofile↔run-gate and is NOT ciu's).
