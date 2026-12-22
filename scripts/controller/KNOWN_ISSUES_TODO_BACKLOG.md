@@ -5089,8 +5089,26 @@ that is worth reusing rather than re-capturing.
 
 ## CTL-153 — `ctl persistence --move` leaves a 175 B POINTER STUB that costs the new section its tail, and there is no verb to release it
 
-**Status:** OPEN 2026-22-12, filed by vbpub-agctl while troubleshooting something else. Severity: Low,
-but it grows monotonically — every compaction adds a permanent stub.
+**State: FIXED on `main` 2026-12-22 (seven mutants killed; applied to this role's own STATE, 11,909 -> 5,733 B).**
+**Was OPEN 2026-22-12, filed by vbpub-agctl while troubleshooting something else. Severity: Low,
+but it grows monotonically — every compaction adds a permanent stub.**
+
+**THE FIX (`ctl persistence --release`).** It removes every pointer stub whose body is PROVABLY in
+`STATE-archive.md` — matched on the heading TEXT the archive's own move header declares, which is the
+positive control — and REFUSES, naming the section, when a stub's body the archive does not hold
+(`docs/design/agctl/DECISION-2026-12-22-state-is-judgement-not-quota.md`, point 2: mechanical only
+where obsolescence is provable). Plan-then-apply holds, so a refusal releases nothing. `--plan-only`
+reports the state the call WOULD leave (the first version measured the pre-release file, so every
+released stub read as "remaining").
+**Applied live:** this role's STATE went **11,909 -> 5,733 B**, 21 stubs released, and an INDEPENDENT
+check (not the tool's own receipt) confirmed all 21 headings still have archive bodies and all 3 live
+sections survived byte-identically.
+**Witness, mutation-proven (7 killed):** release-writes-nothing, release-skips-the-positive-control,
+unprovable-stub-tolerated, preview-writes, release-eats-live-sections, preview-geometry-reads-the-old-file,
+remaining-measured-on-unreleased-text.
+**Found in passing:** the module's four pre-existing tests failed on clean `main` because they
+hardcoded the caps 13,125/15,000 after the defaults moved to 12,250/14,000 — they now READ the cap
+(`effective_state_cap()`), so a legitimate retune cannot break the suite again.
 
 **The measurement:** after a series of legitimate `ctl persistence --move` calls, this role's STATE.md
 carried **22 sections totalling 9,714 B, of which 21 were pointer stubs costing 3,669 B (38%)**. The
