@@ -22,6 +22,29 @@ the technical detail below it.
 ## [Unreleased]
 
 ### Fixed
+- **CIU-183 — `rm NAME` no longer deletes a deregistered leftover on the assumption that the first `rm` cleaned it.**
+  `adopt_leftover` used to mark `resource_cleanup`/`lease_release` as
+  `skipped-leftover` and delete the checkout immediately: a leftover whose instance still
+  had containers lost its checkout under a running stack, and its allocation lease was
+  never released. It now takes the caller's managed record, derives the instance id from
+  it alone (Git is gone in this branch), and runs the shipped identity-scoped seam
+  `_clean_with_primary_identity` from the primary root against the leftover's physical
+  checkout before anything is deleted; `resource_cleanup` is `complete` only on exit 0.
+  It REFUSES and leaves the checkout on disk when the shared record proves no managed
+  instance, carries no instance id, when the primary root or the physical checkout cannot
+  be resolved, when the clean exits non-zero, or when it could not run — `--force` has no
+  arm here. The lease is released only AFTER a verified clean (a failed clean must leave
+  it as evidence), through the shared record this branch still holds
+  (`shared.release_lease`), because `release_own_lease`'s mirror step cannot rediscover a
+  checkout's Git family once the registration is dropped. `rm NAME --dry-run` predicts
+  that clean in `dry_run.resource_cleanup` (status, instance id, expected checkout and the
+  exact command) or the refusal, and runs no clean. Witnesses:
+  `tests/tests/test_ciu_worktree.py::TestRemovalDryRunAndLeftoverAdoption` (live-container
+  refusal over a fake Docker, release ordering, both failed-clean arms, both unnameable
+  refusals, unpredictable clean, raising lease release, both dry-run arms) plus the CLI
+  dry-run printer arms in `test_ciu_cli_worktree.py`. Docs: README, `docs/FEATURES.md`,
+  `docs/CONSUMERS.md` §5 and `docs/DESIGN-GUIDE.md`; `docs/SPEC.md` states nothing about
+  this branch.
 - **CIU-234 — the helper-thread capture branch and its `/proc` reap are DELETED.**
   `procutil.run_cmd(capture=True)` runs `procio.run_capture` on the MAIN thread again,
   with the reason written beside the call. cli-extended 0.8.1's `_SignalScope.__enter__`

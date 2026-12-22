@@ -261,6 +261,34 @@ def test_the_documented_mode_example_is_a_valid_declaration():
         assert config_model.resolve_mode(parsed) is not None
 
 
+def test_ciu_183_leftover_adoption_is_documented_in_all_three_user_documents():
+    """A-270 corollary (CIU-183): `rm` now REFUSES a leftover it used to delete.
+
+    That is a user-facing behaviour change, so each document carries the
+    statement it owns, pinned as prose: the documents are hard-wrapped, so a
+    wrap must not be able to hide a sentence.
+    """
+    readme, design, consumers = (
+        doc.read_text(encoding="utf-8") for doc in DOCS
+    )
+    assert (
+        "A deregistered leftover is adopted only after an identity-scoped `ciu "
+        "clean` proves its dead instance's Docker resources are removable"
+        in _flat(readme)
+    )
+    assert (
+        'is the one shape where "the first `rm` already cleaned it" used to '
+        "stand in for proof"
+        in _flat(design)
+    )
+    assert (
+        "would clean by identity first: ciu clean --root-folder /work/repo "
+        "--identity abc123 --expected-checkout "
+        "/work/repo/.worktrees/pkg-under-test"
+        in _flat(consumers)
+    )
+
+
 def test_new_v7_workflows_are_explained_in_all_three_user_documents():
     readme, design, consumers = (
         doc.read_text(encoding="utf-8") for doc in DOCS
