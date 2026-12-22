@@ -1449,7 +1449,7 @@ def test_start_docker_run_argv_and_guest_script_match_the_pinned_contract(
         if argv[:2] == ["docker", "run"]:
             raise tcg_vm.RunnerError("stop after capturing the run argv")
         if argv[:2] == ["docker", "inspect"]:
-            return SimpleNamespace(returncode=1, stdout="", stderr="absent")
+            return SimpleNamespace(returncode=1, stdout="", stderr="No such object: g1")  # Must be Docker's real absence diagnostic: presence is classified from it.
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     levels = [{
