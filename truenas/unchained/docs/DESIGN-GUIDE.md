@@ -17,9 +17,21 @@ profile of that general launcher: it holds the TrueNAS labels, names, fixed
 sizing and ports and nothing else, so TrueNAS behavior stays as described here.
 A TrueNAS guest and a guest of another profile share one host-wide guest cap.
 
-The launcher derives host bind paths from Docker's live mount table and checks
-the systemd slice through the host D-Bus and cgroupfs exposed by the host
-inspector. It refuses an unloaded slice, a selected background slice without
+The launcher derives host bind paths from Docker's live mount table. In
+cockpit mode, it discovers exactly one running inspector labelled
+`io.vbpub.hostctx=1`. That inspector must bind the host cgroup v2 filesystem at
+`/sys/fs/cgroup` and the system D-Bus socket at
+`/run/dbus/system_bus_socket` read-only; a missing, writable, or duplicate
+inspector is refused. The launcher resolves the Docker container's systemd
+scope through that system D-Bus socket and reads limits and PSI through the
+read-only cgroup mount. This keeps the cockpit boundary without a host PID
+namespace or `/hostproc`. The exported `host_pid_cgroup` helper keeps its own
+`/hostproc/<pid>/cgroup` contract for callers that need a PID mapping, but the
+current TrueNAS start and post-start verification do not invoke it.
+`--plain-host` instead reads `/sys/fs/cgroup` and `/proc/<pid>/cgroup`
+directly and checks the local systemd manager.
+
+The launcher refuses an unloaded slice, a selected background slice without
 a finite `memory.max`, memory pressure above policy, an unverified Docker
 network/image, or more than three running managed guests. The default limit is
 three; the operator may lower it with `--max-concurrent-guests`. Starts share
@@ -193,19 +205,18 @@ must be inspected and accepted before the patcher can support it.
 
 ## API version compatibility
 
-The client targets the versioned JSON-RPC WebSocket endpoint
-`wss://HOST/api/current`. It uses the official TrueNAS Python client for
-WebSocket framing, authentication, event subscriptions, and API jobs. The local
-shared module supplies strict settings, secret loading, HTTPS file upload, and
-generic method/event helpers. The upstream package is loaded under an alias
-because this project module intentionally shares its import filename.
+`truenas/tnt` targets the versioned JSON-RPC WebSocket endpoint
+`wss://HOST/api/current`. It uses the pinned official TrueNAS Python client for
+WebSocket framing, authentication, event subscriptions, and API jobs, and owns
+strict profiles, paired secret loading, HTTPS upload, reviewed method policy, and
+typed jobs.
 
 The implementation targets TrueNAS v27, with the VM methods used by the
 installer reviewed against v28. A local QEMU smoke test against TrueNAS
 `27.0.0-RC.1` exercised API-key authentication, `system.info`, and
 `core.get_methods`, subscribed to `core.get_jobs`, and observed `RUNNING` then
 `SUCCESS` for an SSH service start job. The same release was then tested on
-Netcup through the shared API client: `system.info`, pool, dataset, and VM
+Netcup through the API client: `system.info`, pool, dataset, and VM
 queries succeeded after SCRAM API-key authentication. All three storage/VM
 queries returned empty lists. This did not exercise VM installation: the
 Netcup host has no data pool and does not support nested virtualization. The
@@ -223,7 +234,7 @@ supports a legacy websocket URI ending in `/websocket`, but these scripts
 currently require `/api/current`. Compatibility work would need to:
 
 1. Add explicit endpoint/protocol selection and route the old WebSocket framing
-   and call/response shapes through the shared client.
+   and call/response shapes through `tnt`'s transport.
 2. Use the legacy API-key authentication method. SCRAM API-key login was added
    in 26, so a 24.10 connection needs an explicit PLAIN mechanism protected by
    verified TLS; the official client deliberately does not downgrade
@@ -286,7 +297,7 @@ On v27, `auth.login_with_api_key` as a server method is gone. `auth.login_ex`
 uses the explicit `SCRAM` mechanism for challenge-response or
 `API_KEY_PLAIN` for the legacy plaintext mechanism. The installed official
 Python client still exposes `login_with_api_key` as a convenience wrapper; it
-selects the supported server authentication exchange. The shared client uses
+selects the supported server authentication exchange. The `tnt` transport uses
 that upstream wrapper and does not implement SCRAM itself.
 
 File uploads use a separate HTTP job endpoint: `filesystem.put` accepts a
@@ -309,38 +320,37 @@ installer. A Debian cloud QCOW2 is already a virtual disk image; it is attached
 as a disk and boots the installed guest. The Debian project publishes cloud
 images in QCOW2 and raw formats.
 
-`install-vm.py` takes a local disk image path and explicit TrueNAS storage
-choices. It reads the live pool inventory, lists datasets with their type and
-mountpoint, verifies that the selected pool is ONLINE, and refuses to reuse a
-ZVOL or an image filename already present in the target dataset. The
-`--dataset` argument is relative to `--pool`; missing path components are
-created one at a time as filesystem datasets. After creation, the installer
-reads the target's actual mountpoint from `pool.dataset.query` instead of
-guessing `/mnt/<pool>/...`.
+`tnt vm disk-import` takes a NAS disk-image path, a new zvol name, and an
+explicit or automatic virtual size. It verifies that the VM is stopped with
+autostart off, refuses boot-pool targets, checks the zvol name is unused before
+planning and again at apply, and treats an existing target as destructive with
+typed confirmation. The source image can be staged with `tnt files put` from
+the repository `iso` or `vm-images` folder after its sibling SHA-256 file
+verifies.
 
-The local image is streamed to TrueNAS through the `filesystem.put` upload job.
-The installer verifies the resulting remote file type and byte size. It then
-creates the VM, uses `vm.device.create` to create and attach a VM-managed ZVOL
-at the explicitly supplied `--disk-size-gib`, and runs `vm.device.convert` from
-the uploaded file into `/dev/zvol/<pool>/<dataset>/<zvol>`. The output is a ZFS
-volume used directly as the VM disk, not a raw file-backed disk.
+The local image is streamed through the TrueNAS `filesystem.put` upload job.
+The import then creates a new VM-managed disk device, runs the tracked
+`vm.device.convert` job into `/dev/zvol/<dataset>`, and sets its boot order.
+The output is a ZFS volume used directly as the VM disk, not a raw
+file-backed disk.
 
 The compressed QCOW2 file size does not tell us its virtual disk capacity.
-`--disk-size-gib` is therefore an explicit input and must be large enough for
-the virtual source disk. The conversion job reports failure if the target is
-too small; in that case the created dataset, uploaded file, VM, or ZVOL may
-remain for operator review. The installer does not resize guest partitions or
-filesystems and does not delete partial artifacts automatically.
+`tnt vm disk-image-size` reads the source's virtual size where the host exposes
+that method; `--size auto` uses it, while an explicit byte size provides an
+override that cannot be smaller. The conversion job reports failure if the
+target is too small; in that case the created image, device, and ZVOL remain
+for operator review. The import does not resize guest partitions or filesystems
+and does not delete partial artifacts automatically.
 
 The TrueNAS upload endpoint accepts files rather than only ISO-specific
-payloads, so an ISO can also be staged with `filesystem.put`. This installer
-accepts virtual disk formats only and does not attach boot media. Booting an
-uploaded ISO would require a separate workflow that creates a VM CD-ROM device
-(`dtype: "CDROM"`, with the ISO's TrueNAS path) and defines how its installer
-is automated. Uploading an ISO alone does not make installation unattended.
+payloads, so an ISO can also be staged with `filesystem.put`. `tnt vm
+disk-import` accepts virtual disk formats only and does not attach boot media.
+Booting an uploaded ISO requires a separate `tnt vm device add --type iso`
+workflow whose installer is automated independently. Uploading an ISO alone
+does not make installation unattended.
 
 Accepted disk-image extensions are `.qcow2`, `.qed`, `.raw`, `.vdi`, `.vhdx`,
-and `.vmdk`, matching the reviewed v27 conversion formats. The installer does
+and `.vmdk`, matching the reviewed v27 conversion formats. The import does
 not create cloud-init metadata or a seed ISO. Debian cloud images need their
 intended cloud-init configuration to provide first-boot credentials and
 network settings; configure that separately before expecting remote guest
@@ -353,40 +363,33 @@ conversion](https://api.truenas.com/v27.0/api_methods_vm.device.convert.html),
 [v27 file upload](https://api.truenas.com/v27.0/api_methods_filesystem.put.html),
 and [v27 job uploads](https://api.truenas.com/v27.0/jobs.html).
 
-## Shared client and frontends
+## API and VM ownership
 
-`truenas_api_client.py` is the shared API boundary, parallel to
-`netcup_scp_client.py`. It owns connection settings, credentials, generic
-method calls, jobs, events, and streamed upload. It does not own command
-parsing or VM policy.
+`truenas/tnt` is the single owner of TrueNAS API and VM lifecycle frontends.
+The former `truenas_api_client.py`, `truenas-api.py`, and `install-vm.py`
+duplicated transport, credentials, jobs, upload, and VM policy while lacking a
+reviewed `cli-extended` surface. TN-02 retired them after TNT-60 and TNT-61
+provided offline-tested VM device and disk-import workflows; the TNT-61 live
+virtual-size/convert probe remains tracked in that project's backlog.
 
-`truenas-api.py` is the generic exploration and operations CLI. Its `call` verb
-accepts positional parameters as a JSON array and requires the operator to
-declare `--effect read|mutating`. Mutating calls require confirmation and can
-be planned with `--dry-run`. Its `methods`, `watch-job`, and `watch-event`
-verbs inspect server methods and report API event/job changes.
+`tnt` owns the pinned official client, guarded WebSocket transport, multi-host
+profile and secret pairing, typed job tracking, verified upload, core read
+views, planned writes, and exact destructive confirmations. The old generic
+arbitrary-call and arbitrary-event verbs are deliberately not carried forward:
+`tnt` exposes reviewed methods and actions instead of allowing an incomplete
+method-name policy to certify writes. Missing workflows are product gaps to
+add and test in `tnt`.
 
-`install-vm.py` is the higher-level VM installation and lifecycle CLI. It owns
-pool/dataset selection, missing dataset creation, upload, ZVOL sizing,
-conversion, VM/device setup, explicit destructive choices, and VM-state
-waiting. `pools` and `datasets [POOL]` enumerate the available storage.
+Golden-image step 1 still needs one narrowly scoped API-key authentication
+check after it creates the capture key. It constructs a `tnt` profile and
+secret and calls `tnt.transport.connect`, so it uses the same pinned client,
+TLS refusal, SCRAM authentication, and credential scrubbing without recreating
+the retired local client.
 
-Job methods report progress and terminal state. The upload endpoint returns a
-job id; the shared client subscribes to `core.get_jobs` notifications and reads
-fresh snapshots for state/progress. VM state watching likewise subscribes to
-`vm.query` and reads a fresh VM snapshot on the caller thread. This keeps API
-calls out of the WebSocket callback and preserves `null` status as unknown.
-
-`cli-extended` owns grouped help, common output, version discovery,
-confirmation, dry-run, and progress rendering. The two frontends load settings
-and secrets only after a verb is dispatched, so `--help` and `--version` do
-not require credentials or a live host.
-
-The official client decodes some API date/time fields into Python `datetime`
-objects. Before passing results to `cli-extended`, the CLI recursively converts
-dates and datetimes to ISO-8601 strings while preserving JSON-native values.
-Unsupported result types still fail visibly rather than being silently
-stringified.
+The former generic frontends' date conversion remains in `tnt`'s safe result
+rendering: Python `datetime` values become ISO-8601 strings while JSON-native
+values are preserved. Unsupported values still fail visibly rather than being
+silently stringified.
 
 ## Release-bound boot-pool patch and recovery
 

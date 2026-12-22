@@ -3,6 +3,11 @@
 ## [Unreleased]
 
 ### Changed
+- TN-02: `truenas/tnt` is now the single owner of TrueNAS API and VM lifecycle
+  frontends. The superseded `scripts/truenas/truenas-api.py`,
+  `install-vm.py`, and `truenas_api_client.py` plus their local config
+  examples and test are removed; golden-image step 1 validates its generated
+  API key through `tnt.profile` and `tnt.transport`.
 - TNT-59/TNT-61 (RP-03): ISO, base-image and VM-state folders come from the repository path config through the `cowtree` resolver (`tnt/_paths.py` is the one place that asks): `iso`, `vm-images`, `vm-lab` (project `truenas/tnt`) and `downloads`; a copy of tnt outside a checkout refuses with one line naming the missing config. The plain VM-state placeholder moved from `artifacts/vm-lab/` to `vm-lab/`.
 - `tnt files put NAME` takes a plain file name from the `iso` folder, else `vm-images`, else the flat `downloads/` top level (kept as a fallback for a file that is still flat; the old files themselves have moved into `iso/` and `vm-images/`, RP-06); the same traversal refusals as before, the refusal lists the folders searched and the plan names the folder (`Upload <folder>/<name>`). The `files put` help text now names the `iso` and `vm-images` folders of `cowtree.toml` instead of the old flat folder, and `docs/cli-surface.json` / `docs/CLI-SPEC.md` are regenerated with `cli-extended surface sync` (RP-06 follow-up, TNT-61).
 - RP-06: `tnt/_paths.py` refuses a repository that still holds only the pre-rename config file with cowtree's own one-line migration hint (`git mv <old> cowtree.toml`) instead of "not found"; `downloads/iso/` and `downloads/vm-images/` are committed placeholder folders (README + `.gitignore`), so a fresh checkout has them and the old files no longer sit flat in `downloads/`

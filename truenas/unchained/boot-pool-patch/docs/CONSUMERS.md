@@ -189,6 +189,28 @@ python3 boot-pool-patch/acceptance/accept.py \
 python3 boot-pool-patch/acceptance/accept.py matrix
 ```
 
+### Choose the acceptance lock path
+
+By default, `accept.py` serializes host-touching acceptance with
+`/home/vscode/vbpub-release-program-20261027/v1001.lock`. When that program
+directory has moved, use either the environment:
+
+```bash
+export TRUENAS_ACCEPT_LOCK_PATH="$CONTROLLER_HOME/v1001.lock"
+python3 boot-pool-patch/acceptance/accept.py matrix
+```
+
+or an explicit one-run override:
+
+```bash
+python3 boot-pool-patch/acceptance/accept.py \
+  --lock-path "$CONTROLLER_HOME/v1001.lock" matrix
+```
+
+The `--lock-path` value wins over the environment. Unset both to retain the
+historical program-directory default. All concurrent runs for the same
+disposable host must select the same lock file.
+
 The command takes `--start-state` and `--patched-target`; `--steps` selects
 `plant`, `update`, `verify`, `ui`, and `api`. Closed start-state values are
 `vanilla`, `path-a`, `path-b`, and `path-a+b`;

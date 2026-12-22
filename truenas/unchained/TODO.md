@@ -36,8 +36,10 @@ today's root-built one.
    Check: xattr fidelity (`security.capability`), compression and block size parity, that
    `unsquashfs -ll` of old and new differ only in the patched files. `patch_iso.py` already reads single
    files with `unsquashfs -cat`, which suggests only a handful of files change; list them first.
-2. **`fakeroot` around unsquashfs, edit, mksquashfs** (fakeroot 1.37 is installed). Keeps ownership and
-   device nodes; weaker for xattrs. Cheap to try.
+2. **`fakeroot` around unsquashfs, edit, mksquashfs**. Keeps ownership and
+   device nodes; weaker for xattrs. It was absent from the 2026-12-13
+   implementation environment, so this route still needs a verified toolchain
+   and a full-create comparison.
 3. **User namespaces (`unshare -Ur`)**: uid 0 inside, but real device nodes cannot be created in a user
    namespace, so this does not work without emulation (1 or 2).
 4. **A disposable root elsewhere: a rootful throwaway container or a VM** (plausible, the project already
@@ -50,6 +52,28 @@ today's root-built one.
 6. **Do not rebuild the squashfs**: apply the patches at ISO level (the repo has
    `multisession_overlay_poc.py`) or at delta level. Needs the changed files to be reachable without
    rewriting the live filesystem; feasibility unknown.
+
+### 2026-12-13 verification status
+
+No rootless option was verified, so no implementation was substituted for the
+required full-create acceptance:
+
+- `sqfs2tar` and `tar2sqfs` are absent from the implementation environment
+  (`rc=127`), so the tar-stream route could not be exercised.
+- `fakeroot` is absent (`rc=127`), and the standard extraction cannot preserve
+  device/xattr metadata as the invoking user.
+- `unshare -Ur` starts a private user namespace, but device-node preservation
+  still requires emulation; that was not accepted as a SquashFS equivalence
+  proof.
+- Every reachable `iso` folder, including the shared downloads folder, contains
+  no ISO. There is therefore no input for a full `create` or a
+  root-built-versus-rootless `unsquashfs -ll` comparison.
+- The rootful throwaway-container and privileged-helper routes were not used:
+  this run forbids Docker and root probes, and those routes do not satisfy the
+  invoking-user acceptance.
+
+Reopen with `squashfs-tools-ng` (or a verified xattr/device-preserving
+equivalent), a real installer ISO, and a root-built reference image.
 
 ### Acceptance
 

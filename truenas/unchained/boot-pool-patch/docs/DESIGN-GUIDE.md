@@ -34,6 +34,14 @@ update/recheck workflow; it does not treat a version prefix as compatibility.
 
 The registered command is `acceptance/accept.py`; its public target actions include `install-after-update`, `reapply-after-update`, `uninstall-stale-record`, `repair-root-create`, `repair-root-parent-mountpoint`, and `repair-zvol-blocksize`. The external `live-boot` lane requires `TRUENAS_TEST_ALLOW_REBOOT=1`.
 
+Host-touching acceptance holds one advisory lock across its initial inventory
+step. The historical release-program path remains the default so existing
+operators do not silently stop serializing against the lock already in use.
+An alternate program home can select the same lock with `--lock-path` or
+`TRUENAS_ACCEPT_LOCK_PATH`; CLI precedence makes a one-off run explicit while
+the environment supports a relocated controller home. The configured parent
+directory is created with mode `0700` when absent.
+
 Register a build by capturing the exact update metadata and installed
 middleware targets, saving the full target hashes, running
 `patch_drift.py diagnose`, adapting and reviewing each changed hunk, running
