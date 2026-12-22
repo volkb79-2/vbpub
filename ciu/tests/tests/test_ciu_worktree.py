@@ -9397,6 +9397,47 @@ class TestRemovalDryRunAndLeftoverAdoption:
         shutil.rmtree(admin)
         return repo / ".worktrees" / name
 
+    @staticmethod
+    def _pin_leftover_physical_root(monkeypatch) -> None:
+        """Pin the physical-owner proof to the checkout, with no daemon in it.
+
+        `_physical_checkout_for_identity_clean` asks the shipped
+        `_detect_physical_repo_root` (mountinfo, then the daemon's
+        devcontainer-origin label) which physical path stamped the Docker
+        labels. A tmp checkout's mountinfo answer differs between hosts and a
+        witness must not reach a daemon, so pin it to the path the fixture's
+        generated facts record.
+        """
+        monkeypatch.setattr(
+            workspace_env, "_detect_physical_repo_root",
+            lambda root: Path(root).resolve(),
+        )
+
+    @staticmethod
+    def _clean_returns(monkeypatch, *, rc: int = 0, error: str | None = None,
+                       calls: list | None = None) -> None:
+        """Stand in for `ciu clean --identity`; no child process is started.
+
+        The same seam the no-marker arm's witnesses use: the helper's contract
+        is (primary root, instance id, expected checkout, yes) -> exit code,
+        plus a `WorktreeError` for "could not even run it".
+        """
+        def clean(primary_ciu_root, instance_id, *, expected_checkout, yes,
+                  json_output=False):
+            if calls is not None:
+                calls.append({
+                    "primary_ciu_root": str(primary_ciu_root),
+                    "instance_id": instance_id,
+                    "expected_checkout": str(expected_checkout),
+                    "yes": yes,
+                    "json_output": json_output,
+                })
+            if error is not None:
+                raise worktree.WorktreeError(error)
+            return rc
+
+        monkeypatch.setattr(worktree, "_clean_with_primary_identity", clean)
+
     def test_dry_run_reports_blockers_and_leaves_everything_in_place(
         self, tmp_repo, fake_generate_env, monkeypatch,
     ):
@@ -9503,6 +9544,8 @@ class TestRemovalDryRunAndLeftoverAdoption:
         (target / "vol-keep" / "f").write_text("x", encoding="utf-8")
         leftover = self._deregister(tmp_repo, "wt1")
         assert leftover == target
+        self._pin_leftover_physical_root(monkeypatch)
+        self._clean_returns(monkeypatch)
         monkeypatch.setattr(
             worktree, "_clean_in",
             lambda *a, **k: pytest.fail("adoption must not run clean"),
@@ -9530,10 +9573,12 @@ class TestRemovalDryRunAndLeftoverAdoption:
         assert "wt1" in branches
 
     def test_leftover_without_protected_state_needs_only_change_consent(
-        self, tmp_repo, fake_generate_env,
+        self, tmp_repo, fake_generate_env, monkeypatch,
     ):
         target = create_path(tmp_repo, "wt1", base="main")
         self._deregister(tmp_repo, "wt1")
+        self._pin_leftover_physical_root(monkeypatch)
+        self._clean_returns(monkeypatch)
         doc = worktree.remove_document(tmp_repo, "wt1", discard_changes="wt1")
         assert doc["discarded_state"] == []
         assert not target.exists()
@@ -9613,6 +9658,236 @@ class TestRemovalDryRunAndLeftoverAdoption:
             worktree.remove(tmp_repo, "wt1", discard_changes="wt1")
         assert target.is_dir() and record is not None
 
+    def test_leftover_with_live_instance_resources_is_refused_and_kept(
+        self, tmp_repo, fake_generate_env, monkeypatch,
+    ):
+        """CIU-183 arm 1: a live container must block the delete, not lose to it.
+
+        The identity clean here is the REAL `deploy.action_clean_identity`, driven
+        by a fake Docker that reports one container carrying this instance's
+        exact `ciu.instance` + `ciu.repo-root` labels and refuses to remove it.
+        Without the identity-scoped clean, adoption deleted the checkout out
+        from under that container and left its records behind.
+        """
+        target = create_path(tmp_repo, "wt1", base="main")
+        self._deregister(tmp_repo, "wt1")
+        # The primary root must carry a provable identity; the leftover cleans
+        # under a DIFFERENT one, which is the classic "who owns this?" shape.
+        fake_generate_env(tmp_repo)
+        self._pin_leftover_physical_root(monkeypatch)
+        instance_id = _instance_id_for(target)
+        docker_calls = []
+
+        def docker(args, **kwargs):
+            docker_calls.append(list(args))
+            if args[:2] == ["ps", "-a"] and f"label=ciu.instance={instance_id}" in args:
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout="livecid\t" + str(target.resolve()) + "\t\n",
+                    stderr="",
+                )
+            if args[:2] == ["rm", "-f"] and "livecid" in args:
+                return SimpleNamespace(
+                    returncode=1, stdout="",
+                    stderr="container livecid is running",
+                )
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr(deploy.procutil, "docker", docker)
+
+        def clean_from_primary(primary, iid, *, expected_checkout, yes,
+                               json_output=False):
+            return deploy.action_clean_identity(
+                primary, iid, yes=yes, expected_checkout=expected_checkout,
+            )
+
+        monkeypatch.setattr(worktree, "_clean_with_primary_identity", clean_from_primary)
+        with pytest.raises(worktree.WorktreeRemovalError) as refused:
+            worktree.remove(tmp_repo, "wt1", yes=True, discard_changes="wt1")
+        assert f"`ciu clean --identity {instance_id}` failed" in str(refused.value)
+        assert refused.value.phase_report["phases"]["resource_cleanup"] == "failed"
+        assert ["rm", "-f", "livecid"] in docker_calls
+        assert target.is_dir()
+        assert worktree._shared_record_for_logical_name(tmp_repo, "wt1") is not None
+
+    def test_leftover_adoption_cleans_by_identity_then_releases_the_lease(
+        self, tmp_repo, fake_generate_env, monkeypatch,
+    ):
+        """CIU-183 arm 2: a clean instance is adopted and its records released."""
+        target = create_path(tmp_repo, "wt1", base="main")
+        self._deregister(tmp_repo, "wt1")
+        self._pin_leftover_physical_root(monkeypatch)
+        clean_calls = []
+        self._clean_returns(monkeypatch, calls=clean_calls)
+        shared = worktree._shared_worktree()
+        released_records = []
+        real_release = shared.release_lease
+
+        def release(record):
+            released_records.append(record.record_path)
+            return real_release(record)
+
+        monkeypatch.setattr(shared, "release_lease", release)
+        shared_record_path = worktree._shared_record_for_logical_name(
+            tmp_repo, "wt1"
+        ).record_path
+        document = worktree.remove_document(
+            tmp_repo, "wt1", yes=True, discard_protected_state="wt1",
+            discard_changes="wt1",
+        )
+        instance_id = _instance_id_for(target)
+        assert clean_calls == [{
+            "primary_ciu_root": str(tmp_repo.resolve()),
+            "instance_id": instance_id,
+            "expected_checkout": str(target.resolve()),
+            "yes": True,
+            "json_output": False,
+        }]
+        assert [str(path) for path in released_records] == [str(shared_record_path)]
+        phases = document["phase_report"]["phases"]
+        assert phases["resource_cleanup"] == "complete"
+        assert phases["lease_release"] == "complete"
+        assert phases["checkout_deletion"] == "complete"
+        assert not target.exists()
+
+    @pytest.mark.parametrize("failure", ["exit", "raise"])
+    def test_leftover_adoption_stops_when_the_identity_clean_fails(
+        self, tmp_repo, fake_generate_env, monkeypatch, failure,
+    ):
+        """CIU-183 arm 3: a failed clean leaves the checkout ON DISK."""
+        target = create_path(tmp_repo, "wt1", base="main")
+        self._deregister(tmp_repo, "wt1")
+        self._pin_leftover_physical_root(monkeypatch)
+        if failure == "exit":
+            self._clean_returns(monkeypatch, rc=1)
+            message = "failed (exit 1)"
+        else:
+            self._clean_returns(monkeypatch, error="[CIU-151] could not run clean")
+            message = "could not run clean"
+        with pytest.raises(worktree.WorktreeRemovalError) as refused:
+            worktree.remove(tmp_repo, "wt1", yes=True, discard_changes="wt1")
+        assert message in str(refused.value)
+        assert refused.value.phase_report["phases"]["resource_cleanup"] == "failed"
+        assert refused.value.phase_report["phases"]["lease_release"] == "skipped"
+        assert target.is_dir()
+
+    @pytest.mark.parametrize("shape", ["no-managed-record", "no-instance-id"])
+    def test_leftover_adoption_refuses_an_instance_it_cannot_name(
+        self, tmp_repo, fake_generate_env, monkeypatch, shape,
+    ):
+        """CIU-183: nothing is deleted for an instance CIU cannot name."""
+        target = create_path(tmp_repo, "wt1", base="main")
+        self._deregister(tmp_repo, "wt1")
+        self._pin_leftover_physical_root(monkeypatch)
+        record = worktree._instance_record_from_shared(
+            worktree._shared_record_for_logical_name(tmp_repo, "wt1"), "wt1",
+        )
+        assert record is not None and record.instance_id
+        if shape == "no-managed-record":
+            monkeypatch.setattr(
+                worktree, "_instance_record_from_shared", lambda *_a: None
+            )
+            message = "does not prove a managed CIU instance"
+        else:
+            monkeypatch.setattr(
+                worktree, "_instance_record_from_shared",
+                lambda *_a: replace(record, instance_id=None),
+            )
+            message = "has no instance id"
+        monkeypatch.setattr(
+            worktree, "_clean_with_primary_identity",
+            lambda *a, **k: pytest.fail("no instance to clean"),
+        )
+        with pytest.raises(worktree.WorktreeRemovalError) as refused:
+            worktree.remove(tmp_repo, "wt1", yes=True, discard_changes="wt1")
+        assert message in str(refused.value)
+        assert refused.value.phase_report["phases"]["resource_cleanup"] == "failed"
+        assert target.is_dir()
+
+    def test_leftover_adoption_refuses_when_the_clean_cannot_be_predicted(
+        self, tmp_repo, fake_generate_env, monkeypatch,
+    ):
+        """A leftover whose identity cannot even be located is not deleted."""
+        target = create_path(tmp_repo, "wt1", base="main")
+        self._deregister(tmp_repo, "wt1")
+        monkeypatch.setattr(
+            worktree, "_primary_ciu_root_for_record",
+            lambda *_a: (_ for _ in ()).throw(
+                worktree.WorktreeError("primary CIU root missing")
+            ),
+        )
+        with pytest.raises(worktree.WorktreeRemovalError) as refused:
+            worktree.remove(tmp_repo, "wt1", yes=True, discard_changes="wt1")
+        assert "primary CIU root missing" in str(refused.value)
+        assert refused.value.phase_report["phases"]["resource_cleanup"] == "failed"
+        assert target.is_dir()
+
+    def test_leftover_adoption_stops_when_the_lease_cannot_be_released(
+        self, tmp_repo, fake_generate_env, monkeypatch,
+    ):
+        """A raising lease release refuses removal even after a good clean."""
+        target = create_path(tmp_repo, "wt1", base="main")
+        self._deregister(tmp_repo, "wt1")
+        self._pin_leftover_physical_root(monkeypatch)
+        self._clean_returns(monkeypatch)
+        shared = worktree._shared_worktree()
+
+        def refuse(_record):
+            raise RuntimeError("lease record is read-only")
+
+        monkeypatch.setattr(shared, "release_lease", refuse)
+        with pytest.raises(worktree.WorktreeRemovalError) as refused:
+            worktree.remove(tmp_repo, "wt1", yes=True, discard_changes="wt1")
+        assert "could not release the CIU worktree lease" in str(refused.value)
+        assert "lease record is read-only" in str(refused.value)
+        assert refused.value.phase_report["phases"]["lease_release"] == "failed"
+        assert refused.value.phase_report["phases"]["checkout_deletion"] == "skipped"
+        assert target.is_dir()
+
+    def test_leftover_dry_run_predicts_the_identity_clean_and_changes_nothing(
+        self, tmp_repo, fake_generate_env, monkeypatch,
+    ):
+        """CIU-183 arm 4: `--dry-run` names the identity clean, and runs nothing."""
+        target = create_path(tmp_repo, "wt1", base="main")
+        self._deregister(tmp_repo, "wt1")
+        self._pin_leftover_physical_root(monkeypatch)
+        monkeypatch.setattr(
+            worktree, "_clean_with_primary_identity",
+            lambda *a, **k: pytest.fail("a dry run must not clean"),
+        )
+        doc = worktree.remove_document(
+            tmp_repo, "wt1", yes=True, dry_run=True,
+            discard_protected_state="wt1", discard_changes="wt1",
+        )
+        instance_id = _instance_id_for(target)
+        plan = doc["resource_cleanup"]
+        assert plan["status"] == "pending"
+        assert plan["instance_id"] == instance_id
+        assert Path(plan["primary_ciu_root"]).resolve() == tmp_repo.resolve()
+        assert plan["expected_checkout"] == str(target.resolve())
+        assert f"--identity {instance_id}" in plan["command"]
+        assert f"--expected-checkout {target.resolve()}" in plan["command"]
+        assert plan["command"].endswith("--yes")
+        assert target.is_dir()
+        assert worktree._shared_record_for_logical_name(tmp_repo, "wt1") is not None
+
+    def test_leftover_dry_run_predicts_the_refusal_it_would_issue(
+        self, tmp_repo, fake_generate_env, monkeypatch,
+    ):
+        """A dry run predicts the refusal, so no one reads a plan into it."""
+        target = create_path(tmp_repo, "wt1", base="main")
+        self._deregister(tmp_repo, "wt1")
+        monkeypatch.setattr(
+            worktree, "_instance_record_from_shared", lambda *_a: None
+        )
+        doc = worktree.remove_document(
+            tmp_repo, "wt1", dry_run=True, discard_changes="wt1",
+        )
+        plan = doc["resource_cleanup"]
+        assert plan["status"] == "refused"
+        assert "does not prove a managed CIU instance" in plan["reason"]
+        assert target.is_dir()
+
     def test_detached_leftover_is_refused_and_failed_delete_is_reported(
         self, tmp_repo, fake_generate_env, monkeypatch,
     ):
@@ -9630,6 +9905,8 @@ class TestRemovalDryRunAndLeftoverAdoption:
             worktree.remove(tmp_repo, "wt1")
         monkeypatch.undo()
         monkeypatch.setattr(engine, "_rmtree_with_fallback", lambda *_a, **_k: None)
+        self._pin_leftover_physical_root(monkeypatch)
+        self._clean_returns(monkeypatch)
         with pytest.raises(worktree.WorktreeRemovalError, match="leftover checkout remains"):
             worktree.remove(tmp_repo, "wt1", discard_changes="wt1")
         assert target.is_dir()
@@ -9850,6 +10127,8 @@ class TestCiu201SurvivorClosure:
 
         target = create_path(tmp_repo, "wt1", base="main")
         TestRemovalDryRunAndLeftoverAdoption._deregister(tmp_repo, "wt1")
+        TestRemovalDryRunAndLeftoverAdoption._pin_leftover_physical_root(monkeypatch)
+        TestRemovalDryRunAndLeftoverAdoption._clean_returns(monkeypatch)
         record_path = Path(
             worktree._shared_record_for_logical_name(tmp_repo, "wt1").record_path
         )
