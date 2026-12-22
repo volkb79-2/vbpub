@@ -393,9 +393,12 @@ def test_one_marker_pass_through_delivers_a_lane_flag(sandbox):
     assert lines[-1].replace(sha_two, "<sha>") == lines[-2].replace(sha_one, "<sha>"), lines
 
 
-def _preflight(sandbox, host, repo="dstdns", psi_value="0.00", io_full="0.00"):
+def _preflight(sandbox, host, repo="dstdns", memory_full_avg60="0.00", io_full="0.00"):
     """Run the real preflight script in bash with the sandbox's fake docker; the pressure files are the sandbox's own."""
-    (sandbox.tmp / "psi").write_text(f"some avg10={psi_value} avg60=0.00 avg300=0.00 total=0\n")  # memory: some
+    (sandbox.tmp / "psi").write_text(
+        "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+        f"full avg10=0.00 avg60={memory_full_avg60} avg300=0.00 total=0\n"
+    )
     (sandbox.tmp / "psi-io").write_text(f"some avg10=99.00 avg60=0.00 avg300=0.00 total=0\nfull avg10={io_full} avg60=0.00 avg300=0.00 total=0\n")
     script = rg.substitute(rg.PREFLIGHT, rg.profile_subs(host, host.profile(repo)))
     script = script.replace("/proc/pressure/memory /proc/pressure/io", f"{sandbox.tmp}/psi {sandbox.tmp}/psi-io")
@@ -447,7 +450,7 @@ def test_preflight_defers_the_lane_user_check_on_a_busy_host(sandbox):
     host = hosts()["r1002"]
     host.repos = {"dstdns": {"run_gate_bins": [str(sandbox.rgbin)]}}
     sandbox.conf(uid_ok=False)
-    r = _preflight(sandbox, host, psi_value="60.00")
+    r = _preflight(sandbox, host, memory_full_avg60=f"{rg.MEMORY_PSI_STOP + 1:.2f}")
     assert "NOTE uid check deferred to the job" in r.stdout and f"OK {sandbox.rgbin} 25.0.2" in r.stdout
     assert not any(c[0] == "run" for c in _docker_calls(sandbox))  # no container started on a busy host
 

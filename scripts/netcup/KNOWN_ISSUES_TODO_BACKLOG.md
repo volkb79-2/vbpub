@@ -220,7 +220,7 @@ with `PYTHONDONTWRITEBYTECODE=1` (or from a throw-away copy), or `provision`-tim
 ## NC-11 — `scp-api.py` on a `.env` with the legacy `NETCUP_SCP_API_PROTECTED_*` keys exits 2 before any command; token lookup depends on the working directory
 
 **Status:** OPEN (observed 2026-11-04). The cockpit's `.env` carried the old protected-server key names; every verb stopped with `invalid protected-server denylist: legacy ... setting(s) are no longer read`.
-The two keys were renamed in place (values unchanged: the single protected server stays protected). Separately, running the same absolute command from another repository checkout's `scripts/truenas` cwd
+The two keys were renamed in place (values unchanged: the single protected server stays protected). Separately, running the same absolute command from another repository checkout's `truenas/unchained` cwd
 answered `missing NETCUP_SCP_API_REFRESH_TOKEN`, so `.env` is found relative to the cwd rather than to the script. **Fix.** Load `.env` from the script directory (documented), and print the rename recipe in the legacy-key error.
 
 ## NC-13 — the runner previously created the cow partition after install
@@ -2382,6 +2382,44 @@ new basis. Do not raise the budget first — it would hide the hang.
 (`7 failed, 1939 passed in 657.26s`); AGC-54 head `597ac2633` -> `rgw-20261217T044803-p3964404-suite-v1001`
 (`BUDGET_EXCEEDED`, killed at 96 %). Both lane logs are under
 `artifacts/release-program-20261027/logs/`.
+
+## NC-83 — BL-31's `completion_marker` keyword broke four pre-existing `_wizard_argv()` test call sites, and the `suite` lane caught it while the `gate` lane did not
+
+status: fixed-in `div2-bl31-r2` (BL-31 round 4), not yet merged
+2026-12-22 (vbpub-rollback controller, measured on the v1001 suite lane)
+
+**THE OBSERVED.** The netcup `suite` lane on `a85f916a3` returned `12 failed, 1940 passed`. Eight of the
+twelve were the BL-31 change's own doing, from a single line: `pre-reinstall.py:317-322` made
+`completion_marker` a REQUIRED keyword-only parameter of `_wizard_argv()`. Both production call sites
+were updated (`:739`, `:763`) and the new tests passed it — but four PRE-EXISTING test call sites were
+never touched and each raised
+`TypeError: _wizard_argv() missing 1 required keyword-only argument: 'completion_marker'`:
+
+```
+tests/test_pre_reinstall_attacks.py:272
+tests/test_pre_reinstall_attacks.py:538
+tests/test_pre_reinstall_attacks.py:558
+tests/test_pre_reinstall_real_wizard.py:24
+```
+
+That took down `test_wizard_argv_pins_identity_ssh_target_server_image_and_key_retention`,
+`test_wizard_config_inside_the_worktree_is_refused_end_to_end`,
+`test_wizard_config_outside_the_worktree_is_still_accepted` and all five
+`test_pre_reinstall_real_wizard` tests.
+
+**WHY IT IS A TICKET AND NOT JUST A FIX.** The SAME commit `a85f916a3` PASSED the div2 `gate` lane and
+FAILED the netcup `suite` lane. A green lane is not coverage of an unrun lane, and the reviewer-and-
+gate-clean-vs-gate-PASS rule does not tell you which LANE noticed. The change was authored by an
+implementer whose own test module was green; the regression lived only in sibling test files it never
+ran. `grep -rn '_wizard_argv(' tests/` before the change would have listed all six call sites, and
+`grep` AFTER the change is the cheap guard.
+
+**Wanted.** Now fixed in BL-31 round 4 (PART A) by making the argument optional with a default that
+comes from the SAME `templates.STAGE1_COMPLETE_MARKER` constant and the same default `state_dir` source
+the bundle uses, so it cannot drift from the advertised path — a hard-coded `/var/lib/vbpub/...` literal
+here would reintroduce exactly the defect round 2 fixed. Durable rule worth keeping: **a signature change
+to a shared helper must be grepped across every test module that calls it, not only the module being
+edited**, because a project lane runs them all and the diff does not.
 
 ## NC-82 — the `reason` a caller sees for a `BUDGET_EXCEEDED` run is a KSM memory line, because the last non-`run-gate:` line is telemetry printed AFTER the budget line
 

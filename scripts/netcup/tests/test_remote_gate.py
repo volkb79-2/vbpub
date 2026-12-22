@@ -107,18 +107,22 @@ def test_a_busy_cpu_is_not_a_stop_signal(tmp_path):
 
 def test_auto_prefers_the_host_with_less_cpu_stall_among_acceptable_ones(tmp_path):
     def per_host(argv):
-        return rg.Result(0, "80.0\n20.0\n0\n" if argv[1] == "v1001" else "40.0\n24.0\n0\n")
+        return rg.Result(0, "80.0\n2.0\n0\n" if argv[1] == "v1001" else "40.0\n3.0\n0\n")
 
     ctx, _ = ctx_for(tmp_path, [("/^full/ {sub", per_host)])
     assert rg.choose_host(ctx, "auto").name == "r1002"
 
 
 @pytest.mark.parametrize("cpu,mem,io", [(1.0, 30.0, 0.0), (1.0, 1.0, 30.0)])
-def test_auto_refuses_when_both_hosts_are_above_25_on_memory_or_io(tmp_path, cpu, mem, io):
+def test_auto_refuses_when_both_hosts_exceed_the_memory_or_io_stop_line(tmp_path, cpu, mem, io):
     ctx, _ = ctx_for(tmp_path, [psi(cpu, mem, io)])
     with pytest.raises(rg.GateError) as e:
         rg.choose_host(ctx, "auto")
-    assert e.value.code == 75 and "memory PSI some avg10 or io PSI full avg10" in str(e.value)
+    text = str(e.value)
+    assert e.value.code == 75
+    assert "at or above memory PSI full avg60 10" in text
+    assert "above io PSI full avg10 25" in text
+    assert "retry when quiet" in text
     assert not any("run-job" in " ".join(c[0]) for c in ctx.runner.calls)
 
 

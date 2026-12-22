@@ -2,7 +2,7 @@
 
 ## Why it exists
 
-`scripts/truenas/tcg_vm.py` launches QEMU guests without KVM inside a Docker
+`truenas/unchained/tcg_vm.py` launches QEMU guests without KVM inside a Docker
 container, so TCG CPU use and guest memory stay out of the interactive
 devcontainer. A second project, Debian snapshot and rollback, needs the same
 launcher with Debian guests. Copying the file would give two launchers to keep
@@ -123,19 +123,32 @@ takes it. TrueNAS keeps its older default of `artifacts/vm-lab/<name>` beside
 `tcg_vm.py`, filled in by the TrueNAS front, until it moves to `vm-lab/`
 (mdt-cockpit MDT-044 follow-up).
 
-## Forwards are not published
+## Host publication is explicit and default-off
 
 QEMU user-mode networking listens inside the container. A forwarded port is
 reachable at the container's address on its Docker network, from containers on
-the same network. The launcher adds no `--publish`, so nothing is exposed on the
-host. This is the TrueNAS behavior, kept for every profile. A consumer that
-needs host exposure must ask for it as a separate, reviewed change.
+the same network. A start with no `--publish` adds no Docker host binding, so
+nothing is exposed on the host; every existing profile keeps that behaviour.
+
+`--publish NAME:HOSTPORT` names an existing forward and adds
+`--publish 127.0.0.1:HOSTPORT:<container port>` to `docker run`.
+`VmProfile.publish` carries fixed mappings for profile fronts, and a command's
+`--publish` entries override the tuple. Names and ports are validated under the
+start admission path, including range checks and duplicate published host
+ports, before Docker starts.
+
+Loopback is the default because host reachability is itself a security change:
+it makes SSH/API available without a Docker-network peer. `--publish-host-wide`
+is the separate opt-in for `0.0.0.0`, prints a warning, and is refused without a
+`--publish`. This keeps a host-wide exposure from being inferred from a typo or
+from an unrelated profile default. Docker remains the source of truth after a
+start: `status.published_ports` reports the bindings Docker actually applied.
 
 ## `console reset`
 
 Sends QMP `system_reset`. It checks the guest the same way as `sendkey`: managed
 by this profile, state directory matches, container running. It is also on the
-TrueNAS front. It is the only addition to the TrueNAS command line.
+TrueNAS front.
 
 ## Console QMP connections are short-lived
 
@@ -148,6 +161,28 @@ call has the recorder's `--qmp-timeout` (30 seconds by default).
 This also lets `console type` and `console ctl` coexist with the recorder.
 The cost is one local Unix-socket connect per poll, which is negligible next
 to a screendump and image comparison.
+
+## Status has a scalar QMP state
+
+`status` keeps `qmp_status` (the complete QMP `query-status` object) and adds
+`qmp_state`, its scalar `status` value, while the guest runs. A consumer wait
+loop can therefore poll one stable field instead of parsing a nested object,
+and stopped containers report `null`. This is an additive JSON change: existing
+keys and their shapes stay the same.
+
+## Screendumps are PPMs inside the state directory
+
+`console screendump` asks QEMU for a PPM and accepts only one simple filename.
+The file is resolved inside `--state-dir`, never from a caller-supplied host
+path, because the QEMU container sees `/state` rather than arbitrary host
+paths. The output is P6 PPM and an existing file is refused. Consumers that
+need pixels decode it themselves; the internal PNG recorder name remains hidden
+and is not a public screendump destination.
+
+`console text --engine vmscreen` is exact only when `vmscreen` is installed for
+the Python that runs vm-lab on the host (or its executable is on `PATH`). A
+host-package absence is not a vm-lab code failure: the forced engine reports
+why it cannot run, while `auto` can fall back to OCR.
 
 ## Recorder frames pass through the state directory
 
@@ -204,6 +239,12 @@ SIGTERM or SIGHUP is ignored until the guest stop and `DONE` are finished, so a
 repeated signal (a supervisor that retries) cannot abort the stop and leave the
 guest running. A failed stop is reported on stderr and never changes the
 `DONE` reason or the exit status.
+
+The launcher has two distinct explicit QEMU-exit paths. `quit` sends QMP
+`quit`; QEMU exits itself and vm-lab waits for the container to stop.
+`force-stop` is the separate Docker `kill` fallback for a guest whose QMP is
+wedged. Neither signals a host PID, neither removes state, and `destroy`
+remains the separate container-removal verb.
 
 ## The display device is an explicit choice
 
@@ -297,6 +338,23 @@ reflinks `disk.raw` to `<dest>/<name>.raw`, hashes the final file (streamed in
 `<name>.raw.sha256` in `sha256sum` format and sets both to 0444. It refuses to
 overwrite and removes both files if any step fails, so a half-promoted base
 cannot be mistaken for a good one.
+
+### Golden directories co-locate private material
+
+The flat promote layout serves public, non-secret bases in `vm-images/`. A
+golden can instead bake credentials into its disk, so splitting image and
+secret sidecar between a shared public folder and a project folder would make
+the safe layout depend on human memory. `disk promote --golden` writes one
+self-contained directory: material (`source.raw` or `source.raw.zst`), its
+checksum and optional `secrets.toml`. The directory is 0700 and files are 0600.
+
+The secrets input is validated by metadata only: a regular, caller-owned,
+exact-mode-0600, non-symlink file. vm-lab copies bytes for placement but never
+opens them to parse, inspect or print contents. The complete directory is
+assembled under a hidden partial and renamed into place, so a failure does not
+leave a half-golden. `--zstd` is explicit because compression changes the
+stored filename and the hash subject; the host `zstd` tool is required. The
+default flat layout is untouched.
 
 ## Boot inputs are a record, not identity
 
