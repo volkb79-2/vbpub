@@ -1,0 +1,19 @@
+--- a/truenas_pylibvirt/domain/vm/xml.py
++++ b/truenas_pylibvirt/domain/vm/xml.py
+@@ -8,6 +8,7 @@
+ from ...xml import xml_element
+ from ..base.xml import BaseDomainXmlGenerator
+ from .configuration import VmBootloader, VmCpuMode, VmVideoModel
++from ...utils import kvm_supported
+ from ...utils.cpu import get_cpu_model_choices
+ from ...utils.ovmf import get_ovmf_vars_file
+ 
+@@ -20,7 +21,7 @@
+     domain: VmDomain
+ 
+     def _type(self) -> str:
+-        return "kvm"
++        return "kvm" if kvm_supported() else "qemu"
+ 
+     def _os_xml(self) -> ElementTree.Element:
+         hvm_attributes = {}

@@ -26,8 +26,38 @@ detail lives. A FIXED entry means code, tests and docs landed together.
 | TN-13 | Storage layout migration (vm-lab, downloads, cache modes, requirements naming) | Minor | FIXED (finish-truenas-iso-20261104) |
 | TN-15 | `unit` and `unit-boot-pool-patch` lanes are red on main: the live-UI Playwright pin (1.64.0) no longer matches the pwmcp contract (1.64.1) | Major | FIXED (truenas-red-20261118) |
 | TN-16 | `unit` and `unit-boot-pool-patch` lanes are red on main: the registered v27 RC.1 install bundle digest differs from the digest recomputed from the archive | Major | FIXED (truenas-red-20261118) |
+| TN-19 | The frozen `vanilla-iso-patcher/adapters/v27/` bundle applies 14 of the 19 targets the registered `v27-rc1` build patches; decide whether that narrower set is deliberate, and re-vendor when a registered build's grouped patch set changes | Major | OPEN 2026-12-22 |
 | TN-17 | Acceptance uses a fixed release-program lock path with no alternate-home override | Minor | FIXED 2026-12-13 |
 | TN-18 | TrueNAS docs miss the read-only cgroup and D-Bus mount requirement inherited from vm-lab (tracked as `vm-lab` VML-BL-11) | Minor | FIXED 2026-12-13 |
+
+### TN-19 the frozen `v27` adapter covers 14 of the registered 19 targets
+
+Measured 2026-12-22 while vendoring the 27.0.1 adapter, not caused by that change.
+`vanilla-iso-patcher/adapters/v27/` was frozen on 2026-10-17 and holds four grouped
+patches whose `+++ b/` headers name fourteen targets, and its `targets.sha256` has
+the same fourteen rows. The registered `v27-rc1` build
+(`boot-pool-patch/supported-builds.json`) has nineteen targets and six grouped
+patches; the two copies also differ in bytes: `boot-pool-patch/v27/legacy/middleware.patch`
+and `storage.patch` do not hash to the vendored files, while `libvirt.patch` and
+`boot-mount.patch` do.
+
+Targets the vendored bundle never touches:
+`middlewared/plugins/boot.py`, `middlewared/plugins/disk_/availability.py`,
+`middlewared/plugins/pool_/dataset_info.py`, `middlewared/plugins/pool_/export.py`,
+`middlewared/plugins/pool_/pool.py` (the grouped `ui-pools.patch` set and
+`zvol-blocksize.patch`, plus one `middleware.patch` file). So a 27.0.0-RC.1
+`unattended-relaxed` ISO installs a 14-target patched state, while the install
+bundle path (`live_v27_patch.make_bundle`, all nine series patches) installs all
+nineteen.
+
+What has to be decided: whether the narrower set was deliberate when the v27
+bundle was vendored (if so, say so in `adapters/README.md` and state which
+acceptance run judged it), or whether the bundle should be re-vendored from the
+registered build. Either way nothing keeps a vendored adapter in step with
+`boot-pool-patch` when the registered build's grouped set changes; the 27.0.1
+adapter added on 2026-12-22 carries the full nineteen-target set (all six grouped
+patches, proven at zero fuzz against the 27.0.1 middleware and equal to the
+series result in the equivalence report).
 
 ## Entries
 

@@ -41,7 +41,10 @@ SOURCE_ROOTS = {
     "truenas_pylibvirt": "https://raw.githubusercontent.com/truenas/truenas_pylibvirt",
 }
 SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
-BUILD_RE = re.compile(r"^\d+\.\d+\.\d+-(?:RC\.\d+|MASTER\+\d{8}-\d{6})$")
+# A registered build string is either an exact suffixed build or a plain point
+# release (GA and its successors, e.g. 27.0.1). A bare prefix such as 27.0.0-GA
+# stays invalid: registration is always exact.
+BUILD_RE = re.compile(r"^\d+\.\d+\.\d+(?:-(?:RC\.\d+|MASTER\+\d{8}-\d{6}))?$")
 
 
 class DriftError(RuntimeError):
