@@ -223,3 +223,23 @@ Three checks bind an image to a Run-Gate and agree at one point only (the consum
 spells out the order): cmru's gate wants the published bytes, ciu's preflight wants the checkout's bytes, and
 run-gate's own release builds its candidate image from the candidate wheel with the previous image as the
 preflight host. The last is the bootstrap; the first two coincide while the checkout is at the released commit.
+
+## The build context holds inputs, not the caller's checkout state
+
+The image is built with the repository root as `docker build` context, so `.dockerignore` — not
+`.gitignore` — decides what enters it. A whitelist entry (`!cmru`) admits the whole directory, and
+`.gitignore` is never consulted, so `COPY cmru/` carried whatever the caller's checkout happened to
+hold: four gitignored `ciu.env` copies (2,310-2,574 B each), `cmru/logs` (87 files) and
+`cmru/evidence` (20 files) reached a built image's `/src/cmru` (KI-252). The wheel never contained
+them — `cmru/pyproject.toml` packages `src` plus `../libraries/worktree/src` — so this was image-layer
+source pollution, and `ciu.env`'s key names made it latent secret exposure on any host where those
+values are populated.
+
+The fix is a class rule, beside the existing `**/artifacts` precedent: `**/ciu.env`, `**/logs`,
+`**/evidence`. A class rule excludes the file that does not exist yet; a list would silently stop
+working the first time a project writes a differently named log. Two consequences are deliberate:
+committed `docs/evidence` documents (190 files) also leave the context — they are records, not
+package data, and `assay/tools/replay_pilot.py` reads `<worktree>/cmru/docs/evidence` from the BOUND
+worktree rather than from `/src` — and the accounting test in the suite is left alone. That test
+compares "what Docker copies" against "what Git tracks", which is the check that reported this
+defect; making it `.gitignore`-aware would have turned it green while the image kept leaking.
