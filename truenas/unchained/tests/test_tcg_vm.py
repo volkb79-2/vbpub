@@ -906,9 +906,11 @@ def test_terminate_paused_requires_paused_managed_guest_and_preserves_state(monk
 
     assert tcg_vm.cmd_terminate_paused(args) == 0
     assert qmp_calls == ["query-status"]
-    assert docker_calls == [["docker", "inspect", name, "--format", "{{json .}}"],
-                            ["docker", "kill", name],
-                            ["docker", "inspect", name, "--format", "{{json .}}"]]
+    assert docker_calls == [
+        ["docker", "inspect", "--type", "container", name, "--format", "{{json .}}"],
+        ["docker", "kill", name],
+        ["docker", "inspect", "--type", "container", name, "--format", "{{json .}}"],
+    ]
     assert "state remains at" in capsys.readouterr().out
 
 

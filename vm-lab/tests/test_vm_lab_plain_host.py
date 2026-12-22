@@ -130,11 +130,12 @@ class DockerBoundary:
             self.create_argv = list(argv)
             raise RunnerError("stop after capturing the Docker container")
         if argv[:2] == ["docker", "inspect"]:
+            name = argv[argv.index("--type") + 2]
             return completed(
                 argv,
                 1,
                 "",
-                f"Error response from daemon: No such object: {argv[2]}",
+                f"Error response from daemon: No such object: {name}",
             )
         if argv[:3] == ["docker", "ps", "-q"]:
             return completed(argv, 0, "", "")
@@ -201,11 +202,12 @@ class RunningDockerBoundary:
             return completed(argv)
         if argv[:2] == ["docker", "inspect"]:
             if not self.created:
+                name = argv[argv.index("--type") + 2]
                 return completed(
                     argv,
                     1,
                     "",
-                    f"Error response from daemon: No such object: {argv[2]}",
+                    f"Error response from daemon: No such object: {name}",
                 )
             return completed(argv, stdout=json.dumps(self.item()))
         if argv[:3] == ["docker", "ps", "-q"]:

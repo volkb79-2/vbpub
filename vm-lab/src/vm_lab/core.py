@@ -817,18 +817,24 @@ def docker_run(argv: list[str], *, check: bool = True, timeout: int = 30) -> sub
 
 
 _DOCKER_CONTAINER_ABSENCE_PATTERN = re.compile(
-    r"^(?:Error(?: response from daemon)?: )?No such (?:object|container)(?::|$)",
-    re.MULTILINE,
+    r"(?:error(?: response from daemon)?: )?no such (?:object|container): (?P<name>.*)",
+    re.IGNORECASE,
 )
+
+
+def _docker_container_inspect_argv(name: str, *options: str) -> list[str]:
+    """Build an inspect argv that cannot resolve a same-named non-container object."""
+    return ["docker", "inspect", "--type", "container", name, *options]
 
 
 def _docker_container_absent(name: str) -> bool:
     """Return true only when Docker explicitly reports that the container is absent."""
-    result = docker_run(["docker", "inspect", name], check=False)
+    result = docker_run(_docker_container_inspect_argv(name), check=False)
     if result.returncode == 0:
         return False
     detail = (result.stderr or result.stdout).strip()
-    if _DOCKER_CONTAINER_ABSENCE_PATTERN.search(detail):
+    match = _DOCKER_CONTAINER_ABSENCE_PATTERN.fullmatch(detail)
+    if match is not None and match.group("name") == name:
         return True
     raise RunnerError(
         f"cannot determine whether Docker container {name!r} exists: "
@@ -837,7 +843,10 @@ def _docker_container_absent(name: str) -> bool:
 
 
 def docker_inspect(name: str) -> dict[str, Any]:
-    result = docker_run(["docker", "inspect", name, "--format", "{{json .}}"], check=False)
+    result = docker_run(
+        _docker_container_inspect_argv(name, "--format", "{{json .}}"),
+        check=False,
+    )
     if result.returncode:
         raise RunnerError(f"Docker container {name!r} is not available: {result.stderr.strip()}")
     try:
@@ -1590,7 +1599,10 @@ def cleanup_failed_start(name: str, state_dir: Path, timeout: int = STOP_TIMEOUT
     running afterwards is force-stopped. The container is removed either way, and
     the disk and firmware state are always preserved.
     """
-    inspected = docker_run(["docker", "inspect", name, "--format", "{{json .}}"], check=False)
+    inspected = docker_run(
+        _docker_container_inspect_argv(name, "--format", "{{json .}}"),
+        check=False,
+    )
     if inspected.returncode:
         return "container is already absent"
     try:
@@ -1615,7 +1627,10 @@ def cleanup_failed_start(name: str, state_dir: Path, timeout: int = STOP_TIMEOUT
     else:
         deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        inspected = docker_run(["docker", "inspect", name, "--format", "{{json .State}}"], check=False)
+        inspected = docker_run(
+            _docker_container_inspect_argv(name, "--format", "{{json .State}}"),
+            check=False,
+        )
         if inspected.returncode == 0:
             try:
                 if not json.loads(inspected.stdout).get("Running"):
@@ -1629,7 +1644,10 @@ def cleanup_failed_start(name: str, state_dir: Path, timeout: int = STOP_TIMEOUT
     docker_run(["docker", "kill", name], check=False)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        inspected = docker_run(["docker", "inspect", name, "--format", "{{json .State}}"], check=False)
+        inspected = docker_run(
+            _docker_container_inspect_argv(name, "--format", "{{json .State}}"),
+            check=False,
+        )
         if inspected.returncode:
             return "container is already absent"
         try:
