@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+"""``ctl state edit`` — selective, caller-directed rewriting of STATE.md in ONE atomic apply (CTL-175).
+
+WHY THIS EXISTS. Before this verb a controller had exactly two ways to change STATE: `ctl state
+prune`, which can only DELETE whole sections or replace them with a one-line pointer, and
+`ctl compact`, which writes a WHOLE new STATE and needs a live tmux pane. So a single stale FACT —
+an authority line naming a dead controller, a path that no longer exists — could not be corrected by
+any verb at all. The migration measured the consequence: stale lines in `core`, `edge`, `platform`
+and `assay` STATE had to be carried in handover blocks and left WRONG IN PLACE, waiting for that
+role's next full compaction.
+
+The operator's rule (2026-12-23): *"we need selective, smart rewriting of state. decide which part
+needs deletion, rewrite/update, add … this is high level controller work which our tool should
+support … we must not use mechanical stupid actions on high level information."* This verb never
+chooses a victim and never applies a rule of its own: every operation is stated by the caller, and
+the verb only makes the stated operations CORRECT and ATOMIC.
+
+CONTRACTS (all inherited from `ctl state prune`, which shares this machinery):
+
+- **Content comes by FILE, never on the command line.** Output tokens are the expensive part of a
+  controller's turn; a controller writing a section to a file was going to write those bytes once.
+  Re-emitting them in argv doubles them. The receipt prints only the DELTA, never the result.
+- **`--plan` writes nothing** and prints a `sha256:` id bound to the exact before-bytes, every
+  operation, the cap and the archive text. `--apply <id>` recomputes the plan and accepts only the
+  matching id, so a STATE that moved under us is a REFUSAL, not a silent write against stale bytes.
+- **Archive first.** Every removed or replaced section's OLD text is appended to `STATE-archive.md`
+  in the SAME apply, and the archive is written BEFORE STATE, so a failed archive can never leave
+  text deleted-and-unarchived (CTL-133's rule, generalised to every destructive op here).
+- **Ambiguity is refused.** A selector matching more than once, an `--update` whose `--match` hits
+  more than one line, overlapping spans, a removal that would lose the only live copy of a binding
+  decision, or a removal of the newest section — each is a refusal naming what to supply instead.
+- **The verb never invents an operation.** With no operation stated it refuses; it has no
+  "tidy up" mode and no automatic under-cap pass.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+
+
+def _load_prune_machinery() -> Any:
+    """Load `ctl-state-prune.py` by path for its selectors, span finder and atomic writer.
+
+    ONE implementation of "what a selector means" and "how a state file is replaced". A second copy
+    here would drift from prune, which is the defect class this estate keeps re-shipping
+    (`ctl-session` vs `resume-read`, CTL-170; the prime's persistence table, CTL-176).
+    """
+    name = "ctl_state_edit_prune_source"
+    spec = importlib.util.spec_from_file_location(name, SCRIPT_DIR / "ctl-state-prune.py")
+    if spec is None or spec.loader is None:
+        raise SystemExit("ctl state edit: cannot load ctl-state-prune.py (the selector authority)")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module          # registered before execution, as the import machinery does
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return module
+
+
+prune = _load_prune_machinery()
+# The operation keys, so a caller (and a test) builds the dict in one shape instead of guessing it.
+OPS_KEYS = ("remove", "pointer", "replace", "update", "append", "insert-before")
+Refusal = prune.Refusal
+section_spans = prune.section_spans
+pointer_spans = prune._pointer_spans
+selector_match = prune._selector_match
+read_utf8 = prune.read_utf8
+write_atomic = prune.write_atomic
+now_utc = prune.now_utc
+decision_warning = prune.decision_warning
+ROTATION_POINTER_RE = prune.ROTATION_POINTER_RE
+section_heading = prune._section_heading
+stats = prune._stats
+
+
+def _content(path_value: str, label: str) -> str:
+    """The replacement text a caller supplied, read as UTF-8 and refused if empty."""
+    path = Path(path_value).expanduser()
+    text = read_utf8(path, label)
+    if not text.strip():
+        raise Refusal(f"{label} {path} is empty; a rewrite that writes nothing is a removal (use --remove)")
+    return text
+
+
+def _newline_of(text: str) -> str:
+    return "\r\n" if "\r\n" in text else "\n"
+
+
+def plan_state_edit(state_file: Path, ops: dict[str, list[tuple[str, ...]],], cap: int) -> dict[str, Any]:
+    """Resolve every stated operation against ONE read of STATE.md, then return one proposed result."""
+    total = sum(len(v) for v in ops.values())
+    if total == 0:
+        raise Refusal("at least one operation is required; this verb never chooses an edit")
+    if cap < 1:
+        raise Refusal("the configured STATE read cap must be positive")
+    if state_file.is_symlink():
+        raise Refusal(f"refusing STATE.md symlink: {state_file}")
+    if not state_file.is_file():
+        raise Refusal(f"STATE.md is not a regular file: {state_file}")
+    current = read_utf8(state_file, "STATE file")
+    if not current:
+        raise Refusal(f"STATE file is empty: {state_file}")
+
+    sections = section_spans(current)
+    newest_start = sections[-1]["start"] if sections else None
+    decisions_file = state_file.with_name("DECISIONS.md")
+
+    # PHASE 1 — resolve EVERY operation to a span (or an insertion point) before building output.
+    # Nothing below writes; every refusal is decidable from this read alone.
+    edits: list[dict[str, Any]] = []          # span replacements, sorted by start
+    inserts: list[dict[str, Any]] = []        # zero-width insertions, keyed to an anchor start
+    receipts: list[str] = []
+    archived: list[str] = []                  # old text owed to STATE-archive.md, in order
+
+    def _claim(span: dict[str, Any], selector: str, kind: str) -> None:
+        for other in edits:
+            if other["span"]["start"] == span["start"]:
+                raise Refusal(f"multiple operations identify the same section ({selector!r}, {kind})")
+            if other["span"]["start"] < span["end"] and span["start"] < other["span"]["end"]:
+                raise Refusal(f"operation {selector!r} ({kind}) overlaps another operation's section")
+
+    for (selector,) in ops["remove"]:
+        span = selector_match(current, sections, selector)
+        _claim(span, selector, "remove")
+        if ROTATION_POINTER_RE.search(span["text"]):
+            raise Refusal(f"selector {selector!r} would remove the STATE rotation pointer line")
+        if decision_warning(span["text"], decisions_file):
+            raise Refusal(f"selector {selector!r} would remove the only live copy of a binding "
+                          f"decision; use --pointer {selector} <DECISIONS.md or tracked-doc pointer>")
+        if newest_start is not None and span["start"] == newest_start:
+            raise Refusal(f"selector {selector!r} would remove the newest section; use "
+                          f"--pointer {selector} <pointer> to keep its heading")
+        archived.append(span["text"])
+        edits.append({"span": span, "new": "", "kind": "remove", "selector": selector})
+        receipts.append(f"remove    {selector}  -{len(span['text'].encode())} B")
+
+    for selector, pointer in ops["pointer"]:
+        span = selector_match(current, sections, selector)
+        _claim(span, selector, "pointer")
+        if not pointer.strip() or "\n" in pointer or "\r" in pointer:
+            raise Refusal(f"pointer for {selector!r} must be one non-empty line")
+        nl = _newline_of(span["text"])
+        new = section_heading(span["text"]) + nl + nl + f"Pointer: {pointer}" + nl
+        archived.append(span["text"])
+        edits.append({"span": span, "new": new, "kind": "pointer", "selector": selector})
+        delta = len(new.encode()) - len(span["text"].encode())
+        receipts.append(f"pointer   {selector}  {delta:+d} B  -> {pointer}")
+
+    for selector, content_path in ops["replace"]:
+        span = selector_match(current, sections, selector)
+        _claim(span, selector, "replace")
+        body = _content(content_path, "replacement content")
+        nl = _newline_of(span["text"])
+        if not body.endswith(("\n", "\r\n")):
+            body += nl
+        archived.append(span["text"])
+        edits.append({"span": span, "new": body, "kind": "replace", "selector": selector})
+        receipts.append(f"replace   {selector}  {len(body.encode()) - len(span['text'].encode()):+d} B")
+
+    for selector, match, content_path in ops["update"]:
+        span = selector_match(current, sections, selector)
+        _claim(span, selector, "update")
+        replacement = _content(content_path, "replacement line").rstrip("\r\n")
+        if "\n" in replacement or "\r" in replacement:
+            raise Refusal(f"an --update replacement must be ONE line; {content_path} has several "
+                          "(use --replace for a whole section)")
+        lines = span["text"].splitlines(keepends=True)
+        nl = _newline_of(span["text"])
+        hits = [index for index, line in enumerate(lines) if match in line]
+        if len(hits) != 1:
+            raise Refusal(f"--update {selector} --match {match!r} matched {len(hits)} line(s) inside "
+                          "the section; it must match EXACTLY ONE (an ambiguous edit is refused, "
+                          "never resolved by taking the first)")
+        index = hits[0]
+        old_line = lines[index]
+        lines[index] = replacement + (nl if old_line.endswith(("\n", "\r\n")) else "")
+        new = "".join(lines)
+        archived.append(span["text"])
+        edits.append({"span": span, "new": new, "kind": "update", "selector": selector})
+        # The FILE line, not the section-relative one: a human looking for the line they just
+        # changed opens the file in an editor and counts from the top, so a section-relative index
+        # makes them do arithmetic against a heading they then have to find.
+        file_line = current[:span["start"]].count("\n") + index + 1
+        receipts.append(f"update    {selector}  line {file_line}  "
+                        f"{len(new.encode()) - len(span['text'].encode()):+d} B")
+
+    for anchor, content_path in ops["append"]:
+        body = _content(content_path, "inserted section")
+        if not body.lstrip().startswith("## "):
+            raise Refusal(f"the appended content in {content_path} must start with a '## ' heading")
+        nl = _newline_of(current)
+        text = body if body.endswith(("\n", "\r\n")) else body + nl
+        if anchor == "eof":
+            at = len(current)
+        else:
+            span = selector_match(current, sections, anchor)
+            at = span["end"]
+        inserts.append({"at": at, "text": nl + text, "kind": "append", "selector": anchor})
+        receipts.append(f"append    after {anchor}  +{len((nl + text).encode())} B")
+
+    for anchor, content_path in ops["insert-before"]:
+        body = _content(content_path, "inserted section")
+        if not body.lstrip().startswith("## "):
+            raise Refusal(f"the inserted content in {content_path} must start with a '## ' heading")
+        span = selector_match(current, sections, anchor)
+        nl = _newline_of(current)
+        text = body if body.endswith(("\n", "\r\n")) else body + nl
+        inserts.append({"at": span["start"], "text": text + nl, "kind": "insert-before",
+                        "selector": anchor})
+        receipts.append(f"insert    before {anchor}  +{len((text + nl).encode())} B")
+
+    # PHASE 2 — one ordered splice. Replacements and insertions are applied against ORIGINAL offsets
+    # in a single pass, so no operation can act on text another operation produced (that would make
+    # the plan id depend on operation ORDER, which a shared-state edit must never do).
+    events: list[tuple[int, int, str]] = [(e["span"]["start"], e["span"]["end"], e["new"]) for e in edits]
+    events += [(i["at"], i["at"], i["text"]) for i in inserts]
+    events.sort(key=lambda event: (event[0], event[1]))
+    out: list[str] = []
+    cursor = 0
+    for start, end, new in events:
+        if start < cursor:
+            raise Refusal("two operations resolve to overlapping byte ranges; each edit must target "
+                          "its own part of the file")
+        out.append(current[cursor:start])
+        out.append(new)
+        cursor = end
+    out.append(current[cursor:])
+    after_text = "".join(out)
+    if after_text == current:
+        raise Refusal("the stated operations would leave STATE.md byte-identical; nothing to do")
+
+    # PHASE 3 — the archive, built from the SAME old spans the `after` text was built from, so an
+    # --apply can never archive one thing and delete another.
+    archive = state_file.with_name("STATE-archive.md")
+    archive_current = archive.read_text(encoding="utf-8") if archive.exists() else ""
+    archive_new = archive_current
+    if archived:
+        header = (
+            f"\n\n# Rewritten out of {state_file.name} by ctl state edit at {now_utc()} "
+            f"(the exact superseded text follows, in order; archived so a deliberate rewrite stays "
+            f"recoverable).\n\n"
+        )
+        archive_new = archive_current + header + "".join(archived)
+
+    before, after = stats(current), stats(after_text)
+    over = max(0, after["bytes"] - cap)
+    try:
+        decisions_snapshot = decisions_file.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        decisions_snapshot = None
+    basis = {
+        "state_path": str(state_file.resolve()),
+        "before": current,
+        "after": after_text,
+        "cap": cap,
+        "decisions": decisions_snapshot,
+        "ops": {key: [list(item) for item in ops[key]] for key in ops},
+        "archive": archive_new,
+    }
+    plan_id = "sha256:" + hashlib.sha256(
+        json.dumps(basis, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    receipt = "\n".join([
+        f"before: {before['bytes']} B (cap {cap} B), {before['sections']} sections",
+        *receipts,
+        f"after: {after['bytes']} B, {after['sections']} sections "
+        f"({after['bytes'] - before['bytes']:+d} B)",
+        (f"archive: {archive} — {len(archive_new.encode())} B after appending "
+         f"{len(archived)} superseded section(s)") if archived else "archive: nothing to archive",
+        (f"over: {over} B (advisory; caller-directed edits only)" if over
+         else "over: 0 B (within cap)"),
+        f"plan: {plan_id}",
+    ])
+    return {"state_file": state_file, "after_text": after_text, "receipt": receipt,
+            "archive_path": archive, "archive_text": archive_new if archived else None,
+            "plan_id": plan_id, "before": before, "after": after, "over": over}
+
+
+def edit_state(state_file: Path, ops: dict[str, list[tuple[str, ...]]], cap: int,
+               apply_id: str | None = None) -> dict[str, Any]:
+    plan = plan_state_edit(state_file, ops, cap)
+    if apply_id is not None:
+        if not prune.PLAN_ID_RE.fullmatch(apply_id):
+            raise Refusal("--apply needs the sha256 plan id printed by a matching --plan call")
+        if apply_id != plan["plan_id"]:
+            raise Refusal("the STATE file or the plan inputs changed since --plan; preview again "
+                          "before applying (a stale plan is never applied)")
+        try:
+            # ARCHIVE FIRST, exactly as prune: a failed archive leaves STATE untouched, so no
+            # failure can leave text rewritten-away AND unarchived.
+            if plan["archive_text"] is not None:
+                plan["archive_path"].parent.mkdir(parents=True, exist_ok=True)
+                write_atomic(plan["archive_path"], plan["archive_text"])
+            write_atomic(state_file, plan["after_text"])
+        except OSError as error:
+            raise Refusal(f"cannot atomically replace {state_file}: {error}") from error
+    return plan
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="ctl state edit",
+        description=("Plan or atomically apply CALLER-STATED rewrites of STATE.md: remove sections, "
+                     "replace them, update one line inside one, append or insert new ones. It never "
+                     "chooses an edit, never invents content and never runs a mechanical pass."),
+    )
+    parser.add_argument("--state-dir", required=True, metavar="DIR",
+                        help="controller state directory containing STATE.md")
+    parser.add_argument("--defaults", default=str(SCRIPT_DIR / ".env.controller"), metavar="PATH",
+                        help="committed controller defaults that supply the advisory STATE cap")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--plan", action="store_true", help="print the receipt and plan id; write nothing")
+    mode.add_argument("--apply", metavar="PLAN_ID", help="apply only the matching sha256 id from --plan")
+    parser.add_argument("--remove", action="append", default=[], metavar="SELECTOR",
+                        help="remove a whole section (archived); repeatable")
+    parser.add_argument("--pointer", action="append", nargs=2, default=[],
+                        metavar=("SELECTOR", "TEXT"),
+                        help="replace a section's body with one pointer line; repeatable")
+    parser.add_argument("--replace", action="append", nargs=2, default=[],
+                        metavar=("SELECTOR", "FILE"),
+                        help="replace a whole section with the text in FILE; repeatable")
+    parser.add_argument("--update", action="append", nargs=3, default=[],
+                        metavar=("SELECTOR", "MATCH", "FILE"),
+                        help=("replace the ONE line inside SELECTOR's section that contains MATCH "
+                              "with the one line in FILE -- the repointing operation; repeatable"))
+    parser.add_argument("--append", action="append", nargs=2, default=[],
+                        metavar=("AFTER", "FILE"),
+                        help=("insert a new section (FILE must start with a '## ' heading) after the "
+                              "named section, or after 'eof'; repeatable"))
+    parser.add_argument("--insert-before", action="append", nargs=2, default=[],
+                        metavar=("SELECTOR", "FILE"),
+                        help="insert a new section before the named one; repeatable")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    state_file = Path(args.state_dir).expanduser() / "STATE.md"
+    ops: dict[str, list[tuple[str, ...]]] = {
+        "remove": [(selector,) for selector in args.remove],
+        "pointer": [(selector, text) for selector, text in args.pointer],
+        "replace": [(selector, path) for selector, path in args.replace],
+        "update": [(selector, match, path) for selector, match, path in args.update],
+        "append": [(anchor, path) for anchor, path in args.append],
+        "insert-before": [(selector, path) for selector, path in args.insert_before],
+    }
+    try:
+        cap = prune.ctl_compact.read_caps(Path(args.defaults))["state"]
+        plan = edit_state(state_file, ops, cap, args.apply)
+    except Refusal as error:
+        print(f"ctl state edit: {error}", file=sys.stderr)
+        return 2
+    print(plan["receipt"])
+    if args.apply is not None:
+        print(f"applied: {state_file}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
