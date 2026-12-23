@@ -1772,8 +1772,10 @@ def _force_stop_and_remove(
             f"docker kill ({detail}); "
             "state files preserved"
         )
+    # Keep the established force-stop failure wording; it is not a shared suffix
+    # of the stopped-container branch's diagnostic.
     return (
-        f"container cleanup is indeterminate; removal is indeterminate ({detail}); "
+        f"container cleanup is indeterminate and removal was not confirmed ({detail}); "
         "state files preserved"
     )
 
