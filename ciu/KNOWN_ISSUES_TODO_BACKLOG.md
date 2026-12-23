@@ -9848,19 +9848,56 @@ Downstream, `stderr_text.splitlines()[-20:]` then yields nothing, so the `stderr
 from the `Command failed (exit N)` message — **the operator loses the most useful part of a failing
 command's diagnostic, silently**, because the message still renders, just without its stderr section.
 
-### Why it survived
+### Why it survived — CORRECTED 2026-12-23: there IS a test, and it is a FALSE ORACLE
 
-No test asserts the `stderr:` section of the failing-command message. Grepping
-`ciu/tests/tests/test_ciu_paths_procutil.py` for `stderr:` returns nothing. The neighbouring test
-`test_error_message_contains_returncode` checks the returncode and the marker text of a DIFFERENT
-branch; `test_check_false_does_not_raise` (`:275`) only asserts `returncode != 0`.
+My first answer to this was wrong and it was wrong in the same way the mutant was: I searched for
+the LITERAL `stderr:` in the test file instead of for the BEHAVIOUR. `grep 'stderr:'` returning
+nothing was not evidence that nothing asserts stderr.
+
+**A test claiming exactly this DOES exist** — `test_error_message_contains_stderr`
+(`ciu/tests/tests/test_ciu_paths_procutil.py:265`, present at the base `ciu-v7.31.1` too):
+
+```python
+run_cmd(["sh", "-c", "echo my_error_marker >&2; exit 1"], check=True)
+msg = str(exc_info.value)
+assert "my_error_marker" in msg
+```
+
+**It cannot fail.** `procutil.py:163` builds `cmd_str = " ".join(cmd)`, and the message always
+begins `Command failed (exit N): <cmd_str>` — so the marker is rendered into the message
+**unconditionally**, as part of the COMMAND, before any stderr is considered. With the stderr block
+dropped the message is still:
+
+```
+Command failed (exit 1): sh -c echo my_error_marker >&2; exit 1
+```
+
+and `"my_error_marker" in msg` is **True**. Measured, not reasoned: the assertion's search target
+is a substring of its own input, not a seam the product crosses.
+
+**So the defect is TWO things:** the `or ""`/`and ""` gap has no *effective* oracle, and the test
+that looks like the oracle is toothless. A test whose marker appears in the command string proves
+nothing about whether the stderr SECTION was emitted.
 
 Note the direction: this is **not** new code. Line 159 is CONTEXT in `git diff ciu-v7.31.1 HEAD --
 ciu/src/ciu/procutil.py`, so the gap predates the units shipped in 7.31.2. The R2 base choice is what
 made it visible — a base of `ciu-v7.31.2` measures 0 candidates and would never have reached it.
 
-### Fix direction
+### Fix direction — the marker must NOT appear in the command string
 
 A test that runs a failing command **with non-empty stderr** under `check=True` and asserts the
-`stderr:` section is present with the marker text would kill this mutant outright. Worth doing
-regardless of the mutant: the assertion also pins that stderr survives the 20-line tail bound.
+`stderr:` section is present would kill this mutant — **but only if the marker cannot also be
+found in `cmd_str`.** The existing test fails exactly there, so the new one must be built so that
+keeping the mutant RED is unavoidable:
+
+- put the marker on **stdout of a second command**, or generate it at runtime
+  (`sh -c 'printf %s "$0" >&2; exit 1' <marker>`) so the joined `cmd_str` does not contain it, OR
+- assert on a shape the mutant cannot produce: `"\nstderr:\n" in msg` — the mutant emits no
+  newline-prefixed `stderr:` header at all, and that literal can never appear in `cmd_str`; and
+- assert the **tail bound** separately (25 lines on stderr → exactly the last 20 survive), which is
+  the other half this entry is about.
+
+Recommended: keep `test_error_message_contains_stderr` (it still pins something cheap) but make its
+marker runtime-generated so it is a real oracle, and add the `"\nstderr:\n"` shape assertion.
+**A green that would also pass on the mutant is not a fix — verify by reverting `or ""` to `and ""`
+and watching the new test go RED.**
