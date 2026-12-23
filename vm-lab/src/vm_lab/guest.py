@@ -26,7 +26,6 @@ from vmscreen.keys import parse_keys, send_sequence, validate_keys
 from vmscreen.qmp import QmpClient
 from vmscreen.serialtext import render as render_serial
 from vmscreen.sources import make_mark, read_serial
-from .text import FIRST_BOOT_ROOT_PASSWORD_SENTENCE, redact_first_boot_root_password
 from .core import (
     GENERIC_PROFILE,
     RunnerError,
@@ -39,6 +38,7 @@ from .core import (
     validate_name,
     validate_port,
 )
+from .text import FIRST_BOOT_ROOT_PASSWORD_SENTENCE, redact_first_boot_root_password
 
 SSH_KEY_FILENAME = "id_ed25519"
 HOST_KEYS_FILENAME = "known_hosts"
