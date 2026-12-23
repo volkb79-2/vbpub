@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import secrets
 import shlex
@@ -78,7 +79,15 @@ def _launcher_source_from_command(custom_script: str) -> str:
 
 
 def _attempt_contract_node(custom_script: str) -> tuple[str, str, str, ast.Assign]:
-    """Return the marker, state directory, anchor, and token assignment."""
+    """Return the marker, state directory, anchor, and token assignment.
+
+    Current launchers assign the state directory explicitly. A round-7
+    launcher has no ``state_dir`` name at all and historically derived its
+    state-relative files from ``os.path.dirname(marker)``; that source is
+    accepted and the derived directory is returned. A current launcher whose
+    ``state_dir`` assignment was removed still references the name and is
+    refused rather than being mistaken for the legacy shape.
+    """
     source = _launcher_source_from_command(custom_script)
     try:
         tree = ast.parse(source)
@@ -105,15 +114,25 @@ def _attempt_contract_node(custom_script: str) -> tuple[str, str, str, ast.Assig
         values[name] = value
         if name == "attempt_token":
             assignment_node = node
-    if set(values) != contract_names:
+    if "marker" not in values or "attempt_token" not in values:
         raise ValueError(
-            "generated launcher has no complete marker/state_dir/attempt_token contract"
+            "generated launcher has no complete marker/attempt_token contract"
         )
     marker = values["marker"]
     if not marker.startswith("/") or any(char in marker for char in "\r\n\x00"):
         raise ValueError("generated launcher completion marker is not an absolute clean path")
-    state_dir = values["state_dir"]
-    if not state_dir.startswith("/") or any(char in state_dir for char in "\r\n\x00"):
+    state_dir = values.get("state_dir")
+    if state_dir is None:
+        if any(
+            isinstance(node, ast.Name) and node.id == "state_dir"
+            for node in ast.walk(tree)
+        ):
+            raise ValueError(
+                "generated launcher references state_dir but has no "
+                "string-literal state_dir assignment"
+            )
+        state_dir = os.path.dirname(marker)
+    elif not state_dir.startswith("/") or any(char in state_dir for char in "\r\n\x00"):
         raise ValueError("generated launcher state directory is not an absolute clean path")
     anchor = _validate_attempt_token(values["attempt_token"])
     if assignment_node is None:
@@ -149,16 +168,18 @@ def _ast_node_offsets(source: str, node: ast.AST) -> tuple[int, int]:
     return start, end
 
 
-def customscript_attempt_contract(custom_script: str) -> tuple[str, str]:
-    """Return ``(completionMarker, replacementAnchor)`` from the launcher.
+def customscript_attempt_contract(custom_script: str) -> tuple[str, str, str]:
+    """Return ``(completionMarker, replacementAnchor, state_dir)``.
 
-    The generated launcher assigns the marker, state directory, and attempt
-    token as string literals before any remote action. Parsing those
-    assignments binds the consumer to the actual script text it will send; the
-    shell command and configuration are not executed locally.
+    A current generated launcher assigns the marker, state directory, and
+    attempt token as string literals before any remote action. A round-7
+    launcher assigns only the marker and token; its state directory is the
+    historical ``os.path.dirname(marker)``. Parsing those assignments binds the
+    consumer to the actual script text it will send; the shell command and
+    configuration are not executed locally.
     """
-    marker, _state_dir, anchor, _assignment_node = _attempt_contract_node(custom_script)
-    return marker, anchor
+    marker, state_dir, anchor, _assignment_node = _attempt_contract_node(custom_script)
+    return marker, anchor, state_dir
 
 
 def materialize_customscript_attempt(

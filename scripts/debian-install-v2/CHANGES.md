@@ -23,7 +23,9 @@ All notable changes to debian-install-v2 are recorded here.
   materialize one fresh token immediately before each submission; the generated
   launcher refuses the unmaterialized anchor. Reusing a saved bundle now
   produces a different token on every launch, and a round-7 bundle's random
-  token is treated as an anchor by the new materializer and consumer. The
+  token is treated as an anchor by the new materializer and consumer; its
+  two-assignment launcher derives the state directory from `dirname(marker)`,
+  exactly as round 7 did. The
   generated customScript's outermost launcher clears stale evidence before the
   download and writes the materialized attempt token into the marker only after
   the bootstrap exits successfully. The launcher clears stale

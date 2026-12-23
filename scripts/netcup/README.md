@@ -301,8 +301,10 @@ customScript owns any remote key cleanup. If its JSON bundle declares a
 `completionMarker`, the Netcup monitor can wait for that marker before applying
 `--local-controller-key remove`; without one, the local key is kept. The marker
 must be written after the remote work it certifies has finished. For
-debian-install-v2 it is `<state_dir>/customscript_done`, and the bundle's
-`attemptToken` is a replacement anchor, not the attempt identity. Netcup
+debian-install-v2 it is the fixed
+`/var/lib/vbpub/customscript-complete` path and does not follow `state_dir`.
+The bundle's `attemptToken` is a replacement anchor, not the attempt identity.
+Netcup
 materializes one fresh 32-hex token immediately before every wizard or
 file-driven submission, substitutes it into the generated launcher, and
 monitors with that token. A file with another attempt's token is refused. A
