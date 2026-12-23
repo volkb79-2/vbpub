@@ -1178,15 +1178,30 @@ def _assert_kill_then_rm_once(docker_calls: list[list[str]]) -> None:
     """A force-stop path issues exactly one kill, then exactly one rm."""
     kill_call = ["docker", "kill", "deb1"]
     rm_call = ["docker", "rm", "deb1"]
-    assert docker_calls.count(kill_call) == 1
-    assert docker_calls.count(rm_call) == 1
-    assert docker_calls.index(kill_call) < docker_calls.index(rm_call)
+    kill_indexes = [
+        index for index, call in enumerate(docker_calls) if call[:2] == ["docker", "kill"]
+    ]
+    rm_indexes = [
+        index for index, call in enumerate(docker_calls) if call[:2] == ["docker", "rm"]
+    ]
+    assert len(kill_indexes) == 1
+    assert docker_calls[kill_indexes[0]] == kill_call
+    assert len(rm_indexes) == 1
+    assert docker_calls[rm_indexes[0]] == rm_call
+    assert kill_indexes[0] < rm_indexes[0]
 
 
 def _assert_only_rm_once(docker_calls: list[list[str]]) -> None:
     """A stopped-container path issues exactly one rm and no kill."""
-    assert docker_calls.count(["docker", "kill", "deb1"]) == 0
-    assert docker_calls.count(["docker", "rm", "deb1"]) == 1
+    kill_indexes = [
+        index for index, call in enumerate(docker_calls) if call[:2] == ["docker", "kill"]
+    ]
+    rm_indexes = [
+        index for index, call in enumerate(docker_calls) if call[:2] == ["docker", "rm"]
+    ]
+    assert len(kill_indexes) == 0
+    assert len(rm_indexes) == 1
+    assert docker_calls[rm_indexes[0]] == ["docker", "rm", "deb1"]
 
 
 def _assert_unresolved_removal(result: str, removal_error: str, diagnostic: str) -> None:
@@ -1414,24 +1429,29 @@ def test_cleanup_failed_start_attempts_force_cleanup_when_initial_inspect_is_mal
 
 
 @pytest.mark.parametrize(
-    "payload",
+    ("payload", "cause"),
     [
-        json.dumps({}),
-        json.dumps({"State": {}}),
-        json.dumps({"State": []}),
-        json.dumps({"State": {"Running": "yes"}}),
-        json.dumps([]),
-        _state_json(True),  # r11 regression payload: the initial full inspect returned State only.
+        (json.dumps({}), "State is missing"),
+        (json.dumps({"State": {}}), "Running is missing"),
+        (json.dumps({"State": []}), "State is not an object"),
+        (json.dumps({"State": {"Running": "yes"}}), "Running is not a boolean"),
+        (json.dumps([]), "the returned document is not an object"),
+        # r11 regression payload: the initial full inspect returned State only.
+        (
+            _state_json(True),
+            "State is missing",
+        ),
     ],
 )
 def test_cleanup_failed_start_attempts_force_cleanup_when_initial_inspect_wrong_shape(
-    monkeypatch, tmp_path, payload
+    monkeypatch, tmp_path, payload, cause
 ):
     result, _calls = _cleanup_after_failed_initial_inspect(
         monkeypatch, tmp_path, _FakeInspect(0, payload)
     )
     assert "indeterminate" in result
     assert "wrong shape at State.Running" in result
+    assert cause in result
 
 
 def test_cleanup_failed_start_reports_an_initial_stopped_container_removal_error(
