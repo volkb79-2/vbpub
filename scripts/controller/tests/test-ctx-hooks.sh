@@ -1358,8 +1358,8 @@ pt "$ROOT/pt-hi.jsonl" s1 Write '{"file_path":"'"$PT"'/HANDOFF.md","content":"x"
 is_allowed || fail 'a handover write under the state directory was denied'
 pt "$ROOT/pt-hi.jsonl" s1 Edit '{"file_path":"'"$PT"'/handovers/vbpub-x-successor.md","old_string":"a","new_string":"b"}'
 is_allowed || fail 'an Edit of a handover file was denied'
-pt "$ROOT/pt-hi.jsonl" s1 Write '{"file_path":"'"$ROOT"'/plan.yaml","content":"x"}'
-is_allowed || fail 'a plan.yaml sync was denied'
+pt "$ROOT/pt-hi.jsonl" s1 Write '{"file_path":"'"$PT"'/main/plan.yaml","content":"x"}'
+is_allowed || fail 'a plan.yaml sync for an unconfigured (main) session was denied its own plan'
 # 18a. the ONE plan file a NON-main role may write (AGC-43). Witness of the incident: the allow-list
 #      permitted `<repo>/plan.yaml` for EVERY role, so a project controller following the handover
 #      skill's bare `plan.yaml` wrote MAIN's plan. The role comes from CTX_ROLE (or a managed pane's
@@ -1382,25 +1382,28 @@ is_allowed || fail 'a managed pane PI_CTL_NAME alias was denied its own plan fil
 # The MAIN controller is addressed by two names (`main` and the long MAIN_CONTROLLER_DEFAULT), and
 # the long one must resolve to main too: a pane carrying it would otherwise be denied main's own
 # plan at exactly the forced yield the allow-list exists for.
-pt_as PI:vbpub-main-controller Write "$ROOT/plan.yaml"
+pt_as PI:vbpub-main-controller Write "$PT/main/plan.yaml"
 is_allowed || fail 'the main controller long name (vbpub-main-controller) was denied MAIN plan'
-pt_as proj Write "$ROOT/plan.yaml"
-is_denied || fail 'a project role was allowed to write MAIN plan'
-contains "$ROOT/pt.out" "$ROOT/plan.yaml" 'the refusal names the plan file it refused'
+mkdir -p "$PT/main"
+pt_as proj Write "$PT/main/plan.yaml"
+is_denied || fail 'a project role was allowed to write MAIN plan (CTL-163 keeps this true even when main resides INSIDE the state tree)'
+contains "$ROOT/pt.out" "$PT/main/plan.yaml" 'the refusal names the plan file it refused'
 contains "$ROOT/pt.out" "$PT/proj/plan.yaml" 'the refusal names the role OWN plan path'
 # The EXACT sentence, not a substring the generic allow-list phrase also carries ("... and of <own>"):
 # a witness another clause can satisfy cannot tell which clause produced it (CTL-126 #3).
 contains "$ROOT/pt.out" "Your own plan file is $PT/proj/plan.yaml (role proj, from CTX_ROLE)" \
   'the refusal says WHICH file is the role own, and where the role came from'
 # Reading main's plan is NOT writing it: a project controller may check what main is doing.
-pt_as proj Read "$ROOT/plan.yaml"
+pt_as proj Read "$PT/main/plan.yaml"
 is_allowed || fail 'a project role was denied a READ of main plan'
 pt_as proj Write "$PT/other-role/plan.yaml"
-# KNOWN AND ACCEPTED (the state directory is a writable root, per the brief): a role that names
-# another role's `<state>/<other>/plan.yaml` is inside the state directory the handover writes
-# need. The defect this fixes is the DEFAULT path: the skill's bare `plan.yaml` resolved to
-# main's, outside the state directory. Recorded here so the residual is a decision, not a hole.
-is_allowed || fail 'another role plan UNDER the state dir was denied (the state root is a root by design)'
+# CTL-163 / AGC-43, RE-TIGHTENED: the plan single-writer rule now WINS over the broad state
+# root. Before CTL-163 this was "KNOWN AND ACCEPTED" -- another role's plan UNDER the state dir
+# was allowed because the state root is a writable root by design, and main's plan was safe only
+# because it sat OUTSIDE it. Moving main to `<state>/main/plan.yaml` removes that accident of
+# location, so the rule can no longer lean on it: a plan file is writable ONLY when it is the
+# role's own. This is a DELIBERATE narrowing, recorded as the new contract, not a regression.
+is_denied || fail 'another role plan UNDER the state dir was allowed (CTL-163: the plan single-writer rule wins)'
 pt_as proj Write "$ROOT/plan.yml"
 is_denied || fail 'a .yml spelling of main plan was allowed'
 contains "$ROOT/pt.out" 'NOT your plan file' 'the refusal says the named plan is not the role own'
@@ -1553,8 +1556,8 @@ pt "$ROOT/pt-hi.jsonl" s1 Read '{"file_path":"'"$PT"'/HANDOFF.md"}'
 is_allowed || fail 'a Read of HANDOFF.md under the state directory was denied (H1)'
 pt "$ROOT/pt-hi.jsonl" s1 Read '{"file_path":"'"$PT"'/../state-pt/plan.yaml"}'
 is_allowed || fail 'a Read with a ../ segment inside the state directory was denied'
-pt "$ROOT/pt-hi.jsonl" s1 Read '{"file_path":"'"$ROOT"'/plan.yaml"}'
-is_allowed || fail 'a Read of plan.yaml was denied'
+pt "$ROOT/pt-hi.jsonl" s1 Read '{"file_path":"'"$PT"'/main/plan.yaml"}'
+is_allowed || fail 'a Read of main plan.yaml was denied (CTL-163: it lives under the state root now)'
 pt "$ROOT/pt-hi.jsonl" s1 Read '{"file_path":"'"$LAUNCH_SCRIPT"'"}'
 is_allowed || fail 'a Read under scripts/controller/ was denied'
 pt "$ROOT/pt-hi.jsonl" s1 Read '{"file_path":"'"$ROOT"'/src/code.py"}'

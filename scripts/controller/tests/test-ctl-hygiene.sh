@@ -322,12 +322,14 @@ hyg
 # READER's vocabulary instead: the bytes, the EFFECTIVE cap, and the share a successor receives.
 new_tree readgeom
 mkdir -p "$S/agctl"; : > "$S/agctl/STATE.md"
-# P1: plan.yaml is REPORTED (it was mentioned zero times before this). main's plan is <state>/../plan.yaml.
-n_bytes 2000 > "$T/plan.yaml"
-hyg; has 'P1 state/\.\./plan\.yaml: .*plan.yaml > effective cap 1500 B.*NOT served' \
+# P1: plan.yaml is REPORTED (it was mentioned zero times before this). CTL-163: main's plan is
+# <state>/main/plan.yaml, the SAME place every role's plan lives -- `<state>/../plan.yaml` is gone.
+mkdir -p "$S/main"; printf 'x\n' > "$S/main/STATE.md"
+n_bytes 2000 > "$S/main/plan.yaml"
+hyg; has 'P1 state/main/plan\.yaml: .*plan.yaml > effective cap 1500 B.*NOT served' \
   'a main plan past its read cap is reported'
 # ... and inside its cap it says NOTHING (the notifier is quiet when all is well).
-n_bytes 1200 > "$T/plan.yaml"
+n_bytes 1200 > "$S/main/plan.yaml"
 hyg; lacks 'P1' 'a main plan inside its cap is silent'
 # A topic WITH a DECISIONS.md spends the decision share, so its own plan cap SCALES: 1,500 -> 1,312.
 # A 1,500 B plan is INSIDE its declared cap and OUTSIDE the effective one -- the silent case.

@@ -502,12 +502,15 @@ def plan_path(state: Path, role: str) -> Path:
     role's own -- that disagreement is the defect AGC-43 records (a project
     controller following the handover skill wrote main's plan).
 
-    `main` is the distinguished coordinator: it has no `<role>/` directory and the
-    plan predates them, so its plan is the repository's `<state>/../plan.yaml`. A
-    project role's plan sits beside its own STATE.md, `<state>/<role>/plan.yaml`, so
-    one project controller's plan is never another's.
+    EVERY role -- including `main` -- keeps its plan beside its own STATE.md, at
+    `<state>/<role>/plan.yaml`. `main` is not distinguished: the operator's rule (CTL-163)
+    is that a `main` could exist but would be "a controller like every other, just having
+    different tasks" -- no deviating persistence. Before this, `main`'s plan was the
+    repository's `<state>/../plan.yaml`, an out-of-tree file no per-role migration ever
+    moved; that branch is gone so read and write move together (the migration of the
+    on-disk file is a separate, preserve-first step).
     """
-    return state.parent / "plan.yaml" if role == "main" else state / role / "plan.yaml"
+    return state / role / "plan.yaml"
 
 
 def resolve_plan_role() -> tuple[str, str]:
@@ -1758,10 +1761,14 @@ def is_handover_call(hook: dict, state: Path, role: str) -> bool:
     detached launch of compact-resume.sh / clear-resume.sh where the verb cannot
     run).
 
-    `role` decides WHICH plan file is a handover write (plan_path): a project role
-    may write only its own `<state>/<role>/plan.yaml`, and main's `<state>/../plan.yaml`
-    is not one of its writable roots -- the AGC-43 single-writer rule. A Read is
-    wider on purpose: reading another controller's plan is not writing it."""
+    `role` decides WHICH plan file is a handover write (plan_path): a role may write only its
+    OWN `<state>/<role>/plan.yaml` -- the AGC-43 single-writer rule. CTL-163 moved `main`'s
+    plan from `<state>/../plan.yaml` INTO the state tree (`<state>/main/plan.yaml`), and a plain
+    `under(state)` root would then let a project role write MAIN's plan -- the very incident
+    AGC-43 names. So a plan-file write is admitted ONLY when it is the role's own; every other
+    plan under the state root is the documented cross-role residual (`test-ctx-hooks.sh:1405`),
+    not a plan write. A Read is wider on purpose: reading another controller's plan is not
+    writing it."""
     tool = hook.get("tool_name")
     data = hook.get("tool_input")
     if not isinstance(data, dict):
@@ -1783,6 +1790,11 @@ def is_handover_call(hook: dict, state: Path, role: str) -> bool:
         target = target_of(data.get("file_path"))
         if target is None:
             return False
+        # A PLAN FILE is judged by the SINGLE-WRITER rule, before the broad state root: the only
+        # plan a role may WRITE is its own. Without this, moving main's plan into the state tree
+        # would hand every role the right to overwrite it (AGC-43, re-armed by CTL-163).
+        if target.name in PLAN_FILE_NAMES and tool != "Read":
+            return target == Path(os.path.realpath(plan_path(state, role)))
         roots = [Path(os.path.realpath(state)), Path(os.path.realpath(plan_path(state, role)))]
         if tool == "Read":
             # Read is read-only; it is what the harness needs before an Edit or an
