@@ -261,3 +261,59 @@ def test_role_resolves_the_base_the_READER_serves(tmp_path):
     assert code == 0, out
     assert "sessions/sid1/STATE-archive.md" in out, f"the verb did not reach the session dir: {out}"
     assert "role-dir-lure" not in out
+
+
+def test_the_plan_id_does_not_depend_on_the_wall_clock(tmp_path, monkeypatch):
+    """A `--plan` and its `--apply` MUST agree across a minute boundary (measured defect).
+
+    The plan id used to bind the archive header, which embeds `now_utc()` at MINUTE resolution, so
+    two plans on a BYTE-IDENTICAL file one minute apart produced different ids and the documented
+    two-step flow refused with "the STATE file or the plan inputs changed" when NOTHING had moved.
+    Both repointing agents hit this in the field. The clock is an OUTPUT of the plan, not an input.
+
+    The fixture carries an ARCHIVING op on purpose: a pure append builds no archive header, so a
+    plan that never archives could not have caught this (measured: an append-only repro passed the
+    buggy code).
+    """
+    module = load_module("t11")
+    state = write_state(tmp_path, STATE_FIXTURE)
+    new = content_file(tmp_path, "head.txt", "repointed head\n")
+    ops = {key: [] for key in module.OPS_KEYS}
+    ops["update-preamble"] = [("state", str(new))]
+    import pytest
+    ids = []
+    for stamp in ("2026-12-23T23:33Z", "2026-12-23T23:34Z"):
+        monkeypatch.setattr(module, "now_utc", lambda s=stamp: s)
+        ids.append(module.plan_state_edit(state, ops, read_cap())["plan_id"])
+    assert ids[0] == ids[1], (
+        "the plan id changed with the wall clock alone; a plan/apply pair across a minute boundary "
+        f"is refused although nothing moved: {ids[0]} then {ids[1]}"
+    )
+    # ... and the id STILL binds the inputs it claims to: a real concurrent write must refuse.
+    monkeypatch.setattr(module, "now_utc", lambda: "2026-12-23T23:33Z")
+    preview = module.plan_state_edit(state, ops, read_cap())
+    state.write_text(state.read_text() + "\n## 2026-12-24T00:00Z peer\n\npeer write\n")
+    with pytest.raises(module.Refusal, match="changed since --plan"):
+        module.edit_state(state, ops, read_cap(), preview["plan_id"])
+
+
+def test_the_stamp_is_written_at_apply_time_not_at_plan_time(tmp_path, monkeypatch):
+    """De-clock the id WITHOUT dropping the stamp: the archive must still say WHEN it applied.
+
+    The tempting over-fix is to remove the timestamp from the archive header. That would trade one
+    defect for another -- an archive entry with no date. The plan binds a PLACEHOLDER; the apply
+    renders the real stamp, from ONE constructor, so the id stays stable and the written text keeps
+    its date.
+    """
+    module = load_module("t12")
+    state = write_state(tmp_path, STATE_FIXTURE)
+    new = content_file(tmp_path, "head.txt", "repointed head\n")
+    ops = {key: [] for key in module.OPS_KEYS}
+    ops["update-preamble"] = [("state", str(new))]
+    monkeypatch.setattr(module, "now_utc", lambda: "2026-12-23T23:33Z")
+    preview = module.plan_state_edit(state, ops, read_cap())
+    monkeypatch.setattr(module, "now_utc", lambda: "2026-12-24T07:05Z")   # the apply is LATER
+    module.edit_state(state, ops, read_cap(), preview["plan_id"])        # identical id: accepted
+    archive = (tmp_path / "role" / "STATE-archive.md").read_text()
+    assert "2026-12-24T07:05Z" in archive, "the archive lost its date"
+    assert module.PLAN_STAMP not in archive, "the placeholder leaked into the written archive"
