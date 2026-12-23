@@ -35,14 +35,14 @@ All notable changes to vm-lab are recorded here.
   The password line written by debian-rollback's first-boot generator is
   replaced with `[redacted: first-boot root password]` in serial screen text,
   guest serial matching, and `GuestError` tails; the fixed sentence remains.
-  A marked read renders one bounded 8,384-byte window across the mark and derives
-  its seam from the raw pre-mark prefix rather than guest text, so the fixed
-  sentence and password line are recognized when a complete producer block is
-  split at any mark position. If the bounded window cannot prove a block does
-  not continue past it, the read widens to EOF and renders that evidence before
-  emitting text, so CR or escape bytes cannot hide a straddling password block.
-  The marked path preserves its line-start anchor and loses no interior space,
-  CR or escape at the seam. Repeated
+  A marked read renders one bounded 8,384-byte window across the mark with a
+  printable sentinel at the end of the prefix; the sentinel's index is the exact
+  rendered seam after rstrip, CR reprints and escape handling. If the sentinel
+  cannot represent the mark, the read retries from the log start and then
+  classifies on the whole-log render. An inconclusive bounded window widens once
+  to EOF before emitting text, and a live EOF exposing only a strict password
+  prefix is shielded until the line completes. The marked path preserves its
+  line-start anchor and loses no interior space, CR or escape at the seam. Repeated
   guest errors on an unchanged log reuse the rendered serial tail instead of
   re-rendering it in every retry. The raw
   `<state-dir>/serial.log` is never rewritten and remains credential-shaped;
