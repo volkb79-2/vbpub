@@ -31,6 +31,12 @@ All notable changes to vm-lab are recorded here.
   README documents the option and the Debian firmware pair.
 
 ### Changed
+- **First-boot serial captures are redacted when vm-lab emits them (DR-155).**
+  The exact two-line block written by debian-rollback's first-boot password
+  generator is replaced with `[redacted: first-boot root password]` in serial
+  screen text, guest serial matching, and `GuestError` tails. The raw
+  `<state-dir>/serial.log` is never rewritten and remains credential-shaped;
+  the README and guest-session design say to keep it like a password.
 - **Cockpit collector discovery uses its Docker label.** `start` classifies the
   host cgroup inspector by `io.vbpub.hostctx=1`, refuses duplicate labelled
   containers, and still refuses any labelled container whose cgroup or system

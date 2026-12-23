@@ -48,6 +48,14 @@ seconds instead of at the SSH deadline, and menu selection on loaders that read 
 (GRUB in debian-rollback). Serial is read from `<state-dir>/serial.log`, which QEMU appends for every
 guest; the socket is opened only to write keys, and only for that write.
 
+**A first-boot serial capture is credential-shaped.** The debian-rollback producer writes the
+password block to `/run/issue.d/50-dr-root-password.issue`; `serial-getty@ttyS0` reprints it above
+every prompt until the first interactive root login. vm-lab replaces the password line with
+`[redacted: first-boot root password]` whenever it emits serial text: `console text` and
+`console wait-for-text`, serial matches searched by `wait_serial`/`press_until`, and
+`GuestError.serial_tail`. It does not rewrite `<state-dir>/serial.log`, which remains raw evidence
+and must be kept like a password.
+
 **After exec-breaking damage there is no command channel.** Once a scenario moves the ELF loader
 (recovery-library) or otherwise breaks `execve`, nothing new starts: sshd execs `sshd-session` per
 connection, a mux channel execs the shell, and `timeout`, `setsid`, `sleep` and `sh` are dynamic.
@@ -175,9 +183,9 @@ Semantics:
   `send_sequence` on a short-lived `QmpClient`.
 - **`serial_mark` / `wait_serial`**: `serial_mark()` is `make_mark(serial.log)` (offset, inode, head
   and tail hashes: truncate-and-regrow is caught); `wait_serial` polls `read_serial(serial.log,
-  mark=since)`, rendered by `serialtext.render`. Each rendered line is searched with the caller's
-  pattern unchanged (a match cannot cross lines). A stale mark becomes `GuestError`. No local ANSI
-  handling.
+  mark=since)`, rendered by `serialtext.render`, then replaces the first-boot password block. Each
+  remaining rendered line is searched with the caller's pattern unchanged (a match cannot cross
+  lines). A stale mark becomes `GuestError`. No local ANSI handling.
 - **`serial_write`** raises `SerialInputUnavailable` unless `runner.json` has `serial_console: true`
   (only then does `serial.sock` exist), then connects via `unix_socket_client_path`, writes, closes.
   ENOENT and ECONNREFUSED are retried until the deadline; any other `OSError` (`ENAMETOOLONG`) fails.
