@@ -415,8 +415,6 @@ def test_real_stage2_unit_negation_skips_only_on_installer_sentinel(tmp_path):
     copied_template = project_root / "debian_install_v2" / "templates.py"
     built_template = source_template if source_template.is_file() else copied_template
     templates_text = built_template.read_text("utf-8")
-    assert templates_text.count("installer_complete_sentinel") >= 1, built_template
-    assert "ConditionPathExists=!{state_dir}/stage2_done" not in templates_text, built_template
 
     run_dir = tmp_path / "stage2-unit-witness"
     state_dir = run_dir / "state"
@@ -445,8 +443,6 @@ def test_real_stage2_unit_negation_skips_only_on_installer_sentinel(tmp_path):
     negated_sentinel = (
         f"ConditionPathExists=!{state_dir}/{STAGE2_INSTALLER_COMPLETE_SENTINEL}"
     )
-    assert negated_sentinel in unit
-    assert f"ConditionPathExists=!{state_dir}/stage2_done" not in unit
 
     def show_properties() -> dict[str, str]:
         lines = sh(
@@ -495,6 +491,13 @@ def test_real_stage2_unit_negation_skips_only_on_installer_sentinel(tmp_path):
         assert result["steps"][-1] == ["data_area", "not_needed"], result["steps"]
         assert result["swaps_after_close"] == [], result
         assert result["root_mount_after_close"] is False, result
+
+        # The guest was copied from the live /source tree; with a reverted unit
+        # these checks and the ConditionResult=yes above go red.
+        assert templates_text.count("installer_complete_sentinel") >= 1, built_template
+        assert "ConditionPathExists=!{state_dir}/stage2_done" not in templates_text, built_template
+        assert negated_sentinel in unit
+        assert f"ConditionPathExists=!{state_dir}/stage2_done" not in unit
 
         # Once the installer sentinel exists, the same unit must skip before
         # ExecStart. Keep the caller marker to prove which path is authoritative.
