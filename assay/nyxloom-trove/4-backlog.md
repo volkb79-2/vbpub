@@ -17385,3 +17385,74 @@ produces `not_applicable` (or `PASS`) from `assay analyze campaign` while a
 declaration with a genuinely different file set still produces the policy
 difference, both covered by tests in
 `assay/analysis/tests/test_analysis_campaign_coverage_refusals.py`.
+
+## B655 — a `shard_count` above `candidate_total` builds an UNMERGEABLE campaign that reports `status: ok`
+
+**Status: OPEN (filed 2026-12-22 by the `ciu` project controller, MEASURED — one real shard run);
+severity: medium.** Same family as B026 (a `--shard` defect with no diagnostic) and the same
+silent-degradation shape as CTL-155, but a DIFFERENT fault: B026 is a malformed `--shard` spelling
+(`7/2`) carrying no cause; this is a **well-formed** `--shard` on a count that is legal but larger
+than the inventory.
+
+### Measured
+
+`assay run ciu --shard 1/8` on a lane whose plan measured `planned_total: 6`, sha `06b5beecb`,
+base `e7024877d` (2026-12-22T18:18→19:02Z, 43m53s, `tester-unified:local`). The progress record:
+
+```json
+{"event":"shard","candidate_total":6,"pending_total":0,"selected_total":0,"shard_count":8,"shard_index":1}
+```
+
+`refused_total: 0` — nothing refused. Six candidates are zero-based-partitioned across eight
+shards, so **two shards contribute nothing BY CONSTRUCTION**. The run then exited
+`INCONCLUSIVE`/`NO_MUTANTS`/exit 5, which run-gate rendered as `verdict FAIL; exit_code 5`. The
+shard store's `shard.manifest` recorded `"plan_sha256": "e3b0c44298fc…"` — **SHA256 of the EMPTY
+STRING** — under the same field names a real plan uses.
+
+**The strict merge is what makes this permanent, not recoverable:** `--merge-shards N` refuses when
+any shard store is missing or changed-plan rather than merging a partial set (assay's own
+`ec162dc8f`, and B012's "merge_mutation_shards accepted … all-empty shards as valid coverage" was
+already found to be a defect). So N > candidate_total cannot be merged by design — and nothing says
+so at any point.
+
+### Why the project-owning layer can see it and nothing else can
+
+The two numbers meet FIRST in assay: `shard_count` from the request, `candidate_total` from the plan.
+The planner emits `status: "ok"` for both of these, measured with `assay plan` (read-only):
+
+```
+--request-base 06b5beecb     -> candidate_count 0,  status "ok"
+--request-base ciu-v7.31.1   -> candidate_count 11, status "ok"
+```
+
+A **zero-candidate plan is `status: "ok"`**, distinguishable from a real plan only by
+`candidate_count`, `by_file: {}` and the two estimated-seconds fields being `0.0`. That is why no
+consumer refuses: run-gate forwards the flags (`ASSAY_FORWARD_OWNED`), the shard runs to completion,
+and the first operator-visible symptom is ~44 minutes of wall time and an exit code that reads like a
+mutation failure. 89% of that 44 minutes is two legs unrelated to the empty slice — baseline
+**1324.9 s**, one canary control **1294.5 s**, the mutation phase itself **3.79 s**.
+
+### Fix direction (not prescribed in detail)
+
+1. **At plan time, before dispatching any candidate:** if `shard_count > candidate_total`, say so
+   naming both numbers and the largest mergeable N. A per-shard notice that a given K-of-N is a no-op
+   would suffice.
+2. **Make a no-work shard self-describing:** `INCONCLUSIVE`/`NO_MUTANTS` with `selected_total: 0`
+   should not read like a mutation failure, and an empty plan must not be stored under a bare
+   `plan_sha256` without a marker separating "no plan" from "a plan".
+3. **Warn on an empty plan for a `base_source = "request"` lane, naming the resolved base.** A
+   caller-supplied base that yields nothing is far more often a mis-specified base than an exhausted
+   inventory — measured the same evening: `--request-base ciu-v7.31.2` yields 0 because the previous
+   unit is already an ancestor of that tag, while `ciu-v7.31.1` yields 11. An R2 act against the tag
+   would have produced this exact empty-plan `ok` and been recorded as "no work to do".
+4. Document N ≤ candidate_total where the campaign is described, so the next controller does not have
+   to measure it.
+
+### Where it was paid for
+
+`/workspaces/vbpub/.controller-state/ciu/reports/R2-shard1-verdict-20261222.md` (findings A and B) and
+`R2-unsharded-launch-20261222.md`; `ciu/KNOWN_ISSUES_TODO_BACKLOG.md` entry CIU-258 records the
+consumer-side view and the same `e3b0c442…` tell.
+
+**Distinct from B653:** B653 is the OVER-CAP case (`max_mutants + 1` reported as a count). This one
+triggers UNDER the cap and leaves a campaign that can never merge.

@@ -6,6 +6,40 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### `ctl compact`: the documented BARE guidance no longer crashes (CTL-159 defect 1, 2026-12-22)
+- **`--guidance-text` is documented OPTIONAL** (AGC-39: "omit it for a bare `/compact`", repeated in the
+  verb's own help) and the four-file form dereferenced it unconditionally: `read_element_text(None)` ran
+  `Path(None)` and raised `TypeError: ... not 'NoneType'`. The DOCUMENTED path crashed for every caller that
+  omitted the flag. `--spec` hid it — that branch composes the guidance from its GUIDANCE section — so the
+  defect was unreachable from the form most callers use and reachable from the one the docs describe.
+- `read_optional_element_text` is the fix: `None` -> `""` (bare) and an ABSENT file -> `""` (also bare, because
+  both mean "no guidance supplied"), while an existing-but-UNREADABLE file still REFUSES — an unreadable
+  guidance is not an absent one, and silently treating it as bare would compact a session with guidance the
+  caller believed it delivered.
+- Witness: a test that drives the four-file form with the flag omitted, plus one on the read itself. Before
+  the fix both fail with the TypeError for the defect's own reason.
+
+### CTL-159 defect 2 WITHDRAWN: a handoff-first flow cannot safely reach `ctl compact`, and the refusal now SAYS so
+- **The defect is real and it is ours:** `ctl handoff --block-file` (CTL-157) prepends #N, and the natural
+  next step `ctl compact` carries that SAME block, so `prepend_handover_block` refuses it `ALREADY APPLIED`
+  and the compaction can never run. Partial forms are refused too, so there was no path that both advanced
+  the handover and compacted. The `ciu` peer hit it and fell back to `compact-resume.sh`.
+- **I TRIED TO MAKE IT WORK AND WITHDREW THE FIX, because it cannot be made safe with today's state.** AGC-62's
+  witness requires a re-run of the same payload to refuse, write nothing and LAUNCH NOTHING — the second run
+  once compacted a pane the first had just freed. A handoff-first compaction and an AGC-62 re-run are
+  INDISTINGUISHABLE from the state dir: both arrive with the block already in the file, and the compaction
+  leaves NO record there that a launch happened. My attempt compared the payload against the prompt/guidance
+  TARGET files, but those are written FROM the payload, so "already held" was true in the re-run only by
+  accident of what a caller had written earlier. It satisfied AGC-62's test in the shape that test uses and
+  was wrong in general.
+- **WHAT SHIPS INSTEAD: the honest contract, stated where a caller reads it.** The refusal stands, it names
+  the way out ("write the NEXT block"), and that way out is proven to work: prepend the block that orients
+  the session now, then give `ctl compact` #N+1 as new work — one flow, two blocks. Or use `ctl compact
+  --spec` and let it write the block itself. Documented in `ctl handoff`'s own help and in the
+  `controller-handover` skill (rolled out; both paths `current`).
+- **A test pins both halves**: the refusal fires, the message names the way out, and #N+1 over a file
+  holding #N is accepted — so a successor cannot quietly widen the refusal into "always allowed".
+
 ### CTL-155 DEMOTED: remote sharding is refused for ASSAY lanes only, and that is correct (2026-12-22)
 - **A peer reported "remote shards are impossible as the tooling ships"; that generalisation was WRONG, the
   peer retracted it, and I RE-VERIFIED the retraction rather than accepting it** — trusting a retraction is
