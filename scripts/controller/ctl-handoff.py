@@ -135,9 +135,38 @@ def main(argv: list[str] | None = None) -> int:
         if not args.check and not args.block_file:
             raise Refusal("either --check (report the numbering) or --block-file <path> (prepend one "
                           "block) is required; this verb never invents a block")
-        if not handoff.is_file():
-            raise Refusal(f"the handoff file does not exist: {handoff}")
-        current = handoff.read_text(encoding="utf-8")
+        # A ROLE WITH NO HANDOFF IS A FIRST BLOCK, NOT A REFUSAL (CTL-173). The migration found three
+        # roles (`core`, `edge`, `hostobs`) whose inventory row shows HANDOFF `-`: they had never
+        # written one, so the ONLY verb allowed to write a handoff block refused them and no other
+        # path exists (the creating helper sits behind `ctl compact`, which needs a live pane).
+        # Creating is allowed ONLY for block #1 onto an absent file -- never for any other number,
+        # and never over an unreadable or symlinked path, so a typo cannot silently start a second
+        # handoff beside the real one.
+        created = False
+        if handoff.is_symlink():
+            raise Refusal(f"refusing a symlinked handoff: {handoff}")
+        if not handoff.exists():
+            if args.check:
+                raise Refusal(
+                    f"the handoff file does not exist: {handoff} (nothing to enumerate; the first "
+                    "block creates it)")
+            number = ""
+            block_path = Path(args.block_file).expanduser()
+            if block_path.is_file():
+                match = RESUME_BLOCK_RE.search(block_path.read_text(encoding="utf-8"))
+                number = match.group(1) if match else ""
+            if number != "1":
+                raise Refusal(
+                    f"the handoff file does not exist: {handoff}. Creating it is allowed ONLY for "
+                    f"block #1; the block file's heading is "
+                    f"{('## RESUME HERE #' + number) if number else 'absent'!r}. A role's first "
+                    "handover is #1 -- any other number would claim history this role never had")
+            created = True
+            current = ""
+        else:
+            if not handoff.is_file():
+                raise Refusal(f"the handoff path is not a regular file: {handoff}")
+            current = handoff.read_text(encoding="utf-8")
         numbers = enumerated_numbers(current)
         gaps = contiguity_gaps(numbers)
         if args.check:
@@ -172,6 +201,7 @@ def main(argv: list[str] | None = None) -> int:
             "plan_only": bool(args.plan_only),
             "handoff": str(handoff),
             "written": receipt["written"],
+            "created": created,
             "superseded": receipt["superseded"],
             "block_bytes": receipt["block_bytes"],
             # THE ENUMERATION, echoed so the caller sees the numbering it produced (CTL-157 fix shape

@@ -319,3 +319,42 @@ def test_a_block_without_a_header_is_refused(tmp_path, capsys):
     assert code == 2, (code, err)
     assert "RESUME HERE" in err, err
     assert path.read_bytes() == before, "a refusal wrote the file"
+
+
+def test_a_role_with_no_handoff_gets_its_first_block_created(tmp_path, capsys):
+    """CTL-173: the migration found three roles (`core`, `edge`, `hostobs`) with HANDOFF `-`.
+
+    The only verb allowed to write a handoff block REFUSED them with "the handoff file does not
+    exist", and no other route exists: `ctl-compact.prepend_handover_block` tolerates a missing
+    file but is reachable only through `ctl compact`, which needs a live pane. So a role could
+    never be given its first handover, and the migration brief's "it will create it" was false.
+    Creating is admitted ONLY for #1.
+    """
+    module = load_module()
+    path = tmp_path / "role" / "HANDOFF.md"
+    path.parent.mkdir()
+    assert not path.exists()
+    block = write_block(tmp_path, 1)
+    code, body, err = run(module, capsys, "--handoff", str(path), "--block-file", str(block))
+    assert code == 0, (code, err)
+    assert body["created"] is True, body
+    assert numbers(path.read_text(encoding="utf-8")) == [1]
+    assert body["written"] == 1 and body["contiguous"] is True, body
+
+
+def test_creating_a_handoff_is_refused_for_any_number_but_one(tmp_path, capsys):
+    """The counter-case: a missing HANDOFF must NOT be created with #2, or a typo starts a second
+    handoff beside the real one and the successor reads the wrong history."""
+    module = load_module()
+    path = tmp_path / "role" / "HANDOFF.md"
+    path.parent.mkdir()
+    block = write_block(tmp_path, 2)
+    code, _body, err = run(module, capsys, "--handoff", str(path), "--block-file", str(block))
+    assert code == 2, (code, err)
+    assert "ONLY for block #1" in err, err
+    assert not path.exists(), "a refused create still wrote a file"
+    # `--check` on a missing file is likewise a refusal, not an empty enumeration that reads as
+    # "a handoff with zero blocks".
+    code, _body, err = run(module, capsys, "--handoff", str(path), "--check")
+    assert code == 2, (code, err)
+    assert "nothing to enumerate" in err, err

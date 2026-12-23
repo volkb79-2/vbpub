@@ -1499,7 +1499,13 @@ def test_prune_preview_requires_a_matching_plan_id_and_apply_calls_write_atomic_
     applied = prune.prune_state(state, ["heading-ts:2026-12-14T09:12Z"], 1000,
                                 apply_id=preview["plan_id"])
     assert applied["receipt"] == preview["receipt"]
-    assert len(writes) == 1
+    # CTL-133 added a SECOND write (the archive). The invariant that matters is that the STATE
+    # file itself is replaced EXACTLY ONCE and the archive is written FIRST, so a failed archive
+    # can never leave removed text deleted-and-unarchived. Asserting a total of one write (the
+    # pre-CTL-133 form) would forbid the archive entirely; asserting two would not prove the order.
+    state_writes = [(path, text) for path, text in writes if path == state]
+    assert len(state_writes) == 1, f"STATE.md must be written exactly once, saw {len(state_writes)}"
+    assert writes[0][0].name == "STATE-archive.md", "the archive must be written BEFORE the STATE file"
     assert state.read_bytes() == applied["after_text"].encode("utf-8")
 
 
