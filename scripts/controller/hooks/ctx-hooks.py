@@ -358,7 +358,17 @@ ROLE_RULE = (
     "file HAS one -- the file decides, so there is no list of which topics keep a handover; (2) "
     "{state}/handovers/vbpub-<topic>-successor.md if newer than STATE.md; (3) "
     "{state}/PROGRAM-*/PRIME-<topic>.md (rules); (4) PROGRAM.md section 1-3 headings and the last 40 lines of section 8. "
-    "Your main controller is {main} (SendMessage). The handover list below is NOT yours.\n"
+    # CTL-163 item 2 (the overseer fiction): this used to say "Your main controller is {main}
+    # (SendMessage)" to EVERY session, stating a chain of command to a role that has been DEAD
+    # since 2026-11-24 (measured: the only two sessions ever titled vbpub-main-controller last
+    # wrote on that date, and there is no main/STATE.md). A `main` is "a controller like every
+    # other, just having different tasks" (operator 2026-12-23) -- merge coordination is a DUTY
+    # in its PRIME, not an authority every project controller must message. The list below is
+    # STILL not theirs (that was AGC-41's measured misdirection), so the ownership half stays;
+    # only the invented chain of command goes.
+    "The handover list below is NOT yours, and no controller is your superior to report to. A\n"
+    " `main`, when one exists, is a controller like every other with different TASKS (merge\n"
+    " coordination) -- message it as a peer if you need something from it, not as a boss.\n"
     " ANY OTHER SESSION (implementer/reviewer): your brief and your own run records; do not act as a controller and do "
     "not run it.\n"
     "If the command fails, read the files named above by hand."
