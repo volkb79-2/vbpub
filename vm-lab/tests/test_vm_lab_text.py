@@ -1053,6 +1053,7 @@ def test_marked_serial_password_shield_sweeps_open_osc_lfs_without_a_leak(tmp_pa
 def test_marked_serial_password_shield_sweeps_password_inside_unterminated_osc(
     tmp_path,
 ):
+    """Sweep this shape against an empty oracle until the marker reaches the password."""
     raw = (
         SENTENCE.encode("utf-8")
         + b"\n"
@@ -1060,10 +1061,28 @@ def test_marked_serial_password_shield_sweeps_password_inside_unterminated_osc(
         + PASSWORD.encode("utf-8")
         + b"\n"
     )
-    # An unterminated OSC makes the whole-log render show nothing after the sentence, so the
-    # shield's empty result IS the parity answer, not deleted text (measured: whole == prefix).
-    leaks, _spurious, _checked = _sweep_marked_redaction(tmp_path, raw)
+    leaks = []
+    checked = 0
+    for mark_offset in range(len(raw) + 1):
+        serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+        serial_log.write_bytes(raw[:mark_offset])
+        mark = make_mark(str(serial_log))
+        with serial_log.open("ab") as output:
+            output.write(raw[mark_offset:])
 
+        text = read_serial(str(serial_log), mark=mark).text
+        redacted = vm_lab_text.redact_marked_serial_text(
+            text, serial_log=serial_log, mark=mark
+        )
+        checked += 1
+        # The whole-log oracle legitimately redacts NOTHING here (the unterminated OSC
+        # swallows the payload), so the empty-oracle form is the correct oracle. Do not
+        # use _sweep_marked_redaction: its leak check requires a marker in the oracle.
+        runs = _password_runs_outside_oracle(redacted, "", PASSWORD)
+        if runs:
+            leaks.append((mark_offset, runs, redacted))
+
+    assert checked == len(raw) + 1
     assert leaks == []
 
 
