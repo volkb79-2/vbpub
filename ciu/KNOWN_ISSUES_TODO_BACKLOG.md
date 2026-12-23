@@ -9181,7 +9181,12 @@ path. The closed condition is the `enroll` lane in `tester-unified` under
 
 ## CIU-254 — a VENDORED ciu cannot find its own project root: root resolution only ever looks at `--root-folder` or ABOVE the caller, and a vendored instance's root is BELOW it
 
-**Status: OPEN (filed 2026-12-17 by the ciu controller, from a consumer's measured acceptance run against the shipped ciu 7.29.0; the operator supplied the design framing and rejected the consumer-side workaround).**
+**Status: FIXED 2026-12-18 — `d74c7900a` on `origin/main`, `tests/tests/test_ciu_254_vendored_root.py`
+(17 tests, each criterion carrying its negative half; four mutants turn it red).** (Heading said OPEN
+until 2026-12-23 — the status line was stale, the RESOLUTION section below has been there since
+2026-12-18. Filed 2026-12-17 by the ciu controller, from a consumer's measured acceptance run against
+the shipped ciu 7.29.0; the operator supplied the design framing and rejected the consumer-side
+workaround.)
 
 **Observed.** An installed consumer bundle vendors a ciu wheel INSIDE its own project root and
 ships a launcher beside it:
