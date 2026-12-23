@@ -5734,7 +5734,33 @@ path, `6f187a4cc`), `hooks/ctx-hooks.py` (`resolve_plan_role`, `resolve_handoff`
   `skills check` shows both paths `current`. Hygiene's D1 exception is gone: `decision_roots` asks
   the authority whether a role's read carries a `decision_file` slice instead of naming `main`.
 
-**STILL OPEN:** (a) `resolve_plan_role` must stop defaulting a carrier-less session to `main` (A3,
+**PROGRESS 2026-12-23 (later same day) - item (a) DONE, and it uncovered a defect I had shipped myself.**
+- **`derive_role` said "the state root IS main"** (`("main","state-root")`). That was safe only while
+  main's files lived AT the root; step 2 moved them to `<root>/main`. It is not cosmetic:
+  `refresh_allowlist` prints the forced-yield line as `ctl compact --state-dir {state}` with NO
+  `--role`, and `{state}` is the root for EVERY controller, so `root == main` sent every role's
+  compaction to `<root>/main/` -- main's home. **The exact cross-role contamination this ticket
+  exists to end, reintroduced by my own slice.** MEASURED: 20 of 96 `test-ctl-compact.py` tests
+  failed, and they failed at the step-3 head too, so it was shipped in steps 2/3 and went unnoticed
+  because I never ran that file. FIXED: root now resolves to `("", "state-root-has-no-role")`;
+  96/96 pass.
+- `resolve_plan_role(hook, state)` now takes the two things that make a RECORDED role reachable:
+  the hook JSON (which carries `session_id`, and unlike a session NAME a hook CAN read it) and the
+  state dir (where the record lives). Absent now returns `("", "default")`, never `"main"`.
+- `resolve_handoff` returns **None** for an empty role: `""` must never become
+  `<state>//HANDOFF.md`, which realpaths to the STATE ROOT -- the old silent substitution.
+- `plan-path` mode REFUSES (exit 2) and names the missing carrier instead of printing a path.
+- Two more found in self-review: `read_order` resolved its role WITHOUT the hook while its caller
+  resolved WITH it (a disagreement there is how an unconfigured pane reads main's list), now
+  threaded; and `plan_path(state,"")` collapses to `<state>/plan.yaml`, so the plan single-writer
+  branch would have granted a carrier-less session a write to the FROZEN pre-migration plan.
+- Fixtures converted (the FACT kept, the "absent means main" premise removed): `stale_run`,
+  `state-ro`, `state-ro2`, `walk.out`, `pcn.out` state `CTX_ROLE=main`. The unconfigured plan write
+  is pinned BOTH WAYS: DENIED without a carrier, ALLOWED for a stated `main` (a deliberate contract
+  change).
+- Mutant-proven: restoring `return "main","default"` turns the new tests RED.
+
+**STILL OPEN (original list, item (a) now DONE per PROGRESS above):** (a) `resolve_plan_role` must stop defaulting a carrier-less session to `main` (A3,
 CTL-161's carrier half; the recorded-role carrier lands with it); (b) role enumerations that EXCLUDE
 `main` (`ctx-hooks:derived_project_roles`, `ctl-hygiene:controller_roles`, `resume-read:role_names`,
 `ctl-new`'s `main` refusal); (c) `slice_lineup` still gives main the old MAIN_SLICES set and `read_main`

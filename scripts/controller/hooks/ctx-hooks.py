@@ -513,18 +513,32 @@ def plan_path(state: Path, role: str) -> Path:
     return state / role / "plan.yaml"
 
 
-def resolve_plan_role() -> tuple[str, str]:
-    """(<role>, <source>) for the plan derivation: `CTX_ROLE`, then a managed pane's
-    `PI_CTL_NAME` (`vbpub-<role>` alias), else main.
+def resolve_plan_role(hook: dict | None = None, state: Path | None = None) -> tuple[str, str]:
+    """(<role>, <source>) for the plan derivation. Carriers, in the order they may decide:
+    `CTX_ROLE`, a managed pane's `PI_CTL_NAME` (`vbpub-<role>` alias), then the RECORDED ROLE
+    (`<state>/sessions/<session_id>/role`). If none is present the answer is `("", "default")` --
+    NO ROLE -- and never `main`.
 
-    The role is what a session IS, and the hook input carries no role (the session
-    name a model reads is not in the hook JSON), so a configured carrier is the only
-    source for it. A carrier is honoured as given: a value that is not a plain role
-    name (a path, `..`) is skipped rather than repaired, so a malformed one cannot
-    name a plan outside the state tree, and the MAIN names (plan_path's own caller,
-    `main`, and the name the hook prints for it) always resolve to main. Absent
-    information is main's case: main is the only role whose plan lives outside a
-    `<role>/` directory, and every unconfigured session today is the main controller.
+    WHY ABSENT IS NOT MAIN (CTL-163, item 1; the half CTL-161 could only DETECT). It used to end
+    with `return "main", "default"`, so every carrier-less pane silently BECAME the main
+    controller and was handed main's frozen 2026-12-12 handover as its own. Measured three times in
+    one morning in production. With CTL-163 step 2 main's handover moved into `<state>/main/`, so
+    that guess no longer even reaches the file it used to; it would reach whatever `main` holds
+    next, which is worse. An empty role is a ROLE the callers can see and refuse; a guessed `main`
+    is a silent cross-role read.
+
+    THE RECORDED ROLE is the durable carrier, and it is what actually covers this estate: measured
+    2026-12-23, **6 of 6 live panes carry only `TMUX_PANE`** -- no `CTX_ROLE`, no `PI_CTL_NAME` --
+    because they were all started by hand, so CTL-127's "export CTX_ROLE on every launch path" has
+    no launch path to export on. `<session_id>/role` is the directory `ctl-session-dir.sh` already
+    creates per session, and the hook JSON DOES carry `session_id` -- unlike the session NAME, which
+    a hook cannot read. `ctl-session-dir.sh <role>` therefore writes the record for a hand-started
+    pane, and it survives the compactions that are exactly when the wrong file gets quoted.
+
+    A CARRIER THAT DECIDED WINS OVER THE RECORD: an explicit `CTX_ROLE` is a launcher stating a
+    fact, and a stale record must not override it. A value that is not a plain role name (a path,
+    `..`) is SKIPPED, not repaired, for the same reason in every source: a malformed record must
+    not name a plan outside the state tree.
     """
     for source in ("CTX_ROLE", "PI_CTL_NAME"):
         name = (os.environ.get(source) or "").strip()
@@ -536,7 +550,17 @@ def resolve_plan_role() -> tuple[str, str]:
             name = name[len("vbpub-"):]
         if name and ROLE_NAME_RE.fullmatch(name):
             return name, source
-    return "main", "default"
+    session = str((hook or {}).get("session_id") or "")
+    if state is not None and session and ROLE_NAME_RE.fullmatch(session):
+        try:
+            recorded = (state / "sessions" / session / "role").read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            recorded = ""
+        if recorded in PLAN_MAIN_NAMES:
+            return "main", "session-record"
+        if recorded and ROLE_NAME_RE.fullmatch(recorded):
+            return recorded, "session-record"
+    return "", "default"
 
 
 def resolve_state_dir(args: argparse.Namespace, hook: dict) -> Path | None:
@@ -584,6 +608,11 @@ def resolve_handoff(args: argparse.Namespace, state: Path | None, role: str | No
     "no handover yet", which is the truth, instead of substituting another project's
     material. With the root branch gone there is no role-specific fallback to reach: an
     unconfigured session resolves through `resolve_plan_role()` like any other.
+
+    NO ROLE MEANS NO HANDOVER (CTL-163): `resolve_plan_role()` returns `""` when no carrier
+    exists, and `""` must NOT become `<state>//HANDOFF.md` (which realpaths to the STATE ROOT --
+    the old main location, the exact silent substitution CTL-161 caught). None is returned, so
+    `read_order` says "no handover yet" and the summariser note cites no file at all.
     """
     explicit = args.handoff_file or os.environ.get("CTX_HANDOFF_FILE")
     if explicit:
@@ -591,6 +620,8 @@ def resolve_handoff(args: argparse.Namespace, state: Path | None, role: str | No
     if state is None:
         return None
     role = role or resolve_plan_role()[0]
+    if not role:
+        return None
     return state / role / "HANDOFF.md"
 
 
@@ -1380,23 +1411,41 @@ def handoff_note(handoff: Path | None, repo: Path | None, role: str = "main",
     "default" answer is far more likely to be an unconfigured pane than a real main -- and the note
     must say so, or the summariser carries main's frozen handover forward as its own. A pane WITH
     a carrier must not carry the mark, or it would mean nothing."""
+    # CTL-163 item 1: an unconfigured session has NO handover (`resolve_handoff` returns None), so
+    # the age check below would return "" and the reader would never learn the role is unresolved.
+    # That is the one case where the absence IS the fact, so it is reported first, and the mark is
+    # printed even though there is no file to describe.
     age = handoff_age(handoff)
     if not age:
-        return ""
+        if role_source != "default":
+            return ""
+        return (
+            " ROLE NOT CONFIGURED: no role carrier (CTX_ROLE/PI_CTL_NAME, or the recorded "
+            "<state>/sessions/<session>/role) was set, so THIS SESSION HAS NO ROLE and NO handover "
+            "was read on its behalf -- nothing from another role's material was substituted. The "
+            "summary must carry this fact explicitly: set the role before relying on any handover "
+            "(`CTX_ROLE` on the launch line, or `ctl-session-dir.sh <role>`, which RECORDS it for "
+            "this session and survives every later compaction)."
+        )
     merged = merges_since(repo, age[1])
     where = f" {handoff}" if handoff is not None else ""
     # `default` is the hook's name for "no carrier at all" (see `resolve_plan_role`). It is the
     # ONLY source string that is an assumption rather than a derivation; every other value names
     # the environment variable that carried the role.
+    # CTL-161(c) as a DETECTION, then CTL-163 item 1 as the REMEDY. The mark used to explain the
+    # ASSUMPTION ("`main` was ASSUMED"); the derivation no longer assumes anything, so the mark now
+    # reports that NO role was resolved at all and there is no handover it can honestly name.
     assumed = (
-        " ROLE NOT CONFIGURED: no role carrier (CTX_ROLE/PI_CTL_NAME) was set, so `main` was "
-        "ASSUMED -- this estate has had no main controller since 2026-11-24, so treat the role and "
-        "the handover below as a guess and set CTX_ROLE on the launch path before relying on it."
+        " ROLE NOT CONFIGURED: no role carrier (CTX_ROLE/PI_CTL_NAME, or the recorded "
+        "<state>/sessions/<session>/role) was set, so THIS SESSION HAS NO ROLE and no handover was "
+        "read on its behalf. Nothing below is another role's material: set the role before relying "
+        "on any handover -- `CTX_ROLE` on the launch line, or `ctl-session-dir.sh <role>`, which "
+        "RECORDS it for this session and survives every later compaction."
         if role_source == "default" else ""
     )
     return (
         assumed
-        + f" This session's role is `{role}` and the HANDOVER IT READ is{where}; last written at "
+        + f" This session's role is `{role or 'UNRESOLVED'}` and the HANDOVER IT READ is{where}; last written at "
         f"{age[0]} ({age[1]} min before this compaction). Everything after that exists only in this "
         "conversation, so the summary must carry it explicitly: operator turns, decisions, runs "
         "started or finished, open branches with heads, and the exact next steps."
@@ -1424,7 +1473,8 @@ def derived_project_roles(state: Path) -> list[str]:
     return roles
 
 
-def read_order(handoff: Path | None, state: Path, repo: Path | None = None) -> str:
+def read_order(handoff: Path | None, state: Path, repo: Path | None = None,
+               session: str = "") -> str:
     """The role rule with the one first command (resume-read.sh <role>), then
     the read order taken from the newest `## RESUME HERE #N` block of the
     handover file (its FIRST ACTION and READ FIRST lines); nothing about the
@@ -1466,13 +1516,32 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None) -> s
     # session -- but its CONTENT may only be main's. When this session's own handover is a
     # different file, main's first action must never appear here: that is how a fresh project
     # controller was told to run another project's gate work.
-    role = resolve_plan_role()[0]
+    # CTL-163 item 1: the role can be EMPTY now (no carrier, no record). Empty is not `main`, so it
+    # takes the same branch a project role does -- which is the point: an unconfigured session must
+    # not be shown main's list, and it has no handover of its own to substitute.
+    #
+    # `session` is threaded through because the RECORDED-ROLE carrier lives at
+    # `<state>/sessions/<session>/role`: resolving this line WITHOUT the hook JSON while the caller
+    # resolved WITH it would let the two disagree, and a disagreement here is exactly how an
+    # unconfigured pane ends up reading main's list after the other half of the code stopped
+    # guessing. One derivation, one answer.
+    role = resolve_plan_role({"session_id": session} if session else None, state)[0]
     own_main_handoff = state / "main" / "HANDOFF.md"
-    if handoff is not None and role != "main" and Path(handoff) != own_main_handoff:
-        out.append(f"HANDOVER FOR YOUR ROLE ({role}) -- main's list is NOT yours:")
-        if Path(handoff).is_file() and block:
+    if role != "main" and (handoff is not None or not role) and Path(handoff or "") != own_main_handoff:
+        who = role or "UNCONFIGURED (no role carrier)"
+        out.append(f"HANDOVER FOR YOUR ROLE ({who}) -- main's list is NOT yours:")
+        if handoff is not None and Path(handoff).is_file() and block:
             out.append(f"Newest handover: {handoff} -- {header}")
             out.append("\n".join(lines[1:])[:3000])
+        elif not role:
+            out.append(
+                "NO ROLE CARRIER, so this session has NO handover to read and none may be substituted. "
+                "Set one before relying on anything here: `CTX_ROLE` on the launch line, or run "
+                f"`{(repo or state.parent) / 'scripts' / 'controller' / 'ctl-session-dir.sh'} <role>`, "
+                f"which RECORDS the role for this session at {state}/sessions/<session>/role so it "
+                "survives every later compaction. Find the role in your STATE.md or your plan; do NOT "
+                "read the main controller's list."
+            )
         else:
             out.append(
                 f"NO HANDOVER YET for {role}: {handoff} does not exist, so this session has never been "
@@ -1492,7 +1561,7 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None) -> s
     else:
         out.append(
             f"FALLBACK (no READ FIRST list found in {handoff}): read the newest 'RESUME HERE #N' block "
-            f"of {state / 'main' / 'HANDOFF.md'} (the last one) first, then {plan_path(state, resolve_plan_role()[0])} "
+            f"of {state / 'main' / 'HANDOFF.md'} (the last one) first, then {plan_path(state, role or 'main')} "
             f"and {state / 'main' / 'DECISIONS-FROZEN-ARCHIVE.md'}."
         )
     return "\n".join(out + [REALITY_CHECK])
@@ -1514,7 +1583,7 @@ def session_start_text(
     PROBE_TIMEOUT, and only where `timeout` leaves room), so the command a
     controller pastes works on the version that is really installed."""
     stored = load_readback_state(state, session)
-    lines = [read_order(handoff, state, repo)]
+    lines = [read_order(handoff, state, repo, session)]
     newest = None
     if stored.get("ok") is True:
         candidate = Path(str(stored.get("path") or ""))
@@ -1796,6 +1865,12 @@ def is_handover_call(hook: dict, state: Path, role: str) -> bool:
         # plan a role may WRITE is its own. Without this, moving main's plan into the state tree
         # would hand every role the right to overwrite it (AGC-43, re-armed by CTL-163).
         if target.name in PLAN_FILE_NAMES and tool != "Read":
+            # NO ROLE -> NO PLAN (CTL-163 item 1). `plan_path(state, "")` collapses to
+            # `<state>/plan.yaml`, which is the FROZEN pre-migration main plan -- the one file this
+            # ticket is moving to `<state>/main/`. Without this guard a carrier-less session would
+            # be granted a write to it by accident, on the strength of an empty role string.
+            if not role:
+                return False
             return target == Path(os.path.realpath(plan_path(state, role)))
         roots = [Path(os.path.realpath(state)), Path(os.path.realpath(plan_path(state, role)))]
         if tool == "Read":
@@ -1954,7 +2029,9 @@ def force_decision(
         return None
     if state is None:
         return None
-    role, role_source = resolve_plan_role()
+    # `hook` and `state` are passed so the RECORDED role can decide (CTL-163 item 1): the session
+    # id lives in the hook JSON, and the record lives under the state directory.
+    role, role_source = resolve_plan_role(hook, state)
     if is_handover_call(hook, state, role):
         return None
     used = bump_force_count(state, session, who, fill)
@@ -2039,7 +2116,17 @@ def run(mode: str, args: argparse.Namespace) -> int:
         if name and not ROLE_NAME_RE.fullmatch(name):
             print(f"plan-path: not a plain role name: {name!r}", file=sys.stderr)
             return 2
-        print(plan_path(state, name or resolve_plan_role()[0]))
+        # NO ROLE -> NO PLAN PATH, and say so (CTL-163). `plan_path(state, "")` would
+        # realpath to `<state>/plan.yaml`, a file no role owns any more; printing it would be a
+        # path the caller cannot justify. The reader (`resume-read.sh plan-path <role>`) always
+        # names a role, so this branch is the FORCED-YIELD line's own case: it names `--state-dir`
+        # and no `--role`, and used to be resolved to `main` by `derive_role`'s old identity rule.
+        role = name or resolve_plan_role(hook, state)[0]
+        if not role:
+            print("plan-path: no role carrier (CTX_ROLE/PI_CTL_NAME/<session>/role) was set and no "
+                  "role was named, so a role's plan path cannot be derived; pass --role", file=sys.stderr)
+            return 2
+        print(plan_path(state, role))
         return 0
     log_path = resolve_log(args, state)
     global ACTIVE_LOG
@@ -2048,9 +2135,10 @@ def run(mode: str, args: argparse.Namespace) -> int:
     fill = last_assistant(transcript)[0]
     repo = resolve_repo_root(args, state)
     # The role decides WHICH handover: a project controller must not be handed main's (AGC-41).
-    # The SOURCE is carried too (CTL-161(c)): "default" means no carrier was set and `main` was
-    # ASSUMED, which the summariser note must say out loud rather than present as a real role.
-    role_name, role_source = resolve_plan_role()
+    # The SOURCE is carried too (CTL-161(c)): "default" means NO role carrier was set, which the
+    # summariser note must say out loud rather than present as a real role. CTL-163 item 1: the
+    # role can now be EMPTY, and empty is not `main`.
+    role_name, role_source = resolve_plan_role(hook, state)
     handoff = resolve_handoff(args, state, role_name)
     budget = args.budget_tokens or env_int("CTX_READBACK_BUDGET_TOKENS", READBACK_BUDGET_TOKENS)
     tail = args.tail_prose_tokens
