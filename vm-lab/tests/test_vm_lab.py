@@ -1174,6 +1174,21 @@ def _fake_clock(step: float | None = None):
     return type("T", (), {"monotonic": staticmethod(monotonic), "sleep": staticmethod(sleep)})
 
 
+def _assert_kill_then_rm_once(docker_calls: list[list[str]]) -> None:
+    """A force-stop path issues exactly one kill, then exactly one rm."""
+    kill_call = ["docker", "kill", "deb1"]
+    rm_call = ["docker", "rm", "deb1"]
+    assert docker_calls.count(kill_call) == 1
+    assert docker_calls.count(rm_call) == 1
+    assert docker_calls.index(kill_call) < docker_calls.index(rm_call)
+
+
+def _assert_only_rm_once(docker_calls: list[list[str]]) -> None:
+    """A stopped-container path issues exactly one rm and no kill."""
+    assert docker_calls.count(["docker", "kill", "deb1"]) == 0
+    assert docker_calls.count(["docker", "rm", "deb1"]) == 1
+
+
 def test_cleanup_failed_start_removes_a_container_that_never_came_up(monkeypatch, tmp_path):
     """No QMP socket (a placement or network-identity failure): force-stop instead of leaving it running."""
     docker_calls: list[list[str]] = []
@@ -1194,8 +1209,7 @@ def test_cleanup_failed_start_removes_a_container_that_never_came_up(monkeypatch
     monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
     monkeypatch.setattr(vm_lab, "time", _fake_clock())
     result = vm_lab.cleanup_failed_start("deb1", tmp_path)
-    assert ["docker", "kill", "deb1"] in docker_calls
-    assert ["docker", "rm", "deb1"] in docker_calls
+    _assert_kill_then_rm_once(docker_calls)
     inspect_calls = [call for call in docker_calls if call[:2] == ["docker", "inspect"]]
     assert inspect_calls
     assert all(
@@ -1238,8 +1252,7 @@ def test_cleanup_failed_start_force_stops_after_a_graceful_timeout(monkeypatch, 
     result = vm_lab.cleanup_failed_start("deb1", tmp_path, timeout=5)
     # the graceful system_powerdown was sent, the bounded wait expired, and only then the kill
     assert qmp_commands == ["system_powerdown"]
-    assert any(argv[:2] == ["docker", "kill"] for argv in docker_calls)
-    assert ["docker", "rm", "deb1"] in docker_calls
+    _assert_kill_then_rm_once(docker_calls)
     assert "force-stopped" in result
     assert "no QMP socket" not in result
     assert len(docker_calls) <= 20
@@ -1265,8 +1278,7 @@ def test_cleanup_failed_start_is_still_graceful_when_the_guest_answers(monkeypat
     monkeypatch.setattr(vm_lab, "qmp_command", fake_qmp)
     monkeypatch.setattr(vm_lab, "time", _fake_clock())
     result = vm_lab.cleanup_failed_start("deb1", tmp_path, timeout=1)
-    assert not any(argv[:2] == ["docker", "kill"] for argv in docker_calls)
-    assert ["docker", "rm", "deb1"] in docker_calls
+    _assert_only_rm_once(docker_calls)
     assert "shut down gracefully" in result
     assert len(docker_calls) <= 10
 
@@ -1288,8 +1300,7 @@ def test_cleanup_failed_start_attempts_removal_when_initial_inspect_is_indetermi
     assert "already absent" not in result
     assert "indeterminate" in result
     assert daemon_error in result
-    assert ["docker", "kill", "deb1"] in docker_calls
-    assert ["docker", "rm", "deb1"] in docker_calls
+    _assert_kill_then_rm_once(docker_calls)
 
 
 def test_cleanup_failed_start_attempts_removal_when_post_kill_inspect_is_indeterminate(
@@ -1315,8 +1326,7 @@ def test_cleanup_failed_start_attempts_removal_when_post_kill_inspect_is_indeter
     assert daemon_error in result
     assert "container state is indeterminate" in result
     assert "container absence confirmed by docker rm exited 0" in result
-    assert ["docker", "kill", "deb1"] in docker_calls
-    assert ["docker", "rm", "deb1"] in docker_calls
+    _assert_kill_then_rm_once(docker_calls)
 
 
 def test_cleanup_failed_start_skips_removal_only_for_typed_absence(monkeypatch, tmp_path):
@@ -1358,8 +1368,7 @@ def _cleanup_after_failed_initial_inspect(monkeypatch, tmp_path, failure):
 
     monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
     result = vm_lab.cleanup_failed_start("deb1", tmp_path)
-    assert ["docker", "kill", "deb1"] in docker_calls
-    assert ["docker", "rm", "deb1"] in docker_calls
+    _assert_kill_then_rm_once(docker_calls)
     assert "docker kill permission denied" in result
     assert "docker rm permission denied" in result
     assert "container absence confirmed" not in result
@@ -1442,8 +1451,7 @@ def test_cleanup_failed_start_reports_an_initial_stopped_container_removal_error
 
     monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
     result = vm_lab.cleanup_failed_start("deb1", tmp_path)
-    assert ["docker", "kill", "deb1"] not in calls
-    assert ["docker", "rm", "deb1"] in calls
+    _assert_only_rm_once(calls)
     assert removal_error in result
     assert "removal is indeterminate" in result
     assert "stopped container removed" not in result
@@ -1467,7 +1475,7 @@ def test_cleanup_failed_start_reports_a_graceful_removal_error(monkeypatch, tmp_
     monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
     monkeypatch.setattr(vm_lab, "qmp_command", lambda *_a, **_k: {"running": True})
     result = vm_lab.cleanup_failed_start("deb1", tmp_path, timeout=1)
-    assert ["docker", "rm", "deb1"] in calls
+    _assert_only_rm_once(calls)
     assert removal_error in result
     assert "removal is indeterminate" in result
     assert "stopped container removed" not in result
@@ -1493,8 +1501,7 @@ def test_cleanup_failed_start_reports_a_force_stop_removal_error(monkeypatch, tm
 
     monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
     result = vm_lab.cleanup_failed_start("deb1", tmp_path)
-    assert ["docker", "kill", "deb1"] in calls
-    assert ["docker", "rm", "deb1"] in calls
+    _assert_kill_then_rm_once(calls)
     assert removal_error in result
     assert "container cleanup is indeterminate" in result
     assert "removal is indeterminate" in result
@@ -1523,7 +1530,6 @@ def test_cleanup_failed_start_reports_a_force_stop_request_error(monkeypatch, tm
 
     monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
     result = vm_lab.cleanup_failed_start("deb1", tmp_path)
-    assert ["docker", "kill", "deb1"] in calls
-    assert ["docker", "rm", "deb1"] in calls
+    _assert_kill_then_rm_once(calls)
     assert kill_error in result
     assert "force-stopped" not in result
