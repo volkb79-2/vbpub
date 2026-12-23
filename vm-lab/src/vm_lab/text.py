@@ -572,7 +572,8 @@ def redact_marked_serial_text(
     proof failure with no visible password fall back to plain redaction: secrecy handling never
     turns a readable marked log into a failed call. The optional cache reuses the result only while
     the log identity, mark and rendered poll text are unchanged, so an unfinished escape cannot
-    force repeated proof-window reads.
+    force repeated proof-window reads. Before caching, fragments of a producer block found in
+    the bounded render are excised from a result that still exposes them.
     """
     redacted_text = redact_first_boot_root_password(text)
     serial_path = Path(serial_log)
@@ -666,6 +667,33 @@ def redact_marked_serial_text(
         rendered, boundary, start = marked_window
         crossing = _marked_block_crossing(rendered, boundary)
 
+    def finish(result: str) -> str:
+        """Excise surviving producer-password bytes from the bounded render."""
+        for match in _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.finditer(rendered):
+            password = match.group("password")
+            if not (
+                match.start() < boundary < match.end()
+                or (match.end() == boundary and password in result)
+            ):
+                continue
+            if password in result:
+                result = result.replace(
+                    password, FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+                )
+                continue
+            for length in range(len(password) - 1, 1, -1):
+                for fragment_start in range(len(password) - length + 1):
+                    fragment = password[fragment_start : fragment_start + length]
+                    if fragment in result:
+                        result = result.replace(
+                            fragment, FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER, 1
+                        )
+                        break
+                else:
+                    continue
+                break
+        return _cache_marked_result(cache, cache_key, result)
+
     result = _password_mark_result(
         rendered,
         boundary,
@@ -678,8 +706,8 @@ def redact_marked_serial_text(
         ),
     )
     if result is None:
-        return _cache_marked_result(cache, cache_key, redacted_text)
-    return _cache_marked_result(cache, cache_key, result)
+        return finish(redacted_text)
+    return finish(result)
 
 
 class TextEngineError(ConsoleError):
