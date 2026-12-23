@@ -54,10 +54,10 @@ every prompt until the first interactive root login. Every vm-lab EMIT path (`co
 `console wait-for-text`, serial matches searched by `wait_serial`/`press_until`, and
 `GuestError.serial_tail`) redacts a first-boot password block that is visible in the window it
 reads: the password line after the fixed sentence is replaced with
-`[redacted: first-boot root password]`. A marked read is shielded by one line of head context
-before detection, so a password line at the mark is paired with the sentence immediately before
-it. It does not rewrite `<state-dir>/serial.log`, which remains raw evidence and must be kept like
-a password.
+`[redacted: first-boot root password]`. For a marked read, the last two non-empty pre-mark lines
+retain the sentence and any password prefix, including when the mark splits that password line.
+It does not rewrite `<state-dir>/serial.log`, which remains raw evidence and must be kept like a
+password.
 
 **After exec-breaking damage there is no command channel.** Once a scenario moves the ELF loader
 (recovery-library) or otherwise breaks `execve`, nothing new starts: sshd execs `sshd-session` per
