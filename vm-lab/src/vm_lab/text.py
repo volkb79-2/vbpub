@@ -431,7 +431,11 @@ def _password_reprinted_at_boundary(
     deliberately truncated reprint cannot slip through merely because it missed a threshold.
     """
     first_line, separator, rest = text.partition("\n")
-    if not separator or len(first_line) < MIN_WHOLE_LOG_PASSWORD_EVIDENCE:
+    if len(first_line) < MIN_WHOLE_LOG_PASSWORD_EVIDENCE:
+        return None
+    if not separator and not (b"\n" in raw_suffix or b"\r" in raw_suffix):
+        # A bare prefix at EOF after an older CR is indistinguishable from ordinary text.
+        # The producer's truncated reprint carries a following line delimiter.
         return None
     candidates: list[tuple[int, re.Match[str]]] = []
     for match in _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.finditer(rendered):
