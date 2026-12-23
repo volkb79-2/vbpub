@@ -145,14 +145,23 @@ mkdir -p "$ADJ_RUNS"
 CONTROLLER_RUNS_DIR=$ADJ_RUNS
 ADJ_TRAILER='Co-Authored-By: Codex gpt-6-sol <noreply@openai.com>'
 adj_baseline() { ADJ_H=$(git -C "$WT" rev-parse HEAD); ADJ_D=$(review_tree_digest "$WT"); }
-adj_case() { # label, outcome, launch rc, write-last(0|1) -> prints rc and verdict
+adj_case() { # label, outcome, launch rc, write-last(0 absent|1 text|2 EMPTY) -> prints rc and verdict
   local label=$1 outcome=$2 launch=$3 write_last=$4 marker rc v
   marker=$ADJ_RUNS/$label.done
   # shellcheck disable=SC2034 # read by marker_is_ours inside lib.sh
   marker_before=absent
   printf 'EXIT=%s OUTCOME=%s\n' "$launch" "$outcome" > "$marker"
   rm -f -- "$ADJ_RUNS/$label.last.txt"
-  (( write_last )) && printf 'the review text\n' > "$ADJ_RUNS/$label.last.txt"
+  case $write_last in
+    1) printf 'the review text\n' > "$ADJ_RUNS/$label.last.txt" ;;
+    # An EMPTY file is NOT the same as an absent one (CTL-146): pi writes empty
+    # or whitespace-only text for a message cut off by its context window, so a
+    # test that only distinguishes "exists" from "does not" certifies a run that
+    # said nothing. `-s` (non-empty) is the discriminator, and this case is what
+    # makes that visible -- measured: a surviving mutant of `-s` -> `-e` passed
+    # the whole suite before this line existed.
+    2) : > "$ADJ_RUNS/$label.last.txt" ;;
+  esac
   review_adjudicate "$WT" "$marker" "$ADJ_H" "$ADJ_D" "$ADJ_TRAILER" "$launch" >/dev/null 2>&1
   rc=$?
   v=$(grep -o 'REVIEW-[A-Z-]*' "$marker" | tail -1)
@@ -199,6 +208,28 @@ equal "$(adj_case codex-exit CODE-EXIT 0 1)" '0 ' \
 equal "$(adj_case codex-exit-no-text CODE-EXIT 0 0)" '2 REVIEW-NO-REPORT' \
   'CODE-EXIT with no review text is still REVIEW-NO-REPORT'
 equal "$(adj_case nonzero SUCCESS 3 1)" '3 ' 'a nonzero launch passes its own status through'
+# CTL-146. NO-REPORT is codex-impl.sh's word for "a --report path was given and
+# the child wrote no file there", NOT a statement about the REVIEW TEXT: the
+# launcher extracts the last `agent_message` into `<run>.last.txt` on every
+# launch path. Measured 2026-12-23 (76 of 76 agent_messages in the stored streams
+# are item.completed-wrapped, which is exactly what codex_extract_last_text reads).
+# Today the class reaches the failure list first, so a review whose complete text
+# IS on disk exits 6 REVIEW-NOT-SETTLED -- a FALSE FAILURE, and it also leaves NO
+# verdict in the marker, which is why ctl-status could not report it. The text test
+# must decide, not the class name; the ticket's own proposed fixture.
+equal "$(adj_case no-report-with-text NO-REPORT 0 1)" '0 ' \
+  'CTL-146: NO-REPORT with review text is a settled success (the text IS the report)'
+# ... but WITHOUT text it must NOT become the final "the reviewer said nothing".
+# NO-REPORT names an absent --report FILE, and AGC-64 records that the body may
+# still be in `<run>.prime.md` or the worktree's own commits. Finalising it green
+# is the defect above; finalising REVIEW-NO-REPORT certifies nothing while hiding
+# where to look. Unsettled + the pointer is the only honest verdict.
+equal "$(adj_case no-report-no-text NO-REPORT 0 0)" '6 REVIEW-NOT-SETTLED' \
+  'CTL-146/AGC-64: NO-REPORT with no text is UNSETTLED, never a final "no report exists"'
+equal "$(adj_case no-report-empty-text NO-REPORT 0 2)" '6 REVIEW-NOT-SETTLED' \
+  'CTL-146: an EMPTY last.txt is no review text either (pi writes one for a cut-off message)'
+equal "$(adj_case code-exit-empty-text CODE-EXIT 0 2)" '2 REVIEW-NO-REPORT' \
+  'CTL-146: an EMPTY last.txt in a success class is REVIEW-NO-REPORT'
 WT=$adj_wt
 
 # --- 8. review_trailer: ONE mapping, and it must AGREE with job-check's -------

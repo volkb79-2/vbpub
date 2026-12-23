@@ -1891,6 +1891,10 @@ controller_host_api_check() {
 #   <launch-rc>             the child's exit status.
 # Exit: 0 clean (settled success, no foreign change); 4 REVIEW-MODIFIED-TREE;
 #       2 REVIEW-NO-REPORT; 6 REVIEW-NOT-SETTLED; otherwise the launch status.
+#       NO-REPORT is NOT a settled-failure class here (CTL-146): it names an
+#       absent --report FILE, and `<run>.last.txt` carries the review text on
+#       every launcher path, so the text test below decides. Without that,
+#       a review with complete text exited 6 and wrote no verdict at all.
 # The verdict is ALSO written beside the marker's `EXIT=` line; a caller that
 # only reads the exit status still gets the class printed on stderr.
 review_tree_digest() {
@@ -1966,8 +1970,18 @@ review_adjudicate() {
   # whitelist -- it is "the child exited 0 AND settled in a class that is not a
   # known failure" -- which is both harness-agnostic and strictly narrower than
   # the launch status alone.
+  #
+  # CTL-146: `NO-REPORT` is NOT in that list, deliberately. Its name states a
+  # fact about the --report FILE -- codex-impl.sh mints it when a `--report` path
+  # was given and the child wrote nothing there -- while `codex_extract_last_text`
+  # writes the child's last `agent_message` to `<run>.last.txt` on EVERY launch
+  # path. A consumer reads the class as a verdict on the WORK, so keeping it here
+  # made a review with complete text on disk exit 6 REVIEW-NOT-SETTLED, which is
+  # a false failure AND (measured 2026-12-23) left no verdict in the marker at
+  # all. The text is the report: the --report-file question is settled AFTER it,
+  # by the caller that owns that path (pi-review.sh) or by a reader of the class.
   case $outcome in
-    CONTEXT-FULL | TOOL-CALL-NO-TEXT | NO-REPORT | INCOMPLETE | ERROR | \
+    CONTEXT-FULL | TOOL-CALL-NO-TEXT | INCOMPLETE | ERROR | \
     USAGE-LIMIT | EMPTY-COMPLETION | EMPTY-COMPLETION-RETRIES-EXHAUSTED | \
     USAGE-LIMIT-RETRIES-EXHAUSTED | CONTEXT-BLOCKED | HUNG-TOOL)
       review_verdict_line "$marker_file" REVIEW-NOT-SETTLED || true
@@ -1976,6 +1990,20 @@ review_adjudicate() {
       ;;
     *)
       if [[ ! -s ${CONTROLLER_RUNS_DIR:-}/$(basename -- "$marker_file" .done).last.txt ]]; then
+        # CTL-146: say BOTH facts when they differ, so a reader can tell "the
+        # reviewer said nothing" from "the --report file you asked for is
+        # absent". The class name alone conflated them, which is the ticket.
+        if [[ $outcome == NO-REPORT ]]; then
+          # NO-REPORT is about the --report FILE, so there may still be live
+          # text elsewhere -- exactly AGC-64's defect, and finalising
+          # REVIEW-NO-REPORT would certify a review whose body is on disk. Stop
+          # and record it as unsettled with the pointer, never as clean and
+          # never as a final "the reviewer said nothing".
+          review_verdict_line "$marker_file" REVIEW-NOT-SETTLED || true
+          echo 'REVIEW-NOT-SETTLED: the review settled in class NO-REPORT with no text in <run>.last.txt' >&2
+          echo '  NO-REPORT names an absent --report FILE, not an absent review: check <run>.prime.md and the worktree'"'"'s own commits before concluding anything (AGC-64)' >&2
+          return 6
+        fi
         review_verdict_line "$marker_file" REVIEW-NO-REPORT || true
         echo "REVIEW-NO-REPORT: the review settled in class ${outcome:-unknown} with no review text" >&2
         return 2
