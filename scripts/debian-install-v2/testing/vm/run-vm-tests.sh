@@ -108,8 +108,8 @@ for name in sorted(expected & cases.keys()):
     if any(case.find(tag) is not None for tag in ('failure', 'error', 'skipped')):
         bad.append(name)
 if missing or bad:
-    raise SystemExit(f'VM lane did not prove both real tests: missing={missing}, not-passed={bad}')
-print('verified: both VM-only real loop/swap tests passed')
+    raise SystemExit(f'VM lane did not prove the expected real tests: missing={missing}, not-passed={bad}')
+print('verified: all expected VM real tests passed')
 
 expected_os = {
     'test_real_systemd_tmpfiles_applies_w_bang_only_with_boot',
