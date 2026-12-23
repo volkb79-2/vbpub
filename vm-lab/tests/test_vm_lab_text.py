@@ -326,6 +326,175 @@ def test_marked_serial_password_shield_does_not_join_lookalike_context(tmp_path,
     assert redacted == expected
 
 
+def test_marked_serial_password_shield_does_not_infer_the_seam_from_user_text(tmp_path):
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_bytes(b"boo")
+    mark = make_mark(str(serial_log))
+    with serial_log.open("ab") as output:
+        output.write(f"t\n{SENTENCE}\n{PASSWORD}\nafter\n".encode("utf-8"))
+
+    text = read_serial(str(serial_log), mark=mark).text
+    redacted = vm_lab_text.redact_marked_serial_text(text, serial_log=serial_log, mark=mark)
+
+    assert MARKER in redacted
+    assert_no_password_fragment(redacted, PASSWORD)
+
+
+def test_marked_serial_password_shield_leaves_a_complete_block_before_the_mark_alone(tmp_path):
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_bytes(f"{SENTENCE}\n{PASSWORD}\nboo".encode("utf-8"))
+    mark = make_mark(str(serial_log))
+    with serial_log.open("ab") as output:
+        output.write(b"t")
+
+    text = read_serial(str(serial_log), mark=mark).text
+    redacted = vm_lab_text.redact_marked_serial_text(text, serial_log=serial_log, mark=mark)
+
+    assert redacted == "t"
+    assert MARKER not in redacted
+
+
+@pytest.mark.parametrize("word", ["boot", "this", "root", "system", "generated"])
+def test_marked_serial_password_shield_sweeps_marked_words_that_collide_with_the_match(
+    tmp_path, word
+):
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_bytes(b"\n")
+    mark = make_mark(str(serial_log))
+    with serial_log.open("ab") as output:
+        output.write(f"{word}\n{SENTENCE}\n{PASSWORD}\nafter\n".encode("utf-8"))
+
+    text = read_serial(str(serial_log), mark=mark).text
+    redacted = vm_lab_text.redact_marked_serial_text(text, serial_log=serial_log, mark=mark)
+
+    assert redacted.startswith(f"{word}\n{SENTENCE}\n{MARKER}")
+    assert_no_password_fragment(redacted, PASSWORD)
+
+
+@pytest.mark.parametrize("word", ["boot", "this", "root", "system", "generated"])
+def test_marked_serial_password_shield_restores_a_marked_suffix_after_a_pre_mark_block(
+    tmp_path, word
+):
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_bytes(f"{SENTENCE}\n{PASSWORD}\n{word[:-1]}".encode("utf-8"))
+    mark = make_mark(str(serial_log))
+    with serial_log.open("ab") as output:
+        output.write(word[-1].encode("utf-8"))
+
+    text = read_serial(str(serial_log), mark=mark).text
+    redacted = vm_lab_text.redact_marked_serial_text(text, serial_log=serial_log, mark=mark)
+
+    assert redacted == word[-1]
+    assert MARKER not in redacted
+
+
+@pytest.mark.parametrize("cr_count", [3, 129])
+def test_marked_serial_password_shield_widens_when_controls_hide_the_block_tail(
+    tmp_path, cr_count
+):
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    before = f"xyzzy\n{SENTENCE}".encode("utf-8")
+    after = b"\n" + (b"\r" * cr_count) + PASSWORD.encode("utf-8") + b"\n"
+    serial_log.write_bytes(before)
+    mark = make_mark(str(serial_log))
+    with serial_log.open("ab") as output:
+        output.write(after)
+
+    whole_log = vm_lab_text.redact_first_boot_root_password(
+        vm_lab_text.render_serial(before + after)
+    )
+    assert MARKER in whole_log
+    assert_no_password_fragment(whole_log, PASSWORD)
+
+    text = read_serial(str(serial_log), mark=mark).text
+    redacted = vm_lab_text.redact_marked_serial_text(text, serial_log=serial_log, mark=mark)
+
+    assert MARKER in redacted
+    assert_no_password_fragment(redacted, PASSWORD)
+
+
+def test_marked_serial_password_shield_widens_through_an_osc_inside_the_sentence(tmp_path):
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    before = f"xyzzy\n{SENTENCE[:50]}".encode("utf-8")
+    osc = b"\x1b]0;" + (b"x" * 195) + b"\x07"
+    after = osc + f"{SENTENCE[50:]}\n{PASSWORD}\n".encode("utf-8")
+    serial_log.write_bytes(before)
+    mark = make_mark(str(serial_log))
+    with serial_log.open("ab") as output:
+        output.write(after)
+
+    whole_log = vm_lab_text.redact_first_boot_root_password(
+        vm_lab_text.render_serial(before + after)
+    )
+    assert MARKER in whole_log
+    assert_no_password_fragment(whole_log, PASSWORD)
+
+    text = read_serial(str(serial_log), mark=mark).text
+    redacted = vm_lab_text.redact_marked_serial_text(text, serial_log=serial_log, mark=mark)
+
+    assert MARKER in redacted
+    assert_no_password_fragment(redacted, PASSWORD)
+
+
+def test_marked_serial_password_shield_widens_the_read_exactly_once_when_bounded_is_inconclusive(
+    monkeypatch, tmp_path
+):
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    before = f"xyzzy\n{SENTENCE}".encode("utf-8")
+    after = b"\n" + (b"\r" * 129) + f"{PASSWORD}\n".encode("utf-8")
+    serial_log.write_bytes(before)
+    mark = make_mark(str(serial_log))
+    with serial_log.open("ab") as output:
+        output.write(after)
+
+    text = read_serial(str(serial_log), mark=mark).text
+    reads: list[int] = []
+    renders: list[int] = []
+    real_open = Path.open
+    real_render = vm_lab_text.render_serial
+
+    class ReadSpy:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc_info):
+            self.stream.close()
+
+        def __getattr__(self, name):
+            return getattr(self.stream, name)
+
+        def read(self, size=-1):
+            data = self.stream.read(size)
+            reads.append(len(data))
+            return data
+
+    def tracked_open(path, *args, **kwargs):
+        return ReadSpy(real_open(path, *args, **kwargs))
+
+    def counted_render(raw):
+        renders.append(len(raw))
+        return real_render(raw)
+
+    monkeypatch.setattr(Path, "open", tracked_open)
+    monkeypatch.setattr(vm_lab_text, "render_serial", counted_render)
+    redacted = vm_lab_text.redact_marked_serial_text(text, serial_log=serial_log, mark=mark)
+
+    bounded_read = (
+        vm_lab_text.MARKED_SERIAL_HEAD_CONTEXT_BYTES
+        + vm_lab_text.MARKED_SERIAL_RENDER_LOOKBEHIND_BYTES
+        + vm_lab_text.MARKED_SERIAL_SEAM_SLACK_BYTES
+    )
+    assert reads[0] <= bounded_read
+    assert reads[1:] == [len(before) + len(after)]
+    assert len(renders) == 3, "the byte-derived prefix renders once; each full window renders once"
+    assert max(renders[:2]) <= bounded_read
+    assert redacted.startswith(MARKER)
+    assert_no_password_fragment(redacted, PASSWORD)
+
+
 def test_marked_serial_password_shield_reads_only_the_bounded_window_across_the_mark(
     monkeypatch, tmp_path
 ):
@@ -382,7 +551,8 @@ def test_marked_serial_password_shield_reads_only_the_bounded_window_across_the_
     assert max(reads) <= bounded_read, (
         f"shield read {max(reads)} bytes, bound is {bounded_read}"
     )
-    assert len(renders) == 1, "the bounded shield window must be rendered exactly once"
+    assert len(renders) == 2, "the bounded window and its byte-derived prefix each render once"
+    assert max(renders) <= bounded_read
     assert redacted == MARKER
 
 
@@ -396,6 +566,28 @@ def test_marked_serial_password_shield_falls_back_when_vmscreen_is_unavailable(m
         raise ModuleNotFoundError("No module named 'vmscreen'")
 
     monkeypatch.setattr(vm_lab_text, "render_serial", unavailable_render)
+    redacted = vm_lab_text.redact_marked_serial_text(text, serial_log=serial_log, mark=mark)
+
+    assert redacted == vm_lab_text.redact_first_boot_root_password(text)
+    assert PASSWORD not in redacted
+
+
+@pytest.mark.parametrize("failure", ["missing-file", "bad-mark", "past-eof"])
+def test_marked_serial_password_shield_never_raises_when_the_proof_window_is_unavailable(
+    tmp_path, failure
+):
+    text = first_boot_password_block()
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    if failure != "missing-file":
+        serial_log.write_text(text)
+        mark = make_mark(str(serial_log))
+    else:
+        mark = "1.2.0..0."
+    if failure == "bad-mark":
+        mark = "not-a-mark"
+    elif failure == "past-eof":
+        mark = "999999." + mark.split(".", 1)[1]
+
     redacted = vm_lab_text.redact_marked_serial_text(text, serial_log=serial_log, mark=mark)
 
     assert redacted == vm_lab_text.redact_first_boot_root_password(text)

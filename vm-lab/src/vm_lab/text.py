@@ -63,7 +63,8 @@ SERIAL_LOG_FILENAME = "serial.log"
 FIRST_BOOT_ROOT_PASSWORD_SENTENCE = (
     "This is the root password of the installed system (generated on the first boot):"
 )
-FIRST_BOOT_ROOT_PASSWORD_SHAPE = r"[A-Z0-9]{12}"
+FIRST_BOOT_ROOT_PASSWORD_CHARACTERS = 12
+FIRST_BOOT_ROOT_PASSWORD_SHAPE = rf"[A-Z0-9]{{{FIRST_BOOT_ROOT_PASSWORD_CHARACTERS}}}"
 FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER = "[redacted: first-boot root password]"
 _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE = re.compile(
     rf"(?:(?<=\n)|(?<=\r)|\A){re.escape(FIRST_BOOT_ROOT_PASSWORD_SENTENCE)}"
@@ -81,6 +82,12 @@ MARKED_SERIAL_CONTEXT_READ_BYTES = (
     MARKED_SERIAL_HEAD_CONTEXT_BYTES
     + MARKED_SERIAL_RENDER_LOOKBEHIND_BYTES
     + MARKED_SERIAL_SEAM_SLACK_BYTES
+)
+# One complete producer block renders as the fixed 80-character sentence, one LF, and its
+# password. If the bounded render has fewer rendered characters after the seam,
+# controls before the window end may still be hiding the rest of a block that straddles it.
+MARKED_SERIAL_BLOCK_RENDER_CHARS = (
+    len(FIRST_BOOT_ROOT_PASSWORD_SENTENCE) + 1 + FIRST_BOOT_ROOT_PASSWORD_CHARACTERS
 )
 _SERIAL_CONTEXT_ESCAPE_BYTES = re.compile(
     rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
@@ -144,8 +151,10 @@ def _safe_render_start(raw: bytes, start: int) -> int:
     return start
 
 
-def _read_marked_serial_window(serial_log: Path, offset: int) -> tuple[bytes, int] | None:
-    """Read only the bounded window spanning the mark and one complete block around it."""
+def _read_marked_serial_window(
+    serial_log: Path, offset: int, *, to_eof: bool = False
+) -> tuple[bytes, int, int, int] | None:
+    """Read the bounded proof window, or deliberately widen it to EOF."""
     context_start = max(0, offset - MARKED_SERIAL_HEAD_CONTEXT_BYTES)
     read_start = max(0, context_start - MARKED_SERIAL_RENDER_LOOKBEHIND_BYTES)
     try:
@@ -153,29 +162,61 @@ def _read_marked_serial_window(serial_log: Path, offset: int) -> tuple[bytes, in
             size = os.fstat(serial.fileno()).st_size
             if offset <= 0 or offset > size:
                 return None
-            read_end = min(size, offset + MARKED_SERIAL_SEAM_SLACK_BYTES)
-            read_size = min(MARKED_SERIAL_CONTEXT_READ_BYTES, read_end - read_start)
+            read_end = size if to_eof else min(size, offset + MARKED_SERIAL_SEAM_SLACK_BYTES)
+            read_size = read_end - read_start
+            if not to_eof:
+                read_size = min(MARKED_SERIAL_CONTEXT_READ_BYTES, read_size)
             serial.seek(read_start)
-            return serial.read(read_size), read_start
+            return serial.read(read_size), read_start, read_end, size
     except OSError:
         return None
 
 
-def _rendered_mark_boundary(rendered: str, text: str, match: re.Match[str]) -> int | None:
-    """Locate the first marked line inside one complete rendered block.
+def _render_marked_window(
+    raw_window: bytes, read_start: int, context_start: int, offset: int
+) -> tuple[str, int, int]:
+    """Render one byte window and derive the seam from the render of its raw prefix.
 
-    ``read_serial`` renders the marked suffix independently, so its first nonempty line is the
-    stable hand-off between the two views. A line outside the matched block means the block is
-    wholly before the mark and must not be used to discard marked output.
+    The prefix length is a property of the bytes before the mark. Guest text cannot move the
+    seam by repeating a word that happens to occur inside a matched password block.
     """
-    leading_newlines = len(text) - len(text.lstrip("\n"))
-    first_line = next((line for line in text.split("\n") if line), "")
-    if not first_line:
-        return None
-    at = rendered.rfind(first_line, match.start(), match.end())
-    if at < 0:
-        return None
-    return at - leading_newlines
+    start = _safe_render_start(raw_window, context_start - read_start)
+    mark_start = max(start, _safe_render_start(raw_window, offset - read_start))
+    rendered = render_serial(raw_window[start:])
+    raw_prefix = raw_window[start:mark_start]
+    render_prefix = render_serial(raw_prefix)
+    # The renderer strips every trailing LF from its final view. Those LFs are still separators
+    # in the full window when later bytes follow, so advance the byte-derived seam by exactly
+    # the finalisation it removed. No guest substring search is involved.
+    trailing_lfs = len(raw_prefix) - len(raw_prefix.rstrip(b"\n"))
+    return rendered, len(render_prefix) + trailing_lfs, start
+
+
+def _marked_block_crossing(
+    rendered: str, boundary: int
+) -> tuple[re.Match[str], bool] | None:
+    """Return the matched block containing the byte-derived seam, if any."""
+    for match in _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.finditer(rendered):
+        # A block that starts exactly at the seam is entirely in the marked text, where the
+        # ordinary line redactor handles it. Only bytes rendered before the seam make it a
+        # straddling block that needs the cross-window shield.
+        if match.start() < boundary <= match.end():
+            return match, boundary < match.start("password")
+    return None
+
+
+def _bounded_marked_window_is_conclusive(
+    rendered: str, boundary: int, *, read_end: int, size: int
+) -> bool:
+    """Whether the bounded render proves no block can straddle the seam beyond its end.
+
+    EOF is conclusive by definition. Otherwise the render must expose at least one complete
+    block's remaining width after the seam; a shorter suffix can be all CR or an unfinished
+    escape, which consumes raw bytes without producing the text that would expose a straddle.
+    """
+    if read_end >= size:
+        return True
+    return max(0, len(rendered) - boundary) >= MARKED_SERIAL_BLOCK_RENDER_CHARS
 
 
 def _text_after_marked_block_password(text: str, *, mark_before_password: bool) -> str:
@@ -192,12 +233,13 @@ def redact_marked_serial_text(text: str, *, serial_log: Path, mark: str) -> str:
     """Redact a password block when the mark splits any part of it.
 
     A mark is a byte offset into a live log; make_mark is EOF-anchored, but vmscreen also accepts
-    --from-offset, so it can land anywhere in the producer's sentence-or-password block. Render a
-    bounded window across the mark ONCE, then run the existing line-anchored redactor over it. The
-    seam is never created by gluing separately rendered strings. When a complete block crosses the
-    mark, the marked text supplies the remainder after its password line. Missing context, an
-    unavailable vmscreen import and every other ambiguity fall back to plain redaction: secrecy
-    handling never turns a readable marked log into a failed call.
+    --from-offset, so it can land anywhere in the producer's sentence-or-password block. The seam
+    comes from rendering the raw bytes before the mark, never from searching guest text. An
+    ordinary poll uses the bounded window; when that window cannot prove a straddling block is
+    absent, it widens to EOF and renders that once. When a complete block crosses the mark, the
+    marked text supplies the remainder after its password line. Missing context, an unavailable
+    vmscreen import and every other ambiguity fall back to plain redaction: secrecy handling never
+    turns a readable marked log into a failed call.
     """
     redacted_text = redact_first_boot_root_password(text)
     try:
@@ -207,32 +249,44 @@ def redact_marked_serial_text(text: str, *, serial_log: Path, mark: str) -> str:
     window = _read_marked_serial_window(Path(serial_log), offset)
     if window is None:
         return redacted_text
-    raw_window, read_start = window
+    raw_window, read_start, read_end, size = window
 
     context_start = max(0, offset - MARKED_SERIAL_HEAD_CONTEXT_BYTES)
-    start = _safe_render_start(raw_window, context_start - read_start)
     try:
-        rendered = render_serial(raw_window[start:])
+        rendered, boundary, start = _render_marked_window(
+            raw_window, read_start, context_start, offset
+        )
     except (ImportError, UnicodeError, ValueError):
         return redacted_text
 
-    for match in _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.finditer(rendered):
-        boundary = _rendered_mark_boundary(rendered, text, match)
-        if boundary is None and not text:
-            password_bytes = match.group("password").encode("utf-8")
-            if raw_window[: offset - read_start].endswith(password_bytes):
-                boundary = match.end()
-        if boundary is None or not (match.start() <= boundary <= match.end()):
-            continue
-        mark_before_password = boundary < match.start("password")
-        after_password_line = _text_after_marked_block_password(
-            text, mark_before_password=mark_before_password
-        )
-        return (
-            FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
-            + redact_first_boot_root_password(after_password_line)
-        )
-    return redacted_text
+    crossing = _marked_block_crossing(rendered, boundary)
+    if crossing is None:
+        if _bounded_marked_window_is_conclusive(
+            rendered, boundary, read_end=read_end, size=size
+        ):
+            return redacted_text
+        widened = _read_marked_serial_window(Path(serial_log), offset, to_eof=True)
+        if widened is None:
+            return redacted_text
+        raw_window, read_start, read_end, size = widened
+        try:
+            # Widening only appends bytes after the old window end. The raw prefix and its seam
+            # are unchanged, so only the complete evidence window needs another render.
+            rendered = render_serial(raw_window[start:])
+        except (ImportError, UnicodeError, ValueError):
+            return redacted_text
+        crossing = _marked_block_crossing(rendered, boundary)
+        if crossing is None:
+            return redacted_text
+
+    _match, mark_before_password = crossing
+    after_password_line = _text_after_marked_block_password(
+        text, mark_before_password=mark_before_password
+    )
+    return (
+        FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+        + redact_first_boot_root_password(after_password_line)
+    )
 
 
 class TextEngineError(ConsoleError):
