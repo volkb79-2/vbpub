@@ -5506,6 +5506,39 @@ Required additions (shape, not implementation):
 3. The state it writes must be resumable **without** the helper: today `resume-read.sh <role>` already is that
    reader, so the prompt should name it rather than duplicate its content.
 
+## AGC-85 — `agctl estate` reports a LIVE gate slot as `LEASES 0: none`, because `sources.py` reads `/proc/locks` — the method AGC-56 already proved unusable
+
+**State: OPEN — measured 2026-12-23, during a peer escalation from `vbpub-rollback`.**
+
+**The measurement, and it is the whole ticket.** `agctl`'s estate header line read `LEASES 0: none` while
+`remote-gate.sh status --occupancy r1002` reported `r1002 slot2: HELD pid=2224891 run=rgw-20261222T232013-
+p2224891-r2-r1002 … pid-state=present` and r1002 carried a lane container `Up 3 hours`. **The same host, the
+same minute, two contradictory answers — one of them mine.**
+
+**The cause is a KNOWN one that this code still uses.** `sources.py:7-12,31,135` reads `/proc/locks` and
+matches on `(device, inode)` via `LockTable.state_of` (`:76-92`). For `r1002.slot2` (`dev fd:00`, inode
+30061904) there are **0 matching lines in `/proc/locks`** while the flock IS held — exactly AGC-56's
+finding, recorded in this file 2026-12-16: *"`grep` on `/proc/locks` will tell you it is free when it is
+not"*, and `flock -n "$slotfile" true` is the cheap sound read (`remote-gate.sh:42,124`).
+
+**Why this matters beyond one wrong line.** The estate header is INJECTED INTO EVERY SESSION's context by
+the PostToolUse hook. A false `LEASES 0: none` therefore tells the whole estate a host is idle when a lane
+holds a slot — and my own incorrect `FREE` scan ran mid-investigation and came within one step of being
+relayed to the peer as four free r1002 slots. AGC-56 solved the general problem in `remote-gate.sh` and
+wrote the trap into its header, **but the agctl reader was left on the unusable method**.
+
+**Fix shape (judgement, not prescription — see AGC-55's third precondition):** read occupancy the way
+`remote-gate.sh` does (`flock -n` per slot, dropped at once), or read the holder RECORD only and report
+`held`/none separately from `unknown`. Never print `none` when the method could not decide: the header
+already has an `UNKNOWN` state for sources that fail, and a false "0 held" is worse than an honest unknown.
+
+**Witness:** a fixture with a provably-held flock on a slot file must render its host as held; the same
+fixture with a free flock must render free. The current code fails the first and my `/proc/locks` probe
+pre-passed it (0 matches), so the test must use `flock` on a child process, not a static lock file.
+
+**Cross-refs:** AGC-56 (`d72ca0dbf`, the general defect and the sound method), AGC-30 (per-HOME
+reconciliation, still open). Raised by a consumer question, which is the cheapest kind of bug report.
+
 **Witness a fix must satisfy:** in a scratch state dir, the prepare-only mode must (i) create all four payload
 files, (ii) start NO process (`pgrep -af compact-resume` empty after the call), (iii) print a runnable command
 line, and (iv) leave the pane's own input untouched. A test that only checks the four files exist is satisfied
