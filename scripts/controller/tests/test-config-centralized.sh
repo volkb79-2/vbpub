@@ -69,6 +69,12 @@ TEST_SEAM_KEYS = {
     "CONTROLLER_GATE_PSI_FILE",
     "RELEASE_PSI_FILE",
     "CLAUDE_JOB_CLAUDE",
+    # CTL-158 added the ctl-doctor resolution seam and never registered it here, so the
+    # first-ever run of this check (the run-suite shellcheck gate had exited before any
+    # test) reported `ctl-doctor.sh:107` as an inline default. It is a seam by the class
+    # definition: `test-ctl-doctor.sh:92` and `:515` both SET it to a literal path, and no
+    # real run depends on the fallback's value.
+    "AGCTL_RESOLVE_CMD",
 }
 ALLOWLISTED = PLATFORM_KEYS | TEST_SEAM_KEYS
 
