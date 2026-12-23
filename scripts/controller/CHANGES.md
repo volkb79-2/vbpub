@@ -6,6 +6,16 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Filed CTL-163: a dead `main` controller still gets special persistence and overseer status (2026-12-23)
+- The `main` role has been dead since 2026-11-24 (both sessions titled `vbpub-main-controller` last
+  wrote then), yet `plan_path()`/`resolve_handoff()` give it a different plan/HANDOFF location
+  (`<state>/../plan.yaml`, `<state>/HANDOFF.md`) than every project role (`<state>/<role>/…`),
+  `resolve_plan_role()` makes an unconfigured session BE main, and `ROLE_RULE` tells every session it
+  has a main controller to message. Filed CTL-163 (controller) + AGC-87 (agctl) with the fix shape,
+  the migration of the stale root artifacts, and witnesses — NOT built here (it is a refactor whose
+  reader and forced-yield allow-list must move together). Report:
+  `.controller-state/agctl/reports/MAIN-ROLE-STALE-REFERENCES-2026-12-23.md`.
+
 ### The hook's staleness notes NAME the handover they read, so a wrong role is visible (CTL-161, 2026-12-23)
 - **A `CTX_ROLE`-less pane was told MAIN's frozen HANDOVER was its own.** `resolve_plan_role()` falls
   back to `main` when no carrier is set, so `handoff_note()` (PreCompact) and the `STALE STATE` block in

@@ -5714,3 +5714,62 @@ turns a silent misreport into a visible one, which is the safety half.
 **Related:** AGC-41 (role-specific handover), CTL-127 (the same carrier gap on the forced-yield plan
 path, `6f187a4cc`), `hooks/ctx-hooks.py` (`resolve_plan_role`, `resolve_handoff`, `handoff_note`,
 `pressure_note`).
+
+## CTL-163 — a `main` controller has been dead since 2026-11-24, but the tooling still gives the `main` ROLE special persistence and an overseer status no other controller has
+
+**State: OPEN.** Raised by operator 2026-12-23: *"a `main` could exist, but it would be a controller
+like every other, just having different tasks. no special deviating persistence,… from how other
+controllers work."* Inventory + evidence: `.controller-state/agctl/reports/MAIN-ROLE-STALE-REFERENCES-2026-12-23.md`.
+
+**Liveness, measured.** Sessions `2bd3b531` and `a94bc0e7` are the only ones ever titled
+`vbpub-main-controller`; **both last wrote 2026-11-24** (29 days dead). No live `main` in the peer set.
+`.controller-state/` has **12 derived project roles with a `STATE.md`** and **no `main/STATE.md`**.
+So `main` persists via an OLD layout the per-role migration superseded but never removed.
+
+**Special PERSISTENCE (the operator's target), all in `hooks/ctx-hooks.py` + `resume-read.sh`:**
+- `plan_path()` `:510` — main's plan is `<state>/../plan.yaml` (repo-root `plan.yaml`, 85 KB,
+  untracked); every project role's is `<state>/<role>/plan.yaml`.
+- `resolve_handoff()` `:589` — main's handoff is `<state>/HANDOFF.md` (root, 248 KB, frozen
+  2026-12-12); every project role's is `<state>/<role>/HANDOFF.md`.
+- `resolve_plan_role()` `:536` — **an unconfigured session IS `main`** (`return "main","default"`).
+  This is the root of CTL-161: a carrier-less project controller was handed main's frozen handoff.
+- `derived_project_roles()` `:1392` — excludes `"main"` from the role enumeration.
+- `resume-read.sh` `read_main()` `:455-470`, `role_names()` `:587`, `--prime` refusal `:655`, the
+  main-is-coordinator read shape and its 16,700 B budget `:84-119`.
+- `ctl-hygiene.sh:365-370` — main's decisions read prints root `operator-decisions.md` instead of a
+  `<role>/DECISIONS.md`.
+
+**Special DUTY (overseer text):** `ROLE_RULE` `:353-361` tells EVERY session "Your main controller is
+{main} (SendMessage)" and prints a "MAIN CONTROLLER" slice list — a boss that no longer exists;
+`read_order()` `:1461` prints "HANDOVER LIST OF THE MAIN CONTROLLER". Merge coordination itself is
+NOT a special mechanism (every role merges `--no-ff` under a lane); it was a DUTY in main's PRIME.
+
+**Stale on-disk artifacts:** root `.controller-state/HANDOFF.md` (2026-12-12), root `plan.yaml`
+(2026-12-13, untracked), root `operator-decisions.md` (2026-12-18), `PROGRAM-2026-11-24/`
+(PRIME-main-controller.md, PROGRAM.md, PLAN-*.md), an empty `.controller-state/main/` (only
+accept19g/briefs/logs/reports, no STATE.md, no HANDOFF.md).
+
+**Fix shape (NOT a string delete — plan_path/resolve_handoff are the ONE derivation shared by the
+reader and the forced-yield allow-list, so read+write must move together):**
+1. Give `main` the SAME persistence contract as any role: `<state>/main/plan.yaml` +
+   `<state>/main/HANDOFF.md` + `<state>/main/STATE.md`. Drop the `role=="main"` branches in
+   `plan_path`/`resolve_handoff`/`derived_project_roles`.
+2. `resolve_plan_role()` must NOT fall back to `main`; a missing carrier should resolve to an
+   explicit "unconfigured" (or refuse in the state-changing paths), so no unconfigured session is
+   handed another role's material. (This also closes CTL-161's carrier half.)
+3. Re-point `read_main` to the uniform `<state>/main/` slices; retire or relocate `PROGRAM-*/` and
+   `operator-decisions.md` (decide: main's, or estate-wide reference?) — operator's call.
+4. Migrate the on-disk files; do NOT delete the 248 KB root HANDOFF until its content is preserved
+   (prune by DURABLE HOME, not by byte count).
+5. Change the overseer text (B-category) to name `main` as "a controller that owns merge
+   coordination", not an authority every session messages.
+
+**Witness a fix must satisfy.** (a) `plan_path(main)` == `<state>/main/plan.yaml` and
+`resolve_handoff(main)` == `<state>/main/HANDOFF.md`, identical in SHAPE to any project role — one
+test drives both a project role and `main` and asserts the same derivation. (b) A carrier-less session
+resolves to "unconfigured", NOT `main`, and the pre-compact note cites no other role's file (this is
+CTL-161's witness, asserted with `main` as the specific failure). (c) No root `HANDOFF.md`/`plan.yaml`
+is read once the migration lands; the archived copies are named. (d) The `ROLE_RULE` text no longer
+instructs a session to message "your main controller" when no `main/STATE.md` exists.
+
+**Cross-repo:** the agctl-facing half is **AGC-87**; this ticket owns `scripts/controller/**`.

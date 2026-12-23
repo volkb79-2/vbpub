@@ -5631,3 +5631,35 @@ rediscovery.
 land in ONE commit; and a helper that would commit fewer than all named paths refuses, naming the one
 it dropped. Positive control: today's bare `git commit --only` over the same inputs commits only the
 modified file and returns success — the silent-drop this closes.
+
+## AGC-87 — agctl must treat `main` as an ordinary controller role: no special plan/HANDOFF location, no "overseer" everyone reports to
+
+**State: OPEN.** The agctl half of **CTL-163** (operator, 2026-12-23: a `main` "would be a controller
+like every other, just having different tasks… no special deviating persistence"). Inventory:
+`.controller-state/agctl/reports/MAIN-ROLE-STALE-REFERENCES-2026-12-23.md`.
+
+**What agctl does today (special-casing `main`):** `resolve_plan_role` / `plan_path` / `resolve_handoff`
+live in `scripts/controller/hooks/ctx-hooks.py` (CTL-163 owns that file), but agctl CONSUMES the
+result through its `estate`, `ctl` and `resume-read` surfaces and must make the same judgment:
+- `agctl estate`/`resume-read` advertise roles; the `main` role is special-cased (a distinct read, a
+  distinct plan/HANDOFF path, a "MAIN CONTROLLER" slice list) that no project role has.
+- Any agctl verb that resolves a role (relaunch, status, decisions) must resolve `main` like any other.
+
+**The migration this ticket must land, from agctl's side:**
+1. Once CTL-163 gives `main` `<state>/main/{plan,HANDOFF,STATE}`, agctl's role discovery/slices must
+   present it exactly as a project role — `main (vbpub-main-controller)` beside `agctl (vbpub-agctl)`,
+   same slice shape, same caps.
+2. `agctl`'s decision surface must not special-case main's `operator-decisions.md`; a role's decisions
+   are `<role>/DECISIONS.md` (decide with the operator whether the root file is main's or estate-wide).
+3. Remove any "message the main controller" guidance from agctl-shipped skills (the
+   `controller-handover` skill and installed copies under `~/.claude/skills` / `~/.agents/skills`).
+
+**Not built here:** the CTL-163 code change is the owner (it edits `scripts/controller/**`); this
+ticket is the agctl-side acceptance and the skill-text half. They land together, because a role that
+is special in ONE of reader/tool/allow-list is the AGC-43 defect class.
+
+**Witness.** `agctl estate --json` lists `main` among the roles with the SAME fields as any project
+role; a fresh session whose role resolves to `main` gets the identical `resume-read main` slice shape
+(no PROGRAM-*/PRIME-main-controller.md-only path); the controller-handover skill contains no
+"message your main controller" line. Positive control today: the slice list differs and `ROLE_RULE`
+names a main overseer.
