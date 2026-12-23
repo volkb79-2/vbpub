@@ -5940,6 +5940,34 @@ main's list) green.
 **Cross-repo:** the skill is packaged in agctl (`agctl/src/agctl/skills/`); the engine is
 `scripts/controller/**`.
 
+## CTL-169 — the SessionStart hook and `resume-read.sh` answered DIFFERENTLY about which handover block is newest: the hook announced the OLDEST to a newest-first handover (FIXED 2026-12-23)
+
+**Found while verifying CTL-168's SessionStart text — it was visible in this very session's own
+greeting.** The hook printed `Newest handover: … ## RESUME HERE #2 — 2026-12-23T11:4xZ` while
+`.controller-state/harness-audit/HANDOFF.md` holds **#10** newest-first and `resume-read.sh
+harness-audit` served #10. A successor following the hook's read order starts from the OLDEST
+handover it has — in this estate, a morning block instead of the current one.
+
+**Cause.** `ctx-hooks.py:read_order` selected `heads[-1]`: the LAST `## RESUME HERE #N` in the
+window, which is the newest only in a handover that APPENDS. `resume-read.sh:resume_block` selects
+the HIGHEST `#N` and says why in its own comment — *"a handover that lists newest-first is as
+legitimate as one that appends, and '#N is newest' is the block's own claim"*. The verb that the
+nudge and forced-yield path both call now takes the same answer.
+
+**Why no test caught it.** Every `test-ctx-hooks.sh` fixture APPENDED (`#1` then `#2`), so append and
+prepend are indistinguishable to them; the existing assertion `contains 'RESUME HERE #2'` was
+therefore satisfied by the bug. Added a NEWEST-FIRST fixture.
+
+**Fix.** `read_order` parses each heading's number (`RESUME_BLOCK_RE`) and takes `max(...)`, falling
+back to the old `heads[-1]` behaviour only when no heading carries a number. Mutant-proven: the HEAD
+hook on a prepended fixture selects `#1`/`PREPEND-OLDEST-MARKER`; the fixed hook selects
+`#9`/`PREPEND-NEWEST-MARKER`, and `resume-read.sh` serves the newest on the same file.
+
+**Witness note (a defect found in my own first attempt).** The reader-agreement check first pointed
+at `$ROOT/scripts/controller/resume-read.sh`, and the fixture `$ROOT` is a bare temp dir with no
+`scripts/`, so the check could never have run — a vacuous assertion that would have "passed" as a
+`grep -c 0` guard. It now names the REAL repository reader and asserts its presence first.
+
 ## CTL-164 — `ctl compact` and `ctl persistence` read DIFFERENT DECISIONS files for a topic invoked with a session dir (root-literal vs `base/`), so the same receipt reports two decision surfaces (FIXED 2026-12-23)
 
 **State: FIXED 2026-12-23** (commit in this series; the measurement below is what the fix was
