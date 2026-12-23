@@ -5719,6 +5719,31 @@ path, `6f187a4cc`), `hooks/ctx-hooks.py` (`resolve_plan_role`, `resolve_handoff`
 
 ## CTL-163 — a `main` controller has been dead since 2026-11-24, but the tooling still gives the `main` ROLE special persistence and an overseer status no other controller has
 
+**PROGRESS 2026-12-23 (3 of ~7 slices shipped, each ancestor-verified on origin/main):**
+- `1c1dcfa32` **plan family**: `plan_path`/`plan_file_for` give EVERY role `<state>/<role>/plan.yaml`;
+  a plan-file WRITE is now admitted only for the role's OWN plan (AGC-43 re-armed: the old cross-role
+  residual under the state dir was an accident of main's out-of-tree location and is now DENIED).
+- `5a939c59a` **handover + role_base**: main's handoff is `<state>/main/HANDOFF.md`; ONE selection
+  predicate (`STATE.md`) for every role; `read_main` fallback moved out of the state root.
+- `36f0c75de` **decisions** (operator decision 2026-12-23): the root `operator-decisions.md` is
+  FROZEN at `<state>/main/DECISIONS-FROZEN-ARCHIVE.md` (measured CONTAMINATED: 152,249 B, 123
+  sections, ~14 projects); a NEW main writes its own `<state>/main/DECISIONS.md`. Per-project data
+  extracted ADVISORY+byte-exact to `<state>/main/operator-log-extract/` (15 project files + a 51-section
+  hand-review file). The contamination SOURCE was the packaged `controller-handover` skill telling every
+  controller to append to the shared root log — corrected, installed (`agctl skills install`), and
+  `skills check` shows both paths `current`. Hygiene's D1 exception is gone: `decision_roots` asks
+  the authority whether a role's read carries a `decision_file` slice instead of naming `main`.
+
+**STILL OPEN:** (a) `resolve_plan_role` must stop defaulting a carrier-less session to `main` (A3,
+CTL-161's carrier half; the recorded-role carrier lands with it); (b) role enumerations that EXCLUDE
+`main` (`ctx-hooks:derived_project_roles`, `ctl-hygiene:controller_roles`, `resume-read:role_names`,
+`ctl-new`'s `main` refusal); (c) `slice_lineup` still gives main the old MAIN_SLICES set and `read_main`
+is still a distinct read shape — unify them, which ALSO makes D1 measure main's own DECISIONS with no
+further edit; (d) the overseer prose (`ROLE_RULE`, `read_order`) and the ~40 prose sites (BRIEF-TEMPLATE,
+AGENTS.md, DESIGN-GUIDE, CONSUMERs, CONTROLLER-PRIMER); (e) the root `HANDOFF.md` (248 KB) and
+`plan.yaml` (85 KB) are still in place — migrate PRESERVE-FIRST; **DO NOT delete `PROGRAM-2026-11-24/`**
+(wired for EVERY role via `.env.controller:384`).
+
 **State: OPEN.** Raised by operator 2026-12-23: *"a `main` could exist, but it would be a controller
 like every other, just having different tasks. no special deviating persistence,… from how other
 controllers work."* Inventory + evidence: `.controller-state/agctl/reports/MAIN-ROLE-STALE-REFERENCES-2026-12-23.md`.
