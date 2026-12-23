@@ -839,8 +839,11 @@ Add these fields to an otherwise complete target config:
 
 A token-bound marker certifies only that the producer's matching customScript
 attempt completed; it is not a stage-two or full-install proof.
-For a producer whose marker is intentionally presence-only, omit `attemptToken`
-and keep only `completionMarker`.
+`attemptToken` may be omitted ONLY for a generic opaque producer, whose marker
+then keeps its documented presence-only meaning. A **Debian-v2** marker is
+always token-bound: omitting `attemptToken` there is refused at submission
+(`install-host.py`, "a presence-only marker cannot certify this attempt"),
+because such a marker must certify a specific installer attempt.
 
 The rationale for this producer/consumer boundary is in
 [`DESIGN-GUIDE.md`](DESIGN-GUIDE.md).
