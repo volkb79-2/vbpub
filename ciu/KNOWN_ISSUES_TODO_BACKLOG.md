@@ -9892,15 +9892,31 @@ A test that runs a failing command **with non-empty stderr** under `check=True` 
 found in `cmd_str`.** The existing test fails exactly there, so the new one must be built so that
 keeping the mutant RED is unavoidable:
 
-- put the marker on **stdout of a second command**, or generate it at runtime
-  (`sh -c 'printf %s "$0" >&2; exit 1' <marker>`) so the joined `cmd_str` does not contain it, OR
+- keep the marker **out of the argv entirely** — put it in a FILE's content and `cat` it to stderr
+  (`sh -c 'cat ./marker.txt >&2; exit 1'`), which is the only shape where the marker text exists
+  NOWHERE in `cmd_str`; OR
 - assert on a shape the mutant cannot produce: `"\nstderr:\n" in msg` — the mutant emits no
   newline-prefixed `stderr:` header at all, and that literal can never appear in `cmd_str`; and
 - assert the **tail bound** separately (25 lines on stderr → exactly the last 20 survive), which is
   the other half this entry is about.
 
-Recommended: keep `test_error_message_contains_stderr` (it still pins something cheap) but make its
-marker runtime-generated so it is a real oracle, and add the `"\nstderr:\n"` shape assertion.
+**CORRECTED 2026-12-23T02:17Z — my first recommendation here was WRONG and I measured it instead of
+shipping it.** I had suggested a runtime-generated marker (`sh -c 'printf %s "$0" >&2; exit 1' <marker>`)
+"so the joined `cmd_str` does not contain it." **It does contain it:** `$0` arrives as an ARGV ELEMENT,
+and `cmd_str = " ".join(cmd)` (`procutil.py:163`) joins argv. So that marker is in the message on BOTH
+arms, and still proves nothing — the same disease as the original test, one indirection further out.
+Simulated all three shapes against both arms (`or ""` vs `and ""`), measured:
+
+| test shape | `marker in msg`, production | `marker in msg`, mutant | distinguishes? |
+|---|---|---|---|
+| literal marker inside `sh -c` string (the EXISTING test) | True | **True** | **no** |
+| marker via `$0` / any other ARGV element (my first suggestion) | True | **True** | **no** |
+| marker in a FILE's content, `cat`ed to stderr | True | **False** | **yes** |
+
+**The rule this yields: the marker must exist NOWHERE in argv, not merely be generated at runtime.**
+The `"\nstderr:\n"` header assertion distinguishes for every shape above, because that literal is
+constructed inside the message and can never be joined in from argv — so asserting the HEADER is the
+stronger oracle even when the marker cannot be kept out of argv.
 **A green that would also pass on the mutant is not a fix — verify by reverting `or ""` to `and ""`
 and watching the new test go RED.**
 
@@ -10009,6 +10025,19 @@ kwarg right but loses the redirect.
 
 Note the timeout half: the `if not json_output` arm (`:2242-2243`) has NO timeout, so a test that
 drives the true branch also pins that the child stays bounded (`_CLEANUP_CHILD_TIMEOUT_SECONDS`).
+
+**CORRECTED 2026-12-23T02:18Z — "also pins" was WRONG; the timeout needs its OWN assertion.**
+I simulated a consumer that counts JSON documents on stdout, on both arms: production yields **1**
+document; the mutant yields **NOT PARSEABLE** (the child's chatter precedes the document). The
+stdout-parse assertion therefore covers the kwarg AND the redirect — a future bug that keeps the kwarg
+right but writes captured stdout back to `sys.stdout` produces the *same* unparseable observation, so
+one test catches both. **But it does NOT see the timeout at all:** a regression that keeps capture and
+correct stdout while dropping `timeout=_CLEANUP_CHILD_TIMEOUT_SECONDS` leaves stdout a clean single
+document and the test green. So the package owes TWO assertions, and the second must be a recorded
+`run_cmd` call carrying `timeout == worktree._CLEANUP_CHILD_TIMEOUT_SECONDS` (the existing
+`test_json_cleanup_child_keeps_prose_off_stdout` at `test_ciu_worktree.py:4857-4861` already asserts
+this shape at the `_run_cleanup_child` level; the new test must assert it on the LEFTOVER path, where
+the mutant's `False` arm picks the untimed `subprocess.run` instead).
 
 **Verify RED:** change 8975's `if _json_output` to a literal `False` and watch the new test fail.
 Do NOT verify by deleting the kwarg — that changes two things at once.
