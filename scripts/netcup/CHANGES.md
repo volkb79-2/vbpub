@@ -19,9 +19,10 @@ All notable changes to scripts/netcup are recorded here.
   markers retain best-effort reattach. The README's `attemptToken` example now
   uses a validator-accepted 32-hex value and shows that presence-only markers
   omit the key.
-- 2026-12-22: debian-install-v2 bundles now return
-  `<state_dir>/customscript_done` as `completionMarker` plus an all-zero
-  `attemptToken` replacement anchor. Netcup materializes one fresh 32-hex token
+- 2026-12-22: debian-install-v2 bundles now return the fixed
+  `/var/lib/vbpub/customscript-complete` path as `completionMarker`, independent
+  of `state_dir`, plus an all-zero `attemptToken` replacement anchor. Netcup
+  materializes one fresh 32-hex token
   immediately before every wizard, file-driven, or direct payload submission,
   substitutes it into the generated launcher, and monitors with that token. A
   saved bundle re-run therefore carries a different token; a round-7 bundle's

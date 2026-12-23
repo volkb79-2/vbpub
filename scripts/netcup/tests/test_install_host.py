@@ -1918,7 +1918,10 @@ def test_foreign_attempt_marker_does_not_complete_an_earlier_failed_attempt(
     def launcher_source(bundle):
         tokens = shlex.split(bundle)
         python_index = tokens.index("python3")
-        return tokens[python_index + 2]
+        return tokens[python_index + 2].replace(
+            "/root/custom_script*",
+            str(tmp_path / "custom_script*"),
+        )
 
     class Response:
         def __init__(self, source):
@@ -2253,6 +2256,36 @@ def _debian_v2_bundle(install_host_mod, monkeypatch, state_dir, *, attempt_token
     )
 
 
+def _round7_bundle(install_host_mod, monkeypatch, state_dir, *, attempt_token):
+    """Return the historical launcher shape while retaining a valid v2 config."""
+    bundle = _debian_v2_bundle(
+        install_host_mod,
+        monkeypatch,
+        state_dir,
+        attempt_token=attempt_token,
+    )
+    marker = state_dir / "customscript_done"
+    launcher = (
+        "import glob, json, os, sys\n"
+        f"marker = {str(marker)!r}\n"
+        f"attempt_token = {attempt_token!r}\n"
+        "stage1_marker = os.path.join(os.path.dirname(marker), 'stage1_done')\n"
+        "state_path = os.path.join(os.path.dirname(marker), 'state.json')\n"
+        "stage2_done = os.path.join(os.path.dirname(marker), 'stage2_done')\n"
+        "sentinel = os.path.join("
+        "os.path.dirname(marker), 'stage2_installer_complete')\n"
+    )
+    tokens = shlex.split(bundle["customScript"])
+    python_index = tokens.index("python3")
+    tokens[python_index + 2] = launcher
+    return {
+        **bundle,
+        "customScript": shlex.join(tokens),
+        "completionMarker": str(marker),
+        "attemptToken": attempt_token,
+    }
+
+
 def test_file_driven_v2_marker_without_anchor_is_refused_before_authentication(
     install_host_mod, tmp_path, monkeypatch, capsys, fake_client
 ):
@@ -2379,7 +2412,7 @@ def test_round7_saved_bundle_token_is_only_a_replacement_anchor(
 ):
     state_dir = tmp_path / "bootstrap"
     state_dir.mkdir()
-    legacy_bundle = _debian_v2_bundle(
+    legacy_bundle = _round7_bundle(
         install_host_mod,
         monkeypatch,
         state_dir,
@@ -2388,6 +2421,13 @@ def test_round7_saved_bundle_token_is_only_a_replacement_anchor(
     bundle_path = tmp_path / "round7-bundle.json"
     bundle_path.write_text(json.dumps(legacy_bundle), encoding="utf-8")
     producer_module = install_host_mod._producer_customscript_module(str(bundle_path))
+    assert producer_module.customscript_attempt_contract(
+        legacy_bundle["customScript"]
+    ) == (
+        legacy_bundle["completionMarker"],
+        legacy_bundle["attemptToken"],
+        str(state_dir),
+    )
     minted = iter(("d" * 32, "e" * 32))
     monkeypatch.setattr(producer_module.secrets, "token_hex", lambda _digits: next(minted))
 
@@ -2411,7 +2451,15 @@ def test_round7_saved_bundle_token_is_only_a_replacement_anchor(
     assert first_script != second_script
     assert install_host_mod._generated_attempt_contract(
         first_script, source=str(bundle_path), required=True
-    )[1] == first_token
+    ) == (
+        legacy_bundle["completionMarker"],
+        first_token,
+        str(state_dir),
+    )
     assert install_host_mod._generated_attempt_contract(
         second_script, source=str(bundle_path), required=True
-    )[1] == second_token
+    ) == (
+        legacy_bundle["completionMarker"],
+        second_token,
+        str(state_dir),
+    )

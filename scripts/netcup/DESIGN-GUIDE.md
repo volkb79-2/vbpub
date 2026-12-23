@@ -60,9 +60,10 @@ Netcup only expands the provider-neutral
 `{{CONTROLLER_SSH_PUBKEY}}` marker and optionally waits for a declared
 `completionMarker`. A marker is usable because its producer writes it after the
 remote work it certifies has finished; a file that also controls whether that
-work runs is not a completion marker. Debian-v2 declares `customscript_done`,
-written by the outer customScript after its bootstrap exits successfully, and
-binds the pathname to a launch-time attempt token. The bundle field is an
+work runs is not a completion marker. Debian-v2 declares the fixed
+`/var/lib/vbpub/customscript-complete` path, written by the outer customScript
+after its bootstrap exits successfully, and binds the pathname to a launch-time
+attempt token. The bundle field is an
 all-zero replacement anchor, not the identity of a launch. Netcup replaces it
 with one fresh 32-hex token immediately before each wizard or file-driven
 submission, monitors with that token, and refuses a generated Debian-v2 marker
@@ -201,8 +202,9 @@ later installation. A producer may declare a generic completion marker; only
 after that marker is observed can `--local-controller-key remove` delete the
 local key. Failure to observe it exits 1 and always retains the key, so the
 operator can inspect the host. The marker's meaning is still the producer's:
-Debian-v2's `customscript_done` proves its outer customScript succeeded, not
-that stage two ran. Without the marker, the key remains for diagnosis and reuse.
+Debian-v2's fixed `/var/lib/vbpub/customscript-complete` marker proves its outer
+customScript succeeded, not that stage two ran. Without the marker, the key
+remains for diagnosis and reuse.
 The remote key policy is not a Netcup concern.
 
 Ctrl-C is not a terminal provider state, so it cannot supply a completion

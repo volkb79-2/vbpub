@@ -654,10 +654,13 @@ saved bundle is reused, executions overlap, or a retry's bootstrap never starts.
 A stale copy is removed before the download, so failed inspection, fetching,
 installer execution, or outer cleanup cannot leave a false success.
 
-Round-7 saved bundles used a random bundle token. Migration is deliberately
-consumer-side: both new zero-anchor and old random-token bundles are accepted as
-templates and materialized on each new launch. A hoster that executes a legacy
-saved command directly, without materializing it, remains outside this guarantee;
+Round-7 saved bundles used a random bundle token and derived their installer
+evidence paths from `dirname(marker)`. Migration is deliberately consumer-side:
+both new zero-anchor and old random-token bundles are accepted as templates and
+materialized on each new launch. The contract derives the legacy state directory
+the same way, while a current launcher that references `state_dir` still requires
+its explicit string-literal assignment. A hoster that executes a legacy saved
+command directly, without materializing it, remains outside this guarantee;
 that file must be regenerated or materialized before use.
 The outer preflight also removes a stale `stage1_done` unless completed-install
 state or markers prove the prior install already finished. Its state predicate
