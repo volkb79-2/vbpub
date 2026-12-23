@@ -240,6 +240,22 @@ def test_marked_serial_password_shield_does_not_join_lookalike_context(tmp_path,
     assert redacted == expected
 
 
+def test_marked_serial_password_shield_falls_back_when_vmscreen_is_unavailable(monkeypatch, tmp_path):
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    text = first_boot_password_block()
+    serial_log.write_text(text)
+    mark = make_mark(str(serial_log))
+
+    def unavailable_render(_raw):
+        raise ModuleNotFoundError("No module named 'vmscreen'")
+
+    monkeypatch.setattr(vm_lab_text, "render_serial", unavailable_render)
+    redacted = vm_lab_text.redact_marked_serial_text(text, serial_log=serial_log, mark=mark)
+
+    assert redacted == vm_lab_text.redact_first_boot_root_password(text)
+    assert PASSWORD not in redacted
+
+
 def ocr_ok(text: str) -> RunResult:
     return RunResult(0, json.dumps({"engine": "tesseract", "text": text, "lines": [], "words": []}), "")
 

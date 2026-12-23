@@ -38,8 +38,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from vmscreen.serialtext import render as render_serial
-
 from .console import TOLERATED_CALL_ERRORS, ConsoleCallError, ConsoleError
 
 EXIT_MATCHED = 0
@@ -99,6 +97,13 @@ VMSCREEN_REQUIRED_OPTION = "--qemu-dump-dir"
 OCR_HINT = "the OCR sidecar must be enabled (`pwmcp.ocr.enabled = true` in the pwmcp stack) and reachable"
 
 
+def render_serial(raw: bytes) -> str:
+    """Render pre-mark bytes through vmscreen only when that context is needed."""
+    from vmscreen.serialtext import render
+
+    return render(raw)
+
+
 def redact_first_boot_root_password(text: str) -> str:
     """Replace the generated first-boot root-password line while preserving every other byte.
 
@@ -135,8 +140,8 @@ def redact_marked_serial_text(text: str, *, serial_log: Path, mark: str) -> str:
     --from-offset, so it can land inside the password line. Render a bounded pre-mark window so
     trailing escapes and CRs do not hide the sentence or prefix, then join that prefix to the
     rendered text's first line when both together have the producer's password shape. Missing
-    context and every other ambiguity fall back to plain redaction: secrecy handling never turns
-    a readable marked log into a failed call.
+    context, an unavailable vmscreen import and every other ambiguity fall back to plain redaction:
+    secrecy handling never turns a readable marked log into a failed call.
     """
     redacted_text = redact_first_boot_root_password(text)
     try:
@@ -150,7 +155,7 @@ def redact_marked_serial_text(text: str, *, serial_log: Path, mark: str) -> str:
     start = _safe_render_start(raw, max(0, offset - MARKED_SERIAL_HEAD_CONTEXT_BYTES))
     try:
         rendered = render_serial(raw[start:offset])
-    except (UnicodeError, ValueError):
+    except (ImportError, UnicodeError, ValueError):
         return redacted_text
 
     lines = [line.strip() for line in rendered.splitlines() if line.strip()]
