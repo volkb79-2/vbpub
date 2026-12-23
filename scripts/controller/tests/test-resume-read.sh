@@ -367,8 +367,24 @@ printf 'XCHECK-PLAN\n' > "$STATE/xcheck/plan.yaml"
   || fail 'CTX_ROLE does not reach the derivation'
 [[ $(planpath '' PI_CTL_NAME=vbpub-xcheck) == "$STATE/xcheck/plan.yaml" ]] \
   || fail 'a managed pane PI_CTL_NAME alias does not reach the derivation'
-[[ $(planpath) == "$STATE/main/plan.yaml" ]] \
-  || fail 'a session with no role carrier does not fall back to main'
+# CTL-163 item 1 INVERTS this assertion, deliberately. It used to demand that a carrier-less
+# session "falls back to main", which is the guess CTL-161 caught in production: an unconfigured
+# pane silently became the main controller and was handed main's frozen handover as its own. The
+# contract now is that no role is INVENTED -- the verb refuses and SAYS what is missing, so a caller
+# learns the fact instead of receiving another role's path.
+nopath=$(planpath 2>&1) && fail "a session with no role carrier still produced a plan path: $nopath"
+case $nopath in
+  *"no role carrier"*) : ;;
+  *) fail "the refusal does not name the missing role carrier: $nopath" ;;
+esac
+case $nopath in
+  *plan.yaml*) fail "the refusal leaked a plan path for a role nobody named: $nopath" ;;
+  *) : ;;
+esac
+# THE POSITIVE CONTROL: a role that IS named still resolves, so the refusal above is about the
+# absent carrier and not about the derivation being broken.
+[[ $(planpath main) == "$STATE/main/plan.yaml" ]] \
+  || fail 'CTL-163(1) control: a NAMED role main must still resolve'
 [[ $(planpath '' PI_CTL_NAME=vbpub-main-controller) == "$STATE/main/plan.yaml" ]] \
   || fail 'the main controller long name does not resolve to main'
 rr xcheck

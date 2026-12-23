@@ -87,8 +87,11 @@ def state_root(state_dir: Path) -> Path:
     """The `.controller-state` directory this path belongs to, or the path itself.
 
     A controller state directory is the state root, a role directory under it, or a session
-    directory under `sessions/`. The ROOT is the nearest such ancestor, which is where main's plan
-    and the session index live; a fixture or a bare directory with no such ancestor IS its own root.
+    directory under `sessions/`. The ROOT is the nearest such ancestor, which is where the session
+    index lives and where every role's own directory sits; a fixture or a bare directory with no
+    such ancestor IS its own root. CTL-163: main keeps its plan at `<root>/main/plan.yaml` like
+    every role, so no file of any role lives AT the root any more (the old root `plan.yaml` /
+    `HANDOFF.md` are the frozen pre-migration lineage, migrated preserve-first).
     """
     for candidate in [state_dir, *state_dir.parents]:
         if candidate.name == STATE_ROOT_NAME:
@@ -123,19 +126,29 @@ def derive_role(state_dir: Path) -> tuple[str, str]:
 
     The role decides the CAPS (main prints seven slices, a topic nine, and only a topic spends
     budget on DECISIONS.md), so the derivation is named in every receipt and a caller can override
-    it with `--role`. Three sources, most specific first: a session index row naming this
-    directory, the state root itself (main), and the directory's own name.
+    it with `--role`. Sources, most specific first: a session index row naming this directory, then
+    the directory's own name.
+
+    THE STATE ROOT IS NOT A ROLE (CTL-163). It used to answer `("main", "state-root")`, which made
+    "being the root" mean "being main" -- inventory item B'. That was safe only while main's files
+    lived AT the root; CTL-163 moved them to `<root>/main`, so the identity now selects a role the
+    caller never named. It is not a cosmetic default: `refresh_allowlist` prints the forced-yield
+    line as `ctl compact --state-dir {state}` with NO `--role`, and `{state}` is the root for every
+    controller, so `root == main` sent EVERY role's compaction to `<root>/main/` -- main's home --
+    which is precisely the cross-role contamination AGC-43/CTL-163 exist to end. The honest answer
+    for the root is "no role named": `role_base(state_dir, "")` returns the caller's directory
+    verbatim, and a caller that wants a role's home says so with `--role`.
     """
     resolved = state_dir.resolve()
     root = state_root(state_dir)
-    if resolved == root.resolve():
-        return "main", "state-root"
     for role, directory in session_dirs(state_dir).items():
         try:
             if directory.resolve() == resolved:
                 return role, "session-index"
         except OSError:
             continue
+    if resolved == root.resolve():
+        return "", "state-root-has-no-role"
     name = state_dir.name
     if ROLE_NAME_RE.fullmatch(name):
         return name, "directory-name"

@@ -14,11 +14,31 @@ routinely answers a question about `assay` and, two sentences later, about `plat
 cgroups, and a `main`-era controller wrote both down under one timestamp. There is no single
 project a whole section belongs to, so any per-section single-keyword attribution must fail.
 
-The operator's diagnosis is the correct one and is recorded here so the fix is aimed at the right
-thing: *"contamination happened because templates/skills/scripts were not aligned and controllers
-thought they were writing in the right place."* The log is a **symptom**; the misalignment was the
-cause, and the cause is fixed (the packaged `controller-handover` skill now sends every role to its
-own `<state>/<role>/OPERATOR-DECISIONS.md`). What remains is to get the historical **decisions**
+The operator's diagnosis is the correct one, and a first draft of this file stated it WRONG: it
+called the log a "symptom" and the skill misalignment "the cause", which puts the blame on prose and
+lets the machinery off. The machinery is what was misaligned, in three concrete places, and the
+operator said so: *"contamination happened because templates/skills/scripts were not aligned and
+controllers thought they were writing in the right place."*
+
+**The three misalignments, each a real defect rather than a wording problem:**
+
+1. **The skill TOLD every controller to write to the shared root.** `controller-handover` step 4
+   said "append unrecorded operator turns to the state root's `operator-decisions.md`" for every
+   role -- template-level, so every new controller was instructed to contaminate. Fixed: it now
+   names that role's own `<state>/<role>/OPERATOR-DECISIONS.md`.
+2. **The tooling OFFERED that root as a role's own file.** `read_main` printed the state root's
+   `operator-decisions.md` as MAIN's decisions, and `derive_role` answered `("main","state-root")`
+   for the state root itself -- so "being the root" meant "being main", and a path that no role
+   owned read as a role's persistence. Both are CTL-163's to remove; the second was found in this
+   session and had shipped in my own step 2 (see the ticket's PROGRESS).
+3. **Nothing checked the two against each other.** A controller following the skill and a tool
+   resolving a path could disagree, and the disagreement was silent -- the write succeeded, went
+   somewhere nobody read, or read as another role's file. That is why no controller ever saw a
+   warning: nothing owned the invariant.
+
+So the durable fix is not only "templates and skills now agree"; it is that the DERIVATION is one
+function (`role_base` / `plan_path` / `resolve_plan_role`) that the reader, the writer and the
+allow-list all ask, so they cannot disagree even in a text that has not been updated yet. What remains is to get the historical **decisions**
 out of the blob and in front of the controller who must act on them.
 
 So this file attributes at **DECISION** granularity, not section granularity. A section that

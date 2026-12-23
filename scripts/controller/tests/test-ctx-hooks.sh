@@ -646,7 +646,12 @@ stale_run() { # stale_run <tag> [extra args...]
   local tag=$1
   shift
   rm -rf "$ROOT/state-stale/hooks/pressure-"*
-  run "$ROOT/stale-$tag.out" post-tool-use "$STALE_JSON" --state-dir "$ROOT/state-stale" "$@"
+  # THIS SESSION IS MAIN, and now has to SAY so (CTL-163 item 1). The fixture above puts the
+  # handover at `state-stale/main/HANDOFF.md`; before CTL-163 the absent carrier was itself read as
+  # `main`, so this line was unnecessary. An unconfigured pane no longer resolves to main, so the
+  # role is stated the way a real main session states it. The FACT under test is unchanged: a
+  # 30-minute-old handover is flagged to the controller that would carry it.
+  CTX_ROLE='main' PI_CTL_NAME='' run "$ROOT/stale-$tag.out" post-tool-use "$STALE_JSON" --state-dir "$ROOT/state-stale" "$@"
 }
 stale_run old
 contains "$ROOT/stale-old.out" 'STALE STATE: the handover you would carry is' 'a 30-minute-old handover is flagged to a controller'
@@ -705,7 +710,12 @@ READ FIRST: (1) docs/NEW-LIST-MARKER-ONE.md; (2) plan.yaml item XYZ-7
 AFTER A RESTART OF THE ENVIRONMENT: RESTART-SECTION-MARKER
 (#2 10:30Z) update line UPDATE-LINE-MARKER
 MD
-run "$ROOT/ro.out" session-start "$MAIN_JSON" --state-dir "$ROOT/state-ro" --extract "$BIN/fake-extract"
+# THIS fixture is a MAIN session, so it STATES that (CTL-163 item 1). Its handover sits at
+# `state-ro/main/HANDOFF.md`, and before CTL-163 the absent carrier was itself read as `main`; an
+# unconfigured pane no longer resolves to main, so the role is written the way a real main session
+# writes it. The FACTS under test (which block the read order comes from, and that it is labelled
+# main's) are unchanged.
+CTX_ROLE='main' PI_CTL_NAME='' run "$ROOT/ro.out" session-start "$MAIN_JSON" --state-dir "$ROOT/state-ro" --extract "$BIN/fake-extract"
 contains "$ROOT/ro.out" 'NEW-LIST-MARKER-ONE' 'the read order is the newest block READ FIRST list'
 contains "$ROOT/ro.out" 'last 2 sections' 'a continuation line of the READ FIRST list is kept'
 contains "$ROOT/ro.out" 'RESUME HERE #2' 'the output names the block it was taken from'
@@ -764,7 +774,9 @@ not_contains 'DERIVED PROJECT CONTROLLER roles' 'no derived controller line is e
   "$ROOT/no-derived-role.out"
 mkdir -p "$ROOT/state-ro2/main"
 printf '## RESUME HERE #3 (no list here)\nFIRST ACTION: none\n' > "$ROOT/state-ro2/main/HANDOFF.md"
-run "$ROOT/ro2.out" session-start "$MAIN_JSON" --state-dir "$ROOT/state-ro2" --extract "$BIN/fake-extract"
+# Same reason as the `state-ro` fixture above: this handover is MAIN's, so the session states its
+# role instead of relying on "absent means main" (CTL-163 item 1).
+CTX_ROLE='main' PI_CTL_NAME='' run "$ROOT/ro2.out" session-start "$MAIN_JSON" --state-dir "$ROOT/state-ro2" --extract "$BIN/fake-extract"
 contains "$ROOT/ro2.out" 'FALLBACK' 'a block without READ FIRST is said to be a fallback'
 contains "$ROOT/ro2.out" 'FIRST ACTION: none' 'the FIRST ACTION line is printed in the fallback too'
 contains "$ROOT/ro2.out" 'HANDOFF.md' 'the fallback names the handover file'
@@ -772,7 +784,9 @@ contains "$ROOT/ro2.out" 'HANDOFF.md' 'the fallback names the handover file'
 mkdir -p "$ROOT/proj/.controller-state" "$ROOT/proj/.worktrees/w1/scripts"
 mkdir -p "$ROOT/proj/.controller-state/main"
 printf '## RESUME HERE #9\nREAD FIRST: WALKUP-MARKER\n' > "$ROOT/proj/.controller-state/main/HANDOFF.md"
-CTX_STATE_DIR='' run "$ROOT/walk.out" session-start \
+# The handover below is MAIN's, so the walking-up session states that role (CTL-163 item 1): the
+# FACT under test is the state-dir WALK-UP from a worktree cwd, not the old "absent means main".
+CTX_ROLE='main' PI_CTL_NAME='' CTX_STATE_DIR='' run "$ROOT/walk.out" session-start \
   '{"session_id":"w","cwd":"'"$ROOT/proj/.worktrees/w1/scripts"'","source":"compact"}' --extract "$BIN/fake-extract"
 contains "$ROOT/walk.out" 'WALKUP-MARKER' 'the state directory is found above a worktree cwd'
 CTX_HANDOFF_FILE="$ROOT/state-ro/main/HANDOFF.md" run "$ROOT/envh.out" session-start "$MAIN_JSON" \
@@ -826,7 +840,9 @@ git -C "$GREPO" "${GITENV[@]}" commit -q --allow-empty -m 'head-only-subject' ||
 mkdir -p "$ROOT/state-pc/main"
 printf '## RESUME HERE #1\n' > "$ROOT/state-pc/main/HANDOFF.md"
 touch -d '30 minutes ago' "$ROOT/state-pc/main/HANDOFF.md"
-run "$ROOT/pcn.out" pre-compact \
+# MAIN's handover, so the session states that role (CTL-163 item 1). The FACTS under test -- which
+# file was read, how old it is, and which merges came after -- are unchanged.
+CTX_ROLE='main' PI_CTL_NAME='' run "$ROOT/pcn.out" pre-compact \
   '{"session_id":"sess-1","transcript_path":"'"$TRANSCRIPT"'","cwd":"'"$ROOT"'","trigger":"auto"}' --state-dir "$ROOT/state-pc" --extract "$BIN/fake-extract" --repo-root "$GREPO"
 contains "$ROOT/pcn.out" "HANDOVER IT READ is" 'the summariser is told which handover it read'
 matches "$ROOT/pcn.out" 'HANDOVER IT READ is .*state-pc/main/HANDOFF.md' 'the summariser is NAMED the exact handover path, not a bare "HANDOFF.md"'
@@ -1359,8 +1375,16 @@ pt "$ROOT/pt-hi.jsonl" s1 Write '{"file_path":"'"$PT"'/HANDOFF.md","content":"x"
 is_allowed || fail 'a handover write under the state directory was denied'
 pt "$ROOT/pt-hi.jsonl" s1 Edit '{"file_path":"'"$PT"'/handovers/vbpub-x-successor.md","old_string":"a","new_string":"b"}'
 is_allowed || fail 'an Edit of a handover file was denied'
+# CTL-163 item 1 changes this on purpose. It used to be ALLOWED because "absent carrier" was read
+# as `main`, so the plan under `main/` was "its own". An unconfigured session now has NO role, so no
+# plan file is its own -- and the deny is the safe answer: writing a guess is how a project
+# controller overwrote main's plan (AGC-43). Both arms are pinned, so the rule cannot pass by
+# accident: without a carrier it is DENIED, and a session that STATES main may write main's plan.
 pt "$ROOT/pt-hi.jsonl" s1 Write '{"file_path":"'"$PT"'/main/plan.yaml","content":"x"}'
-is_allowed || fail 'a plan.yaml sync for an unconfigured (main) session was denied its own plan'
+is_denied || fail 'CTL-163(1): an UNCONFIGURED session was allowed to write a plan file it cannot prove is its own'
+pt_as_main() { CTX_ROLE='main' PI_CTL_NAME='' pt "$ROOT/pt-hi.jsonl" s1 Write '{"file_path":"'"$PT"'/main/plan.yaml","content":"x"}'; }
+pt_as_main
+is_allowed || fail 'CTL-163(1): a session that STATES role main was denied its own plan'
 # 18a. the ONE plan file a NON-main role may write (AGC-43). Witness of the incident: the allow-list
 #      permitted `<repo>/plan.yaml` for EVERY role, so a project controller following the handover
 #      skill's bare `plan.yaml` wrote MAIN's plan. The role comes from CTX_ROLE (or a managed pane's
@@ -2147,3 +2171,76 @@ CTX_ROLE='agctl' PI_CTL_NAME='' run "$CTL_WITHROLE" pre-compact \
   --state-dir "$ROOT/state-pc" --extract "$BIN/fake-extract" --repo-root "$GREPO"
 ! grep -qE 'unconfigured|no CARRIER|no role carrier' "$CTL_WITHROLE" \
   || fail 'CTL-161(c) negative control: a pane WITH a carrier must not be called unconfigured'
+
+# ── CTL-163 item 1: the RECORDED-ROLE carrier, and "absent" must stop meaning `main` ──────────────
+# MEASURED 2026-12-23 (CTL-163): 6 of 6 live Claude panes carry ONLY `TMUX_PANE` — no `CTX_ROLE`, no
+# `PI_CTL_NAME`, no `CTL_SESSION_DIR`. They were all hand-started, so CTL-127's "export CTX_ROLE on
+# every launch path" has no launch path to export on. The durable carrier has to be a RECORDED role:
+# something a session WRITES once and the hook READS thereafter, surviving the compactions that are
+# exactly when the wrong file gets quoted.
+#
+# Today `resolve_plan_role()` ends with `return "main", "default"`, so a carrier-less pane IS main.
+# That is CTL-161's root cause and CTL-163's item 1 removes it: an unconfigured session must resolve
+# to an EXPLICIT unconfigured answer, never to another role's persistence.
+#
+# THE RECORD is `<state>/sessions/<session_id>/role` — the same directory `ctl-session-dir.sh`
+# already creates per session, and the same `<session>/` the ticket names. No second registry is
+# invented: `sessions/index.tsv` maps ROLE -> dir, which is the wrong direction for this question.
+CTL163_STATE=$ROOT/state-ctl163
+mkdir -p "$CTL163_STATE/proj"
+printf '## 2026-12-23T00:00Z — proj state\n' > "$CTL163_STATE/proj/STATE.md"
+printf '## RESUME HERE #1\n' > "$CTL163_STATE/proj/HANDOFF.md"
+
+# (a) NO carrier at all -> NOT main. The witness the ticket names, asserted on the plan path because
+# that is the derivation BOTH the reader and the forced-yield allow-list share (AGC-43).
+NOCARRIER=$(CTX_ROLE='' PI_CTL_NAME='' python3 "$HOOKS" plan-path --state-dir "$CTL163_STATE" </dev/null 2>&1)
+[[ $NOCARRIER != *"/main/"* ]] || fail "CTL-163(1): a pane with NO carrier still resolves to main's plan ($NOCARRIER)"
+case $NOCARRIER in
+  *"no role carrier"*"UNCONFIGURED"*|*"no role carrier"*) : ;;
+  *) fail "CTL-163(1): a carrier-less pane must say NO ROLE CARRIER was found, got: $NOCARRIER" ;;
+esac
+
+# (b) A RECORDED role IS a carrier, and it must WIN over "absent" with BOTH env carriers unset. This
+# is CTL-161's acceptance witness, and it is what a hand-started pane relies on.
+mkdir -p "$CTL163_STATE/sessions/sess-rec"
+printf 'proj\n' > "$CTL163_STATE/sessions/sess-rec/role"
+RECORDED=$(CTX_ROLE='' PI_CTL_NAME='' python3 - "$HOOKS" "$CTL163_STATE" <<'PY'
+import importlib.util, json, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("ctx_hooks", sys.argv[1])
+module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+# The PRODUCTION contract: the hook JSON carries the session id, and the state dir is where the
+# record lives. Both are passed, because a record read from anywhere else would not be the one a
+# real pane relies on.
+role, source = module.resolve_plan_role({"session_id": "sess-rec"}, Path(sys.argv[2]))
+print(role, source, sep="|")
+PY
+)
+[[ $RECORDED == 'proj|'* ]] || fail "CTL-163(1): a session with a RECORDED role did not resolve to it (got: $RECORDED)"
+[[ $RECORDED == *'|recorded'* || $RECORDED == *'|session-record'* ]] \
+  || fail "CTL-163(1): the source must name the RECORD, not a guess (got: $RECORDED)"
+
+# (c) THE ENV CARRIER STILL WINS over the record: an explicit CTX_ROLE is a launcher that DECIDED,
+# and a stale record must not override it.
+ENVWINS=$(CTX_ROLE='other' PI_CTL_NAME='' python3 - "$HOOKS" "$CTL163_STATE" <<'PY'
+import importlib.util, json, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("ctx_hooks", sys.argv[1])
+module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+print(module.resolve_plan_role({"session_id": "sess-rec"}, Path(sys.argv[2]))[0])
+PY
+)
+[[ $ENVWINS == 'other' ]] || fail "CTL-163(1): CTX_ROLE must WIN over a recorded role (got: $ENVWINS)"
+
+# (d) A MALFORMED record is refused, not repaired: it cannot name a plan outside the state tree.
+mkdir -p "$CTL163_STATE/sessions/sess-bad"
+printf '../escape\n' > "$CTL163_STATE/sessions/sess-bad/role"
+BADREC=$(CTX_ROLE='' PI_CTL_NAME='' python3 - "$HOOKS" "$CTL163_STATE" <<'PY'
+import importlib.util, json, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("ctx_hooks", sys.argv[1])
+module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+print(module.resolve_plan_role({"session_id": "sess-bad"}, Path(sys.argv[2]))[0])
+PY
+)
+[[ $BADREC != *escape* ]] || fail "CTL-163(1): a malformed recorded role named a path ($BADREC)"
