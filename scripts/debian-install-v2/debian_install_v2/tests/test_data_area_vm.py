@@ -512,10 +512,18 @@ def test_real_stage2_unit_negation_skips_only_on_installer_sentinel(tmp_path):
         if started.returncode:
             raise AssertionError(unit_diagnostics())
         properties = show_properties()
-        if properties["ConditionResult"] != "yes":
-            raise AssertionError(f"{properties}\n{unit_diagnostics()}")
         assert properties["ExecMainStatus"] == "0", properties
-        result = json.loads((run_dir / "unit-result.json").read_text("utf-8"))
+        result_path = run_dir / "unit-result.json"
+        if not result_path.is_file():
+            raise AssertionError(unit_diagnostics())
+        first_journal = sh(
+            "journalctl",
+            "-u",
+            "vbpub-bootstrap-stage2.service",
+            "--no-pager",
+        )
+        assert "being skipped" not in first_journal, first_journal
+        result = json.loads(result_path.read_text("utf-8"))
         if "error" in result:
             raise AssertionError(result["traceback"])
         assert result["stage2_complete_before_resume"] is False, result
@@ -544,6 +552,7 @@ def test_real_stage2_unit_negation_skips_only_on_installer_sentinel(tmp_path):
         # The guest was copied from the live /source tree; with a reverted unit
         # these checks and the ConditionResult=yes above go red.
         assert templates_text.count("installer_complete_sentinel") >= 1, built_template
+        assert "ConditionPathExists=!{stage2_done_marker}" not in templates_text, built_template
         assert "ConditionPathExists=!{state_dir}/stage2_done" not in templates_text, built_template
         assert "ConditionPathExists=!{state_dir}/{stage2_done_marker}" not in templates_text, built_template
         assert negated_sentinel in unit
