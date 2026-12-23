@@ -5899,3 +5899,27 @@ bases named. Positive control today: the subdirectory refuses a prompt whose fil
 
 **Related:** CTL-164 (same call, same class: a path resolved from the wrong base), CTL-154 (the
 resume prompt delivered as one paste), AGC-46/AGC-37 (the `--spec` one-call form).
+
+**ADDENDUM (2026-12-23) — the "carrier half" is NOT an export-on-launch-path fix; MEASURED, the launch path does not exist.**
+CTL-127 already shipped the export: `ctl new` prints `CTX_ROLE=<project>` and `claude-window.sh` forwards it into the pane (`pane_env`, `:147-154`). Measuring the LIVE estate, **7 of 7 Claude panes carry NO `CTX_ROLE`, NO `CTX_STATE_DIR`, NO `RESUME_READ_STATE`, and an EMPTY `pane_start_command`** — they were all started by hand, not through either launcher:
+
+| pane | carrier | state vars | start command |
+|---|---|---|---|
+| %3, %53, %60, %63, %66, %68, %69 | NONE | 0 | empty |
+
+So "export CTX_ROLE on every launch path" cannot fix this: there IS no launch path to export on for these sessions. What exists instead is `ROLE_RULE` (`ctx-hooks.py:351`), which TELLS the model "Find your role from your session name (`/rename`, `--name`)" — a MODEL action with no programmatic carrier behind it. A hook cannot read the Claude session name from its input.
+
+**The fix that would actually work**, in preference order:
+1. **A durable per-session role declaration.** `ctl compact` already accepts `--role`, and it is the verb every controller runs at a compaction boundary; let it PERSIST the role (a `role` file in the session dir, or a row in `sessions/index.tsv`) and have `resolve_plan_role()` read that as a final carrier after the two env vars. That survives across compactions — which is exactly the moment the wrong file is quoted — and needs no relaunch.
+2. Until (1): `ctl compact --role <role>` documented as the CORRECTNESS lever for a hand-started pane, since it overrides the derived geometry at one site today.
+
+**Not this ticket's fix:** widening `resolve_plan_role`'s env fallbacks. There is no third env var to read; the value was never set.
+
+**WHY (1) IS CTL-163's, NOT THIS TICKET'S.** A `<session>/role` declaration has to be READ by
+`resolve_plan_role()`, i.e. inside the hook's role derivation — and CTL-163 replaces the `main`
+fallback in exactly that function (an unconfigured pane must stop silently BE main, and `main`'s
+own files move to `<state>/main/`). Building the recorder against today's derivation would have to
+be rewritten by the refactor one day later. So CTL-161 closes with DETECTION (the marked note,
+`6620a97f3`); the recorder lands WITH CTL-163's derivation change, and the acceptance witness is
+already named there: a session with a recorded role must resolve to it even when both env carriers
+are absent.
