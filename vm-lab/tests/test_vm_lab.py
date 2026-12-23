@@ -1189,6 +1189,14 @@ def _assert_only_rm_once(docker_calls: list[list[str]]) -> None:
     assert docker_calls.count(["docker", "rm", "deb1"]) == 1
 
 
+def _assert_unresolved_removal(result: str, removal_error: str, diagnostic: str) -> None:
+    """A removal failure keeps its rm error, reports the owning diagnostic, and claims no success."""
+    assert removal_error in result
+    assert diagnostic in result
+    assert "container absence confirmed" not in result
+    assert "stopped container removed" not in result
+
+
 def test_cleanup_failed_start_removes_a_container_that_never_came_up(monkeypatch, tmp_path):
     """No QMP socket (a placement or network-identity failure): force-stop instead of leaving it running."""
     docker_calls: list[list[str]] = []
@@ -1452,9 +1460,9 @@ def test_cleanup_failed_start_reports_an_initial_stopped_container_removal_error
     monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
     result = vm_lab.cleanup_failed_start("deb1", tmp_path)
     _assert_only_rm_once(calls)
-    assert removal_error in result
-    assert "removal is indeterminate" in result
-    assert "stopped container removed" not in result
+    _assert_unresolved_removal(
+        result, removal_error, "stopped container removal is indeterminate"
+    )
 
 
 def test_cleanup_failed_start_reports_a_graceful_removal_error(monkeypatch, tmp_path):
@@ -1476,9 +1484,9 @@ def test_cleanup_failed_start_reports_a_graceful_removal_error(monkeypatch, tmp_
     monkeypatch.setattr(vm_lab, "qmp_command", lambda *_a, **_k: {"running": True})
     result = vm_lab.cleanup_failed_start("deb1", tmp_path, timeout=1)
     _assert_only_rm_once(calls)
-    assert removal_error in result
-    assert "removal is indeterminate" in result
-    assert "stopped container removed" not in result
+    _assert_unresolved_removal(
+        result, removal_error, "stopped container removal is indeterminate"
+    )
 
 
 def test_cleanup_failed_start_reports_a_force_stop_removal_error(monkeypatch, tmp_path):
@@ -1502,11 +1510,11 @@ def test_cleanup_failed_start_reports_a_force_stop_removal_error(monkeypatch, tm
     monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
     result = vm_lab.cleanup_failed_start("deb1", tmp_path)
     _assert_kill_then_rm_once(calls)
-    assert removal_error in result
-    assert "container cleanup is indeterminate" in result
-    assert "removal is indeterminate" in result
-    assert "container absence confirmed" not in result
-    assert "stopped container removed" not in result
+    _assert_unresolved_removal(
+        result,
+        removal_error,
+        "container cleanup is indeterminate and removal was not confirmed",
+    )
 
 
 def test_cleanup_failed_start_reports_a_force_stop_request_error(monkeypatch, tmp_path):
