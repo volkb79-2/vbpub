@@ -1134,7 +1134,37 @@ def decision_warning(removed: str, decisions_file: Path | None = None) -> str | 
 
 
 # ── mechanical checks (step 3): facts an agent used to re-verify by hand ─────
-def check_texts(texts: dict[str, str], resume_prompt_text: str) -> None:
+def referenced_path_bases(state_dir: Path) -> list[tuple[str, Path]]:
+    """(label, directory) bases a resume-prompt path is resolved against, in order.
+
+    A resume prompt names its files COMMIT-RELATIVE (`docs/design/x.md`, `scripts/controller/y.sh`),
+    which is the form every handover in this estate uses (CTL-165). Resolving it against the
+    CALLER's cwd made the same, correct `--spec` payload refuse when `ctl compact` ran from
+    `scripts/controller/` and pass from the repository root, and the refusal claimed the files
+    "do not exist" while they existed. This verb fires at the LAST safety valve before a hard
+    context limit, in the session least able to go hunting, so the base must be NAMED, not ambient.
+
+    The bases are a function of the STATE DIR, never of `os.getcwd()`: whichever directory the
+    caller happened to stand in cannot change which file a path is judged against. Order:
+      1. the path as given (absolute, or `~/`-expanded) -- the caller's own intent wins;
+      2. the repository root that owns this state dir (nearest ancestor of the state root holding
+         `.git`), because commit-relative paths are relative to the checkout, not to the tool;
+      3. the state root's parent, when the state is not inside a repository (a bare fixture or a
+         deployed tree), so a path beside the state still resolves.
+    """
+    bases: list[tuple[str, Path]] = []
+    root = state_root(state_dir)
+    for candidate in [root, *root.parents]:
+        if (candidate / ".git").exists():
+            bases.append(("the state dir's repository root", candidate))
+            break
+    else:
+        bases.append(("the state dir's parent", root.parent))
+    return bases
+
+
+def check_texts(texts: dict[str, str], resume_prompt_text: str,
+                bases: list[tuple[str, Path]] | None = None) -> None:
     """Refuse BEFORE anything is written. Measured 2026-12-14: these checks ran AFTER the writes,
     so a bad prompt or a duplicated text left a NEW handoff block and a NEW STATE section behind
     and then refused — a partial run whose own block number made the retry impossible (the
@@ -1170,9 +1200,21 @@ def check_texts(texts: dict[str, str], resume_prompt_text: str) -> None:
         if token.startswith("~"):
             token = str(Path(token).expanduser())
         referenced.append(token)
-    missing = [ref for ref in referenced if not Path(ref).exists()]
+    # CTL-165: each path is tried against the NAMED bases (no cwd anywhere), so the answer does
+    # not depend on the directory the caller stood in, and a refusal can say WHERE it looked.
+    named_bases = bases if bases is not None else []
+    missing = []
+    for ref in referenced:
+        if Path(ref).exists():
+            continue
+        if any((base / ref).exists() for _, base in named_bases):
+            continue
+        missing.append(ref)
     if missing:
-        raise Refusal("the resume prompt names files that do not exist: " + ", ".join(missing))
+        tried = " (a path as given, then " + "; ".join(
+            f"{label} {base}" for label, base in named_bases) + ")" if named_bases else ""
+        raise Refusal("the resume prompt names files that do not exist" + tried + ": "
+                      + ", ".join(missing))
     if not re.search(r"(?i)first (tool )?call|first action", resume_prompt_text):
         raise Refusal("the resume prompt names no first action; a successor would start adrift")
 
@@ -1523,7 +1565,10 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     texts = {"handover block": block, "resume prompt": prompt_text, "STATE section": section_text}
     if guidance_mode == "typed":
         texts["guidance"] = guidance_text
-    check_texts(texts, prompt_text)
+    # CTL-165: the bases come from the state dir the caller NAMED, never from the cwd this
+    # process happens to hold, so `ctl compact` behaves the same from the repo root and from
+    # `scripts/controller/`.
+    check_texts(texts, prompt_text, bases=referenced_path_bases(state_dir))
 
     # Step 2: PLAN every element and decide every remaining refusal BEFORE the first byte changes (A5).
     # The HANDOFF block number, the STATE cap and its rotation are all decidable from the inputs plus
