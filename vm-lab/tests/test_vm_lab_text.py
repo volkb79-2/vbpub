@@ -181,6 +181,36 @@ def assert_no_password_fragment(text: str, password: str) -> None:
             assert fragment not in text, f"password fragment {fragment!r} leaked in {text!r}"
 
 
+def _sweep_marked_redaction(
+    tmp_path: Path, raw: bytes, password: str = PASSWORD
+) -> tuple[list[int], list[int], int]:
+    """Sweep every byte mark and return leak offsets, spurious offsets, and the count."""
+    oracle = vm_lab_text.redact_first_boot_root_password(vm_lab_text.render_serial(raw))
+    oracle_redacts = MARKER in oracle
+    leaks: list[int] = []
+    spurious: list[int] = []
+    for mark_offset in range(len(raw) + 1):
+        serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+        serial_log.write_bytes(raw[:mark_offset])
+        mark = make_mark(str(serial_log))
+        with serial_log.open("ab") as output:
+            output.write(raw[mark_offset:])
+
+        text = read_serial(str(serial_log), mark=mark).text
+        plain = vm_lab_text.redact_first_boot_root_password(text)
+        redacted = vm_lab_text.redact_marked_serial_text(
+            text, serial_log=serial_log, mark=mark
+        )
+        if oracle_redacts:
+            try:
+                assert_no_password_fragment(redacted, password)
+            except AssertionError:
+                leaks.append(mark_offset)
+        elif redacted != plain:
+            spurious.append(mark_offset)
+    return leaks, spurious, len(raw) + 1
+
+
 @pytest.mark.parametrize(
     ("pre", "post", "expected"),
     [
@@ -542,6 +572,114 @@ def test_marked_serial_password_shield_sweeps_suffix_cr_password_reprints(tmp_pa
         assert_no_password_fragment(redacted, PASSWORD)
 
 
+def test_marked_serial_password_shield_sweeps_cr_junk_whole_log_reprints(tmp_path):
+    raw = (
+        b"boot ok\nlocal-fs: done\n"
+        + SENTENCE.encode("utf-8")
+        + b"\n"
+        + PASSWORD.encode("utf-8")
+        + b"\r"
+        + b"x" * 10
+        + b"\r"
+        + PASSWORD.encode("utf-8")
+        + b"\n"
+    )
+    leaks, spurious, checked = _sweep_marked_redaction(tmp_path, raw)
+
+    assert checked == 142
+    assert leaks == []
+    assert spurious == []
+
+
+def test_marked_serial_password_shield_sweeps_two_blocks_with_the_mark_in_the_second(tmp_path):
+    raw = (
+        SENTENCE.encode("utf-8")
+        + b"\n"
+        + PASSWORD.encode("utf-8")
+        + b"\nmiddle\n"
+        + SENTENCE.encode("utf-8")
+        + b"\n"
+        + PASSWORD.encode("utf-8")
+        + b"\n"
+    )
+    leaks, spurious, checked = _sweep_marked_redaction(tmp_path, raw)
+
+    assert checked == 196
+    assert leaks == []
+    assert spurious == []
+
+
+def test_two_block_selection_uses_the_block_the_marked_text_exposes(tmp_path):
+    first_password = "ABCDEFGHIJKL"
+    second_password = "MNOPQRSTUVWX"
+    raw = (
+        SENTENCE.encode("utf-8")
+        + b"\n"
+        + first_password.encode("utf-8")
+        + b"\nmiddle\n"
+        + SENTENCE.encode("utf-8")
+        + b"\n"
+        + second_password.encode("utf-8")
+        + b"\n"
+    )
+    second_password_start = raw.index(second_password.encode("utf-8"))
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_bytes(raw[:second_password_start])
+    mark = make_mark(str(serial_log))
+    with serial_log.open("ab") as output:
+        output.write(raw[second_password_start:])
+
+    text = read_serial(str(serial_log), mark=mark).text
+    redacted = vm_lab_text.redact_marked_serial_text(text, serial_log=serial_log, mark=mark)
+
+    assert redacted == MARKER
+    assert_no_password_fragment(redacted, first_password)
+    assert_no_password_fragment(redacted, second_password)
+
+
+def test_marked_serial_password_shield_defect_one_sweep_is_bounded_mid_file(tmp_path):
+    filler = b"old boot output\n" * 1_100
+    raw = (
+        filler
+        + b"boot ok\nlocal-fs: done\n"
+        + SENTENCE.encode("utf-8")
+        + b"\n"
+        + PASSWORD.encode("utf-8")
+        + b"\r"
+        + b"x" * 10
+        + b"\r"
+        + PASSWORD.encode("utf-8")
+        + b"\n"
+        + b"tail after the block\n" * 20
+    )
+    shape_start = len(filler) + len(b"boot ok\nlocal-fs: done\n")
+    first_password_start = shape_start + len(SENTENCE) + 1
+    last_password_end = first_password_start + len(PASSWORD) + 1 + 10 + 1 + len(PASSWORD)
+    assert len(raw) > 8_000
+    assert last_password_end + 129 < len(raw)
+
+    oracle = vm_lab_text.redact_first_boot_root_password(vm_lab_text.render_serial(raw))
+    assert MARKER in oracle
+    leaks: list[int] = []
+    for mark_offset in range(first_password_start, last_password_end + 1):
+        serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+        serial_log.write_bytes(raw[:mark_offset])
+        mark = make_mark(str(serial_log))
+        with serial_log.open("ab") as output:
+            output.write(raw[mark_offset:])
+
+        text = read_serial(str(serial_log), mark=mark).text
+        redacted = vm_lab_text.redact_marked_serial_text(
+            text, serial_log=serial_log, mark=mark
+        )
+        try:
+            assert_no_password_fragment(redacted, PASSWORD)
+        except AssertionError:
+            leaks.append(mark_offset)
+
+    assert leaks == []
+
+
 def test_marked_serial_password_shield_suffix_cr_sweep_is_bounded_mid_file(tmp_path):
     raw = (
         b"old boot output\n" * 7_000
@@ -686,6 +824,62 @@ def test_marked_serial_password_shield_never_uses_a_guest_printed_sentinel(
             text, serial_log=serial_log, mark=mark
         )
         assert_no_password_fragment(redacted, PASSWORD)
+
+
+def test_marked_serial_password_shield_sweeps_open_osc_lfs_without_a_leak(tmp_path):
+    raw = (
+        SENTENCE.encode("utf-8")
+        + b"\n"
+        + b"\x1b]0;"
+        + b"x" * 50
+        + b"\n" * 14
+        + b"tail\x07"
+        + PASSWORD.encode("utf-8")
+        + b"\n"
+    )
+    leaks, spurious, _checked = _sweep_marked_redaction(tmp_path, raw)
+
+    assert leaks == []
+    assert spurious == []
+
+
+def test_marked_serial_password_shield_sweeps_cr_reprint_over_junk_without_a_leak(tmp_path):
+    raw = (
+        b"p" * 49
+        + b"\n"
+        + b"x" * 300
+        + b"\r"
+        + SENTENCE.encode("utf-8")
+        + b"\x1b[K\n"
+        + PASSWORD.encode("utf-8")
+        + b"\nafter\n"
+    )
+    leaks, spurious, _checked = _sweep_marked_redaction(tmp_path, raw)
+
+    assert leaks == []
+    assert spurious == []
+
+
+@pytest.mark.parametrize(
+    "lookalike",
+    [
+        pytest.param("bare-password", id="bare-password"),
+        pytest.param("mid-line-sentence", id="mid-line-sentence"),
+    ],
+)
+def test_marked_serial_password_shield_restraint_sweeps_do_not_emit_a_marker(
+    tmp_path, lookalike
+):
+    if lookalike == "bare-password":
+        raw = f"ordinary output\n{PASSWORD}\n".encode("utf-8")
+    else:
+        raw = f"head {SENTENCE}\n{PASSWORD}\n".encode("utf-8")
+
+    leaks, spurious, checked = _sweep_marked_redaction(tmp_path, raw)
+
+    assert checked == len(raw) + 1
+    assert leaks == []
+    assert spurious == []
 
 
 def test_sentinel_proof_rejects_an_occurrence_that_is_not_at_the_end(
