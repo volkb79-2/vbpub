@@ -102,6 +102,25 @@ use the bounded prose form.
 7. Retire `PROGRAM-2026-11-24/` after CTL-163 item 3.
 8. Final report + full suite + mutation suite green.
 
+## PROGRESS LEDGER (updated 2026-12-23T21:3xZ, `origin/main` = `6d30f68f9`)
+
+| step | state |
+|---|---|
+| 1. own defects (CTL-170 + mutation retarget) | **DONE** (`fb1ecfa40`) |
+| 2. Wave A primes | **DONE** — assay, core, edge, hostobs, platform (+ ciu, truenas, wp-aio, harness-audit) rendered and VERIFIED WINNING; every owned path exists |
+| 3. Wave B primes | **DONE** (same render pass); the over-cap plans are NOT touched — `plan.yaml` is a separate open item (`PLAN;` in the inventory for 8 roles) |
+| 4. Wave C verify | **DONE** — agctl, rustdesk, cmru all read their own prime; cmru's double-STATE needs no decision (session dir owns STATE, role dir is frozen history) |
+| 5. Codex fold-in | **INVESTIGATED + RULED**: thread delivered NL-70, landed on main; extract works via the bounded prose form. The handover block recording it is WRITTEN (#14); folding the extract text in is the remainder |
+| 6. rollback | **NOT TOUCHED** — LIVE pane `%68` |
+| 7. PROGRAM-2026-11-24 retirement | **NOT STARTED** — needs CTL-163 item 3 |
+| 8. suite green | **IN FLIGHT** — `/tmp/suite18.log`; read `^FAIL` AND the exit code |
+| CTL-171 (new) | **FILED + FIXED** (`6d30f68f9`) — `ctl prime` shipped a guessed `docs/design/<role>/` |
+| **Blocking gap: REPOINTING** | **NO VERB CAN DO IT.** `ctl state` = `prune` only; `ctl compact` writes a whole new STATE and needs a live `--pane`. Stale authority lines in STATE can only be replaced by that role's own controller at its next compaction, or by an operator-authorised rewrite. Report it; do not improvise it. |
+
+Measured contaminated lines still awaiting that decision: core `STATE:16`, edge `STATE:3`,
+platform `STATE:7`+`:13`, assay `STATE:8`; plus `../PROGRAM-2026-11-24/PLAN-<role>.md` and
+`../operator-decisions.md` pointers in core/edge.
+
 ## How each agent must work
 
 One role per agent. Read `MIGRATION-AGENT-BRIEF.md`, `MIGRATION-KIT-2026-12-23.md`, and regenerate
