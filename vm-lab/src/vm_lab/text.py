@@ -340,6 +340,11 @@ def _whole_log_marked_block(
     return rendered, match
 
 
+def _plain_redaction_is_safe(text: str) -> bool:
+    """Whether ordinary line redaction left no password-shaped text to shield."""
+    return not _marked_text_exposes_password(text)
+
+
 def _marked_window_needs_log_start(
     raw_window: bytes, read_start: int, cut: int, text: str
 ) -> bool:
@@ -513,7 +518,7 @@ def redact_marked_serial_text(
 
     used_log_start = False
     if marked_window is None:
-        if not _marked_text_exposes_password(text):
+        if _plain_redaction_is_safe(redacted_text):
             return _cache_marked_result(cache, cache_key, redacted_text)
         log_start = _render_marked_window_from_log_start(serial_path, offset)
         if log_start is None:
@@ -607,6 +612,8 @@ def redact_marked_serial_text(
                 text=text,
             )
             if reprinted is None:
+                if _plain_redaction_is_safe(redacted_text):
+                    return _cache_marked_result(cache, cache_key, redacted_text)
                 whole_log = _whole_log_marked_block(serial_path, text)
                 if whole_log is None:
                     return _cache_marked_result(cache, cache_key, redacted_text)

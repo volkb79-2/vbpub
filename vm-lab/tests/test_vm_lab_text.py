@@ -183,12 +183,12 @@ def assert_no_password_fragment(text: str, password: str) -> None:
 
 def _sweep_marked_redaction(
     tmp_path: Path, raw: bytes, password: str = PASSWORD
-) -> tuple[list[int], list[int], int]:
+) -> tuple[list[tuple[int, str, str]], list[tuple[int, str]], int]:
     """Sweep every byte mark and return leak offsets, spurious offsets, and the count."""
     oracle = vm_lab_text.redact_first_boot_root_password(vm_lab_text.render_serial(raw))
     oracle_redacts = MARKER in oracle
-    leaks: list[int] = []
-    spurious: list[int] = []
+    leaks: list[tuple[int, str, str]] = []
+    spurious: list[tuple[int, str]] = []
     for mark_offset in range(len(raw) + 1):
         serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
         serial_log.write_bytes(raw[:mark_offset])
@@ -204,10 +204,10 @@ def _sweep_marked_redaction(
         if oracle_redacts:
             try:
                 assert_no_password_fragment(redacted, password)
-            except AssertionError:
-                leaks.append(mark_offset)
+            except AssertionError as exc:
+                leaks.append((mark_offset, redacted, str(exc)))
         elif redacted != plain:
-            spurious.append(mark_offset)
+            spurious.append((mark_offset, redacted))
     return leaks, spurious, len(raw) + 1
 
 
@@ -660,7 +660,7 @@ def test_marked_serial_password_shield_defect_one_sweep_is_bounded_mid_file(tmp_
 
     oracle = vm_lab_text.redact_first_boot_root_password(vm_lab_text.render_serial(raw))
     assert MARKER in oracle
-    leaks: list[int] = []
+    leaks: list[tuple[int, str, str]] = []
     for mark_offset in range(first_password_start, last_password_end + 1):
         serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
         serial_log.write_bytes(raw[:mark_offset])
@@ -674,8 +674,8 @@ def test_marked_serial_password_shield_defect_one_sweep_is_bounded_mid_file(tmp_
         )
         try:
             assert_no_password_fragment(redacted, PASSWORD)
-        except AssertionError:
-            leaks.append(mark_offset)
+        except AssertionError as exc:
+            leaks.append((mark_offset, redacted, str(exc)))
 
     assert leaks == []
 
