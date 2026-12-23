@@ -92,32 +92,6 @@ All notable changes to vm-lab are recorded here.
 - The unit lane is now `r0-r1` (`vm-lab/run-gate.toml`: coverage floor 72 %, measured 74.0 %), next to the new `r2` (assay mutation lane), `wheel` and `gate` lanes. A test builds a wheel from a copy of the project, so the lane first installs the pinned build tools (`setuptools==82.0.1`, `wheel==0.47.0`, `setuptools_scm==10.0.5`).
 
 ### Fixed
-- **Round-10 absence handling.** Every start path that can create a state
-  nonce now performs one container-scoped presence check before writing it;
-  confirmed presence and indeterminate inspect results refuse without creating
-  `.vm-lab-state-identity`. Failed-start cleanup now shares the exact typed
-  absence classifier. Every indeterminate inspect result, including a raised
-  runner exception or timeout and malformed or wrong-shaped JSON, enters one
-  shared force-cleanup path that attempts `docker kill` and `docker rm` and
-  reports the command diagnostics. Cleanup claims removal only after a checked
-  zero exit or Docker's exact typed absence; a failed kill or removal is
-  reported instead of being folded into a success claim.
-- **State identity is a versioned nonce, and running `status` is descriptor-relative
-  through QMP (VML-BL-36 round 7, VML-BL-39).** A fresh state directory gets
-  `.vm-lab-state-identity` (format `vm-lab-state-identity-v1`, a random 32-byte
-  nonce, 0600). The container label is `v2:` plus a domain-separated SHA-256 of
-  that nonce; pathname, device and inode are no longer durable identity inputs.
-  Unprefixed 64-hex labels are classified as legacy/unversioned and refused.
-  `guests_running_on_state_dir` raises when it sees one instead of returning
-  “no matching running guest”, so promotion fails closed. `status` keeps the
-  opened state-directory descriptor through disk discovery, the QMP probe and
-  the final checks; QMP uses `/proc/self/fd/<descriptor>/qmp.sock`, and a path
-  replacement at the probe is refused without emitting the result. The
-  `start --resume --adopt-unversioned-state` refuses while an old managed
-  container still exists; after that container is removed it creates a new
-  nonce. Copying/reflinking/hard-linking the nonce file still reproduces
-  identity and is the documented residual that keeps VML-BL-36 OPEN. The
-  lifecycle/console reopen family remains VML-BL-40.
 - **VML-BL-34 regression retained.** `check_runner_manifest` still accepts
   `allow_config_disk_omission=True`, and the regression test covers a resumed
   guest whose recorded config disk is omitted while the record is kept for a

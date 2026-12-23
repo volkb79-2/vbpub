@@ -479,11 +479,10 @@ def test_start_refuses_without_an_image_from_flag_or_environment(monkeypatch, tm
 
 
 def test_container_carries_the_generic_labels_and_nothing_from_truenas():
-    state_identity = "v2:" + "b" * 64
-    argv = create_argv(sized_profile(), {"fwd1": 2222}, state_hash=state_identity)
+    argv = create_argv(sized_profile(), {"fwd1": 2222}, state_hash="b" * 64)
     assert option_values(argv, "--label") == [
         "org.vbpub.vm-lab.vm=true",
-        "org.vbpub.vm-lab.state-dir-sha256=" + state_identity,
+        "org.vbpub.vm-lab.state-dir-sha256=" + "b" * 64,
     ]
 
 
@@ -723,9 +722,7 @@ def labelled_guest(profile: VmProfile, state_dir: Path, *, running: bool = True)
     return {
         "Config": {"Labels": {
             profile.vm_label: profile.label_value,
-            profile.state_label: vm_lab.initialize_state_identity(
-                state_dir, allow_existing_state=True
-            ),
+            profile.state_label: vm_lab.state_identity(state_dir),
         }},
         "State": {"Running": running, "Status": "running" if running else "exited"},
     }
@@ -805,8 +802,7 @@ def test_quit_uses_qmp_quit_and_never_docker_kill(monkeypatch, tmp_path, capsys)
 def test_console_reset_refuses_a_container_without_the_profile_labels(monkeypatch, tmp_path):
     calls = record_qmp(monkeypatch)
     args = SimpleNamespace(name="deb1", state_dir=str(tmp_path))
-    other_identity = vm_lab.initialize_state_identity(tmp_path, allow_existing_state=True)
-    for labels in ({}, {TRUENAS.vm_label: "true", TRUENAS.state_label: other_identity}):
+    for labels in ({}, {TRUENAS.vm_label: "true", TRUENAS.state_label: vm_lab.state_identity(tmp_path)}):
         guest = {"Config": {"Labels": labels}, "State": {"Running": True}}
         monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name, guest=guest: guest)
         with pytest.raises(RunnerError, match="container 'deb1' is not a managed vm-lab TCG VM"):
@@ -817,7 +813,6 @@ def test_console_reset_refuses_a_container_without_the_profile_labels(monkeypatc
 def test_console_reset_refuses_wrong_state_dir_and_stopped_guest(monkeypatch, tmp_path):
     other = tmp_path / "other"
     other.mkdir()
-    vm_lab.initialize_state_identity(tmp_path, allow_existing_state=True)
     calls = record_qmp(monkeypatch)
     args = SimpleNamespace(name="deb1", state_dir=str(tmp_path))
     monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: labelled_guest(GENERIC_PROFILE, other))
@@ -1105,7 +1100,6 @@ def test_force_stop_refuses_a_state_directory_that_is_not_the_guest(monkeypatch,
     """A mismatched state dir must refuse before killing anything."""
     other = tmp_path / "other"
     other.mkdir()
-    vm_lab.initialize_state_identity(tmp_path, allow_existing_state=True)
     monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: labelled_guest(GENERIC_PROFILE, other))
     docker_calls: list[list[str]] = []
     monkeypatch.setattr(vm_lab, "docker_run", lambda argv, **_k: docker_calls.append(argv))
@@ -1132,22 +1126,15 @@ def test_force_stop_reports_an_already_stopped_guest_and_does_nothing(monkeypatc
 
 
 class _FakeInspect:
-    """A docker inspect result object with the fields cleanup_failed_start reads."""
+    """A docker inspect result object with the two fields cleanup_failed_start reads."""
 
-    def __init__(self, returncode: int, stdout: str, stderr: str = "") -> None:
+    def __init__(self, returncode: int, stdout: str) -> None:
         self.returncode = returncode
         self.stdout = stdout
-        self.stderr = stderr
 
 
 def _state_json(running: bool) -> str:
-    """Fixture for `docker inspect --format '{{json .State}}'`."""
     return json.dumps({"Running": running})
-
-
-def _full_inspect_json(running: bool) -> str:
-    """Fixture for production `docker inspect --format '{{json .}}'`."""
-    return json.dumps({"State": {"Running": running}})
 
 
 def _fake_clock(step: float | None = None):
@@ -1174,33 +1161,10 @@ def _fake_clock(step: float | None = None):
     return type("T", (), {"monotonic": staticmethod(monotonic), "sleep": staticmethod(sleep)})
 
 
-def _assert_kill_then_rm_once(docker_calls: list[list[str]]) -> None:
-    """A force-stop path issues exactly one kill, then exactly one rm."""
-    kill_call = ["docker", "kill", "deb1"]
-    rm_call = ["docker", "rm", "deb1"]
-    assert docker_calls.count(kill_call) == 1
-    assert docker_calls.count(rm_call) == 1
-    assert docker_calls.index(kill_call) < docker_calls.index(rm_call)
-
-
-def _assert_only_rm_once(docker_calls: list[list[str]]) -> None:
-    """A stopped-container path issues exactly one rm and no kill."""
-    assert docker_calls.count(["docker", "kill", "deb1"]) == 0
-    assert docker_calls.count(["docker", "rm", "deb1"]) == 1
-
-
-def _assert_unresolved_removal(result: str, removal_error: str, diagnostic: str) -> None:
-    """A removal failure keeps its rm error, reports the owning diagnostic, and claims no success."""
-    assert removal_error in result
-    assert diagnostic in result
-    assert "container absence confirmed" not in result
-    assert "stopped container removed" not in result
-
-
 def test_cleanup_failed_start_removes_a_container_that_never_came_up(monkeypatch, tmp_path):
     """No QMP socket (a placement or network-identity failure): force-stop instead of leaving it running."""
     docker_calls: list[list[str]] = []
-    guest = _full_inspect_json(True)
+    guest = json.dumps({"State": {"Running": True}})
     state = {"running": True}
 
     def fake_docker(argv, **_kwargs):
@@ -1217,17 +1181,10 @@ def test_cleanup_failed_start_removes_a_container_that_never_came_up(monkeypatch
     monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
     monkeypatch.setattr(vm_lab, "time", _fake_clock())
     result = vm_lab.cleanup_failed_start("deb1", tmp_path)
-    _assert_kill_then_rm_once(docker_calls)
-    inspect_calls = [call for call in docker_calls if call[:2] == ["docker", "inspect"]]
-    assert inspect_calls
-    assert all(
-        call[:5] == ["docker", "inspect", "--type", "container", "deb1"]
-        for call in inspect_calls
-    )
+    assert ["docker", "kill", "deb1"] in docker_calls
+    assert ["docker", "rm", "deb1"] in docker_calls
     assert "force-stopped" in result
     assert "no QMP socket" in result
-    assert "guest force-stopped (no QMP socket was available)" in result
-    assert "container absence confirmed by docker rm exited 0" in result
     # a runaway poll would not fail any assertion above, it would just eat the lane container
     assert len(docker_calls) <= 10
 
@@ -1251,7 +1208,7 @@ def test_cleanup_failed_start_force_stops_after_a_graceful_timeout(monkeypatch, 
             state["running"] = False
             return _FakeInspect(0, "")
         if argv[-1] == "{{json .}}":
-            return _FakeInspect(0, _full_inspect_json(True))
+            return _FakeInspect(0, json.dumps({"State": {"Running": True}}))
         return _FakeInspect(0, _state_json(state["running"]))
 
     monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
@@ -1260,7 +1217,8 @@ def test_cleanup_failed_start_force_stops_after_a_graceful_timeout(monkeypatch, 
     result = vm_lab.cleanup_failed_start("deb1", tmp_path, timeout=5)
     # the graceful system_powerdown was sent, the bounded wait expired, and only then the kill
     assert qmp_commands == ["system_powerdown"]
-    _assert_kill_then_rm_once(docker_calls)
+    assert any(argv[:2] == ["docker", "kill"] for argv in docker_calls)
+    assert ["docker", "rm", "deb1"] in docker_calls
     assert "force-stopped" in result
     assert "no QMP socket" not in result
     assert len(docker_calls) <= 20
@@ -1275,7 +1233,7 @@ def test_cleanup_failed_start_is_still_graceful_when_the_guest_answers(monkeypat
     def fake_docker(argv, **_kwargs):
         docker_calls.append(argv)
         if argv[-1] == "{{json .}}":
-            return _FakeInspect(0, _full_inspect_json(True))
+            return _FakeInspect(0, json.dumps({"State": {"Running": True}}))
         return _FakeInspect(0, _state_json(state["running"]))
 
     def fake_qmp(_path, command, *_a, **_k):
@@ -1286,258 +1244,7 @@ def test_cleanup_failed_start_is_still_graceful_when_the_guest_answers(monkeypat
     monkeypatch.setattr(vm_lab, "qmp_command", fake_qmp)
     monkeypatch.setattr(vm_lab, "time", _fake_clock())
     result = vm_lab.cleanup_failed_start("deb1", tmp_path, timeout=1)
-    _assert_only_rm_once(docker_calls)
+    assert not any(argv[:2] == ["docker", "kill"] for argv in docker_calls)
+    assert ["docker", "rm", "deb1"] in docker_calls
     assert "shut down gracefully" in result
     assert len(docker_calls) <= 10
-
-
-def test_cleanup_failed_start_attempts_removal_when_initial_inspect_is_indeterminate(
-    monkeypatch, tmp_path
-):
-    docker_calls: list[list[str]] = []
-    daemon_error = "Error response from daemon: permission denied"
-
-    def fake_docker(argv, **_kwargs):
-        docker_calls.append(argv)
-        if argv[:2] == ["docker", "inspect"]:
-            return _FakeInspect(1, "", daemon_error)
-        return _FakeInspect(0, "")
-
-    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
-    result = vm_lab.cleanup_failed_start("deb1", tmp_path)
-    assert "already absent" not in result
-    assert "indeterminate" in result
-    assert daemon_error in result
-    _assert_kill_then_rm_once(docker_calls)
-
-
-def test_cleanup_failed_start_attempts_removal_when_post_kill_inspect_is_indeterminate(
-    monkeypatch, tmp_path
-):
-    docker_calls: list[list[str]] = []
-    daemon_error = "Error response from daemon: permission denied"
-
-    def fake_docker(argv, **_kwargs):
-        docker_calls.append(argv)
-        if argv[:2] == ["docker", "kill"]:
-            return _FakeInspect(0, "")
-        if argv[:2] == ["docker", "inspect"]:
-            if argv[-1] == "{{json .}}":
-                return _FakeInspect(0, _full_inspect_json(True))
-            return _FakeInspect(1, "", daemon_error)
-        return _FakeInspect(0, "")
-
-    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
-    result = vm_lab.cleanup_failed_start("deb1", tmp_path)
-    assert "already absent" not in result
-    assert "indeterminate" in result
-    assert daemon_error in result
-    assert "container state is indeterminate" in result
-    assert "container absence confirmed by docker rm exited 0" in result
-    _assert_kill_then_rm_once(docker_calls)
-
-
-def test_cleanup_failed_start_skips_removal_only_for_typed_absence(monkeypatch, tmp_path):
-    calls: list[list[str]] = []
-
-    def fake_docker(argv, **_kwargs):
-        calls.append(argv)
-        assert argv[:5] == ["docker", "inspect", "--type", "container", "deb1"]
-        return _FakeInspect(
-            1,
-            "",
-            "Error response from daemon: No such container: deb1",
-        )
-
-    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
-    result = vm_lab.cleanup_failed_start("deb1", tmp_path)
-    assert result == "container is already absent"
-    assert [call[:2] for call in calls] == [["docker", "inspect"]]
-
-
-def _cleanup_after_failed_initial_inspect(monkeypatch, tmp_path, failure):
-    docker_calls: list[list[str]] = []
-    first_inspect = {"pending": True}
-
-    def fake_docker(argv, **_kwargs):
-        docker_calls.append(argv)
-        if argv[:2] == ["docker", "inspect"] and first_inspect["pending"]:
-            first_inspect["pending"] = False
-            if isinstance(failure, BaseException):
-                raise failure
-            return failure
-        if argv[:2] == ["docker", "inspect"]:
-            return _FakeInspect(0, _state_json(False))
-        if argv[:2] == ["docker", "kill"]:
-            return _FakeInspect(1, "", "docker kill permission denied")
-        if argv[:2] == ["docker", "rm"]:
-            return _FakeInspect(1, "", "docker rm permission denied")
-        raise AssertionError(f"unexpected Docker call: {argv}")
-
-    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
-    result = vm_lab.cleanup_failed_start("deb1", tmp_path)
-    _assert_kill_then_rm_once(docker_calls)
-    assert "docker kill permission denied" in result
-    assert "docker rm permission denied" in result
-    assert "container absence confirmed" not in result
-    assert "stopped container removed" not in result
-    return result, docker_calls
-
-
-def test_cleanup_failed_start_attempts_force_cleanup_when_initial_inspect_raises_oserror(
-    monkeypatch, tmp_path
-):
-    result, _calls = _cleanup_after_failed_initial_inspect(
-        monkeypatch, tmp_path, OSError("inspect transport failed")
-    )
-    assert "indeterminate" in result
-    assert "inspect transport failed" in result
-
-
-def test_cleanup_failed_start_attempts_force_cleanup_when_initial_inspect_times_out(
-    monkeypatch, tmp_path
-):
-    timeout = subprocess.TimeoutExpired(["docker", "inspect"], 30)
-    result, _calls = _cleanup_after_failed_initial_inspect(monkeypatch, tmp_path, timeout)
-    assert "indeterminate" in result
-    assert "timed out" in result
-
-
-def test_cleanup_failed_start_attempts_force_cleanup_when_initial_inspect_is_malformed(
-    monkeypatch, tmp_path
-):
-    result, _calls = _cleanup_after_failed_initial_inspect(
-        monkeypatch, tmp_path, _FakeInspect(0, "{not-json")
-    )
-    assert "indeterminate" in result
-    assert "malformed" in result
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        json.dumps({}),
-        json.dumps({"State": {}}),
-        json.dumps({"State": []}),
-        json.dumps({"State": {"Running": "yes"}}),
-        json.dumps([]),
-        _state_json(True),  # r11 regression payload: the initial full inspect returned State only.
-    ],
-)
-def test_cleanup_failed_start_attempts_force_cleanup_when_initial_inspect_wrong_shape(
-    monkeypatch, tmp_path, payload
-):
-    result, _calls = _cleanup_after_failed_initial_inspect(
-        monkeypatch, tmp_path, _FakeInspect(0, payload)
-    )
-    assert "indeterminate" in result
-    assert "wrong shape at State.Running" in result
-
-
-def test_cleanup_failed_start_reports_an_initial_stopped_container_removal_error(
-    monkeypatch, tmp_path
-):
-    calls: list[list[str]] = []
-    removal_error = "Error response from daemon: permission denied"
-
-    def fake_docker(argv, **_kwargs):
-        calls.append(argv)
-        if argv[:2] == ["docker", "inspect"]:
-            assert argv == [
-                "docker",
-                "inspect",
-                "--type",
-                "container",
-                "deb1",
-                "--format",
-                "{{json .}}",
-            ]
-            return _FakeInspect(0, _full_inspect_json(False))
-        if argv[:2] == ["docker", "rm"]:
-            return _FakeInspect(1, "", removal_error)
-        raise AssertionError(f"unexpected Docker call: {argv}")
-
-    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
-    result = vm_lab.cleanup_failed_start("deb1", tmp_path)
-    _assert_only_rm_once(calls)
-    _assert_unresolved_removal(
-        result, removal_error, "stopped container removal is indeterminate"
-    )
-
-
-def test_cleanup_failed_start_reports_a_graceful_removal_error(monkeypatch, tmp_path):
-    (tmp_path / "qmp.sock").touch()
-    calls: list[list[str]] = []
-    removal_error = "Error response from daemon: permission denied"
-
-    def fake_docker(argv, **_kwargs):
-        calls.append(argv)
-        if argv[:2] == ["docker", "inspect"]:
-            if argv[-1] == "{{json .}}":
-                return _FakeInspect(0, _full_inspect_json(True))
-            return _FakeInspect(0, _state_json(False))
-        if argv[:2] == ["docker", "rm"]:
-            return _FakeInspect(1, "", removal_error)
-        raise AssertionError(f"unexpected Docker call: {argv}")
-
-    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
-    monkeypatch.setattr(vm_lab, "qmp_command", lambda *_a, **_k: {"running": True})
-    result = vm_lab.cleanup_failed_start("deb1", tmp_path, timeout=1)
-    _assert_only_rm_once(calls)
-    _assert_unresolved_removal(
-        result, removal_error, "stopped container removal is indeterminate"
-    )
-
-
-def test_cleanup_failed_start_reports_a_force_stop_removal_error(monkeypatch, tmp_path):
-    calls: list[list[str]] = []
-    removal_error = "Error response from daemon: permission denied"
-    state = {"running": True}
-
-    def fake_docker(argv, **_kwargs):
-        calls.append(argv)
-        if argv[:2] == ["docker", "kill"]:
-            state["running"] = False
-            return _FakeInspect(0, "")
-        if argv[:2] == ["docker", "inspect"]:
-            if argv[-1] == "{{json .}}":
-                return _FakeInspect(0, _full_inspect_json(state["running"]))
-            return _FakeInspect(0, _state_json(state["running"]))
-        if argv[:2] == ["docker", "rm"]:
-            return _FakeInspect(1, "", removal_error)
-        raise AssertionError(f"unexpected Docker call: {argv}")
-
-    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
-    result = vm_lab.cleanup_failed_start("deb1", tmp_path)
-    _assert_kill_then_rm_once(calls)
-    _assert_unresolved_removal(
-        result,
-        removal_error,
-        "container cleanup is indeterminate and removal was not confirmed",
-    )
-
-
-def test_cleanup_failed_start_reports_a_force_stop_request_error(monkeypatch, tmp_path):
-    calls: list[list[str]] = []
-    kill_error = "Error response from daemon: permission denied"
-    state = {"running": True}
-
-    def fake_docker(argv, **_kwargs):
-        calls.append(argv)
-        if argv[:2] == ["docker", "kill"]:
-            state["running"] = False
-            return _FakeInspect(1, "", kill_error)
-        if argv[:2] == ["docker", "inspect"]:
-            if argv[-1] == "{{json .}}":
-                return _FakeInspect(0, _full_inspect_json(state["running"]))
-            return _FakeInspect(0, _state_json(state["running"]))
-        if argv[:2] == ["docker", "rm"]:
-            state["running"] = False
-            return _FakeInspect(0, "")
-        raise AssertionError(f"unexpected Docker call: {argv}")
-
-    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
-    result = vm_lab.cleanup_failed_start("deb1", tmp_path)
-    _assert_kill_then_rm_once(calls)
-    assert kill_error in result
-    assert "force-stopped" not in result

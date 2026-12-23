@@ -38,7 +38,6 @@ def snap_rig(host, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(vm_lab, "vm_start_lock_path", lambda *_args: root / "lock-dir" / "admission.lock")
     state = root / "state"
     state.mkdir()
-    vm_lab.initialize_state_identity(state, allow_existing_state=True)
     (state / "disk.raw").write_bytes(RAW_BYTES)
     return SimpleNamespace(state=state, tmp=root)
 

@@ -130,13 +130,7 @@ class DockerBoundary:
             self.create_argv = list(argv)
             raise RunnerError("stop after capturing the Docker container")
         if argv[:2] == ["docker", "inspect"]:
-            name = argv[argv.index("--type") + 2]
-            return completed(
-                argv,
-                1,
-                "",
-                f"Error response from daemon: No such object: {name}",
-            )
+            return completed(argv, 1, "", "absent")
         if argv[:3] == ["docker", "ps", "-q"]:
             return completed(argv, 0, "", "")
         raise AssertionError(f"unexpected Docker call: {argv!r}")
@@ -202,13 +196,7 @@ class RunningDockerBoundary:
             return completed(argv)
         if argv[:2] == ["docker", "inspect"]:
             if not self.created:
-                name = argv[argv.index("--type") + 2]
-                return completed(
-                    argv,
-                    1,
-                    "",
-                    f"Error response from daemon: No such object: {name}",
-                )
+                return completed(argv, 1, "", "absent")
             return completed(argv, stdout=json.dumps(self.item()))
         if argv[:3] == ["docker", "ps", "-q"]:
             return completed(argv)
@@ -474,7 +462,7 @@ def test_plain_host_start_uses_real_preflight_and_post_start_verification(
     profile = dataclasses.replace(GENERIC_PROFILE, guest_memory_mib=2048, cpus=2)
     arguments = start_arguments(tmp_path, "--cpu-shares", "64") + ["--plain-host"]
     state_dir = tmp_path / "state"
-    state_hash = vm_lab.initialize_state_identity(state_dir, allow_existing_state=True)
+    state_hash = vm_lab.state_identity(state_dir)
     cgroup_root = tmp_path / "cgroup"
     proc_root = tmp_path / "proc"
     actual_cgroup = "/dev.slice/dev-gates.slice/docker-b.scope"
@@ -1015,7 +1003,7 @@ def test_plain_host_container_verification_reads_the_host_pid_cgroup(monkeypatch
         "Config": {
             "Labels": {
                 profile.vm_label: profile.label_value,
-                profile.state_label: "v2:" + "a" * 64,
+                profile.state_label: "state-hash",
             }
         },
         "HostConfig": {
@@ -1046,7 +1034,7 @@ def test_plain_host_container_verification_reads_the_host_pid_cgroup(monkeypatch
     result = vm_lab.verify_running_container(
         profile,
         "p30-guest",
-        "v2:" + "a" * 64,
+        "state-hash",
         "p30-guest-net",
         "dev-gates.slice",
         None,
@@ -1064,7 +1052,7 @@ def test_plain_host_container_verification_refuses_a_different_network_mode(monk
         "Config": {
             "Labels": {
                 profile.vm_label: profile.label_value,
-                profile.state_label: "v2:" + "a" * 64,
+                profile.state_label: "state-hash",
             }
         },
         "HostConfig": {
@@ -1082,7 +1070,7 @@ def test_plain_host_container_verification_refuses_a_different_network_mode(monk
         vm_lab.verify_running_container(
             profile,
             "p30-guest",
-            "v2:" + "a" * 64,
+            "state-hash",
             "p30-guest-net",
             "dev-gates.slice",
             None,

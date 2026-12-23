@@ -1011,9 +1011,7 @@ def labelled_guest(state_dir: Path, *, running: bool = True, profile=GENERIC_PRO
     return {
         "Config": {"Labels": {
             profile.vm_label: profile.label_value,
-            profile.state_label: vm_lab.initialize_state_identity(
-                state_dir, allow_existing_state=True
-            ),
+            profile.state_label: vm_lab.state_identity(state_dir),
         }},
         "State": {"Running": running},
     }

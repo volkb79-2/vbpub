@@ -72,104 +72,17 @@ vm-lab <verb> [options]
 | `destroy` | Remove a stopped container. Disk and firmware state are kept. |
 | `rebind-media` | Point a stopped guest at an ISO with identical bytes at a new path. |
 | `console screendump` | Save the current screen as a PPM (P6) file in the state directory. `--filename` must be one simple filename, never an absolute or nested path. |
-| `console sendkey KEY` | Send one QEMU key name or a hyphen-separated combination. QMP `send-key` reaches the guest's VGA keyboard only. A console program that draws *and* reads on the serial chardev (the TrueNAS installer's ncurses TUI on `ttyS0`, measured 2026-12-22) ignores it: the serial log does not change by one byte. Write the bytes to the serial socket instead (`vm_lab.guest.Guest.serial_write`, or `console serial` interactively); see "Serial console input is not `sendkey`" below. |
+| `console sendkey KEY` | Send one QEMU key name or a hyphen-separated combination. |
 | `console reset` | Hard-reset the guest (QMP `system_reset`), like the reset button. |
 | `console serial` | Attach the terminal to the guest serial socket. Leave with Ctrl-]. |
 | `console type` | Type US-layout ASCII text through QMP `send-key`; the whole text is validated before any key is sent. |
 | `console record` | Run the changed-frame recorder in the foreground; it also executes commands queued with `console ctl`. |
-| `console ctl` | Queue keys, text, a QMP command, or `--quit` for a running recorder. `--keys`/`--type` are VGA-keyboard input (see "Serial console input is not `sendkey`"); `--qmp-json` reaches QMP's own commands such as `{"execute":"eject"}`. |
+| `console ctl` | Queue keys, text, a QMP command, or `--quit` for a running recorder. |
 | `console mark` | Print a mark token (the only stdout line) for the current end of the guest's serial log (`<state-dir>/serial.log`; QEMU writes it for every guest, so this works whenever the log exists). A stale mark (log truncated or replaced since) is an error, exit 1. |
 | `console text` | Print the current screen as text once: the serial log (exact; guests started with `--serial-console`), else exact VGA text through vmscreen, else OCR through `pwmcp ocr`. |
 | `console wait-for-text PATTERN` | Poll the screen text until `PATTERN` (a regular expression) shows up; also stops on a fail pattern or a detected boot loop. With `--engine serial` it sees only text written after the wait began; in `auto` only while the serial log has new text (see `--since-mark`). |
 
 `--state-dir` is required on every verb that takes it (all except `destroy`).
-`status` opens the supplied directory exactly once. On a fresh first start,
-vm-lab creates the directory-owned regular file
-`.vm-lab-state-identity` (format `vm-lab-state-identity-v1`, mode 0600) with a
-random 32-byte nonce. Its Docker label is versioned: `v2:` followed by a
-SHA-256 over a fixed domain and that nonce. Pathname, device and inode are not
-part of the durable identity, because an inode may be reused after deletion.
-Every start path that may create that nonce first confirms that this exact
-container name is absent with a container-scoped Docker inspect. A confirmed
-container or an indeterminate inspect refuses before the nonce is written.
-The nonce is read through the descriptor, not by reopening the supplied
-pathname. Disk entries are inspected relative to the same descriptor, and the
-running QMP probe connects through
-`/proc/self/fd/<descriptor>/qmp.sock`; the descriptor stays open until that
-probe and its final checks finish. A path that is missing or not a directory,
-or one that belongs to another guest, or a legacy/unversioned label is a hard
-error: `status` exits non-zero with `RunnerError` and emits no status JSON.
-An unreadable or permission-denied directory reports
-`cannot inspect state directory …`; a mismatched directory names both the
-supplied and resolved paths.
-
-An unprefixed 64-hex label is legacy/unversioned and is never treated as
-evidence of identity. A running guest carrying one also makes
-`guests_running_on_state_dir` refuse rather than return an empty result, so
-live-disk promotion cannot silently proceed. The lifecycle verbs
-`stop`, `terminate-paused`, `force-stop` and `quit` still reopen their QMP
-paths after validation only while the container is running; that separate
-family remains VML-BL-40. An already-stopped container takes its early return
-instead.
-
-**Legacy-container migration measured at this closure (2026-12-22):** exactly
-one container carried `org.vbpub.vm-lab.state-dir-sha256`:
-`p16-swap-2355` (container `0e675a3b…`, started
-`2026-12-15T00:51:03Z`, `Running=true`, a live swap-install guest). Its state
-directory is the host path
-`/home/vb/mdt-cockpit-vbpub-tmp/swap1-20261214/scripts/debian-install-v2/vm-lab/p16-swap-2355/vm-stage1`;
-that path is not reachable from the devcontainer, so neither the old nor the
-new identity could be recomputed there. No claim is made about any other
-container.
-
-For that measured guest, let the live install finish, then stop it with the
-pre-v2 launcher that created it (the new launcher refuses an untrusted legacy
-identity). The current `destroy` verb can remove the stopped container and
-preserves the state directory. On the host that owns the directory, run
-`start --resume --adopt-unversioned-state` with the same base, firmware,
-network, placement, image and ports. That explicit flag is the migration
-boundary: it creates the new state-owned nonce after the old container is gone
-and recreates the container under a v2 label. The old path-only label is
-never accepted as identity. If the guest cannot be completed safely, preserve
-its output and recreate it instead; there is no automatic migration.
-
-One residual is deliberately documented: a separate directory whose identity
-file is copied, reflinked or hard-linked with the same nonce has the same
-identity. A backup restore, whole-state-directory clone, or malicious same-user
-copy can therefore preserve identity across two directory objects. A rename
-of the same directory retaining the file is the same logical state, not a
-collision. This residual, together with the measured legacy container above,
-keeps VML-BL-36 OPEN even though reusable pathname/device/inode coordinates no
-longer determine identity.
-
-### Serial console input is not `sendkey`
-
-Two channels exist and they are not interchangeable. `console sendkey`, `console
-type` and `console ctl --keys/--type` all inject through QMP `send-key`, which is
-the VGA keyboard. The serial chardev socket (`<state-dir>/serial.sock`, QEMU
-`server=on,wait=off`) is the other channel: bytes written there go to the guest's
-`/dev/console` when the kernel command line names `console=ttyS0`.
-
-A boot loader reads the VGA keyboard, so `sendkey` drives a GRUB menu. A serial
-console *application* reads the chardev: an ncurses program started on `ttyS0`
-(the TrueNAS installer, measured 2026-12-22 on `truenas-l1-2710`) sees nothing
-from `sendkey` and repaints nothing, so a `sendkey` sequence that "did nothing"
-does not prove the guest is stuck. To steer one from a script, send raw bytes
-(`\x1b[A`/`\x1b[B` arrows, `\t`, `\r`, ` `) to the serial socket, or use
-`vm_lab.guest.Guest.serial_write`; read the result with `console text --engine serial`.
-
-### Booting the installed disk after an install
-
-An installer boot records `boot_order: "dc"` in `runner.json` (CD-ROM, then
-disk), so the guest's own reboot lands back in the installer's boot menu while
-the medium is still attached. Two ways to boot the installed disk from there:
-the recorded route, `stop` then `start --resume` (whose default `--boot-order c`
-boots the disk and keeps the recorded media), or, without a restart, eject the
-medium in the running guest: HMP `info block` names the device (`ide2-cd0` on
-the TrueNAS profile) and `vm_lab.qmp_human_monitor_command(qmp_sock, "eject -f
-ide2-cd0")` opens the tray; a bare HMP `eject` fails with `block device name
-expected`. Measured 2026-12-22 on `truenas-l1-2710`: after that eject the
-installed `27.0.1` booted from `boot-pool/ROOT/27.0.1` with no further action.
 
 ### Start one guest on a test host
 
