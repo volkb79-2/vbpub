@@ -6275,3 +6275,42 @@ local shards against one checkout and asserts both files exist with the correct 
 **NOT FIXED HERE.** `cmru/src` is untouched by this ticket (it is `run-gate.toml` + a test), but the
 campaign in flight is the operator's R2 and the controller does not edit code; the fix belongs to an
 implementer with the next R2.
+
+## CMRU-7 — `cmru build` cannot complete for any project whose `run-tests` step calls a run-gate lane that REQUIRES a comparison base: the isolated snapshot worktree has no upstream, so the lane returns `NOT_RUN / reason no-base` and the build step exits 3
+
+**State: OPEN.** Measured 2026-12-23 while producing a dev wheel for `nyxloom` (audit of session
+`5c5f14c4`). Filed in cmru because the DEFECT is the build transaction's snapshot, not the lane and not
+the project (operator-confirmed: not agctl/controller territory).
+
+**Reproduced.**
+```
+$ cd nyxloom && cmru build
+[INFO] Build source: checked-out commit 61e67476f199
+[INFO] Build transaction … snapshot 61e67476f199 at .worktrees/cmru-build-…/nyxloom
+[INFO] nyxloom: run-gate tester-unified
+run-gate: lane 'tester-unified' delegates its comparison base; pass --base REF (worktree has no upstream)
+run-gate: lane 'tester-unified' verdict NOT_RUN; reason no-base
+[ERROR] step 'run-tests' of project 'nyxloom' failed (exit 3)
+```
+`nyxloom/cmru.toml [steps.run-tests]` runs `run-gate tester-unified` with no `--base`, which is correct
+for an ordinary checkout (the worktree has an upstream). But the transaction builds inside a fresh
+worktree with **no upstream tracking ref**, so run-gate has nothing to diff against and refuses. Every
+project using the same `run-tests` idiom is affected; `cmru handler wheel-build` (the build step alone)
+works, which is what let the audit proceed — but the DOCUMENTED command (`cmru build`, then deploy)
+cannot produce an artifact.
+
+**Fix shape.** In the build transaction, hand the lane its base explicitly. Options: (a) cmru sets the
+snapshot worktree's upstream to the commit it was cut from (`git branch --set-upstream-to` the source
+branch) before running project steps; or (b) cmru passes `--base <snapshot-commit^>` (or the declared
+project base) to any `run-tests` argv that invokes `run-gate`, so the lane judges the built tree against
+its own parent. (a) is preferred: it fixes every step uniformly, not just run-gate, and the lane's own
+`--base` semantics stay the caller's to spell.
+
+**Acceptance.** `cmru build` completes for `nyxloom` (and for any project with a `run-gate` run-tests
+step) from a clean snapshot, producing a wheel in `dist/` and a lane verdict that is not `NOT_RUN /
+no-base`. A regression test drives a snapshot worktree with no upstream and asserts the build reaches
+the build step. Positive control: today's `cmru build` fails with exit 3 at `run-tests`.
+
+**Operator-facing consequence.** Until this lands, "build a dev wheel and deploy it" — the operator's
+own ask that CTL-158 targets — has no documented command that completes; the wheel must be built with
+`cmru handler wheel-build` by hand.

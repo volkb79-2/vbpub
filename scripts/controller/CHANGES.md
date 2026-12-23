@@ -6,6 +6,23 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### The hook's staleness notes NAME the handover they read, so a wrong role is visible (CTL-161, 2026-12-23)
+- **A `CTX_ROLE`-less pane was told MAIN's frozen HANDOVER was its own.** `resolve_plan_role()` falls
+  back to `main` when no carrier is set, so `handoff_note()` (PreCompact) and the `STALE STATE` block in
+  `pressure_note()` (PostToolUse) both measured `.controller-state/HANDOFF.md` — frozen 2026-12-12 —
+  while the session's own `.controller-state/<role>/HANDOFF.md` was minutes fresh. Measured twice in
+  production on 2026-12-22/23: `05:31Z (15391 / 15519 / 16123 min)`. The number was taken seriously
+  because the note said `HANDOFF.md` and **named no path**.
+- **The fix names the file (and, in the summariser note, the role):** `This session's role is \`{role}\`
+  and the HANDOVER IT READ is {path}; …` and `STALE STATE: the handover you would carry is {path}, …`.
+  A misdirected handover is now a fact the controller can check, not a number it trusts.
+- Removed the unreachable `handoff is None` fallback (the block runs only when `handoff_age` returned an
+  age, which it cannot do for `None`). Witness: `tests/test-ctx-hooks.sh` `pcn` / `stale-old` / new
+  `10d3a`, RED-first against the old hook (fails `HANDOVER IT READ is`) and mutation-proven (bare
+  `the controller's HANDOFF.md was last written` brings the suite back to exit 1).
+- **The carrier half is NOT fixed here** (it needs the pane env on every launch path, `ctl compact`
+  included); until it is, this is the safety half — see CTL-161.
+
 ### `review_adjudicate`: a review WITH complete text no longer exits 6 (CTL-146, 2026-12-23)
 - **`NO-REPORT` was in the settled-FAILURE list, so it short-circuited the review-text test.** The class
   is `codex-impl.sh`'s word for "a `--report` path was given and the child wrote no file there" — a fact

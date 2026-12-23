@@ -5602,3 +5602,32 @@ obstacle; (ii) a named available non-default route (an `openai` sol review) actu
 route; (iii) a hint with one candidate exhausted substitutes AND says so; (iv) the handle's tuple
 equals `resolve`'s for the same request, asserted mechanically; (v) the handle can be steered and
 asked about its own state from a session that did not create it.
+
+## AGC-86 — `git commit --only` fails on an UNTRACKED file; the workaround (`git add` first) is rediscovered twice a session instead of being a step or a verb
+
+**State: OPEN.** Hit TWICE inside session `5c5f14c4` (2026-12-22/23); that session noted *"twice is not
+a surprise any more — `git add` first is a step, not a fix"*, and filed nothing. Raised by the audit of
+that session.
+
+**Measured.** `git commit --only -- <paths>` (the estate's shared-main commit idiom, AGENTS.md
+"Committing from the shared main checkout") with a NEW file among `<paths>` refuses to commit it —
+`--only` pathspec limits to changes ALREADY staged/tracked, and an untracked file is neither. The
+session hit it on `docs/design/agctl/DECISION-2026-12-23-…md` and again earlier; each time it added the
+file first and continued.
+
+**Why it deserves a ticket, not a memory:** the failure is in the ONE command every controller runs to
+land a decision record, and the recovery (`git add` the new paths, then `git commit --only`) is
+correct but non-obvious, so it is re-derived under compaction pressure. It also interacts with the
+handoff rule (record the decision AT the moment it is made) — a commit that silently drops the new
+decision file is exactly the "decision recorded nowhere" failure the doctrine forbids.
+
+**Fix shape (choose one):** (a) a `ctl commit` helper that `git add -N`/`git add`s a NEW named path
+before `--only`, and refuses loudly if any path is untracked — naming the `git add` it will not do
+itself; or (b) a documented resume-read/handover line that states "new files: `git add` first, then
+`git commit --only`", carried in the controller-handover skill. (a) is preferred: one verb, no
+rediscovery.
+
+**Acceptance.** A test drives the helper over a NEW file plus a MODIFIED tracked file and asserts both
+land in ONE commit; and a helper that would commit fewer than all named paths refuses, naming the one
+it dropped. Positive control: today's bare `git commit --only` over the same inputs commits only the
+modified file and returns success — the silent-drop this closes.

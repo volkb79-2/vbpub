@@ -5680,3 +5680,37 @@ failure in a fixture as the test's FAILING baseline, so the test proves the verb
 **Related:** CTL-137 (ctl compact reports the cap it READ), AGC-62 (already-applied payload refusal),
 the skill's §1 (line emitting "you never append it by hand"). **Cross-repo:** found in `ciu`, filed here
 because the verb and the skill are agctl's.
+
+## CTL-161 — the pre-compact and STALE-STATE notes cite a HANDOVER they did not read, and name no path, so a CTX_ROLE-less pane is told main's frozen file is its own (FIXED 2026-12-23)
+
+**State: FIXED on `main` 2026-12-23.** Witness: `tests/test-ctx-hooks.sh` (the `pcn`/`stale-old`
+assertions and the new `10d3a` role block), RED-first against the old hook and mutation-proven.
+
+**Measured, in production, twice.** Session `5c5f14c4` (a `vbpub-agctl` controller) received at its
+pre-compact: `HANDOFF.md was last written at 05:31Z (15391 min before this compaction)`, then
+`(15519 min)`. `05:31Z` is `/workspaces/vbpub/.controller-state/HANDOFF.md`, mtime **2026-12-12
+05:31:19Z** — MAIN's handover, frozen ten days. This session's own `.controller-state/agctl/HANDOFF.md`
+was written `00:10Z`, **two minutes** before. The SAME auditor session then got
+`STALE STATE: HANDOFF.md was last written at 05:31Z (16123 min ago)` while cwd'd in `agctl`. Arithmetic
+confirms both: main's file → 15392/15520/16123 min.
+
+**Cause.** `resolve_plan_role()` returns `("main","default")` whenever the pane carries no
+`CTX_ROLE`/`PI_CTL_NAME`. `run()` then passes that role to `resolve_handoff`, so
+`handoff_note()` and `pressure_note()`'s `STALE STATE` block both measure MAIN's file. The number was
+*taken seriously* because the note said `HANDOFF.md` and named no path — the wrong file was invisible.
+
+**Fix (this ticket).** Both notes now NAME the exact path they read (and the summariser note also
+names the role): `This session's role is \`{role}\` and the HANDOVER IT READ is {path}…` and
+`STALE STATE: the handover you would carry is {path}, last written at …`. A wrong role is now a
+checkable fact, not a trusted number. The `STALE STATE` fallback branch was removed: `handoff` cannot
+be `None` when the block runs (`handoff_age(None)` → `None` → `age` falsy).
+
+**Witness a further fix must satisfy (the carrier half, NOT done here).** The real remedy is that the
+pane carries `CTX_ROLE` on every launch path, `ctl compact` included, so the hook never falls back to
+main. Assert: a controller launched WITHOUT a carrier cites its OWN `<state>/<role>/HANDOFF.md`, or
+refuses naming the missing carrier — never silently main's. Until that lands, the path-naming above
+turns a silent misreport into a visible one, which is the safety half.
+
+**Related:** AGC-41 (role-specific handover), CTL-127 (the same carrier gap on the forced-yield plan
+path, `6f187a4cc`), `hooks/ctx-hooks.py` (`resolve_plan_role`, `resolve_handoff`, `handoff_note`,
+`pressure_note`).

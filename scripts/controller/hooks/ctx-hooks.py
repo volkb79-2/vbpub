@@ -1057,8 +1057,13 @@ def pressure_note(
     )
     age = handoff_age(handoff) if fill >= STALE_FROM else None
     if age and age[1] >= STALE_MIN:
+        # Naming the FILE, not a bare "HANDOFF.md" (CTL-161): when the pane carries no CTX_ROLE the
+        # hook resolves to main, so this line can measure MAIN's frozen handover while the session's
+        # own file is fresh. A path makes that a fact the controller can check instead of a number
+        # it trusts -- it is the same class of fix as the pre-compact note's. (`handoff` is never
+        # None here: `handoff_age(None)` returns None, so `age` would be falsy.)
         note += (
-            f" STALE STATE: HANDOFF.md was last written at {age[0]} ({age[1]} min ago). Compaction "
+            f" STALE STATE: the handover you would carry is {handoff}, last written at {age[0]} ({age[1]} min ago). Compaction "
             "can land at any tool call and no model turn is given before it: append the update now "
             "(operator turns, merges, runs in flight with names, open branches with heads, next "
             "steps), then continue."
@@ -1351,18 +1356,27 @@ def summariser_note(result: dict, state: Path, handoff_note: str = "") -> str:
     )
 
 
-def handoff_note(handoff: Path | None, repo: Path | None) -> str:
-    """For the summariser: how old the handover file is and what merged since,
-    because everything after its last write exists only in the conversation."""
+def handoff_note(handoff: Path | None, repo: Path | None, role: str = "main") -> str:
+    """For the summariser: WHICH handover this session read, how old it is, and what merged since,
+    because everything after its last write exists only in the conversation.
+
+    Naming the path and the role is not decoration (CTL-161). `resolve_plan_role()` returns "main"
+    whenever the pane carries no `CTX_ROLE`/`PI_CTL_NAME`, so a controller launched without the
+    carrier is handed MAIN's handover by this very hook: on 2026-12-22 a project controller whose
+    own handoff was two minutes fresh was told `HANDOFF.md was last written at 05:31Z (15391 min
+    before this compaction)`, and 05:31Z was main's file, frozen ten days earlier. The wrong file
+    was invisible BECAUSE the note named no path. It now says which file it read, so a wrong role
+    (or a stale main handover) is a fact the summariser can act on rather than a trusted number."""
     age = handoff_age(handoff)
     if not age:
         return ""
     merged = merges_since(repo, age[1])
+    where = f" {handoff}" if handoff is not None else ""
     return (
-        f" The controller's HANDOFF.md was last written at {age[0]} ({age[1]} min before this "
-        "compaction); everything after that exists only in this conversation, so the summary must "
-        "carry it explicitly: operator turns, decisions, runs started or finished, open branches "
-        "with heads, and the exact next steps."
+        f" This session's role is `{role}` and the HANDOVER IT READ is{where}; last written at "
+        f"{age[0]} ({age[1]} min before this compaction). Everything after that exists only in this "
+        "conversation, so the summary must carry it explicitly: operator turns, decisions, runs "
+        "started or finished, open branches with heads, and the exact next steps."
         + (f" Merges to origin/main since then: {' | '.join(merged)}." if merged else "")
     )
 
@@ -2002,7 +2016,8 @@ def run(mode: str, args: argparse.Namespace) -> int:
     fill = last_assistant(transcript)[0]
     repo = resolve_repo_root(args, state)
     # The role decides WHICH handover: a project controller must not be handed main's (AGC-41).
-    handoff = resolve_handoff(args, state, resolve_plan_role()[0])
+    role_name = resolve_plan_role()[0]
+    handoff = resolve_handoff(args, state, role_name)
     budget = args.budget_tokens or env_int("CTX_READBACK_BUDGET_TOKENS", READBACK_BUDGET_TOKENS)
     tail = args.tail_prose_tokens
     if tail is None:
@@ -2137,7 +2152,7 @@ def run(mode: str, args: argparse.Namespace) -> int:
             result = {"ok": False, "path": "", "reason": "no transcript or state directory",
                       "command": [], "n": 0, "estimated_tokens": 0}
             log(log_path, {"ev": "readback", **result, "trigger": hook.get("trigger")})
-            print(summariser_note(result, state or Path("."), handoff_note(handoff, repo)))
+            print(summariser_note(result, state or Path("."), handoff_note(handoff, repo, role_name)))
             return 0
         session = safe_id(hook.get("session_id"))
         result = build_readback(
@@ -2145,7 +2160,7 @@ def run(mode: str, args: argparse.Namespace) -> int:
             bool(patterns),
         )
         prune(state, session)
-        print(summariser_note(result, state, handoff_note(handoff, repo)))
+        print(summariser_note(result, state, handoff_note(handoff, repo, role_name)))
         return 0
 
     # Unknown or missing mode: log and stay silent.

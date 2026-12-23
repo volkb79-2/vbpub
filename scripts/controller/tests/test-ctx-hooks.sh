@@ -649,7 +649,8 @@ stale_run() { # stale_run <tag> [extra args...]
   run "$ROOT/stale-$tag.out" post-tool-use "$STALE_JSON" --state-dir "$ROOT/state-stale" "$@"
 }
 stale_run old
-contains "$ROOT/stale-old.out" 'STALE STATE: HANDOFF.md was last written at' 'a 30-minute-old handover is flagged to a controller'
+contains "$ROOT/stale-old.out" 'STALE STATE: the handover you would carry is' 'a 30-minute-old handover is flagged to a controller'
+contains "$ROOT/stale-old.out" 'state-stale/HANDOFF.md' 'the warning NAMES the handover path it measured, not a bare HANDOFF.md (CTL-161)'
 matches "$ROOT/stale-old.out" '\(3[0-9] min ago\)' 'the warning names the age'
 touch "$ROOT/state-stale/HANDOFF.md"
 stale_run fresh
@@ -826,13 +827,28 @@ printf '## RESUME HERE #1\n' > "$ROOT/state-pc/HANDOFF.md"
 touch -d '30 minutes ago' "$ROOT/state-pc/HANDOFF.md"
 run "$ROOT/pcn.out" pre-compact \
   '{"session_id":"sess-1","transcript_path":"'"$TRANSCRIPT"'","cwd":"'"$ROOT"'","trigger":"auto"}' --state-dir "$ROOT/state-pc" --extract "$BIN/fake-extract" --repo-root "$GREPO"
-contains "$ROOT/pcn.out" "HANDOFF.md was last written at" 'the summariser is told when the handover was written'
+contains "$ROOT/pcn.out" "HANDOVER IT READ is" 'the summariser is told which handover it read'
+matches "$ROOT/pcn.out" 'HANDOVER IT READ is .*state-pc/HANDOFF.md' 'the summariser is NAMED the exact handover path, not a bare "HANDOFF.md"'
 matches "$ROOT/pcn.out" '\(3[0-9] min before this compaction\)' 'the summariser is told its age'
 contains "$ROOT/pcn.out" 'recent-merge-subject' 'a merge since the handover is listed'
 not_contains 'old-merge-subject' 'a merge older than the handover is not listed' "$ROOT/pcn.out"
 contains "$ROOT/pcn.out" 'merged-side-subject' 'the merge commit of a side branch is listed'
 not_contains 'side-branch-subject' 'a commit inside a merged side branch is not first-parent' "$ROOT/pcn.out"
 not_contains 'head-only-subject' 'the list is read from origin/main, not from HEAD' "$ROOT/pcn.out"
+
+# 10d3a. CTL-161: a project role's pre-compact cites ITS OWN handover, not main's. The carrier is
+# what makes the difference; without `CTX_ROLE` the hook resolves to main, so this proves the role
+# also reaches the NOTE (naming the role and the file is how a wrong role stops being invisible).
+mkdir -p "$ROOT/state-pc/agctl"
+printf '## RESUME HERE #1\n' > "$ROOT/state-pc/HANDOFF.md"
+touch -d '11 days ago' "$ROOT/state-pc/HANDOFF.md"           # main's file, frozen long ago
+printf '## RESUME HERE #1\n' > "$ROOT/state-pc/agctl/HANDOFF.md"
+touch -d '2 minutes ago' "$ROOT/state-pc/agctl/HANDOFF.md"    # this role's file, fresh
+CTX_ROLE='agctl' PI_CTL_NAME='' run "$ROOT/pcn-role.out" pre-compact \
+  '{"session_id":"sess-1","transcript_path":"'"$TRANSCRIPT"'","cwd":"'"$ROOT"'","trigger":"auto"}' --state-dir "$ROOT/state-pc" --extract "$BIN/fake-extract" --repo-root "$GREPO"
+matches "$ROOT/pcn-role.out" 'role is `agctl`' 'a project role is NAMED in the summariser note'
+matches "$ROOT/pcn-role.out" 'HANDOVER IT READ is .*state-pc/agctl/HANDOFF.md' 'the note cites the PROJECT ROLE handover path'
+matches "$ROOT/pcn-role.out" '\([0-9] min before this compaction\)' 'the age is measured from the role handover'
 
 # 10e. statusline and stop carry the fill.
 python3 "$ROOT/mk.py" "$ROOT/sl.jsonl" 201000
