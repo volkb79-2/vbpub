@@ -5,8 +5,9 @@ swap are host-global state and must never be touched from a container or the con
 
 Each test drives the REAL stage-two steps in stage two's own order (`_apply_known_swap_shape` -> `_grow_root_to_plan` ->
 `_activate_swap_partitions` -> `_configure_data_area`) against the REAL planner on a 6 GiB sparse image that starts like the
-output of stage one: ESP, /boot and a small root, nothing else. Only the apt step and the guest's own /etc/fstab are replaced.
-Every command goes through the production HostActions allowlist (RedirectFstab is a REAL HostActions).
+output of stage one: ESP, /boot and a small root, nothing else. Only the apt step is replaced; fstab writes
+and the boot-time activation unit read a temp fstab copy. Every command goes through the production
+HostActions allowlist (RedirectFstab is a REAL HostActions).
 """
 
 from __future__ import annotations
@@ -132,13 +133,19 @@ _STAGE2_UNIT_WORKER = textwrap.dedent(
 
 
 class RedirectFstab(HostActions):
-    """Real commands, but the guest's own /etc/fstab is never rewritten."""
+    """Real commands, but the guest's /etc/fstab and activator use one temp copy."""
 
     def __init__(self, fstab_copy: str):
         super().__init__(dry_run=False)
         self.fstab_copy = fstab_copy
 
     def write_file(self, path, content, mode=0o644):
+        if path == "/etc/systemd/system/vbpub-swap-activate.service":
+            content = content.replace(
+                "ExecStart=/usr/lib/vbpub/vbpub-swap-activate",
+                f"Environment=VBPUB_FSTAB={self.fstab_copy}\n"
+                "ExecStart=/usr/lib/vbpub/vbpub-swap-activate",
+            )
         super().write_file(self.fstab_copy if path == "/etc/fstab" else path, content, mode)
 
     def run(self, argv, *args, **kwargs):
@@ -457,13 +464,46 @@ def test_real_stage2_unit_negation_skips_only_on_installer_sentinel(tmp_path):
         ).splitlines()
         return dict(line.split("=", 1) for line in lines)
 
+    def unit_diagnostics() -> str:
+        status = sh(
+            "systemctl",
+            "status",
+            "vbpub-bootstrap-stage2.service",
+            "--no-pager",
+            "--full",
+            check=False,
+        )
+        journal = sh(
+            "journalctl",
+            "-u",
+            "vbpub-bootstrap-stage2.service",
+            "-n",
+            "80",
+            "--no-pager",
+            check=False,
+        )
+        log = output.read_text("utf-8") if output.is_file() else ""
+        result = (
+            (run_dir / "unit-result.json").read_text("utf-8")
+            if (run_dir / "unit-result.json").is_file()
+            else ""
+        )
+        return f"status:\n{status}\njournal:\n{journal}\nunit log:\n{log}\nresult:\n{result}"
+
     try:
         unit_path.write_text(unit, encoding="utf-8")
         subprocess.run(["systemctl", "daemon-reload"], check=True)
 
         # The false green: caller marker alone. The production unit must execute
         # resume(), which proceeds through the real stage-two disk vehicle.
-        subprocess.run(["systemctl", "start", "vbpub-bootstrap-stage2.service"], check=True)
+        started = subprocess.run(
+            ["systemctl", "start", "vbpub-bootstrap-stage2.service"],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if started.returncode:
+            raise AssertionError(unit_diagnostics())
         properties = show_properties()
         assert properties["ConditionResult"] == "yes", properties
         assert properties["ExecMainStatus"] == "0", properties
@@ -518,7 +558,12 @@ def test_real_stage2_unit_negation_skips_only_on_installer_sentinel(tmp_path):
             ["systemctl", "reset-failed", "vbpub-bootstrap-stage2.service"],
             check=False,
         )
-        subprocess.run(["systemctl", "start", "vbpub-bootstrap-stage2.service"], check=True)
+        subprocess.run(
+            ["systemctl", "start", "vbpub-bootstrap-stage2.service"],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
         properties = show_properties()
         assert properties["ConditionResult"] == "no", properties
         assert properties["ActiveState"] == "inactive", properties
