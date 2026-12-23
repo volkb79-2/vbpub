@@ -67,6 +67,7 @@ FIRST_BOOT_ROOT_PASSWORD_SENTENCE = (
 )
 FIRST_BOOT_ROOT_PASSWORD_SHAPE = r"[A-Z0-9]{12}"
 FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER = "[redacted: first-boot root password]"
+_FIRST_BOOT_ROOT_PASSWORD_PARTIAL_RE = re.compile(r"[A-Z0-9]{1,12}")
 _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE = re.compile(
     rf"(?:(?<=\n)|(?<=\r)|\A){re.escape(FIRST_BOOT_ROOT_PASSWORD_SENTENCE)}"
     rf"(?P<newline>\r\n|\r|\n)(?P<password>{FIRST_BOOT_ROOT_PASSWORD_SHAPE})(?=\r\n|\r|\n|\Z)"
@@ -128,11 +129,14 @@ def _safe_render_start(raw: bytes, start: int) -> int:
 
 
 def redact_marked_serial_text(text: str, *, serial_log: Path, mark: str) -> str:
-    """Redact a password line when the rendered line before the mark is the fixed sentence.
+    """Redact a password block when the mark precedes it or splits its password line.
 
-    Render a bounded pre-mark window so trailing escapes, CRs and a mark taken mid-escape do not
-    hide the sentence. Missing context and every other ambiguity fall back to plain redaction:
-    secrecy handling never turns a readable marked log into a failed call.
+    A mark is a byte offset into a live log; make_mark is EOF-anchored, but vmscreen also accepts
+    --from-offset, so it can land inside the password line. Render a bounded pre-mark window so
+    trailing escapes and CRs do not hide the sentence or prefix, then join that prefix to the
+    rendered text's first line when both together have the producer's password shape. Missing
+    context and every other ambiguity fall back to plain redaction: secrecy handling never turns
+    a readable marked log into a failed call.
     """
     redacted_text = redact_first_boot_root_password(text)
     try:
@@ -149,12 +153,20 @@ def redact_marked_serial_text(text: str, *, serial_log: Path, mark: str) -> str:
     except (UnicodeError, ValueError):
         return redacted_text
 
-    last_line = next((line.strip() for line in reversed(rendered.splitlines()) if line.strip()), "")
-    if last_line != FIRST_BOOT_ROOT_PASSWORD_SENTENCE:
-        return redacted_text
-
+    lines = [line.strip() for line in rendered.splitlines() if line.strip()]
+    last_line = lines[-1] if lines else ""
+    prev_line = lines[-2] if len(lines) > 1 else ""
     first_line, newline, rest = text.partition("\n")
-    if re.fullmatch(FIRST_BOOT_ROOT_PASSWORD_SHAPE, first_line) is None:
+    password_at_mark = (
+        last_line == FIRST_BOOT_ROOT_PASSWORD_SENTENCE
+        and re.fullmatch(FIRST_BOOT_ROOT_PASSWORD_SHAPE, first_line) is not None
+    )
+    password_split_at_mark = (
+        prev_line == FIRST_BOOT_ROOT_PASSWORD_SENTENCE
+        and _FIRST_BOOT_ROOT_PASSWORD_PARTIAL_RE.fullmatch(last_line) is not None
+        and re.fullmatch(FIRST_BOOT_ROOT_PASSWORD_SHAPE, last_line + first_line) is not None
+    )
+    if not (password_at_mark or password_split_at_mark):
         return redacted_text
     return FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER + newline + rest
 

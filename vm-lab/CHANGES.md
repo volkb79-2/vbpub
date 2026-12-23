@@ -35,6 +35,7 @@ All notable changes to vm-lab are recorded here.
   The password line written by debian-rollback's first-boot generator is
   replaced with `[redacted: first-boot root password]` in serial screen text,
   guest serial matching, and `GuestError` tails; the fixed sentence remains.
+  A marked read joins a password split across the mark before replacing its suffix.
   The raw
   `<state-dir>/serial.log` is never rewritten and remains credential-shaped;
   the README and guest-session design say to keep it like a password.

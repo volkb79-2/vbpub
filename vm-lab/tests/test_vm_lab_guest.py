@@ -587,6 +587,22 @@ def test_a_marked_serial_read_redacts_through_a_trailing_erase_sequence(lab: Lab
         lab.guest.wait_serial(re.compile(password), 0.1, since=mark)
 
 
+@pytest.mark.parametrize("split_at", [1, 11])
+def test_a_marked_serial_wait_does_not_match_a_password_suffix_split_at_the_mark(lab: Lab, split_at):
+    password = "ABCDEFGHIJKL"
+    lab.machine.append_serial(f"{FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n{password[:split_at]}")
+    mark = lab.guest.serial_mark()
+    lab.machine.append_serial(f"{password[split_at:]}\n")
+
+    with pytest.raises(vm_guest.GuestTimeout) as raised:
+        lab.guest.wait_serial(re.compile(password[split_at:]), 0.1, since=mark)
+
+    message = str(raised.value)
+    for length in range(len(password), 0, -1):
+        assert password[-length:] not in message, f"password suffix of length {length} leaked"
+    assert FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER in message
+
+
 def test_a_marked_serial_read_returns_when_head_context_does_not_align(lab: Lab):
     password = "ABCDEFGHIJKL"
     lab.machine.append_serial(FIRST_BOOT_ROOT_PASSWORD_SENTENCE)
