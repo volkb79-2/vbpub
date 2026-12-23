@@ -49,6 +49,7 @@ Refusal = ctl_compact.Refusal
 SECTION_RE = ctl_compact.SECTION_RE
 decision_warning = ctl_compact.decision_warning
 write_atomic = ctl_compact.write_atomic
+now_utc = ctl_compact.now_utc
 
 TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$")
 HEADING_TIMESTAMP_RE = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z)(?!\d)")
@@ -219,6 +220,12 @@ def plan_state_prune(state_file: Path, selectors: list[str], cap: int,
     decisions_file = state_file.with_name("DECISIONS.md")
     removed_receipts: list[str] = []
     output_parts: list[str] = []
+    # CTL-133: this verb used to DELETE what it removed and archive NOTHING, while `ctl compact`
+    # preserves by default -- two verbs with the same effect on a state file, one reversible and one
+    # not. A caller who trusted "prune" as housekeeping lost the exact text with no recovery. So the
+    # removed WHOLE SECTION TEXT is collected here and appended to STATE-archive.md in the same
+    # atomic apply, exactly as compact's rotation does.
+    removed_sections: list[str] = []
     cursor = 0
     for selector, part in sorted(selector_sections, key=lambda pair: pair[1]["start"]):
         output_parts.append(current[cursor:part["start"]])
@@ -252,6 +259,7 @@ def plan_state_prune(state_file: Path, selectors: list[str], cap: int,
 
         removed_bytes = len(body.encode("utf-8"))
         if pointer is None:
+            removed_sections.append(body)
             removed_receipts.append(f"removed: {selector} — {removed_bytes} B")
         else:
             heading = _section_heading(body)
@@ -277,6 +285,19 @@ def plan_state_prune(state_file: Path, selectors: list[str], cap: int,
     except UnicodeDecodeError as error:
         raise Refusal(f"cannot read decisions file {decisions_file} as UTF-8: {error}") from error
 
+    # The archive text is built from the SAME removed sections the `after` text was built from, and
+    # it is part of the plan basis, so an --apply can never archive one thing and delete another.
+    archive = state_file.with_name("STATE-archive.md")
+    archive_current = archive.read_text(encoding="utf-8") if archive.exists() else ""
+    archive_new = archive_current
+    if removed_sections:
+        header = (
+            f"\n\n# Pruned out of {state_file.name} by ctl state prune at {now_utc()} "
+            f"(the exact removed text follows, in order; archived so a deliberate removal stays "
+            f"recoverable -- CTL-133).\n\n"
+        )
+        archive_new = archive_current + header + "".join(removed_sections)
+
     plan_basis = {
         "state_path": str(state_file.resolve()),
         "before": current,
@@ -285,6 +306,7 @@ def plan_state_prune(state_file: Path, selectors: list[str], cap: int,
         "decisions": decisions_snapshot,
         "selectors": selectors,
         "replacements": replacements or [],
+        "archive": archive_new,
     }
     plan_id = "sha256:" + hashlib.sha256(
         json.dumps(plan_basis, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -296,10 +318,13 @@ def plan_state_prune(state_file: Path, selectors: list[str], cap: int,
         f"oldest {before_stats['oldest']}",
         f"after: {after_stats['bytes']} B, {after_stats['sections']} sections, oldest {after_stats['oldest']}",
         *removed_receipts,
+        (f"archive: {archive} — {len(archive_new.encode('utf-8'))} B after appending "
+         f"{len(removed_sections)} whole section(s)") if removed_sections else "archive: nothing to archive",
         over_line,
         f"plan: {plan_id}",
     ])
-    return {"state_file": state_file, "after_text": after_text, "receipt": receipt,
+    return {"state_file": state_file, "after_text": after_text, "receipt": receipt, "archive_path": archive,
+            "archive_text": archive_new if removed_sections else None,
             "plan_id": plan_id, "before": before_stats, "after": after_stats, "over": over}
 
 
@@ -313,6 +338,12 @@ def prune_state(state_file: Path, selectors: list[str], cap: int,
         if apply_id != plan["plan_id"]:
             raise Refusal("the STATE file or plan inputs changed since --plan; preview again before applying")
         try:
+            # ARCHIVE FIRST: if the archive write fails the STATE is untouched, so a failure can
+            # never leave removed text deleted AND unarchived. The reverse order would make the
+            # destructive half win a partial failure.
+            if plan["archive_text"] is not None:
+                plan["archive_path"].parent.mkdir(parents=True, exist_ok=True)
+                write_atomic(plan["archive_path"], plan["archive_text"])
             write_atomic(state_file, plan["after_text"])
         except OSError as error:
             raise Refusal(f"cannot atomically replace {state_file}: {error}") from error

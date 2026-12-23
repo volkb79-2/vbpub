@@ -211,4 +211,28 @@ for harness_name in pi codex claude opencode; do
 done
 
 bash "$SCRIPT_DIR/test-ctl-new.sh" || fail 'ctl new integration witness failed'
-echo "PASS ctl: verbs listed, pass-through byte-identical, config/accounts/harness answer, refusals exit 2, $((${#entries[@]}+2)) help pages exit 0, harness table matches the dispatcher"
+
+# --- CTL-133 WITNESS: `ctl state prune` must ARCHIVE what it removes ---------------------------
+# The verb DELETED the sections it removed and archived nothing, while `ctl compact` preserves by
+# default -- two verbs with the same effect on a state file, one reversible, one not. The operator's
+# rule (2026-12-23): "prune must use explicit override, otherwise forbidden ... we must not use
+# mechanical stupid actions on high level information." A removal that cannot be recovered is
+# exactly that. Both halves are asserted: the marked text is ABSENT from STATE.md AND PRESENT in
+# STATE-archive.md, so "archive nothing" fails and "remove nothing" fails too.
+PRUNE_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/ctl-prune-archive.XXXXXX")
+mkdir -p "$PRUNE_ROOT/role"
+printf '## 2026-12-23T01:00Z -- old\nPRUNE-ARCHIVE-MARKER-OLD\n\n## 2026-12-23T02:00Z -- mid\nmid-body\n\n## 2026-12-23T03:00Z -- new\nnewest-body\n' \
+  > "$PRUNE_ROOT/role/STATE.md"
+prune_plan=$(bash "$CTL" state prune --state-dir "$PRUNE_ROOT/role" --plan heading-ts:2026-12-23T01:00Z) \
+  || { rm -rf -- "$PRUNE_ROOT"; fail 'ctl state prune --plan failed'; }
+prune_id=$(sed -n 's/^plan: /plan: /p' <<<"$prune_plan" | tail -1 | sed 's/plan: //')
+[[ -n $prune_id ]] || { rm -rf -- "$PRUNE_ROOT"; fail 'ctl state prune printed no plan id'; }
+bash "$CTL" state prune --state-dir "$PRUNE_ROOT/role" --apply "$prune_id" heading-ts:2026-12-23T01:00Z \
+  >/dev/null 2>&1 || { rm -rf -- "$PRUNE_ROOT"; fail 'ctl state prune --apply failed'; }
+[[ $(grep -c 'PRUNE-ARCHIVE-MARKER-OLD' "$PRUNE_ROOT/role/STATE.md") == 0 ]] \
+  || { rm -rf -- "$PRUNE_ROOT"; fail 'prune did not remove the selected section (witness for the ARCHIVE half is meaningless)'; }
+[[ $(grep -c 'PRUNE-ARCHIVE-MARKER-OLD' "$PRUNE_ROOT/role/STATE-archive.md") == 1 ]] \
+  || { rm -rf -- "$PRUNE_ROOT"; fail 'CTL-133: ctl state prune DELETED the section and archived NOTHING (it must preserve the removed text in STATE-archive.md)'; }
+rm -rf -- "$PRUNE_ROOT"
+
+echo "PASS ctl: verbs listed, pass-through byte-identical, config/accounts/harness answer, refusals exit 2, $((${#entries[@]}+2)) help pages exit 0, harness table matches the dispatcher, prune archives what it removes"
