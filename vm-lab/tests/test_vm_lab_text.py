@@ -1074,6 +1074,7 @@ def test_marked_serial_password_shield_cache_ignores_invisible_log_growth(
     monkeypatch.setattr(vm_lab_text, "render_serial", counted_render)
     texts: list[str] = []
     outputs: list[str] = []
+    first_poll_renders: int | None = None
     for _poll in range(4):
         with serial_log.open("ab") as output:
             output.write(b"x")
@@ -1083,13 +1084,15 @@ def test_marked_serial_password_shield_cache_ignores_invisible_log_growth(
         )
         texts.append(text)
         outputs.append(redacted)
+        if first_poll_renders is None:
+            first_poll_renders = len(renders)
 
     assert len(set(texts)) == 1
     assert len(set(outputs)) == 1
-    assert len(renders) > 0
-    assert len(renders) == len(renders[:1]), (
+    assert first_poll_renders is not None and first_poll_renders > 0
+    assert len(renders) == first_poll_renders, (
         "invisible growth re-ran the fallback render: "
-        f"{len(renders) - 1} repeated renders"
+        f"{len(renders) - first_poll_renders} repeated renders"
     )
 
 
