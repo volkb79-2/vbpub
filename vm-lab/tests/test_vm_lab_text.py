@@ -964,6 +964,35 @@ def test_marked_serial_password_shield_sweeps_max_col_mask_without_over_redactin
             )
 
 
+def test_marked_serial_password_shield_leaves_unrelated_tail_bytes_identical(
+    tmp_path,
+):
+    cases = (
+        (
+            (SENTENCE + "\n" + PASSWORD + "\nTABLE\n").encode("utf-8"),
+            2,
+            MARKER + "\nTABLE",
+        ),
+        (
+            (SENTENCE + "\n" + PASSWORD + "\nnote KL\n").encode("utf-8"),
+            len(SENTENCE) // 2,
+            MARKER + "\nnote KL",
+        ),
+    )
+    for raw, mark_offset, expected in cases:
+        serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+        serial_log.write_bytes(raw[:mark_offset])
+        mark = make_mark(str(serial_log))
+        with serial_log.open("ab") as output:
+            output.write(raw[mark_offset:])
+
+        text = read_serial(str(serial_log), mark=mark).text
+        redacted = vm_lab_text.redact_marked_serial_text(
+            text, serial_log=serial_log, mark=mark
+        )
+        assert redacted == expected
+
+
 def test_marked_serial_password_shield_never_uses_a_guest_printed_sentinel(
     tmp_path,
 ):
