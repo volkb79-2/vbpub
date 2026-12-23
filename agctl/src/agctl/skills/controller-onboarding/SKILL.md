@@ -109,9 +109,13 @@ the only bounded one. Do NOT reach for the unbounded variants — `--successor-b
 and `--preset readback` **87 KB** on the same transcripts. `--budget-tokens` belongs to
 `--preset readback` and will be refused with any other form.
 
-Two limits worth knowing before you blame the transcript: `--successor-brief` and
-`--preset readback` **refuse codex** ("does not support 'codex' yet"), while the plain prose form
-above reads codex fine — so a codex session is recoverable, just not by the presets.
+Limit worth knowing before you blame the transcript (measured 2026-12-23, and CORRECTED once after
+an independent review): the plain prose form above reads **all three** formats. What refuses codex
+is a WIDE set of option flags — `--successor-brief`, `--preset review`, `--preset ledger`,
+`--preset readback`, `--tool-calls`, `--agent-comms`, `--strip-cd-prefix`. Only `--preset watch`,
+`--stop-state` and `--show-tool-calls` accept codex. (The gate is in `nyxloom/src/nyxloom/cli.py` +
+`session_extract/presets.py`, not in agctl.) So a codex session IS recoverable — with the bounded
+prose form above, and nothing else.
 
 **Fold what you CONCLUDED into ONE handover block** with `ctl handoff --block-file` — never paste
 the extract wholesale, and never let it overwrite a state file. The block carries (1) the

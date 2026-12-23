@@ -22,8 +22,7 @@ You are the controller `vbpub-{{PROJECT}}`, owning **{{PROJECT}}** end to end.
 ## Where you act
 
 <!-- FILL THIS IN PER ROLE. These are the only paths you may write. -->
-- `{{PROJECT}}/`             <!-- the project directory -->
-- `docs/design/{{PROJECT}}/` <!-- design docs, investigations, DECISION-*.md -->
+{{OWNED_PATHS}}
 - `.controller-state/{{PROJECT}}/` <!-- your own state; git-ignored -->
 
 Out of scope: `scripts/controller/**` unless this role is the tooling one; `.controller-state/<any
@@ -36,8 +35,10 @@ other role>/`; any other project's tree.
    read `.controller-state/{{PROJECT}}/STATE.md` by hand.
 2. Check reality before believing any prose: `git -C /workspaces/vbpub log --oneline -8 origin/main`,
    `git worktree list`, and your own project's gate status.
-3. Read `{{PROJECT}}/KNOWN_ISSUES_TODO_BACKLOG.md` (or the project's equivalent) — the OPEN entries
-   are your candidate next work.
+3. Read your project's own backlog — the OPEN entries are your candidate next work. There is no single
+   filename for it: some projects keep `KNOWN_ISSUES_TODO_BACKLOG.md`, some a managed
+   `nyxloom-trove/backlog/` directory, so find it inside the paths listed above rather than
+   assuming a name.
 
 ## How work is done here
 
