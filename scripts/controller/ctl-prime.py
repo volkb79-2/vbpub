@@ -23,10 +23,12 @@ which sections are still placeholders rather than shipping a plausible-looking g
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import re
 import sys
 from importlib import resources
 from pathlib import Path
+from typing import Any
 
 PROJECT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 TEMPLATE = "templates/controller-prime.md"
@@ -77,7 +79,46 @@ def template_text() -> str:
         raise Refusal(f"cannot read the packaged prime template ({TEMPLATE}): {error}") from None
 
 
-def render(project: str, owns: list[str], out_of_scope: list[str]) -> str:
+def _load_compact_authority() -> Any:
+    """Load `ctl-compact.py` by path for its ONE rule on where persistence is written (CTL-164).
+
+    Registered before execution for the same reason `ctl-state-prune.py` does it: the module
+    publishes itself under `SHARED_MODULE_NAME` while it imports, and a by-path load that leaves
+    the registry empty raises there.
+    """
+    name = "ctl_prime_compact_authority"
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parent / "ctl-compact.py")
+    if spec is None or spec.loader is None:
+        raise SystemExit("ctl prime: cannot load ctl-compact.py (the persistence-base authority)")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return module
+
+
+def persistence_base(root: Path, project: str) -> str:
+    """Where the READER serves this role's STATE/HANDOFF/DECISIONS, asked of the ONE authority.
+
+    A registered session dir (`sessions/index.tsv`) owns those files and the role directory is
+    frozen history -- so a prime that hard-codes `.controller-state/<role>/` for STATE tells a
+    successor to open a file the reader never serves. That is CTL-170's lesson (ask the reader,
+    never restate its rule) arriving through the template, reported by the `hostobs` migration
+    agent against a role whose session dir holds all three files.
+    """
+    compact = _load_compact_authority()
+    base, _source = compact.compact_write_base(root, project)
+    try:
+        shown = base.relative_to(Path.cwd())
+    except ValueError:
+        shown = base
+    return str(shown)
+
+
+def render(project: str, owns: list[str], out_of_scope: list[str], persist_base: str) -> str:
     text = template_text()
     if "{{PROJECT}}" not in text:
         raise Refusal("the packaged prime template has no {{PROJECT}} marker")
@@ -122,6 +163,14 @@ def render(project: str, owns: list[str], out_of_scope: list[str]) -> str:
                 "the --out-of-scope substitution did not match the template; refusing rather than "
                 "shipping an unfilled prime"
             )
+    marker = "{{PERSIST_BASE}}"
+    before = text
+    text = text.replace(marker, persist_base)
+    if text == before:
+        raise Refusal(
+            "the --persist-base substitution did not match the template's persistence-base marker; "
+            "refusing rather than shipping a prime that points at the wrong STATE directory"
+        )
     if owns:
         text = text.replace(
             "<!-- FILL THIS IN PER ROLE. These are the only paths you may write. -->\n", ""
@@ -171,7 +220,8 @@ def run(argv: list[str] | None = None) -> int:
     try:
         root = state_root(args.state_dir, repo_root(args.repo_root))
         target = root / args.project / "PRIME.md"
-        text = render(args.project, args.owns, args.out_of_scope)
+        text = render(args.project, args.owns, args.out_of_scope,
+                      persistence_base(root, args.project))
         if args.dry_run:
             print(text)
             return 0
