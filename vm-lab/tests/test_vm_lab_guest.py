@@ -661,6 +661,24 @@ def test_a_marked_serial_read_redacts_a_sentence_immediately_before_the_mark(lab
             assert fragment not in message, f"password fragment {fragment!r} leaked"
 
 
+def test_a_marked_serial_read_widens_through_an_osc_inside_the_sentence(lab: Lab):
+    password = "ABCDEFGHIJKL"
+    lab.machine.append_serial(f"xyzzy\n{FIRST_BOOT_ROOT_PASSWORD_SENTENCE[:50]}")
+    mark = lab.guest.serial_mark()
+    osc = "\x1b]0;" + ("x" * 195) + "\x07"
+    lab.machine.append_serial(f"{osc}{FIRST_BOOT_ROOT_PASSWORD_SENTENCE[50:]}\n{password}\n")
+
+    with pytest.raises(vm_guest.GuestTimeout) as raised:
+        lab.guest.wait_serial(re.compile(password), 0.1, since=mark)
+
+    message = str(raised.value)
+    assert FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER in message
+    for length in range(2, len(password) + 1):
+        for start in range(len(password) - length + 1):
+            fragment = password[start : start + length]
+            assert fragment not in message, f"password fragment {fragment!r} leaked"
+
+
 def test_a_malformed_serial_mark_becomes_a_guest_error(lab: Lab):
     with pytest.raises(vm_guest.GuestError, match="malformed serial mark"):
         lab.guest.wait_serial(re.compile("anything"), 1, since="not-a-mark")

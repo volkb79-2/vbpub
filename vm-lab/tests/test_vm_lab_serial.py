@@ -184,6 +184,24 @@ def test_console_text_at_a_mark_redacts_a_sentence_split_at_the_mark(
     assert_no_password_fragment(shot.text, password)
 
 
+def test_console_text_at_a_mark_widens_past_control_bytes_that_render_nothing(tmp_path):
+    password = "ABCDEFGHIJKL"
+    before = f"xyzzy\n{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE}".encode("utf-8")
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_bytes(before)
+    mark = make_mark(str(serial_log))
+    with serial_log.open("ab") as output:
+        output.write(b"\n" + (b"\r" * 129) + f"{password}\n".encode("utf-8"))
+
+    rig = Rig(tmp_path, engine="serial", vmscreen=[serial_ok(read_serial(str(serial_log), mark=mark).text)])
+    rig.reader.since_mark = mark
+
+    shot = rig.reader.read()
+
+    assert shot.text == vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+    assert_no_password_fragment(shot.text, password)
+
+
 def test_a_mark_is_passed_to_the_serial_read(tmp_path):
     rig = with_log(tmp_path, vmscreen=[serial_ok("x")], vmscreen_on_path=True)
     rig.reader.since_mark = MARK

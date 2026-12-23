@@ -556,11 +556,15 @@ above every login prompt until the first interactive root login. Every vm-lab
 EMIT path (`console text`, `console wait-for-text`, or a `GuestError` serial
 tail) redacts a first-boot password block that is visible in the window it
 reads: the password line after the fixed sentence is replaced with
-`[redacted: first-boot root password]`. A marked read renders one bounded
-8,384-byte window across the mark, so a complete producer block split anywhere
-in its sentence or password line is still one block and no rendered seam can
-drop an interior space or control sequence; the producer's line-start anchor
-is preserved, so an indented lookalike is not redacted. The
+`[redacted: first-boot root password]`. A marked read ordinarily renders one
+bounded 8,384-byte window across the mark and derives the seam by rendering the
+raw pre-mark prefix, so a complete producer block split anywhere in its sentence
+or password line is still one block without searching guest text for the seam.
+When that window cannot prove a possible block does not continue past it, vm-lab
+widens to EOF and renders the complete evidence window before emitting text;
+arbitrarily many CR or escape bytes therefore cannot hide a straddling block.
+The producer's line-start anchor is preserved, so an indented lookalike is not
+redacted. The
 raw `<state-dir>/serial.log` is not rewritten: it still contains the password,
 so keep that file like a credential and do not paste it into reports or stored
 evidence.
