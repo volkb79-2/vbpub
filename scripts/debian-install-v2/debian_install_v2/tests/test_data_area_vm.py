@@ -602,7 +602,8 @@ def test_real_stage2_unit_negation_skips_only_on_installer_sentinel(tmp_path):
             "--full",
             check=False,
         )
-        assert "being skipped" in journal, journal
+        assert "skipped, unmet condition check" in journal, journal
+        assert negated_sentinel in journal, journal
         assert negated_sentinel in status and "was not met" in status, status
     finally:
         subprocess.run(
