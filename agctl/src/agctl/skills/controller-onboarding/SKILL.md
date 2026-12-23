@@ -142,11 +142,27 @@ not two opinions to arbitrate.
 - **Never hand-edit persistence files.** `ctl compact` writes handover + state + prompt in one call;
   `ctl handoff --block-file` prepends one block; `ctl decisions archive <ID>` rotates one entry.
   A hand rewrite (`>{ }`, `tail -n +2`) has already chopped blocks and half-written handovers.
-- **`ctl state prune` is DESTRUCTIVE and must never be run mechanically.** It DELETES the sections it
-  removes and **archives nothing** (CTL-133: `ctl compact` preserves, `prune` destroys). Use it ONLY
-  as an explicit, deliberate override after YOU have decided section by section which content to
-  prune, archive, relocate or keep — and read the `--plan` receipt before applying it. High-level
-  information is not housekeeping: no automatic or bulk "get under the cap" pass is acceptable.
+- **`ctl state prune` is DESTRUCTIVE and must never be run mechanically.** It removes whole sections
+  the caller names; since CTL-133 it **appends the removed text to `STATE-archive.md` in the same
+  atomic apply** (archive written first), so a deliberate removal stays recoverable — but it still
+  never CHOOSES a victim, and it cannot update a line or add a section. Use it ONLY as an explicit
+  override after YOU have decided section by section which content to prune, archive, relocate or
+  keep — and read the `--plan` receipt before applying it. High-level information is not housekeeping:
+  no automatic or bulk "get under the cap" pass is acceptable.
+- **What cannot be rewritten yet, and what is designed.** `ctl state prune` can only delete or
+  leave a one-line pointer; `ctl compact` writes a whole new STATE and needs a live tmux pane. So a
+  single stale FACT (an authority line, a dead path) cannot be fixed in place by any verb today — a
+  role's own next compaction or an operator-authorised rewrite is the only route. The mechanism that
+  closes this — `ctl state edit` (remove / replace / update-a-line / append / insert / pointer over
+  prune's selectors, content supplied by FILE, receipt = delta only), `ctl state rotate` (the separate
+  heavy verb), and the two self-compaction forms — is designed in
+  `docs/design/controller-instrumentation/STATE-EDIT-AND-SELF-COMPACT.md` (CTL-175) and NOT YET
+  BUILT. Until it is, record the correction in a handover block and say plainly that STATE still
+  holds the stale line.
+- **Where your persistence LIVES depends on your role.** A role with a registered session dir
+  (`sessions/index.tsv`) keeps STATE/HANDOFF/DECISIONS **there**, and its `<role>/` directory is
+  frozen history. Your PRIME's "Persistence contract" table names the right base (CTL-176 fills it
+  from the reader's own rule) — believe the table over any instinct that says `<role>/STATE.md`.
 - **Caps are advisory.** Move content out with a verb, never shave bytes by hand.
 - **"Pushed" is never a status word.** Quote `git ls-remote origin refs/heads/main` and `git
   merge-base --is-ancestor <sha> origin/main`.
