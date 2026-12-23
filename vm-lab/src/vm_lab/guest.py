@@ -26,6 +26,7 @@ from vmscreen.keys import parse_keys, send_sequence, validate_keys
 from vmscreen.qmp import QmpClient
 from vmscreen.serialtext import render as render_serial
 from vmscreen.sources import make_mark, read_serial
+from .text import FIRST_BOOT_ROOT_PASSWORD_SENTENCE, redact_first_boot_root_password
 from .core import (
     GENERIC_PROFILE,
     RunnerError,
@@ -439,15 +440,18 @@ class Guest:
             raise _guest_error(f"pinned host-key file {self.ssh.known_hosts} is empty; refusing first contact")
 
     def _tail(self) -> str:
+        # Include enough text before the returned tail to recognise a password block whose fixed
+        # sentence ends just before a 4096-byte or 4096-character slice boundary.
+        read_bytes = SERIAL_TAIL_BYTES + len(FIRST_BOOT_ROOT_PASSWORD_SENTENCE.encode("utf-8")) + 2
         try:
             with self.serial_log.open("rb") as source:
                 source.seek(0, os.SEEK_END)
                 size = source.tell()
-                source.seek(max(0, size - SERIAL_TAIL_BYTES))
-                raw = source.read(SERIAL_TAIL_BYTES)
+                source.seek(max(0, size - read_bytes))
+                raw = source.read(read_bytes)
         except OSError:
             return ""
-        return render_serial(raw)[-SERIAL_TAIL_BYTES:]
+        return redact_first_boot_root_password(render_serial(raw))[-SERIAL_TAIL_BYTES:]
 
     def _guest_error(self, error_type: type[GuestError], message: str, **kwargs: object) -> GuestError:
         return error_type(message, serial_tail=self._tail(), **kwargs)
@@ -704,7 +708,8 @@ class Guest:
 
     def _serial_text(self, since: str) -> str:
         try:
-            return read_serial(str(self.serial_log), mark=since).text
+            text = read_serial(str(self.serial_log), mark=since).text
+            return redact_first_boot_root_password(text)
         except (NoExactText, ValueError) as exc:
             raise self._guest_error(GuestError, str(exc)) from exc
 

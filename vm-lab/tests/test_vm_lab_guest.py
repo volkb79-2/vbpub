@@ -15,6 +15,10 @@ import pytest
 from guest_fakes import BOOT_IDS, HOST_KEY, FakeClock, FakeMachine, FakeQmp, FakeSerial, write_fake_ssh
 from vm_lab import GENERIC_PROFILE, PortForward
 from vm_lab import guest as vm_guest
+from vm_lab.text import (
+    FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER,
+    FIRST_BOOT_ROOT_PASSWORD_SENTENCE,
+)
 
 INIT_FAILURE = re.compile(
     r"Kernel panic - not syncing: (?:No working init found|Attempted to kill init!)", re.IGNORECASE
@@ -500,6 +504,37 @@ def test_serial_mark_framing_rejects_a_truncated_and_regrown_log(lab: Lab):
     lab.machine.serial_log.write_text("regrown boot\nafter\n")
     with pytest.raises(vm_guest.GuestError, match="truncated or replaced"):
         lab.guest.wait_serial(re.compile("after"), 1, since=mark)
+
+
+def test_guest_error_serial_tail_redacts_the_password_without_rewriting_the_log(lab: Lab):
+    password = "ABCDEFGHIJKL"
+    # This suffix makes the old 4096-byte raw tail begin inside the fixed sentence. Reading only
+    # that slice would leave the following password line bare and leak it in the exception.
+    serial_bytes = (
+        f"{FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n{password}\n" + ("z" * 4000) + "\n"
+    ).encode("utf-8")
+    lab.machine.serial_log.write_bytes(serial_bytes)
+    before = lab.machine.serial_log.read_bytes()
+    lab.guest.close()
+
+    with pytest.raises(vm_guest.GuestError, match="guest session is closed") as raised:
+        lab.guest.run("true")
+
+    message = str(raised.value)
+    assert password not in message
+    assert FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER in message
+    assert lab.machine.serial_log.read_bytes() == before
+
+
+def test_guest_serial_matching_uses_the_redacted_block_not_the_password(lab: Lab):
+    password = "ABCDEFGHIJKL"
+    mark = lab.guest.serial_mark()
+    lab.machine.append_serial(f"{FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n{password}\n")
+
+    with pytest.raises(vm_guest.GuestTimeout) as raised:
+        lab.guest.wait_serial(re.compile(password), 1, since=mark)
+
+    assert password not in str(raised.value)
 
 
 def test_a_malformed_serial_mark_becomes_a_guest_error(lab: Lab):

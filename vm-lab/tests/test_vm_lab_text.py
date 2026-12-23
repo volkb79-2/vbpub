@@ -74,6 +74,72 @@ PROBE_NOT_INSTALLED = RunResult(
 PROBE_NO_MODULE = RunResult(1, "", "/usr/bin/python3: No module named vmscreen\n")
 PROBE_OLD = RunResult(0, "usage: vmscreen text [--qmp SOCK] [--dump-dir DIR] [--json]", "")
 
+DUMMY_FIRST_BOOT_PASSWORD = "ABCDEFGHIJKL"
+DUMMY_FIRST_BOOT_PASSWORD_2 = "MNOPQRSTUVWX"
+
+
+def first_boot_password_block(password=DUMMY_FIRST_BOOT_PASSWORD, *, newline="\n"):
+    return (
+        f"{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE}{newline}"
+        f"{password}{newline}"
+    )
+
+
+def test_first_boot_password_redaction_changes_only_the_password_line():
+    source = "boot banner\nbefore\r\n" + first_boot_password_block() + "landing page after\r\n"
+    expected = (
+        "boot banner\nbefore\r\n"
+        + vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE
+        + "\n"
+        + vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+        + "\n"
+        + "landing page after\r\n"
+    )
+    assert vm_lab_text.redact_first_boot_root_password(source) == expected
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_first_boot_password_redaction_preserves_each_line_ending(newline):
+    source = (
+        f"before{newline}"
+        f"{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE}{newline}"
+        f"{DUMMY_FIRST_BOOT_PASSWORD}{newline}"
+        f"after{newline}"
+    )
+    expected = (
+        f"before{newline}"
+        f"{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE}{newline}"
+        f"{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER}{newline}"
+        f"after{newline}"
+    )
+    assert vm_lab_text.redact_first_boot_root_password(source) == expected
+
+
+def test_repeated_banner_interleaved_blocks_are_all_redacted_and_the_result_is_idempotent():
+    first = first_boot_password_block()
+    second = first_boot_password_block(DUMMY_FIRST_BOOT_PASSWORD_2, newline="\r\n")
+    source = f"Debian GNU/Linux\r\n{first}login prompt\r\nlocal banner\r\n{second}"
+    expected = (
+        "Debian GNU/Linux\r\n"
+        + vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE
+        + "\n"
+        + vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+        + "\n"
+        + "login prompt\r\nlocal banner\r\n"
+        + vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE
+        + "\r\n"
+        + vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+        + "\r\n"
+    )
+    once = vm_lab_text.redact_first_boot_root_password(source)
+    assert once == expected
+    assert vm_lab_text.redact_first_boot_root_password(once) == once
+
+
+def test_a_bare_password_shaped_line_or_the_sentence_without_a_password_is_not_the_block():
+    source = f"ordinary output\n{DUMMY_FIRST_BOOT_PASSWORD}\n{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n"
+    assert vm_lab_text.redact_first_boot_root_password(source) == source
+
 
 def ocr_ok(text: str) -> RunResult:
     return RunResult(0, json.dumps({"engine": "tesseract", "text": text, "lines": [], "words": []}), "")
