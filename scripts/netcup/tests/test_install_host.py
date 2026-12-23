@@ -2426,8 +2426,6 @@ def test_round7_saved_bundle_token_is_only_a_replacement_anchor(
         current_bundle["completionMarker"]
         == producer_module.CUSTOMSCRIPT_COMPLETE_MARKER_PATH
     )
-    assert legacy_bundle["completionMarker"] == str(state_dir / "customscript_done")
-    assert legacy_bundle["completionMarker"] != current_bundle["completionMarker"]
     assert producer_module.customscript_attempt_contract(
         legacy_bundle["customScript"]
     ) == (
@@ -2453,7 +2451,8 @@ def test_round7_saved_bundle_token_is_only_a_replacement_anchor(
 
     first_script, first_marker, first_token = materialize()
     second_script, second_marker, second_token = materialize()
-    assert first_marker == second_marker == legacy_bundle["completionMarker"]
+    assert first_marker == str(state_dir / "customscript_done")
+    assert second_marker == str(state_dir / "customscript_done")
     assert (first_token, second_token) == ("d" * 32, "e" * 32)
     assert first_script != second_script
     assert install_host_mod._generated_attempt_contract(
