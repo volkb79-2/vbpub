@@ -199,6 +199,47 @@ def test_marked_serial_password_shield_uses_only_the_rendered_pre_mark_context(t
             assert PASSWORD[-length:] not in redacted, f"password suffix of length {length} leaked"
 
 
+@pytest.mark.parametrize("split_at", range(1, len(PASSWORD) + 1))
+def test_marked_serial_password_shield_joins_a_password_split_at_the_mark(tmp_path, split_at):
+    # A mark is a byte offset into a live log; make_mark is EOF-anchored, but vmscreen
+    # also accepts --from-offset, so a partial password line is reachable.
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    prefix, suffix = PASSWORD[:split_at], PASSWORD[split_at:]
+    serial_log.write_bytes(f"{SENTENCE}\n{prefix}".encode("utf-8"))
+    mark = make_mark(str(serial_log))
+    with serial_log.open("ab") as output:
+        output.write(f"{suffix}\n".encode("utf-8"))
+
+    text = read_serial(str(serial_log), mark=mark).text
+    redacted = vm_lab_text.redact_marked_serial_text(text, serial_log=serial_log, mark=mark)
+
+    assert redacted == MARKER
+    for length in range(len(PASSWORD), 0, -1):
+        assert PASSWORD[-length:] not in redacted, f"password suffix of length {length} leaked"
+
+
+@pytest.mark.parametrize(
+    ("pre", "post", "expected"),
+    [
+        pytest.param("boot ok\nABC", "DEF\n", "DEF", id="ordinary-prefix"),
+        pytest.param(f"{SENTENCE}\nok\nABC", "DEF\n", "DEF", id="sentence-not-immediately-before-prefix"),
+        pytest.param("status: FOO\n", f"{PASSWORD}\n", PASSWORD, id="ordinary-12-char-line"),
+        pytest.param(f"head {SENTENCE}\n", f"{PASSWORD}\n", PASSWORD, id="sentence-mid-line"),
+    ],
+)
+def test_marked_serial_password_shield_does_not_join_lookalike_context(tmp_path, pre, post, expected):
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_bytes(pre.encode("utf-8"))
+    mark = make_mark(str(serial_log))
+    with serial_log.open("ab") as output:
+        output.write(post.encode("utf-8"))
+
+    text = read_serial(str(serial_log), mark=mark).text
+    redacted = vm_lab_text.redact_marked_serial_text(text, serial_log=serial_log, mark=mark)
+
+    assert redacted == expected
+
+
 def ocr_ok(text: str) -> RunResult:
     return RunResult(0, json.dumps({"engine": "tesseract", "text": text, "lines": [], "words": []}), "")
 

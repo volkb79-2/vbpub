@@ -128,6 +128,24 @@ def test_console_text_at_a_mark_redacts_through_a_trailing_erase_sequence(tmp_pa
     assert shot.text == vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
 
 
+@pytest.mark.parametrize("split_at", [1, 11])
+def test_console_text_at_a_mark_joins_a_password_split_between_head_and_text(tmp_path, split_at):
+    password = "ABCDEFGHIJKL"
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_text(f"{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n{password[:split_at]}")
+    mark = make_mark(str(serial_log))
+    with serial_log.open("a") as output:
+        output.write(f"{password[split_at:]}\n")
+    rig = Rig(tmp_path, engine="serial", vmscreen=[serial_ok(read_serial(str(serial_log), mark=mark).text)])
+    rig.reader.since_mark = mark
+
+    shot = rig.reader.read()
+
+    for length in range(len(password), 0, -1):
+        assert password[-length:] not in shot.text, f"password suffix of length {length} leaked"
+    assert shot.text == vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+
+
 def test_console_text_at_a_mark_returns_text_when_head_context_does_not_align(tmp_path):
     password = "ABCDEFGHIJKL"
     serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
