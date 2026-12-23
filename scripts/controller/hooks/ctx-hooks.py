@@ -1569,11 +1569,14 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None,
             out.append(
                 f"NO HANDOVER YET for {role}: {handoff} does not exist, so this session has never been "
                 "handed over. Read your STATE.md and your plan, then write one (`controller-handover` skill "
-                "or `ctl compact`). Do NOT substitute the main controller's handover: it describes a "
-                "different project's work."
+                "or `ctl compact`). Do NOT substitute another role's handover (including `main`'s): it "
+                "describes a different role's work."
             )
         return "\n".join(out + [REALITY_CHECK])
-    out.append(f"HANDOVER LIST OF THE MAIN CONTROLLER ({main}) ONLY:")
+    # CTL-163 item 2: this is the `main` ROLE's own handover list, not a superior's. The label says
+    # whose file it is; it no longer presents `main` as the estate's commanding controller. (The
+    # text is only reached when the session IS main, so "yours" is accurate.)
+    out.append(f"HANDOVER LIST OF THE {main} ROLE (this session's own) ONLY:")
     action = next((line for line in lines[1:] if line.startswith("FIRST ACTION")), "")
     if action:
         out.append(action[:600])
