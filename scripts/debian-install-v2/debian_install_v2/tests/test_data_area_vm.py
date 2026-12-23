@@ -425,6 +425,9 @@ def test_real_stage2_unit_negation_skips_only_on_installer_sentinel(tmp_path):
     state_dir.mkdir(parents=True)
     installer_sentinel = state_dir / STAGE2_INSTALLER_COMPLETE_SENTINEL
     assert not installer_sentinel.exists(), installer_sentinel
+    unfinished = StateStore.new(make_planner(run_dir).config)
+    assert unfinished["phase"] == "stage1" and unfinished["status"] == "running", unfinished
+    StateStore(str(state_dir)).save_new(unfinished)
     (state_dir / STAGE1_COMPLETE_MARKER).touch()
     (state_dir / "stage2_done").write_text("rc=0\n", encoding="utf-8")
     worker = run_dir / "stage2-unit-worker.py"
