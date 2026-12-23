@@ -168,12 +168,17 @@ grep -qxF "  fix: $(kfix)" "$ROOT/out" || fail 'the default CONTROLLER_HOME must
 
 # --- hygiene findings follow the checks and never change the status or the counts (ctl-hygiene.sh has its own test)
 fixture base   # the keep-alive cases above intentionally ended with a stale pid file
-mkdir -p "$ROOT/hy/state" "$ROOT/hy/memory"
-printf '## RESUME HERE #1\n## RESUME HERE #2\n## RESUME HERE #3\n' > "$ROOT/hy/state/HANDOFF.md"
+mkdir -p "$ROOT/hy/state/main" "$ROOT/hy/memory"
+# CTL-163: a role's handover lives BESIDE its own STATE.md, at `<state>/<role>/HANDOFF.md`. The old
+# fixture wrote the root `state/HANDOFF.md`, the pre-migration location -- which the reader no longer
+# opens, so hygiene correctly stopped reporting it and this assertion went red at HEAD. The file is
+# a ROLE's now, and so is the finding's path.
+printf '## RESUME HERE #1\n## RESUME HERE #2\n## RESUME HERE #3\n' > "$ROOT/hy/state/main/HANDOFF.md"
+printf '## 2026-12-23 -- main\n' > "$ROOT/hy/state/main/STATE.md"
 HY=CTL_HYGIENE_SCRIPT=   # empty: the doctor falls back to its own ctl-hygiene.sh (the production path); the other runs use /dev/null, the mutation stage repeats them hundreds of times
 run_doctor "$HY" HYGIENE_STATE_DIR="$ROOT/hy/state" HYGIENE_MEMORY_DIR="$ROOT/hy/memory" --
 expect_rc 0 'a hygiene finding must not fail the doctor'
-line '^HYGIENE H1 state/HANDOFF.md: 3 blocks ' 'the hygiene finding is appended to the report'
+line '^HYGIENE H1 state/main/HANDOFF.md: 3 blocks ' 'the hygiene finding is appended to the report'
 line '^ctl-doctor: [0-9]+ ok, 0 warning\(s\), 0 failure\(s\)$' 'hygiene findings are not counted as warnings'
 [[ $(tail -n 2 "$ROOT/out" | cut -c1-8 | head -n 1) == 'HYGIENE ' ]] || fail 'the hygiene lines sit just before the summary'
 run_doctor "$HY" HYGIENE_STATE_DIR="$ROOT/hy/state" HYGIENE_MEMORY_DIR="$ROOT/hy/memory" -- --json
@@ -181,7 +186,7 @@ expect_rc 0 'json mode with a hygiene finding'
 python3 - "$ROOT/out" <<'PY' || fail 'the --json report must carry the hygiene findings in a hygiene array'
 import json, sys
 doc = json.load(open(sys.argv[1]))
-assert doc["ok"] is True and len(doc["hygiene"]) == 1 and doc["hygiene"][0].startswith("HYGIENE H1 state/HANDOFF.md: 3 blocks ")
+assert doc["ok"] is True and len(doc["hygiene"]) == 1 and doc["hygiene"][0].startswith("HYGIENE H1 state/main/HANDOFF.md: 3 blocks ")
 PY
 run_doctor "$HY" --
 no_line '^HYGIENE ' 'a tree with nothing to report adds no hygiene line (production default path)'
