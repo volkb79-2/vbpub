@@ -98,13 +98,23 @@ def effective_cap(slice_name, role, has_decisions):
     return authority.effective_cap(slice_name, role, has_decisions, GEOMETRY)
 
 def controller_roles():
-    """Roles derived by the same on-disk STATE.md contract as resume-read.sh."""
+    """Roles derived by the same on-disk STATE.md contract as resume-read.sh.
+
+    CTL-163 item 2: `main` is NOT excluded by name. It used to be (`entry.name != "main"`), and
+    every caller then had to prepend `"main"` by hand (`role_roots` did exactly that), which is
+    the same special-casing stated in a second place. The membership test is the FILE, as it is
+    in `resume-read.sh:project_role` and `ctx-hooks.py:derived_project_roles`: a `main` with a
+    `STATE.md` is a role like any other, and a `main` without one is absent here for the same
+    reason any role-less directory is. That second answer is what this estate currently gets
+    (main's directory has no STATE.md, measured 2026-12-23), so removing the special case
+    changes nothing today and states the rule for the day a `main` exists again.
+    """
     try:
         with os.scandir(state_dir) as entries:
             roles = []
             for entry in entries:
                 state_file = os.path.join(entry.path, "STATE.md")
-                if (entry.name != "main" and not entry.is_symlink() and entry.is_dir()
+                if (not entry.is_symlink() and entry.is_dir()
                         and not os.path.islink(state_file)
                         and os.path.isfile(state_file) and os.access(state_file, os.R_OK)):
                     roles.append(entry.name)
@@ -114,10 +124,18 @@ def controller_roles():
 
 
 def role_roots():
-    """[(role, base, source)] for main and every derived role, resolved by the ONE rule the reader
-    applies (`ctl-compact.role_base`, which mirrors `resume-read.sh`'s `session_dir()` and
+    """[(role, base, source)] for every role, resolved by the ONE rule the reader applies
+    (`ctl-compact.role_base`, which mirrors `resume-read.sh`'s `session_dir()` and
     `read_topic`/`read_main`). `source` is `session-index`, `state-root`, `role-directory` or
     `state-dir`: a finding can say WHICH rule decided the path it names.
+
+    CTL-163 item 2: the list is `controller_roles()` alone. It used to be
+    `["main"] + controller_roles()` -- `main` named HERE because `controller_roles` excluded it
+    by name, so the same exception was maintained in two functions that had to stay in step.
+    Deferring to the one predicate means a `main` is measured exactly when it has a readable
+    `STATE.md`. (main's directory has none today, measured 2026-12-23, so the files this rule
+    reports for the estate do not change; what changes is that the rule can now speak for a
+    `main` without a second list.)
 
     An unloadable authority answers [], because the resolution and the caps come from the same
     module; the `error caps` finding already names that, and guessing a path here would be a second
@@ -126,7 +144,7 @@ def role_roots():
     if authority is None:
         return []
     roots = []
-    for role in ["main"] + controller_roles():
+    for role in controller_roles():
         base, source = authority.role_base(pathlib.Path(state_dir), role)
         roots.append((role, str(base), source))
     return roots

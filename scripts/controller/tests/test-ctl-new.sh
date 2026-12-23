@@ -78,12 +78,22 @@ grep -Fxq -- "$HOME/.claude" "$FAKE_STATUS_LOG" || fail 'the live probe uses the
 grep -Fxq -- "$HOME/.claude-logged-out" "$FAKE_STATUS_LOG" || fail 'the live probe distinguishes another account home'
 [[ ! -e $STATE/no-account/STATE.md ]] || fail 'missing account selection left a STATE.md behind'
 
-# `main` is a distinguished reader function, not a project role that ctl new can register.
+# CTL-163 item 2: `main` is a role like any other, so `ctl new` CREATES it. This assertion used
+# to require a refusal ("reserved for the distinguished coordinator function") — the operator's
+# rule 2026-12-23 is that a `main` "could exist, but it would be a controller like every other,
+# just having different tasks", and creating one is not where the tasks differ. Inverted
+# deliberately, with the SAME skeleton asserted, so the rule cannot pass by doing nothing.
 rc=0
-run_new main --account opendesign:github2 >"$ROOT/main.out" 2>"$ROOT/main.err" || rc=$?
-[[ $rc == 2 ]] || fail "ctl new main exited $rc, not 2"
-contains "$ROOT/main.err" 'reserved for the distinguished coordinator function' 'main is refused with its special-function reason'
-[[ ! -e $STATE/main/STATE.md ]] || fail 'ctl new main created an unreadable project role'
+run_new main --account anthropic:subscription >"$ROOT/main.out" 2>"$ROOT/main.err" || rc=$?
+[[ $rc == 0 ]] || fail "ctl new main exited $rc, not 0: $(cat "$ROOT/main.err")"
+[[ -f $STATE/main/STATE.md ]] || fail 'ctl new main did not publish STATE.md'
+# The role it created is an ORDINARY one: the packaged skeleton's headings, no main-specific shape.
+for heading in '## What this role is for' '## Scope' '## First boundary'; do
+  contains "$STATE/main/STATE.md" "$heading" "the main role gets the SAME skeleton as any role: $heading"
+done
+# ... and the launch line names the role, so the pane carries its carrier rather than guessing.
+launch=$(grep '^RESUME_READ_STATE=' "$ROOT/main.out") || fail 'ctl new main printed no launch line'
+[[ $launch == *'CTX_ROLE=main'* ]] || fail "the main launch line does not carry CTX_ROLE=main: $launch"
 
 # An unregistered account is refused before the role directory appears.
 rc=0

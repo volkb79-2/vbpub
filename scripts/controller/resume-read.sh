@@ -588,11 +588,17 @@ project_role() {
   return 1
 }
 
-# role_names <state>: advertise exactly the disk roles project_role accepts, plus main's
-# distinguished function and the managed pane alias when it resolves to a real STATE.md.
+# role_names <state>: advertise exactly the disk roles `project_role` accepts, plus the managed
+# pane alias when it resolves to a real STATE.md.
+# CTL-163 item 2: NO role is prepended by name. `main` used to head this list unconditionally
+# (`local -a roles=(main)`), which advertised a reader for a role that need not exist -- and a
+# `main` is "a controller like every other, just having different tasks" (operator 2026-12-23), so
+# whether it is listed is the FILE's question, not the NAME's. `read_main` is still the read main
+# gets; this line only decides whether the name is ADVERTISED, and a `main` with a readable
+# `STATE.md` is advertised by the loop below like any other role.
 role_names() {
   local state=$1 state_file role name
-  local -a roles=(main)
+  local -a roles=()
   shopt -s nullglob
   for state_file in "$state"/*/STATE.md; do
     role=${state_file%/STATE.md}
@@ -660,9 +666,12 @@ if [[ ${1-} == --prime ]]; then
   if [[ -z $prime_role || ! $prime_role =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
     echo "--prime needs a plain role name (letters, digits, dot, underscore, dash)" >&2; exit 2
   fi
-  if [[ $prime_role == main ]]; then
-    echo "--prime is for a PROJECT role; main already has a handover and a PRIME file" >&2; exit 2
-  fi
+  # CTL-163 item 2: `main` is NOT refused by name. This used to refuse it because it "already
+  # has a handover and a PRIME file", which was a statement about the old layout, not about the
+  # role: a `main` is a controller like every other (operator 2026-12-23), so if it has no
+  # STATE.md yet, `--prime main` must be able to SAY that it has none. `read_prime` emits only
+  # WHAT EXISTS vs WHAT IS MISSING and the doctrine pointers -- it never prints a PRIME or a
+  # handover of its own -- so naming a role here cannot substitute another role's material.
   read_prime "$state" "$prime_role"
   exit 0
 fi

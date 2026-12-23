@@ -155,7 +155,25 @@ has 'S1 state/handovers/vbpub-linked-role-successor.md: not-a-programme-controll
 lacks 'S1 .*24.0 h older than state/linked-role/STATE.md' 'the symlinked STATE.md is not used as a successor baseline'
 has 'S1 state/handovers/vbpub-03-successor.md: not-a-programme-controller' 'a numbered successor is not a programme controller'
 has 'S1 state/handovers/notes.md: not-a-programme-controller' 'any other file is reported'
+# The fixed count below sees the findings THIS tree produces. It runs before the CTL-163(2) cases
+# that follow, because those add two findings of their own.
 [[ $(grep -c '^HYGIENE S1' "$ROOT/out") == 5 ]] || { cat "$ROOT/out" >&2; fail 'the findings should include the unregistered symlink successor'; }
+# CTL-163 item 2: `main` is a programme controller when it HAS a STATE.md, like any role.
+# `controller_roles` used to skip it by name and `role_roots` prepended it by hand, so the same
+# exception lived in two functions. The witness is an ASSERTION ABOUT A successor, not about the
+# list: a main with a STATE.md makes `vbpub-main-successor.md` a programme file, and one without
+# leaves it "not a programme controller" (the negative half, first).
+: > "$S/handovers/vbpub-main-successor.md"
+hyg
+has 'S1 state/handovers/vbpub-main-successor.md: not-a-programme-controller' \
+  'CTL-163(2): a main directory WITHOUT a STATE.md registers no programme controller'
+mkdir -p "$S/main"; : > "$S/main/STATE.md"
+touch -d @1700000000 "$S/handovers/vbpub-main-successor.md"; touch -d @$((1700000000 + 86401)) "$S/main/STATE.md"
+hyg
+has 'S1 state/handovers/vbpub-main-successor.md: 24.0 h older than state/main/STATE.md' \
+  'CTL-163(2): a main WITH a STATE.md is scanned as a programme controller, same rule as every role'
+lacks 'S1 state/handovers/vbpub-main-successor.md: not-a-programme-controller' \
+  'CTL-163(2): a main with a STATE.md is never reported as unregistered'
 
 # --- B1 closed backlog. entry <heading> <status line or ''> <total bytes>: an entry of exactly that size.
 entry() {

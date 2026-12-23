@@ -740,11 +740,28 @@ not_contains 'PROGRESS-last' 'no plan item id is hard-coded in the hook' "$ROOT/
 DERIVED_STATE=$ROOT/state-derived
 mkdir -p "$DERIVED_STATE/brand-new"
 printf 'STATE-BRAND-NEW\n' > "$DERIVED_STATE/brand-new/STATE.md"
+# CTL-163 item 2: `main` is NOT excluded by name from this enumeration. The list used to skip
+# `main` unconditionally (`candidate.name == "main"`), so a `main` that HAS a STATE.md -- the
+# operator's "a controller like every other, just having different tasks" -- could never appear
+# in the very guidance a session uses to find its own role. It is listed now for the same reason
+# `brand-new` is: the FILE exists. A `main` WITHOUT a STATE.md stays absent, which is asserted
+# separately below so this case cannot pass by listing the name unconditionally.
+mkdir -p "$DERIVED_STATE/main"
+printf 'STATE-MAIN-ROLE\n' > "$DERIVED_STATE/main/STATE.md"
 run "$ROOT/derived-role.out" session-start "$MAIN_JSON" --state-dir "$DERIVED_STATE" --extract "$BIN/fake-extract"
 contains "$ROOT/derived-role.out" 'DERIVED PROJECT CONTROLLER roles (from on-disk state)' \
   'the hook emits its derived project-controller guidance'
 contains "$ROOT/derived-role.out" 'brand-new (vbpub-brand-new)' 'a fresh STATE.md role appears in the derived guidance'
+# THE WITNESS for item 2, POSITIVE half: a `main` with a STATE.md is enumerated like any role.
+contains "$ROOT/derived-role.out" 'main (vbpub-main)' \
+  'CTL-163(2): a main WITH a STATE.md is derived like every other role, not skipped by name'
 contains "$ROOT/derived-role.out" 'resume-read.sh <role>' 'the derived controller is told its first read command'
+# ... and the NEGATIVE half, in the tree that has no main/STATE.md: the name alone is not a role.
+NO_MAIN_STATE=$ROOT/state-no-main-state
+mkdir -p "$NO_MAIN_STATE/main"
+run "$ROOT/no-main-role.out" session-start "$MAIN_JSON" --state-dir "$NO_MAIN_STATE" --extract "$BIN/fake-extract"
+not_contains 'main (vbpub-main)' 'CTL-163(2): a main directory WITHOUT a STATE.md is not advertised' \
+  "$ROOT/no-main-role.out"
 # AGC-41 layer 1 witness, NEGATIVE half: the STATIC rule must name no project role. Each of these
 # was in the old literal list (or in its "for platform and assay" clause) and every one of them is
 # now spoken only by the DERIVED line, which is measured off disk. Asserting the names are ABSENT

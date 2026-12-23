@@ -1454,14 +1454,27 @@ def handoff_note(handoff: Path | None, repo: Path | None, role: str = "main",
 
 
 def derived_project_roles(state: Path) -> list[str]:
-    """The project roles resume-read can resolve: readable regular, non-symlink STATE.md files."""
+    """Every role resume-read can resolve: a readable, regular, non-symlink `STATE.md`.
+
+    ONE PREDICATE, NO NAME SPECIAL-CASE (CTL-163 item 2). This used to begin with
+    `if candidate.name == "main": continue`, so `main` was excluded BY NAME from the list a
+    session uses to find its own role. The operator's rule is that a `main` "would be a
+    controller like every other, just having different tasks" -- different TASKS are stated in
+    its PRIME and its plan, never in the membership test. So the test here is the FILE, exactly
+    as `resume-read.sh:project_role` and `ctl-hygiene.sh:controller_roles` test it, and a `main`
+    with a `STATE.md` is listed like any other role. A `main` WITHOUT one is not listed, which
+    is the same answer every other role-less directory gets -- and it is the answer this estate
+    currently gets for `main`, whose directory has no STATE.md (measured 2026-12-23).
+
+    The state ROOT itself is never a candidate: it is `<state>/` and this loops over its
+    CHILDREN, so "being the root" cannot mean "being a role" (that was B' in the inventory)."""
     roles: list[str] = []
     try:
         candidates = sorted(state.iterdir(), key=lambda path: path.name)
     except OSError:
         return roles
     for candidate in candidates:
-        if candidate.name == "main" or candidate.is_symlink() or not candidate.is_dir():
+        if candidate.is_symlink() or not candidate.is_dir():
             continue
         state_file = candidate / "STATE.md"
         try:
