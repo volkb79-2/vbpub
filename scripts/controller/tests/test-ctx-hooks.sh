@@ -637,9 +637,9 @@ compgen -G "$ROOT/state-n$SEQ/hooks/pressure-*" > /dev/null || fail 'pressure st
 
 # 10d1. a controller past 200k whose HANDOFF.md is older than 15 minutes is warned;
 #       a fresh file, an agent, and a fill below 200k are not.
-mkdir -p "$ROOT/state-stale"
-printf '## RESUME HERE #1\n' > "$ROOT/state-stale/HANDOFF.md"
-touch -d '30 minutes ago' "$ROOT/state-stale/HANDOFF.md"
+mkdir -p "$ROOT/state-stale/main"
+printf '## RESUME HERE #1\n' > "$ROOT/state-stale/main/HANDOFF.md"
+touch -d '30 minutes ago' "$ROOT/state-stale/main/HANDOFF.md"
 python3 "$ROOT/mk.py" "$ROOT/stale.jsonl" 251000
 STALE_JSON='{"session_id":"st","transcript_path":"'"$ROOT/stale.jsonl"'","cwd":"'"$ROOT"'"}'
 stale_run() { # stale_run <tag> [extra args...]
@@ -650,15 +650,15 @@ stale_run() { # stale_run <tag> [extra args...]
 }
 stale_run old
 contains "$ROOT/stale-old.out" 'STALE STATE: the handover you would carry is' 'a 30-minute-old handover is flagged to a controller'
-contains "$ROOT/stale-old.out" 'state-stale/HANDOFF.md' 'the warning NAMES the handover path it measured, not a bare HANDOFF.md (CTL-161)'
+contains "$ROOT/stale-old.out" 'state-stale/main/HANDOFF.md' 'the warning NAMES the handover path it measured, not a bare HANDOFF.md (CTL-161)'
 matches "$ROOT/stale-old.out" '\(3[0-9] min ago\)' 'the warning names the age'
-touch "$ROOT/state-stale/HANDOFF.md"
+touch "$ROOT/state-stale/main/HANDOFF.md"
 stale_run fresh
 not_contains 'STALE STATE' 'a fresh handover is not flagged' "$ROOT/stale-fresh.out"
-touch -d '5 minutes ago' "$ROOT/state-stale/HANDOFF.md"
+touch -d '5 minutes ago' "$ROOT/state-stale/main/HANDOFF.md"
 stale_run edge
 not_contains 'STALE STATE' 'a handover under the 15-minute limit is not flagged' "$ROOT/stale-edge.out"
-touch -d '30 minutes ago' "$ROOT/state-stale/HANDOFF.md"
+touch -d '30 minutes ago' "$ROOT/state-stale/main/HANDOFF.md"
 stale_run agent --session-kind spawned
 not_contains 'STALE STATE' 'an agent is never told to append to the controller handover' "$ROOT/stale-agent.out"
 python3 "$ROOT/mk.py" "$ROOT/stale.jsonl" 151000
@@ -694,8 +694,8 @@ with tempfile.TemporaryDirectory() as tmp:
 PY
 
 # 10d2. the read order is taken from the newest RESUME HERE block's READ FIRST line.
-mkdir -p "$ROOT/state-ro"
-cat > "$ROOT/state-ro/HANDOFF.md" <<'MD'
+mkdir -p "$ROOT/state-ro/main"
+cat > "$ROOT/state-ro/main/HANDOFF.md" <<'MD'
 ## RESUME HERE #1 (older)
 READ FIRST: OLD-LIST-MARKER
 ## RESUME HERE #2 (2026-11-24T10:00Z, ctl, Opus) SUPERSEDES #1
@@ -762,19 +762,20 @@ run "$ROOT/no-derived-role.out" session-start "$MAIN_JSON" --state-dir "$NO_DERI
 not_contains 'brand-new (vbpub-brand-new)' 'a role without STATE.md is not called a controller' "$ROOT/no-derived-role.out"
 not_contains 'DERIVED PROJECT CONTROLLER roles' 'no derived controller line is emitted without a qualifying STATE.md' \
   "$ROOT/no-derived-role.out"
-mkdir -p "$ROOT/state-ro2"
-printf '## RESUME HERE #3 (no list here)\nFIRST ACTION: none\n' > "$ROOT/state-ro2/HANDOFF.md"
+mkdir -p "$ROOT/state-ro2/main"
+printf '## RESUME HERE #3 (no list here)\nFIRST ACTION: none\n' > "$ROOT/state-ro2/main/HANDOFF.md"
 run "$ROOT/ro2.out" session-start "$MAIN_JSON" --state-dir "$ROOT/state-ro2" --extract "$BIN/fake-extract"
 contains "$ROOT/ro2.out" 'FALLBACK' 'a block without READ FIRST is said to be a fallback'
 contains "$ROOT/ro2.out" 'FIRST ACTION: none' 'the FIRST ACTION line is printed in the fallback too'
 contains "$ROOT/ro2.out" 'HANDOFF.md' 'the fallback names the handover file'
 # state dir found by walking up from the hook's cwd (a cd into a worktree).
 mkdir -p "$ROOT/proj/.controller-state" "$ROOT/proj/.worktrees/w1/scripts"
-printf '## RESUME HERE #9\nREAD FIRST: WALKUP-MARKER\n' > "$ROOT/proj/.controller-state/HANDOFF.md"
+mkdir -p "$ROOT/proj/.controller-state/main"
+printf '## RESUME HERE #9\nREAD FIRST: WALKUP-MARKER\n' > "$ROOT/proj/.controller-state/main/HANDOFF.md"
 CTX_STATE_DIR='' run "$ROOT/walk.out" session-start \
   '{"session_id":"w","cwd":"'"$ROOT/proj/.worktrees/w1/scripts"'","source":"compact"}' --extract "$BIN/fake-extract"
 contains "$ROOT/walk.out" 'WALKUP-MARKER' 'the state directory is found above a worktree cwd'
-CTX_HANDOFF_FILE="$ROOT/state-ro/HANDOFF.md" run "$ROOT/envh.out" session-start "$MAIN_JSON" \
+CTX_HANDOFF_FILE="$ROOT/state-ro/main/HANDOFF.md" run "$ROOT/envh.out" session-start "$MAIN_JSON" \
   --state-dir "$ROOT/state-ro2" --extract "$BIN/fake-extract"
 contains "$ROOT/envh.out" 'NEW-LIST-MARKER-ONE' 'CTX_HANDOFF_FILE points the hook at another handover file'
 
@@ -788,10 +789,10 @@ contains "$ROOT/envh.out" 'NEW-LIST-MARKER-ONE' 'CTX_HANDOFF_FILE points the hoo
 # by anyone. (Measured: the first version of this fixture did exactly that, and the positive
 # control below is what caught it.)
 RO2_STATE=$ROOT/state-agc41
-mkdir -p "$RO2_STATE/brand-new"
+mkdir -p "$RO2_STATE/brand-new" "$RO2_STATE/main"
 printf '## 2026-12-16T00:00Z — brand-new state\n' > "$RO2_STATE/brand-new/STATE.md"
 printf '## RESUME HERE #2\nFIRST ACTION: HOSTILE-MAIN-FIRST-ACTION isolate another project gate\nREAD FIRST: MAIN-ONLY-MARKER\n' \
-  > "$RO2_STATE/HANDOFF.md"
+  > "$RO2_STATE/main/HANDOFF.md"
 # role given as a pi managed-pane alias, which is how a project controller is really named
 CTX_ROLE='' PI_CTL_NAME='vbpub-brand-new' run "$ROOT/agc41.out" session-start "$MAIN_JSON" \
   --state-dir "$RO2_STATE" --extract "$BIN/fake-extract"
@@ -822,13 +823,13 @@ git -C "$GREPO" checkout -q "$MAINB"
 git -C "$GREPO" "${GITENV[@]}" merge -q --no-ff -m 'merged-side-subject' side-branch || fail 'could not create the merge'
 git -C "$GREPO" update-ref refs/remotes/origin/main HEAD
 git -C "$GREPO" "${GITENV[@]}" commit -q --allow-empty -m 'head-only-subject' || fail 'could not create the head-only commit'
-mkdir -p "$ROOT/state-pc"
-printf '## RESUME HERE #1\n' > "$ROOT/state-pc/HANDOFF.md"
-touch -d '30 minutes ago' "$ROOT/state-pc/HANDOFF.md"
+mkdir -p "$ROOT/state-pc/main"
+printf '## RESUME HERE #1\n' > "$ROOT/state-pc/main/HANDOFF.md"
+touch -d '30 minutes ago' "$ROOT/state-pc/main/HANDOFF.md"
 run "$ROOT/pcn.out" pre-compact \
   '{"session_id":"sess-1","transcript_path":"'"$TRANSCRIPT"'","cwd":"'"$ROOT"'","trigger":"auto"}' --state-dir "$ROOT/state-pc" --extract "$BIN/fake-extract" --repo-root "$GREPO"
 contains "$ROOT/pcn.out" "HANDOVER IT READ is" 'the summariser is told which handover it read'
-matches "$ROOT/pcn.out" 'HANDOVER IT READ is .*state-pc/HANDOFF.md' 'the summariser is NAMED the exact handover path, not a bare "HANDOFF.md"'
+matches "$ROOT/pcn.out" 'HANDOVER IT READ is .*state-pc/main/HANDOFF.md' 'the summariser is NAMED the exact handover path, not a bare "HANDOFF.md"'
 matches "$ROOT/pcn.out" '\(3[0-9] min before this compaction\)' 'the summariser is told its age'
 contains "$ROOT/pcn.out" 'recent-merge-subject' 'a merge since the handover is listed'
 not_contains 'old-merge-subject' 'a merge older than the handover is not listed' "$ROOT/pcn.out"
@@ -839,9 +840,9 @@ not_contains 'head-only-subject' 'the list is read from origin/main, not from HE
 # 10d3a. CTL-161: a project role's pre-compact cites ITS OWN handover, not main's. The carrier is
 # what makes the difference; without `CTX_ROLE` the hook resolves to main, so this proves the role
 # also reaches the NOTE (naming the role and the file is how a wrong role stops being invisible).
-mkdir -p "$ROOT/state-pc/agctl"
-printf '## RESUME HERE #1\n' > "$ROOT/state-pc/HANDOFF.md"
-touch -d '11 days ago' "$ROOT/state-pc/HANDOFF.md"           # main's file, frozen long ago
+mkdir -p "$ROOT/state-pc/agctl" "$ROOT/state-pc/main"
+printf '## RESUME HERE #1\n' > "$ROOT/state-pc/main/HANDOFF.md"
+touch -d '11 days ago' "$ROOT/state-pc/main/HANDOFF.md"           # main's file, frozen long ago
 printf '## RESUME HERE #1\n' > "$ROOT/state-pc/agctl/HANDOFF.md"
 touch -d '2 minutes ago' "$ROOT/state-pc/agctl/HANDOFF.md"    # this role's file, fresh
 CTX_ROLE='agctl' PI_CTL_NAME='' run "$ROOT/pcn-role.out" pre-compact \

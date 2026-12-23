@@ -353,8 +353,23 @@ ENTRY_DATE = re.compile(r"\b(20[0-9]{2}-[01][0-9]-[0-3][0-9])\b")
 
 def decision_roots():
     """(role, base) for the main controller and every derived role: the same path the reader
-    prints, resolved by `role_roots`."""
-    return [(role, base) for role, base, _source in role_roots() if os.path.isdir(base)]
+    prints, resolved by `role_roots`.
+
+    ONE NAMED EXCEPTION (CTL-163): `main`'s decision surface is still the state root's
+    `operator-decisions.md`, because `resume-read.sh read_main` still prints that file
+    (`:475`) and whether it moves to `<state>/main/DECISIONS.md` -- or stays an ESTATE-WIDE
+    reference -- is an OPEN OPERATOR DECISION (CTL-163 item 3). Reporting a threshold on
+    `<state>/main/DECISIONS.md` while the reader prints the root file would measure something
+    nobody reads, the exact fault CTL-164/AGC-71/T4 exist to prevent. So main's base is pinned
+    to what the READER prints until that decision is made, NOT to `role_base`'s new answer.
+    """
+    roots = []
+    for role, base, source in role_roots():
+        if role == "main":
+            roots.append((role, state_dir))
+        else:
+            roots.append((role, base))
+    return [(role, base) for role, base in roots if os.path.isdir(base)]
 
 
 def decision_budget(topic):
