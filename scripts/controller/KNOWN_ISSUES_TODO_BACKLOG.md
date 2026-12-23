@@ -5109,6 +5109,48 @@ test that only asserts "refuses when busy" is already satisfied by the defect an
 at `.controller-state/platform/smoke/evidence-20261128-ctl80/frame-ide-chip.ansi` (Claude Code 2.1.332)
 that is worth reusing rather than re-capturing.
 
+## CTL-160 — `codex-review.sh` and `h-codex-review.sh` are BYTE-IDENTICAL, so a fix applied to one is silently absent from the entry point `ctl review -H codex` uses
+
+**State: OPEN — measured 2026-12-23 while fixing CTL-146.**
+
+**The measurement.** `diff scripts/controller/codex-review.sh scripts/controller/h-codex-review.sh` exits
+0 — the files are byte-identical, both carry the same AGC-10 docstring, and both call
+`review_adjudicate` with the same six arguments. **Both are LIVE**: `ctl`'s `review` arm dispatches
+`codex) run codex-review.sh` (`ctl:222`), while `h-codex-review.sh` is the `h-<harness>-<role>`
+name the A3 migration introduced and is referenced by the wrappers' own documentation and by
+`job-check`-adjacent paths. So there are two entry points, one implementation duplicated, with no
+pointer between them saying which is canonical.
+
+**Why it is a hazard and not tidiness.** This is the CTL-126 duplicate-definition class that already
+halted a lane once: a caller fixes one file, the suite exercises the other (or neither), and the
+fix looks shipped. The measured instance is sharp — while fixing CTL-146 I had to decide which file
+to edit, and the answer was NEITHER (the fix belonged in `lib.sh`); a successor with a
+wrapper-scoped defect will not be so lucky.
+
+**Fix shape.** ONE of them must become the implementation and the other a two-line delegate
+(`exec`-free, so it keeps the adjudication contract), with a test asserting they cannot drift AND
+a comment naming which is canonical. Do NOT delete the second: it is a published entry-point name.
+
+**Not a duplicate of:** CTL-111 (the codex review path's four defects) — that is behaviour, this is
+two copies of the file the behaviour lives in.
+
+## CTL-159 — `ctl compact`'s documented BARE guidance crashed, and the handoff-first ordering had no stated way out
+
+**State: FIXED on `main` 2026-12-23 (`7acc4dcac`). Filed LATE — the fix and its CHANGES entry existed
+first, which is the publishing rule inverted and is recorded here rather than hidden.**
+
+**Defect 1 (fixed).** `--guidance-text` is documented OPTIONAL (AGC-39 and the verb's own help) and
+the four-file form ran `read_element_text(args.guidance_text)` unconditionally: `Path(None)` ->
+`TypeError`. `--spec` hid it, so only the DOCUMENTED path failed. `read_optional_element_text`:
+`None` -> `""`, absent file -> `""`, but an existing-UNREADABLE file still REFUSES.
+
+**Defect 2 (WITHDRAWN, not fixed).** `ctl handoff --block-file` prepends #N and `ctl compact` carries
+that same block, so the natural next step dead-ends at `ALREADY APPLIED`. **A fix was built and
+REVERTED**: AGC-62's witness requires a re-run of the same payload to launch nothing, and a
+handoff-first compaction is INDISTINGUISHABLE from that re-run in the state dir. What ships is the
+contract instead — the refusal NAMES the way out (#N+1 as new work, or `--spec`), documented and
+test-pinned.
+
 ## CTL-158 — the estate venv carries an EDITABLE install pinned to a WORKTREE, and NOTHING deploys the dev build it should carry
 
 **State: CHECK shipped 2026-12-22 (four mutants killed); the DEPLOY half is OPEN.**
