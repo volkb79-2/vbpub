@@ -181,6 +181,26 @@ def assert_no_password_fragment(text: str, password: str) -> None:
             assert fragment not in text, f"password fragment {fragment!r} leaked in {text!r}"
 
 
+def _password_runs_outside_oracle(output: str, oracle: str, password: str) -> list[str]:
+    """D1: password runs that the marked output exposed and plain whole-log redaction did not."""
+    leaked: list[str] = []
+    for length in range(2, len(password) + 1):
+        for start in range(len(password) - length + 1):
+            run = password[start : start + length]
+            if run in output and run not in oracle and run not in leaked:
+                leaked.append(run)
+    return leaked
+
+
+def _unexplained_marked_text(output: str, text: str) -> list[str]:
+    """D2: marked-output segments not held by the marked window (the marker may explain a gap)."""
+    return [
+        segment
+        for segment in output.split(MARKER)
+        if segment and segment not in text
+    ]
+
+
 def _sweep_marked_redaction(
     tmp_path: Path, raw: bytes, password: str = PASSWORD
 ) -> tuple[list[tuple[int, str, str]], list[tuple[int, str]], int]:
@@ -572,6 +592,85 @@ def test_marked_serial_password_shield_sweeps_suffix_cr_password_reprints(tmp_pa
         assert_no_password_fragment(redacted, PASSWORD)
 
 
+def test_marked_serial_password_shield_sweeps_every_truncated_cr_reprint(tmp_path):
+    """The producer block is wholly before the mark; only a CR-overwritten prefix follows."""
+    failures: list[tuple[int, str, list[str], list[str]]] = []
+    for truncated_length in range(2, len(PASSWORD) + 1):
+        prefix = PASSWORD[:truncated_length]
+        reprint = b"\r" + prefix.encode("ascii")
+        raw = (
+            b"boot ok\nlocal-fs: done\n"
+            + SENTENCE.encode("utf-8")
+            + b"\n"
+            + PASSWORD.encode("ascii")
+            + b"\n"
+            + reprint
+            + b"\nplain text\n"
+        )
+        oracle = vm_lab_text.redact_first_boot_root_password(
+            vm_lab_text.render_serial(raw)
+        )
+        cr_offset = raw.index(reprint)
+        for variant, mark_offset in (
+            ("cr-at-first-suffix-byte", cr_offset),
+            ("cr-before-first-suffix-byte", cr_offset + 1),
+        ):
+            serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+            serial_log.write_bytes(raw[:mark_offset])
+            mark = make_mark(str(serial_log))
+            with serial_log.open("ab") as output:
+                output.write(raw[mark_offset:])
+
+            text = read_serial(str(serial_log), mark=mark).text
+            redacted = vm_lab_text.redact_marked_serial_text(
+                text, serial_log=serial_log, mark=mark
+            )
+            leaks = _password_runs_outside_oracle(redacted, oracle, PASSWORD)
+            invented = _unexplained_marked_text(redacted, text)
+            if leaks or invented:
+                failures.append(
+                    (truncated_length, variant, leaks, invented)
+                )
+
+    assert failures == []
+
+
+@pytest.mark.parametrize(
+    "repeat",
+    [
+        pytest.param(PASSWORD, id="bare"),
+        pytest.param(f"note {PASSWORD}", id="mid-line"),
+    ],
+)
+def test_marked_serial_password_shield_does_not_emit_pre_mark_text_for_a_repeat(
+    tmp_path, repeat
+):
+    raw = (
+        b"boot ok\n"
+        + SENTENCE.encode("utf-8")
+        + b"\n"
+        + PASSWORD.encode("ascii")
+        + b"\nafter\n"
+        + repeat.encode("ascii")
+        + b"\n"
+    )
+    mark_offset = raw.index(b"after") + 1
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_bytes(raw[:mark_offset])
+    mark = make_mark(str(serial_log))
+    with serial_log.open("ab") as output:
+        output.write(raw[mark_offset:])
+
+    text = read_serial(str(serial_log), mark=mark).text
+    plain = vm_lab_text.redact_first_boot_root_password(text)
+    redacted = vm_lab_text.redact_marked_serial_text(
+        text, serial_log=serial_log, mark=mark
+    )
+
+    assert redacted == plain
+    assert _unexplained_marked_text(redacted, text) == []
+
+
 def test_marked_serial_password_shield_sweeps_cr_junk_whole_log_reprints(tmp_path):
     raw = (
         b"boot ok\nlocal-fs: done\n"
@@ -953,6 +1052,48 @@ def test_marked_serial_password_shield_caches_an_unchanged_unfinished_osc(
     assert len(reads) == 1, "unchanged polls repeated the proof-window read"
 
 
+def test_marked_serial_password_shield_cache_ignores_invisible_log_growth(
+    monkeypatch, tmp_path
+):
+    raw = (
+        b"old boot output\n" * 30_000
+        + b"\x1b]0;"
+        + b"unfinished-osc" * 20
+    )
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_bytes(raw)
+    mark = make_mark(str(serial_log))
+    cache = vm_lab_text.MarkedSerialRedactionCache()
+
+    renders: list[int] = []
+    real_render = vm_lab_text.render_serial
+
+    def counted_render(window):
+        renders.append(len(window))
+        return real_render(window)
+
+    monkeypatch.setattr(vm_lab_text, "render_serial", counted_render)
+    texts: list[str] = []
+    outputs: list[str] = []
+    for _poll in range(4):
+        with serial_log.open("ab") as output:
+            output.write(b"x")
+        text = read_serial(str(serial_log), mark=mark).text
+        redacted = vm_lab_text.redact_marked_serial_text(
+            text, serial_log=serial_log, mark=mark, cache=cache
+        )
+        texts.append(text)
+        outputs.append(redacted)
+
+    assert len(set(texts)) == 1
+    assert len(set(outputs)) == 1
+    assert len(renders) > 0
+    assert len(renders) == len(renders[:1]), (
+        "invisible growth re-ran the fallback render: "
+        f"{len(renders) - 1} repeated renders"
+    )
+
+
 def test_marked_serial_password_shield_uses_a_strict_upper_bound(tmp_path):
     serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
     before = SENTENCE.encode("utf-8") + b"\r\n" + PASSWORD.encode("utf-8")
@@ -1215,6 +1356,22 @@ def test_marked_serial_password_shield_never_raises_when_the_proof_window_is_una
     redacted = vm_lab_text.redact_marked_serial_text(text, serial_log=serial_log, mark=mark)
 
     assert redacted == vm_lab_text.redact_first_boot_root_password(text)
+    assert PASSWORD not in redacted
+
+
+def test_a_numeric_first_malformed_mark_returns_plain_redaction_with_the_file_present(
+    tmp_path,
+):
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_text(first_boot_password_block())
+    text = read_serial(str(serial_log)).text
+
+    redacted = vm_lab_text.redact_marked_serial_text(
+        text, serial_log=serial_log, mark="1.2.0..0."
+    )
+
+    assert redacted == vm_lab_text.redact_first_boot_root_password(text)
+    assert redacted.startswith(SENTENCE)
     assert PASSWORD not in redacted
 
 
