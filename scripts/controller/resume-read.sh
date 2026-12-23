@@ -536,10 +536,22 @@ read_topic() {
   # PRIME lives in the programme directory for a registered topic; a project
   # sub-controller keeps it beside its own STATE.md, so accept both rather than
   # make a project role copy its primer into a shared directory it does not own.
-  if [[ -r $state/$PROGRAM/PRIME-$topic.md || ! -e $state/$topic/PRIME.md ]]; then
-    whole_file "$state/$PROGRAM/PRIME-$topic.md" "PRIME" "$CAP_PRIME"
-  else
+  # A ROLE'S OWN PRIME WINS, AND THAT ORDER WAS BACKWARDS (CTL-167). The test used to be
+  # `[[ -r $shared || ! -e $local ]]`, i.e. the SHARED `PROGRAM-*/PRIME-<role>.md` won whenever it
+  # existed and a role's own `PRIME.md` was a mere fallback. MEASURED: seven roles read their prime
+  # from the dead main-era PROGRAM dir, and writing a corrected `<role>/PRIME.md` beside their state
+  # did NOT change what they read -- the stale shared file still won. A prime compacted to a
+  # role's own STATE ("fills only its own paths", CTL-167) can never take effect while the more
+  # SPECIFIC file loses to the more general one.
+  #
+  # Specificity decides, the same way `resume-read.sh:project_role` already resolves roles: the
+  # role's own directory is the authoritative one, and the shared programme file is the FALLBACK
+  # for a role that has not been primed yet. The `else` prints the SHARED path when neither exists,
+  # so a role with no prime is still told WHERE one would live.
+  if [[ -r $state/$topic/PRIME.md ]]; then
     whole_file "$state/$topic/PRIME.md" "PRIME" "$CAP_PRIME"
+  else
+    whole_file "$state/$PROGRAM/PRIME-$topic.md" "PRIME" "$CAP_PRIME"
   fi
   if [[ -r $program ]]; then
     grep -E '^## [123]\.' -- "$program" > "$TMP"

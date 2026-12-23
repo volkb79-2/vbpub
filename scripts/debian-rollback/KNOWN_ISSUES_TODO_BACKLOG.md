@@ -938,3 +938,51 @@ does not deliver.
 containing it — and a test at the installer boundary pins the chosen path so a silent drop cannot come back.
 **Until this lands, `docs/REQUIREMENTS.md` and `docs/INSTALLATION-ARCHITECTURE.md` state the silent drop
 explicitly**, so no reader is told the ZFS branch refuses a key it in fact ignores.
+
+## DR-197 — the `r1-vm-real-commit` lane records FAILs against `main` heads that never touch `debian-install-v2`, all at `vbpub-swap-activate.service`
+
+**State: OPEN · **Severity:** medium (a real failure wearing the wrong attribution: it is read as
+"this commit broke the lane" when the commit never entered the judged tree) · **Owner:** this
+project (rollback / DIV2), NOT the controller-instrumentation audit that measured it.
+**Filed:** 2026-12-23, moved here from `scripts/controller/KNOWN_ISSUES_TODO_BACKLOG.md` CTL-166 on
+operator instruction: the lane is declared in THIS project (`scripts/debian-install-v2/run-gate.toml`
+`[lanes.r1-vm-real-commit]`), so its regressions belong in this backlog.
+
+**What is measured.** Between 2026-12-23T12:24Z and 14:00Z the `r1-vm-real-commit` remote lane on
+v1001 recorded **20 FAILs and 8 CANCELLED** against a long list of `main` heads, including
+`5a939c59a` and `1a2b37f2f` — the first of which is a CONTROLLER-ONLY commit. Every FAIL ends in
+the same place:
+
+```
+debian_install_v2.actions.ActionError: action failed (1): enable and start swap activation
+Job for vbpub-swap-activate.service failed because the control process exited with error code.
+  debian_install_v2/actions.py:320: ActionError
+```
+inside `_configure_swap_activation`, from
+`debian_install_v2/tests/test_data_area_vm.py::test_real_*_data_area_on_loop_disk`.
+
+**The attribution half, which is why this was filed at all.** `git show --name-only` on the
+failing heads shows **ZERO** `debian-install-v2` lines changed (counted for `5a939c59a` and
+`1a2b37f2f`). The lane judges `scripts/debian-install-v2/`, so its verdict says nothing about a
+diff that never enters that tree. Reading a FAIL here as "the commit broke the lane" is the
+mistake this ticket exists to stop — and it is not hypothetical: it produced 20 red records
+against an audit series that could not have caused them.
+
+**What is NOT known, and must not be claimed otherwise.** Whether this is (a) a genuine regression
+in the swap-activation path, (b) stale host state on v1001 (a service left behind by an earlier
+install), or (c) a fixture problem. This ticket records the observation and the zero-diff check
+only. Note the prior evidence: `debian-install-v2-swap-boot-activation-fix` records a **BOOT PROOF
+PASSED 2026-12-15** (all 4 swaps ACTIVE, installer-produced, from a real install off disk), so the
+last known-good state is proven rather than assumed — which makes a REGRESSION the least likely of
+the three and (b) the one to rule out first.
+
+**First diagnostic, before any code change:** run the same lane once on a head that IS
+`debian-install-v2`'s last green, and once with the host's swap unit state cleared, and compare.
+If both fail identically, the variable is the HOST, not the commit.
+
+**Related:** `r1-vm-real-commit` is declared at `run-gate.toml:168` (`kind = "command"`,
+`environment = "bare-host"`, 30 m budget); it is not part of `[lanes.gate]` and nothing else in
+that file depends on it passing (`:6-10`). Controller-side context (the zero-diff measurement
+method) is `scripts/controller/KNOWN_ISSUES_TODO_BACKLOG.md` CTL-166, retained there as a CLOSED
+pointer so the audit trail is not lost.
+

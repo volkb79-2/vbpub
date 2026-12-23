@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Tests for `ctl prime` (CTL-167): render a role's prime from the GENERIC template.
+#
+# THE DEFECT THIS PREVENTS. Before this verb a role's prime was whatever someone had written
+# years earlier. Seven live roles read their PRIME from the dead main-era `PROGRAM-2026-11-24/
+# PRIME-<role>.md`, and those named a "main controller" that has not existed since 2026-11-24 plus
+# plan files and a decision log the reader no longer opens. The operator's rule (2026-12-23): a
+# prime should be GENERIC -- "we just add the part which project and folders this controller acts
+# on" -- so a successor starts from the invariant contract, never from stale programme prose.
+set -uo pipefail
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+CONTROLLER_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
+ROOT=$(mktemp -d "${TMPDIR:-/tmp}/ctl-prime-test.XXXXXX")
+cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
+trap cleanup EXIT
+fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+contains() { grep -qF -- "$2" "$1" || fail "$3 (missing: $2)"; }
+not_contains() { ! grep -qF -- "$2" "$1" || fail "$3 (unexpected: $2)"; }
+
+STATE=$ROOT/state
+mkdir -p "$STATE"
+prime() { bash "$CONTROLLER_DIR/ctl" prime "$@" --state-dir "$STATE" --repo-root "$ROOT/repo" 2>&1; }
+mkdir -p "$ROOT/repo/scripts/controller"; cp -- "$CONTROLLER_DIR/ctl" "$ROOT/repo/scripts/controller/ctl"
+
+# --- 1. a fresh role gets the GENERIC contract, and NOT the stale programme prose ---------------
+out=$(prime assay --owns assay/) || fail "ctl prime failed: $out"
+FILE=$STATE/assay/PRIME.md
+[[ -f $FILE ]] || fail 'ctl prime did not write PRIME.md'
+# The INVARIANTS every role shares -- these are what "generic" means.
+contains "$FILE" 'No controller is above you' 'the prime states there is no controller above the role'
+contains "$FILE" 'No controller is above you' 'the prime no longer appoints a superior'
+contains "$FILE" 'Persistence contract (the same for EVERY role' 'the prime carries the shared persistence contract'
+contains "$FILE" '.controller-state/assay/plan.yaml' 'the persistence table names the role own plan path'
+contains "$FILE" 'git merge-base --is-ancestor' 'the prime carries the evidence rule for "pushed"'
+contains "$FILE" '`ctl compact`' 'the prime names the compaction verb'
+# ... and the paths the role SUPPLIED.
+contains "$FILE" '- `assay/`' 'the --owns paths are rendered'
+contains "$FILE" '.controller-state/assay/' 'the state path is the role, not a hard-coded one'
+
+# --- 2. NO STALE PROGRAMME PROSE -----------------------------------------------------------------
+# Each of these shapes was IN one or more of the seven old primes, where it told a successor to
+# MESSAGE or OBTAIN something from a role that no longer exists, or to read a file no tool opens.
+# The assertion is on the HARMFUL SHAPE, not on the bare words: a generic prime must be free to
+# TELL a successor there is no main controller (that negation is the fix), so forbidding the
+# phrase outright would forbid the correction itself. `templates/controller-prime.md` carries
+# exactly one such negation, and it is the one below.
+for stale in 'Reach it with SendMessage' 'owns the merge queue' 'PLAN-' 'operator-decisions' 'PROGRAM-2026-11-24' 'vbpub-main-controller'; do
+  not_contains "$FILE" "$stale" "the generic prime carries no stale programme reference: $stale"
+done
+# THE PAYOFF, asserted positively: the successor is TOLD there is nothing above it.
+contains "$FILE" 'There is no "main controller" to message' 'the prime states the absence, which is the correction'
+# The sentence wraps across lines, so assert each half rather than a concatenation that a re-wrap
+# would break -- and BOTH halves are required, so deleting the clarification cannot pass.
+contains "$FILE" 'messaged' 'the prime says how a main is reached'
+grep -q 'as a PEER' "$FILE" || fail 'a main, if present, is a peer and never a superior'
+grep -q 'Do not ask it for approval' "$FILE" || fail 'the prime forbids seeking approval from a main'
+
+# --- 3. an EXISTING prime is never overwritten (a customised prime beats a generic one) ---------
+cp "$FILE" "$ROOT/before"
+rc=0; out=$(prime assay --owns elsewhere/) || rc=$?
+[[ $rc == 2 ]] || fail "ctl prime overwrote an existing prime (exit $rc)"
+contains <(printf '%s' "$out") 'already exists' 'the refusal says the prime already exists'
+cmp -s "$ROOT/before" "$FILE" || fail 'the existing prime was changed despite the refusal'
+# --force IS the deliberate path, and it says so.
+out=$(prime assay --owns elsewhere/ --force) || fail "--force was refused: $out"
+contains "$FILE" '- `elsewhere/`' '--force replaced the prime'
+
+# --- 4. an unfilled placeholder is REPORTED, not shipped silently --------------------------------
+# Without --owns the template keeps its "fill this in" note. A prime that names no paths is
+# generic ON PURPOSE, and the verb must SAY so rather than returning a plausible-looking file.
+out=$(prime ciu) || fail "ctl prime without --owns failed: $out"
+CIU=$STATE/ciu/PRIME.md
+contains "$CIU" 'FILL THIS IN PER ROLE' 'without --owns the file still carries its placeholder note'
+contains <(printf '%s' "$out") 'still carries a placeholder' 'the verb reports the unfilled placeholder'
+
+# --- 5. a substitution that does not match is a REFUSAL, not a quiet pass ------------------------
+# MEASURED while building this verb: replacing {{PROJECT}} BEFORE the structural edits made the
+# --owns search find nothing, and the file shipped with the placeholder inside while the exit was
+# 0. That class ("a substitution naming the wrong string ships a plausible file") is what this
+# case pins by behaviour, not by internals: --owns must ACTUALLY appear.
+out=$(prime newrole --owns 'only/this/') || fail "ctl prime failed: $out"
+NEW=$STATE/newrole/PRIME.md
+contains "$NEW" '- `only/this/`' '--owns actually replaced the project line'
+not_contains "$NEW" 'FILL THIS IN PER ROLE' 'a replaced placeholder leaves no instruction behind'
+
+# --- 6. a bad role name is refused before any path is touched -----------------------------------
+rc=0; out=$(prime '../escape' --owns x/) || rc=$?
+[[ $rc == 2 ]] || fail "a traversal-shaped role name was accepted (exit $rc)"
+[[ ! -e $STATE/../escape/PRIME.md ]] || fail 'the traversal role created a directory'
+
+# --- 7. --dry-run writes NOTHING but prints the SAME text ---------------------------------------
+rm -f "$STATE/dry/PRIME.md"; mkdir -p "$STATE/dry"
+out=$(prime dry --owns dry/ --dry-run) || fail "--dry-run failed: $out"
+[[ ! -e $STATE/dry/PRIME.md ]] || fail '--dry-run wrote a file'
+contains <(printf '%s' "$out") 'No controller is above you' '--dry-run printed the rendered prime'
+
+# --- 8. A ROLE'S OWN PRIME MUST WIN over the stale shared one -----------------------------------
+# THIS IS THE REASON THE VERB MATTERS. `resume-read.sh` used to test
+# `[[ -r $shared || ! -e $local ]]`, so the SHARED `PROGRAM-*/PRIME-<role>.md` won whenever it
+# existed and a role's own `PRIME.md` was only a fallback. MEASURED: writing a corrected prime
+# beside a role's state did NOT change what that role read -- the stale main-era file still won,
+# which defeats the entire point of rendering a fresh one. So the generated file is not merely
+# written here; the READER is exercised and must PRINT it.
+PREC=$ROOT/prec
+mkdir -p "$PREC/assay" "$PREC/PROGRAM-2026-11-24"
+printf '## 2026-12-23 -- assay\n' > "$PREC/assay/STATE.md"
+printf 'STALE-SHARED-PRIME-MARKER\n' > "$PREC/PROGRAM-2026-11-24/PRIME-assay.md"
+bash "$CONTROLLER_DIR/ctl" prime assay --state-dir "$PREC" --owns assay/ >/dev/null 2>&1 \
+  || fail 'ctl prime failed for the precedence fixture'
+readout=$(env RESUME_READ_STATE="$PREC" RESUME_READ_REPO="$ROOT/repo" \
+  RESUME_READ_PROGRAM=PROGRAM-2026-11-24 RESUME_READ_TOTAL=28000 \
+  RESUME_READ_CAP_PRIME=3000 RESUME_READ_CAP_PLAN=1500 RESUME_READ_CAP_BLOCK=4000 \
+  RESUME_READ_CAP_BLOCK_EXTRA=1100 RESUME_READ_CAP_UPDATES=1200 RESUME_READ_CAP_SECTION8=2500 \
+  RESUME_READ_CAP_DECISIONS=4000 RESUME_READ_CAP_GIT=1500 RESUME_READ_CAP_STATE=14000 \
+  RESUME_READ_CAP_SUCCESSOR=1500 RESUME_READ_CAP_HEADINGS=300 RESUME_READ_CAP_DECISION_FILE=4000 \
+  bash "$CONTROLLER_DIR/resume-read.sh" assay 2>&1) || fail 'resume-read refused the precedence fixture'
+case $readout in
+  *"$PREC/assay/PRIME.md"*'[PRIME]'*) : ;;
+  *) fail "the role's OWN prime did not win: $(grep -E '^== .*PRIME' <<<"$readout")" ;;
+esac
+[[ $readout != *STALE-SHARED-PRIME-MARKER* ]] || fail "the READER still served the stale shared prime's body"
+# CONTROL: a role with NO local prime still reads the shared one, so the fix cannot be "stop
+# printing the shared file at all".
+mkdir -p "$PREC/unprimed"
+printf '## 2026-12-23 -- unprimed\n' > "$PREC/unprimed/STATE.md"
+printf 'SHARED-FALLBACK-MARKER\n' > "$PREC/PROGRAM-2026-11-24/PRIME-unprimed.md"
+readout=$(env RESUME_READ_STATE="$PREC" RESUME_READ_REPO="$ROOT/repo" \
+  RESUME_READ_PROGRAM=PROGRAM-2026-11-24 RESUME_READ_TOTAL=28000 \
+  RESUME_READ_CAP_PRIME=3000 RESUME_READ_CAP_PLAN=1500 RESUME_READ_CAP_BLOCK=4000 \
+  RESUME_READ_CAP_BLOCK_EXTRA=1100 RESUME_READ_CAP_UPDATES=1200 RESUME_READ_CAP_SECTION8=2500 \
+  RESUME_READ_CAP_DECISIONS=4000 RESUME_READ_CAP_GIT=1500 RESUME_READ_CAP_STATE=14000 \
+  RESUME_READ_CAP_SUCCESSOR=1500 RESUME_READ_CAP_HEADINGS=300 RESUME_READ_CAP_DECISION_FILE=4000 \
+  bash "$CONTROLLER_DIR/resume-read.sh" unprimed 2>&1) || fail 'resume-read refused the unprimed fixture'
+[[ $readout == *SHARED-FALLBACK-MARKER* ]] || fail 'an unprimed role lost its shared PRIME fallback'
+
+echo 'PASS ctl-prime: generic contract, no stale prose, no overwrite, placeholder reported, substitution verified, bad name refused, dry-run writes nothing, own prime beats the shared one'
