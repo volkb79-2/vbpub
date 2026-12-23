@@ -2412,6 +2412,7 @@ def test_round7_saved_bundle_token_is_only_a_replacement_anchor(
 ):
     state_dir = tmp_path / "bootstrap"
     state_dir.mkdir()
+    current_bundle = _debian_v2_bundle(install_host_mod, monkeypatch, state_dir)
     legacy_bundle = _round7_bundle(
         install_host_mod,
         monkeypatch,
@@ -2421,6 +2422,12 @@ def test_round7_saved_bundle_token_is_only_a_replacement_anchor(
     bundle_path = tmp_path / "round7-bundle.json"
     bundle_path.write_text(json.dumps(legacy_bundle), encoding="utf-8")
     producer_module = install_host_mod._producer_customscript_module(str(bundle_path))
+    assert (
+        current_bundle["completionMarker"]
+        == producer_module.CUSTOMSCRIPT_COMPLETE_MARKER_PATH
+    )
+    assert legacy_bundle["completionMarker"] == str(state_dir / "customscript_done")
+    assert legacy_bundle["completionMarker"] != current_bundle["completionMarker"]
     assert producer_module.customscript_attempt_contract(
         legacy_bundle["customScript"]
     ) == (
