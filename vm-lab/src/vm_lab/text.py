@@ -60,6 +60,14 @@ SINCE_MARK_HELP = (
 
 ENGINES = ("auto", "serial", "vmscreen", "ocr")
 SERIAL_LOG_FILENAME = "serial.log"
+FIRST_BOOT_ROOT_PASSWORD_SENTENCE = (
+    "This is the root password of the installed system (generated on the first boot):"
+)
+FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER = "[redacted: first-boot root password]"
+_FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE = re.compile(
+    rf"(?:(?<=\n)|(?<=\r)|\A){re.escape(FIRST_BOOT_ROOT_PASSWORD_SENTENCE)}"
+    rf"(?P<newline>\r\n|\r|\n)(?P<password>[A-Z0-9]{{12}})(?=\r\n|\r|\n|\Z)"
+)
 # A vmscreen mark: OFFSET.INODE.HEADLEN.HEADHASH.TAILLEN.TAILHASH (decimal numbers and hex hashes,
 # as `vmscreen mark` prints it; vmscreen rejects any other shape with exit 2).
 MARK_TOKEN_PATTERN = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-f]+\.[0-9]+\.[0-9a-f]+")
@@ -78,6 +86,24 @@ MIN_CALL_TIMEOUT_SECONDS = 1.0
 VMSCREEN_REQUIRED_OPTION = "--qemu-dump-dir"
 
 OCR_HINT = "the OCR sidecar must be enabled (`pwmcp.ocr.enabled = true` in the pwmcp stack) and reachable"
+
+
+def redact_first_boot_root_password(text: str) -> str:
+    """Replace the generated first-boot root-password line while preserving every other byte.
+
+    The fixed sentence is anchored at a line start and must be followed immediately by the
+    producer's 12-character ``A-Z0-9`` password line. Bare lines of that shape and the sentence
+    alone are left untouched. ``re.sub`` handles agetty reprinting the block, and the marker
+    makes a second pass idempotent.
+    """
+    return _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.sub(
+        lambda match: (
+            FIRST_BOOT_ROOT_PASSWORD_SENTENCE
+            + match.group("newline")
+            + FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+        ),
+        text,
+    )
 
 
 class TextEngineError(ConsoleError):
@@ -471,7 +497,9 @@ class ScreenReader:
             if not isinstance(data, dict) or not isinstance(data.get("text"), str):
                 raise TextReadError("vmscreen JSON has no text field")
             self._worked.add("serial")
-            shot = ScreenText(data["text"], "serial", data.get("exact", "stream"))
+            shot = ScreenText(
+                redact_first_boot_root_password(data["text"]), "serial", data.get("exact", "stream")
+            )
             if not shot.text.strip() and not forced:
                 raise TextNotApplicable("the serial log has no text yet")
             return shot

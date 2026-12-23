@@ -66,6 +66,33 @@ def test_the_serial_engine_runs_vmscreen_text_with_the_serial_log(tmp_path):
     ]]
 
 
+def test_console_text_redacts_the_first_boot_password_without_rewriting_the_log(tmp_path, capsys):
+    password = "ABCDEFGHIJKL"
+    serial_text = (
+        "banner\n"
+        f"{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n"
+        f"{password}\n"
+        "localhost login:"
+    )
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_bytes(serial_text.encode("utf-8"))
+    before = serial_log.read_bytes()
+    rig = Rig(tmp_path, engine="serial", vmscreen=[serial_ok(serial_text)])
+
+    assert vm_lab_text.run_text(rig.reader, as_json=True) == 0
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    expected = (
+        "banner\n"
+        f"{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n"
+        f"{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER}\n"
+        "localhost login:"
+    )
+    assert payload["text"] == expected
+    assert password not in captured.out + captured.err
+    assert serial_log.read_bytes() == before
+
+
 def test_a_mark_is_passed_to_the_serial_read(tmp_path):
     rig = with_log(tmp_path, vmscreen=[serial_ok("x")], vmscreen_on_path=True)
     rig.reader.since_mark = MARK
