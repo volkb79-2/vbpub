@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016  # Every match string below is passed to `grep -F` as a LITERAL; the
+# backticks are the PRIME's own Markdown (`- \`assay/\``, \`ctl compact\`), not shell to expand.
+# Escaping them would make the assertion search for a string the file does not contain, i.e. a
+# test that can never fail. The suite's shellcheck gate is what caught every other finding in this
+# file, so this is a narrow, reasoned exception rather than a blanket disable.
 # Tests for `ctl prime` (CTL-167): render a role's prime from the GENERIC template.
 #
 # THE DEFECT THIS PREVENTS. Before this verb a role's prime was whatever someone had written

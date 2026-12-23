@@ -5878,6 +5878,68 @@ instructs a session to message "your main controller" when no `main/STATE.md` ex
 
 **Cross-repo:** the agctl-facing half is **AGC-87**; this ticket owns `scripts/controller/**`.
 
+## CTL-168 — starting a controller required knowing the kit: the SessionStart hook printed raw script commands and a 13-role list, and nothing derived which role a new session was (PREPARED 2026-12-23)
+
+**The operator's bar (verbatim, 2026-12-23):** *"usually a operator would just start a harness of
+his choice and start typing - the agctl/controller scripts skill should be used to do anything
+needed / derived dynamically. the user should not need to know how to call scripts, all in the
+skill. ideally the agent would even ask the user missing information. if there is previous state on
+a role, the new session would resume from its files. or new directory and state files are created."*
+
+**Measured, before this ticket.** A fresh pane was greeted by `ROLE_RULE` (`ctx-hooks.py:350`) with
+a paragraph about a MAIN CONTROLLER, a SUB-CONTROLLER, the exact `resume-read.sh <topic>` call, the
+state-directory layout and a comma-separated list of **13 derived role names**, then either
+`HANDOVER FOR YOUR ROLE` or the CTL-163 fallback that told a role-less pane to run
+`ctl-session-dir.sh <role>`. Every element presupposed an operator who already knew the kit. The
+one verb that could CREATE a role (`ctl new`) refused without `--account` and printed a launch line
+rather than doing anything; `ctl prime` rendered only a prime.
+
+**What shipped (this ticket).**
+- **`ctl session`** (`scripts/controller/ctl-session.py`, dispatcher arm + help in `ctl`) — the
+  derive-and-ask engine. Resolves the role from the estate in one call: `--role`, `CTX_ROLE`,
+  `PI_CTL_NAME`, `--session-name`, then the RECORDED role at `<sessions>/<id>/role`. It prints the
+  geometry the READER will actually use (registered session dir vs role dir for STATE/HANDOFF/
+  DECISIONS, `<role>/plan.yaml` always, own vs stale shared PRIME), and it writes **nothing**
+  without `--apply`. `--apply` creates a new role's STATE from the shipped skeleton, renders its
+  generic prime via `ctl prime`, and records the role for this session id — idempotent, and a
+  record naming a DIFFERENT role is REFUSED unless `--replace-record` (moving a live controller's
+  persistence is not a silent tool action). A session with no carrier is `UNCONFIGURED` and lists
+  candidates; it NEVER guesses, which is CTL-163's whole defect class.
+- **`controller-onboarding` skill** (`agctl/src/agctl/skills/controller-onboarding/SKILL.md`,
+  installed to both skill roots, `agctl skills check` = `current`) — what a session does with that
+  answer: derive, then resume from existing files (`resume-read.sh <role>`), or create a new
+  role (`--apply`), or ASK the operator. It is ONBOARDING only and says so: it does not migrate
+  legacy state.
+- **The migration kit** (separate phase, per the operator's correction: *"the skill applies to the
+new layout, it should not handle the migration itself ... the migration should be done before via
+agents"*): `scripts/controller/migration-inventory.sh` GENERATES a measured per-role inventory
+(`docs/design/controller-instrumentation/MIGRATION-INVENTORY-2026-12-23.md`), and
+`MIGRATION-KIT-2026-12-23.md` + `MIGRATION-AGENT-BRIEF.md` define the ONE-role-per-agent contract.
+  PREPARED, NOT RUN. `rollback` is LIVE and is never touched.
+
+**Also fixed here (found by the estate's own guard).** `4aeda6050` shipped `test-ctl-prime.sh` but
+never registered it in `run-suite.sh`, and `test-suite-coverage.sh` caught it on the next run:
+**114 PASS / 2 FAIL**, both the orphan-test witness. That is the same class the suite has caught
+five times before (a test on disk that no lane runs). Wired in, and the SC2016 findings against the
+test's `grep -F` literals got a narrowed, reasoned `shellcheck disable` rather than an escaping
+change that would have searched for a string the file does not contain.
+
+**Witness.** `scripts/controller/tests/test-ctl-session.sh`, 16 cases, every one on a THROWAWAY
+state root (a test that writes a live controller directory is how a green run damages real state):
+UNCONFIGURED lists and never picks; the registered-session-dir base and the role-dir control case;
+plan always from the role dir; stale-shared vs own prime; `--apply` creates and is idempotent; a
+differing record is refused and `--replace-record` stated deliberately; no `--apply` writes nothing;
+the recorded carrier resolves with NO env; `CTX_ROLE` beats the record.
+
+**Still open (deliberate).** `ROLE_RULE` in `ctx-hooks.py` still prints the script-call paragraph and
+the 13-role list — it is the SessionStart text a hook can produce with no LLM in the loop, so it can
+POINT at the skill but cannot itself ask the operator. Changing it to "use the controller-onboarding
+skill" is a follow-up that must keep the CTL-163 witnesses (an unconfigured pane is never shown
+main's list) green.
+
+**Cross-repo:** the skill is packaged in agctl (`agctl/src/agctl/skills/`); the engine is
+`scripts/controller/**`.
+
 ## CTL-164 — `ctl compact` and `ctl persistence` read DIFFERENT DECISIONS files for a topic invoked with a session dir (root-literal vs `base/`), so the same receipt reports two decision surfaces (FIXED 2026-12-23)
 
 **State: FIXED 2026-12-23** (commit in this series; the measurement below is what the fix was

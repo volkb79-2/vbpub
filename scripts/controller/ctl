@@ -30,6 +30,15 @@
 #                                  forward: stale programme-era prose is the starting misdirection
 #                                  CTL-163 exists to end. Refuses to overwrite an existing prime
 #                                  without --force.
+#   session                        Derive WHICH role this session is, from the estate, in one call
+#                                  (CTL-168). An existing role RESUMES from its files (a session
+#                                  directory registered in sessions/index.tsv owns STATE/HANDOFF/
+#                                  DECISIONS; the role directory supplies plan + PRIME). A role with
+#                                  no STATE.md is NEW. No carrier at all is UNCONFIGURED and names
+#                                  the candidates -- it NEVER guesses, because a wrong guess writes
+#                                  another controller's files. Writes nothing without --apply;
+#                                  --apply creates the new STATE, renders the prime and records the
+#                                  role for this session id, and is idempotent.
 #   compact                        ONE call for the whole self-compaction path (claude pane)
 #   state                          persistence-file operations (currently prune STATE.md)
 #   state prune                    plan or atomically apply caller-selected STATE.md sections
@@ -162,6 +171,12 @@ case $verb in
   # CTL-167: a fresh role gets a GENERIC prime rendered from the shipped template, never an
   # inherited programme-era PRIME that names a dead main controller.
   prime) run ctl-prime.py "$@" ;;
+  # CTL-168: the derive-and-ask entry point a startup skill drives. Resolves WHICH role this
+  # session is from the estate (session-index, role record, carriers), reports the exact file
+  # geometry the READER will use, and -- only with --apply -- creates a new role's STATE, renders
+  # its prime and records the role. It never guesses a role: an unknown session is UNCONFIGURED
+  # and names the candidates, because a wrong guess writes another controller's files (CTL-163).
+  session) run ctl-session.py "$@" ;;
   start)
     case $harness in
       pi) run pi-ctl-launch.sh "$@" ;;
