@@ -577,6 +577,26 @@ def test_a_marked_serial_read_uses_the_sentence_before_the_mark_as_head_context(
         assert password[-length:] not in message, f"password suffix of length {length} leaked"
 
 
+def test_a_marked_serial_read_redacts_through_a_trailing_erase_sequence(lab: Lab):
+    password = "ABCDEFGHIJKL"
+    lab.machine.append_serial(f"{FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n\x1b[2K")
+    mark = lab.guest.serial_mark()
+    lab.machine.append_serial(f"{password}\n")
+
+    with pytest.raises(vm_guest.GuestTimeout):
+        lab.guest.wait_serial(re.compile(password), 0.1, since=mark)
+
+
+def test_a_marked_serial_read_returns_when_head_context_does_not_align(lab: Lab):
+    password = "ABCDEFGHIJKL"
+    lab.machine.append_serial(FIRST_BOOT_ROOT_PASSWORD_SENTENCE)
+    mark = lab.guest.serial_mark()
+    lab.machine.append_serial(f"\n{password}\n")
+
+    with pytest.raises(vm_guest.GuestTimeout):
+        lab.guest.wait_serial(re.compile("never"), 0.1, since=mark)
+
+
 def test_a_malformed_serial_mark_becomes_a_guest_error(lab: Lab):
     with pytest.raises(vm_guest.GuestError, match="malformed serial mark"):
         lab.guest.wait_serial(re.compile("anything"), 1, since="not-a-mark")

@@ -440,9 +440,7 @@ class Guest:
             raise _guest_error(f"pinned host-key file {self.ssh.known_hosts} is empty; refusing first contact")
 
     def _tail(self) -> str:
-        # Read [0, EOF) because CR and escape sequences can make any number of raw bytes contribute
-        # no rendered character. A finite raw-byte margin cannot prove that the sentence needed by
-        # the redactor is still present when the password remains in the rendered 4096-character tail.
+        # Error-path whole read is the bound: no finite raw prefix can prove a CR/escape-collapsed sentence remains.
         try:
             raw = self.serial_log.read_bytes()
         except OSError:

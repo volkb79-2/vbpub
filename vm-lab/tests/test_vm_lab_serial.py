@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 
 import pytest
-from vmscreen.sources import make_mark
+from vmscreen.sources import make_mark, read_serial
 
 from vm_lab import core as vm_lab
 from vm_lab import text as vm_lab_text
@@ -109,6 +109,38 @@ def test_console_text_at_a_mark_uses_the_sentence_before_the_mark_as_head_contex
     for length in range(len(password), 0, -1):
         assert password[-length:] not in shot.text, f"password suffix of length {length} leaked"
     assert shot.text == vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+
+
+def test_console_text_at_a_mark_redacts_through_a_trailing_erase_sequence(tmp_path):
+    password = "ABCDEFGHIJKL"
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_text(f"{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n\x1b[2K")
+    mark = make_mark(str(serial_log))
+    with serial_log.open("a") as output:
+        output.write(f"{password}\n")
+    rig = Rig(tmp_path, engine="serial", vmscreen=[serial_ok(read_serial(str(serial_log), mark=mark).text)])
+    rig.reader.since_mark = mark
+
+    shot = rig.reader.read()
+
+    for length in range(len(password), 0, -1):
+        assert password[-length:] not in shot.text, f"password suffix of length {length} leaked"
+    assert shot.text == vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+
+
+def test_console_text_at_a_mark_returns_text_when_head_context_does_not_align(tmp_path):
+    password = "ABCDEFGHIJKL"
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_text(vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE)
+    mark = make_mark(str(serial_log))
+    with serial_log.open("a") as output:
+        output.write(f"\n{password}\n")
+    rig = Rig(tmp_path, engine="serial", vmscreen=[serial_ok(read_serial(str(serial_log), mark=mark).text)])
+    rig.reader.since_mark = mark
+
+    shot = rig.reader.read()
+
+    assert shot.text == f"\n{password}"
 
 
 def test_a_mark_is_passed_to_the_serial_read(tmp_path):
