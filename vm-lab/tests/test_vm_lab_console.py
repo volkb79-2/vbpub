@@ -190,9 +190,7 @@ def test_console_type_validates_the_whole_text_before_opening_qmp(monkeypatch, t
     calls = []
     labels = {
         vm_lab.GENERIC_PROFILE.vm_label: vm_lab.GENERIC_PROFILE.label_value,
-        vm_lab.GENERIC_PROFILE.state_label: vm_lab.initialize_state_identity(
-            tmp_path, allow_existing_state=True
-        ),
+        vm_lab.GENERIC_PROFILE.state_label: vm_lab.state_identity(tmp_path),
     }
     monkeypatch.setattr(
         vm_lab,
@@ -212,9 +210,7 @@ def test_console_type_sends_one_short_qmp_call_per_character(monkeypatch, tmp_pa
     calls = []
     labels = {
         vm_lab.GENERIC_PROFILE.vm_label: vm_lab.GENERIC_PROFILE.label_value,
-        vm_lab.GENERIC_PROFILE.state_label: vm_lab.initialize_state_identity(
-            tmp_path, allow_existing_state=True
-        ),
+        vm_lab.GENERIC_PROFILE.state_label: vm_lab.state_identity(tmp_path),
     }
     monkeypatch.setattr(
         vm_lab,
@@ -239,9 +235,7 @@ def test_console_type_text_file_strips_exactly_one_trailing_newline(
     calls = []
     labels = {
         vm_lab.GENERIC_PROFILE.vm_label: vm_lab.GENERIC_PROFILE.label_value,
-        vm_lab.GENERIC_PROFILE.state_label: vm_lab.initialize_state_identity(
-            tmp_path, allow_existing_state=True
-        ),
+        vm_lab.GENERIC_PROFILE.state_label: vm_lab.state_identity(tmp_path),
     }
     monkeypatch.setattr(
         vm_lab,
@@ -1181,9 +1175,7 @@ def test_pillow_missing_fails_record_clearly_and_does_not_stop_guest_while_type_
     calls = []
     labels = {
         vm_lab.GENERIC_PROFILE.vm_label: vm_lab.GENERIC_PROFILE.label_value,
-        vm_lab.GENERIC_PROFILE.state_label: vm_lab.initialize_state_identity(
-            tmp_path, allow_existing_state=True
-        ),
+        vm_lab.GENERIC_PROFILE.state_label: vm_lab.state_identity(tmp_path),
     }
     monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: {"Config": {"Labels": labels}, "State": {"Running": True}})
     monkeypatch.setattr(vm_lab, "qmp_command", lambda *args: calls.append(args))

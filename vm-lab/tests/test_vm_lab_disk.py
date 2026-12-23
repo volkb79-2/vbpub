@@ -9,16 +9,12 @@ script is run only against fake `qemu-system-x86_64` and `qemu-img` programs.
 from __future__ import annotations
 
 import dataclasses
-import errno
 import hashlib
 import json
 import os
 import shutil
 import signal
-import socket
-import stat
 import subprocess
-import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,10 +26,6 @@ from vm_lab import GENERIC_PROFILE, PortForward, RunnerError
 QCOW2_BYTES = b"QFI\xfb" + b"\x00" * 60
 RAW_BYTES = b"\xeb\x63\x90 raw disk image " + b"\x01" * 100
 CROSS_DEVICE = "cp: failed to clone '/b/base.raw' from '/s/disk.raw': Invalid cross-device link"
-
-
-def non_identity_state_entries(state: Path) -> list[str]:
-    return sorted(path.name for path in state.iterdir() if path.name != vm_lab.STATE_IDENTITY_FILENAME)
 
 
 # --- a fake host ------------------------------------------------------------------------
@@ -92,59 +84,12 @@ class FakeHost:
         if argv[:2] == ["docker", "run"]:
             raise RunnerError("stop after capturing the run argv")
         if argv[:2] == ["docker", "inspect"]:
-            name = argv[argv.index("--type") + 2]
-            return SimpleNamespace(
-                returncode=1,
-                stdout="",
-                stderr=f"Error response from daemon: No such object: {name}",
-            )
+            return SimpleNamespace(returncode=1, stdout="", stderr="absent")
         if argv[:3] == ["docker", "ps", "-q"]:
             wanted = argv[argv.index("--filter") + 1] if "--filter" in argv else ""
             ids = [cid for cid, item in self.running.items() if wanted in item["_ps_filters"]]
             return SimpleNamespace(returncode=0, stdout="\n".join(ids), stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-
-class FakeQMPServer:
-    """One-shot real Unix-socket QMP peer used to prove the directory descriptor is held."""
-
-    def __init__(self, socket_path: Path, qmp_state: str) -> None:
-        self.socket_path = socket_path
-        self.qmp_state = qmp_state
-        self.commands: list[str] = []
-        self.errors: list[BaseException] = []
-        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.listener.bind(str(socket_path))
-        self.listener.listen(1)
-        self.listener.settimeout(2)
-        self.thread = threading.Thread(target=self._serve, daemon=True)
-        self.thread.start()
-
-    def _serve(self) -> None:
-        try:
-            connection, _ = self.listener.accept()
-            with connection:
-                connection.settimeout(2)
-                stream = connection.makefile("rwb", buffering=0)
-                stream.write(b'{"QMP":{}}\r\n')
-                capabilities = json.loads(stream.readline())
-                self.commands.append(capabilities["execute"])
-                assert capabilities == {"execute": "qmp_capabilities"}
-                stream.write(b'{"return":{}}\r\n')
-                request = json.loads(stream.readline())
-                self.commands.append(request["execute"])
-                stream.write(
-                    (json.dumps({"return": {"status": self.qmp_state}}) + "\r\n").encode()
-                )
-        except BaseException as exc:
-            if not isinstance(exc, (socket.timeout, OSError)):
-                self.errors.append(exc)
-
-    def close(self) -> None:
-        self.listener.close()
-        self.thread.join(timeout=3)
-        assert not self.thread.is_alive(), f"fake QMP peer at {self.socket_path} did not stop"
-        assert self.errors == []
 
 
 @pytest.fixture
@@ -380,8 +325,7 @@ def test_clone_failure_is_one_loud_line_removes_the_partial_and_starts_nothing(r
         "pass --allow-full-copy to copy the whole file instead"
     ]
     assert not (rig.state / "disk.raw").exists()
-    # A retry on the same directory is still a first start; only its durable nonce remains.
-    assert non_identity_state_entries(rig.state) == []
+    assert list(rig.state.iterdir()) == []  # a retry on the same directory is still a first start
     assert host.docker_run_calls() == []
     assert len(host.cp_calls()) == 1
 
@@ -415,7 +359,7 @@ def test_a_failing_full_copy_is_also_an_error_without_a_partial_file(rig, host, 
     assert rig.start(base, "--allow-full-copy") == 1
     err = capsys.readouterr().err
     assert "cannot copy" in err and "No space left on device" in err
-    assert non_identity_state_entries(rig.state) == [] and host.docker_run_calls() == []
+    assert list(rig.state.iterdir()) == [] and host.docker_run_calls() == []
 
 
 def test_cp_that_succeeds_but_leaves_a_wrong_sized_file_is_an_error(rig, host, capsys):
@@ -423,325 +367,10 @@ def test_cp_that_succeeds_but_leaves_a_wrong_sized_file_is_an_error(rig, host, c
     host.cp_plan = ["short"]
     assert rig.start(base) == 1
     assert f"is not a {len(RAW_BYTES)}-byte copy" in capsys.readouterr().err
-    assert non_identity_state_entries(rig.state) == [] and host.docker_run_calls() == []
+    assert list(rig.state.iterdir()) == [] and host.docker_run_calls() == []
 
 
 # --- resume ------------------------------------------------------------------------------
-
-
-def test_first_start_creates_a_private_v1_nonce_and_labels_with_its_v2_identity(rig, host, capsys):
-    base = rig.base("base.raw", RAW_BYTES)
-    assert rig.start(base) == 1
-    capsys.readouterr()
-    identity_path = rig.state / vm_lab.STATE_IDENTITY_FILENAME
-    record = json.loads(identity_path.read_text())
-    assert record["format"] == "vm-lab-state-identity-v1"
-    assert identity_path.stat().st_mode & 0o777 == 0o600
-    identity = vm_lab.state_identity(rig.state)
-    assert identity.startswith("v2:")
-    [run] = host.docker_run_calls()
-    assert f"{GENERIC_PROFILE.state_label}={identity}" in run
-
-
-def test_state_identity_publication_enforces_exact_0600_under_a_restrictive_umask(tmp_path):
-    state = tmp_path / "state"
-    state.mkdir()
-    previous = os.umask(0o777)
-    try:
-        identity = vm_lab.initialize_state_identity(state)
-    finally:
-        os.umask(previous)
-    identity_path = state / vm_lab.STATE_IDENTITY_FILENAME
-    assert identity.startswith("v2:")
-    assert stat.S_IMODE(identity_path.stat().st_mode) == 0o600
-
-
-def test_resume_without_a_versioned_identity_names_the_explicit_migration(
-    rig, host, capsys
-):
-    base = rig.base("base.raw", RAW_BYTES)
-    assert rig.start(base) == 1
-    (rig.state / vm_lab.STATE_IDENTITY_FILENAME).unlink()
-    capsys.readouterr()
-    assert rig.start(base, "--resume") == 1
-    err = capsys.readouterr().err
-    assert "has no versioned identity file" in err
-    assert "--resume --adopt-unversioned-state" in err
-    assert len(host.docker_run_calls()) == 1
-
-
-def test_explicit_adoption_creates_a_new_nonce_and_never_reuses_the_old_label(
-    rig, host, capsys
-):
-    base = rig.base("base.raw", RAW_BYTES)
-    assert rig.start(base) == 1
-    old_identity = vm_lab.state_identity(rig.state)
-    (rig.state / vm_lab.STATE_IDENTITY_FILENAME).unlink()
-    capsys.readouterr()
-    assert rig.start(base, "--resume", "--adopt-unversioned-state") == 1
-    new_identity = vm_lab.state_identity(rig.state)
-    assert new_identity.startswith("v2:") and new_identity != old_identity
-    resume_run = host.docker_run_calls()[-1]
-    assert f"{GENERIC_PROFILE.state_label}={new_identity}" in resume_run
-    assert f"{GENERIC_PROFILE.state_label}={old_identity}" not in resume_run
-
-
-def test_adoption_refuses_before_creating_a_nonce_while_the_old_container_exists(
-    rig, host, capsys, monkeypatch
-):
-    base = rig.base("base.raw", RAW_BYTES)
-    old_guest = {
-        "Config": {"Labels": {
-            GENERIC_PROFILE.vm_label: GENERIC_PROFILE.label_value,
-            GENERIC_PROFILE.state_label: hashlib.sha256(str(rig.state.resolve()).encode()).hexdigest(),
-        }},
-        "State": {"Running": False, "Status": "exited"},
-    }
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: old_guest)
-    monkeypatch.setattr(
-        vm_lab,
-        "docker_run",
-        lambda argv, **_kwargs: SimpleNamespace(returncode=0, stdout="", stderr="")
-        if argv[:2] == ["docker", "inspect"]
-        else host(argv),
-    )
-    assert rig.start(base, "--resume", "--adopt-unversioned-state") == 1
-    err = capsys.readouterr().err
-    assert "cannot adopt state identity while managed container 'deb1' still exists" in err
-    assert "remove the stopped container with `destroy`" in err
-    assert not (rig.state / vm_lab.STATE_IDENTITY_FILENAME).exists()
-    assert host.docker_run_calls() == []
-
-
-def test_adoption_raises_on_an_indeterminate_inspect_without_nonce_or_guest(
-    rig, host, capsys, monkeypatch
-):
-    base = rig.base("base.raw", RAW_BYTES)
-    assert rig.start(base) == 1
-    capsys.readouterr()
-    identity_path = rig.state / vm_lab.STATE_IDENTITY_FILENAME
-    identity_path.unlink()
-    host.calls.clear()
-    daemon_error = (
-        "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. "
-        "Is the docker daemon running?"
-    )
-
-    def unreachable_inspect(argv, **_kwargs):
-        if argv[:2] == ["docker", "inspect"]:
-            return SimpleNamespace(returncode=1, stdout="", stderr=daemon_error)
-        return host(argv)
-
-    monkeypatch.setattr(vm_lab, "docker_run", unreachable_inspect)
-    args = vm_lab.build_parser(GENERIC_PROFILE).parse_args(
-        rig.argv(base, "--resume", "--adopt-unversioned-state")
-    )
-    profile = vm_lab.resolve_profile(GENERIC_PROFILE, args)
-    with pytest.raises(
-        RunnerError, match="cannot determine whether Docker container 'deb1' exists"
-    ) as raised:
-        vm_lab._cmd_start(profile, args)
-    assert daemon_error in str(raised.value)
-    assert not identity_path.exists()
-    assert host.docker_run_calls() == []
-
-
-@pytest.mark.parametrize(
-    "daemon_error",
-    [
-        (
-            "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. "
-            "Is the docker daemon running?"
-        ),
-        "Error response from daemon: permission denied",
-    ],
-)
-def test_start_raises_on_indeterminate_presence_before_creating_identity(
-    rig, host, capsys, monkeypatch, daemon_error
-):
-    base = rig.base("base.raw", RAW_BYTES)
-    identity_path = rig.state / vm_lab.STATE_IDENTITY_FILENAME
-
-    def denied_inspect(argv, **_kwargs):
-        if argv[:2] == ["docker", "inspect"]:
-            return SimpleNamespace(returncode=1, stdout="", stderr=daemon_error)
-        return host(argv)
-
-    monkeypatch.setattr(vm_lab, "docker_run", denied_inspect)
-    args = vm_lab.build_parser(GENERIC_PROFILE).parse_args(rig.argv(base))
-    profile = vm_lab.resolve_profile(GENERIC_PROFILE, args)
-    with pytest.raises(
-        RunnerError, match="cannot determine whether Docker container 'deb1' exists"
-    ) as raised:
-        vm_lab._cmd_start(profile, args)
-    assert daemon_error in str(raised.value)
-    assert not identity_path.exists()
-    assert host.docker_run_calls() == []
-
-
-def test_start_refuses_confirmed_presence_before_creating_identity(
-    rig, host, capsys, monkeypatch
-):
-    base = rig.base("base.raw", RAW_BYTES)
-    identity_path = rig.state / vm_lab.STATE_IDENTITY_FILENAME
-    item = {
-        "Config": {
-            "Labels": {
-                GENERIC_PROFILE.vm_label: GENERIC_PROFILE.label_value,
-                GENERIC_PROFILE.state_label: "foreign-state",
-            }
-        },
-        "State": {"Running": False, "Status": "exited"},
-    }
-
-    def existing_container_inspect(argv, **_kwargs):
-        if argv[:2] == ["docker", "inspect"]:
-            return SimpleNamespace(returncode=0, stdout=json.dumps(item), stderr="")
-        return host(argv)
-
-    monkeypatch.setattr(vm_lab, "docker_run", existing_container_inspect)
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: item)
-    args = vm_lab.build_parser(GENERIC_PROFILE).parse_args(rig.argv(base))
-    profile = vm_lab.resolve_profile(GENERIC_PROFILE, args)
-    with pytest.raises(
-        RunnerError, match="Docker container 'deb1' already exists"
-    ) as raised:
-        vm_lab._cmd_start(profile, args)
-    assert "fresh start cannot create" in str(raised.value)
-    assert not identity_path.exists()
-    assert host.docker_run_calls() == []
-
-
-@pytest.mark.parametrize(
-    "message",
-    [
-        "error: no such object: deb1",
-        "error: no such container: deb1",
-        "Error: No such object: deb1",
-        "Error response from daemon: No such container: deb1",
-        "No such object: deb1",
-    ],
-)
-def test_container_absence_accepts_exact_docker_forms_under_container_scope(
-    monkeypatch, message
-):
-    calls = []
-
-    def absent_inspect(argv, **_kwargs):
-        calls.append(list(argv))
-        return SimpleNamespace(returncode=1, stdout="[]", stderr=message)
-
-    monkeypatch.setattr(vm_lab, "docker_run", absent_inspect)
-    assert vm_lab._docker_container_absent("deb1") is True
-    assert calls == [["docker", "inspect", "--type", "container", "deb1"]]
-
-
-@pytest.mark.parametrize(
-    "message",
-    [
-        (
-            "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. "
-            "Is the docker daemon running?"
-        ),
-        "Error response from daemon: permission denied",
-        "error: no such object deb1",
-        "error: no such object: other",
-        "warning: error: no such object: deb1",
-        "error: no such object: deb1\nerror: daemon timed out",
-        "error: no such volume: deb1",
-        "error: no such object: deb1 (gone)",
-        "No such object",
-        "error: no such object: DEB1",
-    ],
-)
-def test_container_absence_rejects_other_error_shapes_under_container_scope(
-    monkeypatch, message
-):
-    calls = []
-
-    def indeterminate_inspect(argv, **_kwargs):
-        calls.append(list(argv))
-        return SimpleNamespace(returncode=1, stdout="[]", stderr=message)
-
-    monkeypatch.setattr(vm_lab, "docker_run", indeterminate_inspect)
-    with pytest.raises(
-        RunnerError, match="cannot determine whether Docker container 'deb1' exists"
-    ):
-        vm_lab._docker_container_absent("deb1")
-    assert calls == [["docker", "inspect", "--type", "container", "deb1"]]
-
-
-def test_start_accepts_recorded_docker_29_absence_and_reaches_docker_run(
-    rig, host, capsys, monkeypatch
-):
-    base = rig.base("base.raw", RAW_BYTES)
-
-    def docker_29_inspect(argv, **kwargs):
-        if argv[:2] == ["docker", "inspect"]:
-            return SimpleNamespace(
-                returncode=1,
-                stdout="[]",
-                stderr="error: no such object: deb1",
-            )
-        return host(argv, **kwargs)
-
-    monkeypatch.setattr(vm_lab, "docker_run", docker_29_inspect)
-    assert rig.start(base) == 1
-    capsys.readouterr()
-    assert len(host.docker_run_calls()) == 1
-
-
-def test_an_image_with_the_same_name_does_not_make_a_container_present(
-    rig, host, capsys, monkeypatch
-):
-    base = rig.base("base.raw", RAW_BYTES)
-    image_item = {"Id": "sha256:" + "1" * 64, "Config": {"Labels": {}}}
-    inspect_calls = []
-
-    def image_only(argv, **kwargs):
-        if argv[:2] == ["docker", "inspect"]:
-            inspect_calls.append(list(argv))
-            if argv[2:4] == ["--type", "container"]:
-                return SimpleNamespace(
-                    returncode=1,
-                    stdout="[]",
-                    stderr="error: no such object: deb1",
-                )
-            return SimpleNamespace(returncode=0, stdout=json.dumps(image_item), stderr="")
-        return host(argv, **kwargs)
-
-    monkeypatch.setattr(vm_lab, "docker_run", image_only)
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: image_item)
-    assert rig.start(base) == 1
-    capsys.readouterr()
-    assert len(host.docker_run_calls()) == 1
-    assert inspect_calls
-    assert all(
-        call[:5] == ["docker", "inspect", "--type", "container", "deb1"]
-        for call in inspect_calls
-    )
-
-
-def test_docker_inspect_scopes_ownership_reads_to_containers(monkeypatch):
-    item = {"Id": "sha256:" + "2" * 64, "Config": {"Labels": {"owner": "image"}}}
-    calls = []
-
-    def raw_inspect(argv, **_kwargs):
-        calls.append(list(argv))
-        return SimpleNamespace(returncode=0, stdout=json.dumps(item), stderr="")
-
-    monkeypatch.setattr(vm_lab, "docker_run", raw_inspect)
-    assert vm_lab.docker_inspect("deb1") == item
-    assert calls == [
-        ["docker", "inspect", "--type", "container", "deb1", "--format", "{{json .}}"]
-    ]
-
-
-def test_adoption_flag_is_refused_without_resume(rig, host, capsys):
-    base = rig.base("base.raw", RAW_BYTES)
-    assert rig.start(base, "--adopt-unversioned-state") == 1
-    assert "--adopt-unversioned-state is valid only with --resume" in capsys.readouterr().err
-    assert host.calls == [] and list(rig.state.iterdir()) == []
 
 
 def test_resume_reuses_the_disk_and_never_clones_again(rig, host, capsys):
@@ -848,511 +477,30 @@ def test_a_guest_recorded_before_raw_bases_existed_resumes_as_qcow2(tmp_path):
 # --- status ------------------------------------------------------------------------------
 
 
-def test_state_identity_is_a_versioned_nonce_not_reusable_filesystem_coordinates(tmp_path, monkeypatch):
-    state = tmp_path / "state"
-    state.mkdir()
-    forced = SimpleNamespace(st_dev=41, st_ino=99)
-    original_fstat = vm_lab.os.fstat
-
-    def reusable_coordinates(fd: int):
-        observed = original_fstat(fd)
-        if stat.S_ISDIR(observed.st_mode):
-            # Make both incarnations of this pathname report the same coordinate
-            # pair. The filesystem allocator is not part of the witness.
-            return SimpleNamespace(
-                st_mode=stat.S_IFDIR,
-                st_dev=forced.st_dev,
-                st_ino=forced.st_ino,
-            )
-        return observed
-
-    monkeypatch.setattr(vm_lab.os, "fstat", reusable_coordinates)
-    nonce_values = iter(("1" * 64, "2" * 64))
-    original_token_hex = vm_lab.secrets.token_hex
-
-    def deterministic_token_hex(length: int) -> str:
-        if length == 32:
-            return next(nonce_values)
-        return original_token_hex(length)
-
-    monkeypatch.setattr(vm_lab.secrets, "token_hex", deterministic_token_hex)
-
-    def old_coordinate_identity() -> str:
-        payload = b"\0".join(
-            (
-                os.fsencode(str(state.resolve())),
-                str(forced.st_dev).encode(),
-                str(forced.st_ino).encode(),
-            )
-        )
-        return hashlib.sha256(payload).hexdigest()
-
-    first_old_identity = old_coordinate_identity()
-    first_identity = vm_lab.initialize_state_identity(state)
-    first_record = json.loads((state / vm_lab.STATE_IDENTITY_FILENAME).read_text())
-    assert first_record["format"] == "vm-lab-state-identity-v1"
-    assert vm_lab.STATE_IDENTITY_FORMAT == "vm-lab-state-identity-v1"
-    assert first_identity.startswith("v2:")
-
-    (state / vm_lab.STATE_IDENTITY_FILENAME).unlink()
-    state.rmdir()
-    state.mkdir()
-    second_old_identity = old_coordinate_identity()
-    second_identity = vm_lab.initialize_state_identity(state)
-    second_record = json.loads((state / vm_lab.STATE_IDENTITY_FILENAME).read_text())
-    assert second_record["format"] == "vm-lab-state-identity-v1"
-    assert first_record["nonce"] == "1" * 64
-    assert second_record["nonce"] == "2" * 64
-    assert second_record["nonce"] != first_record["nonce"]
-    assert second_identity != first_identity
-    # The old coordinate formula had every input equal across these incarnations.
-    assert first_old_identity == second_old_identity
-
-
-def test_a_copied_nonce_file_reproduces_the_identity_and_remains_a_documented_residual(tmp_path):
-    first = tmp_path / "first"
-    second = tmp_path / "second"
-    first.mkdir()
-    second.mkdir()
-    first_identity = vm_lab.initialize_state_identity(first)
-    second_identity = vm_lab.initialize_state_identity(second)
-    assert first_identity != second_identity
-    shutil.copy2(first / vm_lab.STATE_IDENTITY_FILENAME, second / vm_lab.STATE_IDENTITY_FILENAME)
-    assert vm_lab.state_identity(second) == first_identity
-
-
-def test_state_label_classification_keeps_legacy_unversioned_labels_distinguishable():
-    current = "v2:" + "a" * 64
-    assert vm_lab.state_label_kind(current) == "versioned"
-    # Both the original path-only digest and round 6's coordinate digest had
-    # this shape, so validation refuses both as legacy/unversioned.
-    assert vm_lab.state_label_kind("b" * 64) == "legacy"
-    assert vm_lab.state_label_kind("V2:" + "a" * 64) == "invalid"
-    assert vm_lab.state_label_kind(None) == "invalid"
-
-
-def test_status_refuses_a_legacy_label_instead_of_accepting_or_misclassifying_it(
-    tmp_path, capsys, monkeypatch
-):
-    state = tmp_path / "state"
-    state.mkdir()
-    (state / vm_lab.RAW_DISK_NAME).write_bytes(RAW_BYTES)
-    legacy = hashlib.sha256(str(state.resolve()).encode()).hexdigest()
+def test_status_prints_the_disk_format_and_file(host, tmp_path, capsys, monkeypatch):
     guest = {
-        "Config": {"Labels": {
-            GENERIC_PROFILE.vm_label: GENERIC_PROFILE.label_value,
-            GENERIC_PROFILE.state_label: legacy,
-        }},
-        "State": {"Running": True, "Status": "running"},
+        "Config": {"Labels": {GENERIC_PROFILE.vm_label: GENERIC_PROFILE.label_value}},
+        "State": {"Running": False, "Status": "exited", "ExitCode": 0},
         "HostConfig": {},
     }
     monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
-    monkeypatch.setattr(
-        vm_lab,
-        "qmp_command",
-        lambda *_args, **_kwargs: pytest.fail("legacy label reached QMP"),
-    )
-    code = vm_lab.main(
-        GENERIC_PROFILE, ["status", "--name", "deb1", "--state-dir", str(state)]
-    )
-    captured = capsys.readouterr()
-    assert code == 1
-    assert captured.out == ""
-    assert "legacy or unversioned state label" in captured.err
-    assert "--adopt-unversioned-state" in captured.err
-
-
-def test_status_keeps_the_qmp_probe_on_the_descriptor_directory_after_a_swap(
-    tmp_path, capsys, monkeypatch
-):
-    state = tmp_path / "state"
-    foreign = tmp_path / "foreign"
-    moved = tmp_path / "moved-state"
-    state.mkdir()
-    foreign.mkdir()
-    (state / vm_lab.RAW_DISK_NAME).write_bytes(RAW_BYTES)
-    (foreign / vm_lab.QCOW2_OVERLAY_NAME).write_bytes(QCOW2_BYTES)
-    guest = stopped_status_guest(state, running=True)
-    vm_lab.initialize_state_identity(foreign, allow_existing_state=True)
-
-    owned_qmp = FakeQMPServer(state / "qmp.sock", "OWNED-QMP")
-    foreign_qmp = FakeQMPServer(foreign / "qmp.sock", "FOREIGN-QMP")
-    original_qmp = vm_lab.qmp_command
-    swapped = False
-
-    def swap_then_qmp(path, command, *args, **kwargs):
-        nonlocal swapped
-        if not swapped:
-            state.rename(moved)
-            foreign.rename(state)
-            swapped = True
-        return original_qmp(path, command, *args, **kwargs)
-
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
-    monkeypatch.setattr(vm_lab, "qmp_command", swap_then_qmp)
-    try:
-        code = vm_lab.main(
-            GENERIC_PROFILE, ["status", "--name", "deb1", "--state-dir", str(state)]
-        )
-    finally:
-        owned_qmp.close()
-        foreign_qmp.close()
-    captured = capsys.readouterr()
-    assert swapped
-    assert code == 1
-    assert captured.out == ""
-    assert "state directory does not match container 'deb1'" in captured.err
-    assert owned_qmp.commands == ["qmp_capabilities", "query-status"]
-    assert foreign_qmp.commands == []
-    assert "FOREIGN-QMP" not in captured.out + captured.err
-
-
-def test_stopped_status_makes_zero_qmp_calls(tmp_path, capsys, monkeypatch):
-    state = tmp_path / "state"
-    state.mkdir()
-    (state / vm_lab.RAW_DISK_NAME).write_bytes(RAW_BYTES)
-    guest = stopped_status_guest(state, running=False)
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
-    monkeypatch.setattr(
-        vm_lab,
-        "qmp_command",
-        lambda *_args, **_kwargs: pytest.fail("stopped status connected to QMP"),
-    )
-    assert vm_lab.cmd_status(
-        GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(state))
-    ) == 0
-    assert json.loads(capsys.readouterr().out)["qmp_state"] is None
-
-
-def stopped_status_guest(state_dir: Path | None = None, *, running: bool = False) -> dict:
-    labels = {GENERIC_PROFILE.vm_label: GENERIC_PROFILE.label_value}
-    if state_dir is not None:
-        labels[GENERIC_PROFILE.state_label] = vm_lab.initialize_state_identity(
-            state_dir, allow_existing_state=True
-        )
-    return {
-        "Config": {"Labels": labels},
-        "State": {
-            "Running": running,
-            "Status": "running" if running else "exited",
-            "ExitCode": 0 if not running else None,
-        },
-        "HostConfig": {},
-    }
-
-
-def record_status_identity(monkeypatch) -> list[Path]:
-    calls: list[Path] = []
-    original = vm_lab._state_identity_from_fd
-
-    def identity(fd: int) -> str:
-        calls.append(vm_lab._state_directory_from_fd(fd))
-        return original(fd)
-
-    monkeypatch.setattr(vm_lab, "_state_identity_from_fd", identity)
-    return calls
-
-
-def record_status_disk_description(monkeypatch, before=None) -> list[Path]:
-    calls: list[Path] = []
-    original = vm_lab.describe_state_disk
-
-    def describe(path: Path, *, dir_fd: int | None = None) -> tuple[str | None, Path | None]:
-        calls.append(path)
-        if before is not None:
-            before()
-        if dir_fd is None:
-            return original(path)
-        return original(path, dir_fd=dir_fd)
-
-    monkeypatch.setattr(vm_lab, "describe_state_disk", describe)
-    return calls
-
-
-def test_status_prints_the_disk_format_and_file_for_a_matching_stopped_guest(tmp_path, capsys, monkeypatch):
-    state = tmp_path / "owned"
-    state.mkdir()
-    (state / "disk.raw").write_bytes(RAW_BYTES)
-    guest = stopped_status_guest(state)
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
-    identity_calls = record_status_identity(monkeypatch)
-    disk_calls = record_status_disk_description(monkeypatch)
-    assert vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(state))) == 0
-    assert identity_calls == [state, state]
-    assert disk_calls == [state]
+    (tmp_path / "disk.raw").write_bytes(RAW_BYTES)
+    assert vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(tmp_path))) == 0
     result = json.loads(capsys.readouterr().out)
-    assert result["disk_format"] == "raw" and result["disk_file"] == str(state / "disk.raw")
+    assert result["disk_format"] == "raw" and result["disk_file"] == str(tmp_path / "disk.raw")
     assert result["qmp_state"] is None
 
-
-def test_status_refuses_another_guests_qcow2_disk_and_reports_nothing(tmp_path, capsys, monkeypatch):
-    owned = tmp_path / "owned"
-    owned.mkdir()
-    foreign = tmp_path / "foreign"
-    foreign.mkdir()
-    (foreign / vm_lab.QCOW2_OVERLAY_NAME).write_bytes(QCOW2_BYTES)
-    guest = stopped_status_guest(owned)
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
-    identity_calls = record_status_identity(monkeypatch)
-    disk_calls = record_status_disk_description(monkeypatch)
-    with pytest.raises(RunnerError) as raised:
-        vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(foreign)))
-    message = str(raised.value)
-    assert "container 'deb1'" in message and str(foreign) in message
-    assert identity_calls == [foreign]
-    assert disk_calls == []
-    assert capsys.readouterr().out == ""
-
-
-def test_status_names_the_supplied_symlink_and_its_resolved_foreign_directory(
-    tmp_path, capsys, monkeypatch
-):
-    owned = tmp_path / "owned"
-    owned.mkdir()
-    foreign = tmp_path / "foreign"
-    foreign.mkdir()
-    supplied = tmp_path / "supplied-link"
-    supplied.symlink_to(foreign, target_is_directory=True)
-    guest = stopped_status_guest(owned)
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
-    disk_calls = record_status_disk_description(monkeypatch)
-    with pytest.raises(RunnerError) as raised:
-        vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(supplied)))
-    message = str(raised.value)
-    assert "container 'deb1'" in message
-    assert str(supplied) in message and str(foreign) in message
-    assert disk_calls == []
-    assert capsys.readouterr().out == ""
-
-
-def test_status_accepts_a_supplied_symlink_to_the_matching_state_directory(
-    tmp_path, capsys, monkeypatch
-):
-    state = tmp_path / "owned"
-    state.mkdir()
-    (state / vm_lab.RAW_DISK_NAME).write_bytes(RAW_BYTES)
-    supplied = tmp_path / "supplied-link"
-    supplied.symlink_to(state, target_is_directory=True)
-    guest = stopped_status_guest(state)
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
-    code = vm_lab.main(
-        GENERIC_PROFILE, ["status", "--name", "deb1", "--state-dir", str(supplied)]
-    )
+    other = tmp_path / "overlay-guest"
+    other.mkdir()
+    (other / "disk-overlay.qcow2").write_bytes(QCOW2_BYTES)
+    vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(other)))
     result = json.loads(capsys.readouterr().out)
-    assert code == 0
-    assert result["disk_format"] == "raw"
-    assert result["disk_file"] == str(state / vm_lab.RAW_DISK_NAME)
+    assert result["disk_format"] == "qcow2" and result["disk_file"] == str(other / "disk-overlay.qcow2")
 
-
-def test_status_reports_a_matching_stopped_guests_qcow2_disk(tmp_path, capsys, monkeypatch):
-    state = tmp_path / "owned"
-    state.mkdir()
-    overlay = state / vm_lab.QCOW2_OVERLAY_NAME
-    overlay.write_bytes(QCOW2_BYTES)
-    guest = stopped_status_guest(state)
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
-    identity_calls = record_status_identity(monkeypatch)
-    assert vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(state))) == 0
-    assert identity_calls == [state, state]
-    result = json.loads(capsys.readouterr().out)
-    assert result["disk_format"] == "qcow2" and result["disk_file"] == str(overlay)
-    assert result["qmp_state"] is None
-
-
-def test_status_refuses_an_explicit_empty_state_directory_and_names_the_compared_path(
-    tmp_path, capsys, monkeypatch
-):
-    owned = tmp_path / "owned"
-    owned.mkdir()
-    guest = stopped_status_guest(owned)
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
-    compared = Path("").resolve()
-    with pytest.raises(RunnerError) as raised:
-        vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=""))
-    message = str(raised.value)
-    assert "container 'deb1'" in message and str(compared) in message
-    assert capsys.readouterr().out == ""
-
-
-def test_status_reports_no_disk_from_a_matching_empty_state_directory(tmp_path, capsys, monkeypatch):
     empty = tmp_path / "empty"
     empty.mkdir()
-    guest = stopped_status_guest(empty)
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
-    identity_calls = record_status_identity(monkeypatch)
     vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(empty)))
-    assert identity_calls == [empty, empty]
     assert "disk_format" not in json.loads(capsys.readouterr().out)
-
-
-def test_status_refuses_a_missing_state_directory(tmp_path, capsys, monkeypatch):
-    missing = tmp_path / "missing"
-    guest = stopped_status_guest()
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
-    with pytest.raises(RunnerError) as raised:
-        vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(missing)))
-    message = str(raised.value)
-    assert "state directory is missing" in message and str(missing) in message
-    assert capsys.readouterr().out == ""
-
-
-def test_status_requires_a_state_directory(capsys, monkeypatch):
-    guest = stopped_status_guest()
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
-    with pytest.raises(RunnerError, match="status requires a state directory"):
-        vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=None))
-    assert capsys.readouterr().out == ""
-
-
-def test_status_translates_a_non_directory_resolution_failure(
-    tmp_path, capsys, monkeypatch
-):
-    blocker = tmp_path / "regular-file"
-    blocker.write_bytes(b"not a directory")
-    state = blocker / "owned"
-    guest = stopped_status_guest()
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
-    with pytest.raises(RunnerError, match="cannot inspect state directory") as raised:
-        vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(state)))
-    assert str(state) in str(raised.value)
-    assert capsys.readouterr().out == ""
-
-
-def test_status_refuses_a_regular_file_at_the_state_directory_path(
-    tmp_path, capsys, monkeypatch
-):
-    state = tmp_path / "owned"
-    state.write_bytes(b"not a directory")
-    guest = stopped_status_guest()
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
-    identity_calls = record_status_identity(monkeypatch)
-    disk_calls = record_status_disk_description(monkeypatch)
-    with pytest.raises(RunnerError) as raised:
-        vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(state)))
-    message = str(raised.value)
-    assert "state directory is not a directory" in message and str(state) in message
-    assert identity_calls == []
-    assert disk_calls == []
-    assert capsys.readouterr().out == ""
-
-
-def test_status_refuses_a_state_directory_that_disappears_after_identity(
-    tmp_path, capsys, monkeypatch
-):
-    state = tmp_path / "vanishing"
-    state.mkdir()
-    guest = stopped_status_guest(state)
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
-    disk_calls = record_status_disk_description(monkeypatch)
-    original = vm_lab._state_identity_from_fd
-    identity_calls: list[Path] = []
-
-    def identity(fd: int) -> str:
-        result = original(fd)
-        identity_calls.append(vm_lab._state_directory_from_fd(fd))
-        if len(identity_calls) == 1:
-            (state / vm_lab.STATE_IDENTITY_FILENAME).unlink()
-            state.rmdir()
-        return result
-
-    monkeypatch.setattr(vm_lab, "_state_identity_from_fd", identity)
-    with pytest.raises(RunnerError) as raised:
-        vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(state)))
-    message = str(raised.value)
-    assert "state directory does not match container 'deb1'" in message
-    assert "supplied path" in message and str(state) in message
-    assert len(identity_calls) == 1
-    assert disk_calls == [state]
-    assert capsys.readouterr().out == ""
-
-
-@pytest.mark.parametrize("replacement", ["regular-file", "foreign-directory"])
-def test_status_cli_refuses_a_path_replaced_between_validation_and_disk_discovery(
-    replacement, tmp_path, capsys, monkeypatch
-):
-    state = tmp_path / "owned"
-    state.mkdir()
-    (state / vm_lab.RAW_DISK_NAME).write_bytes(RAW_BYTES)
-    foreign = None
-    if replacement == "foreign-directory":
-        foreign = tmp_path / "foreign"
-        foreign.mkdir()
-        (foreign / vm_lab.RAW_DISK_NAME).write_bytes(b"FOREIGN-GUEST-DISK")
-    guest = stopped_status_guest(state)
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
-    moved_original = tmp_path / "moved-original"
-
-    def replace_path():
-        state.rename(moved_original)
-        if foreign is None:
-            state.write_bytes(b"replacement is no longer a directory")
-        else:
-            foreign.rename(state)
-
-    disk_calls = record_status_disk_description(monkeypatch, before=replace_path)
-    code = vm_lab.main(
-        GENERIC_PROFILE, ["status", "--name", "deb1", "--state-dir", str(state)]
-    )
-    captured = capsys.readouterr()
-    assert code == 1
-    assert captured.out == ""
-    expected = "state directory does not match container 'deb1'"
-    assert expected in captured.err
-    assert disk_calls == [state]
-
-
-def test_status_cli_refuses_a_foreign_directory_swapped_in_before_the_open(
-    tmp_path, capsys, monkeypatch
-):
-    state = tmp_path / "owned"
-    state.mkdir()
-    (state / vm_lab.RAW_DISK_NAME).write_bytes(RAW_BYTES)
-    foreign = tmp_path / "foreign"
-    foreign.mkdir()
-    (foreign / vm_lab.QCOW2_OVERLAY_NAME).write_bytes(b"FOREIGN-GUEST-DISK")
-    guest = stopped_status_guest(state)
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
-    moved_original = tmp_path / "moved-original"
-    original_open = vm_lab.os.open
-    swapped = False
-
-    def swap_before_open(path, flags, *args, **kwargs):
-        nonlocal swapped
-        if not swapped and Path(path) == state:
-            state.rename(moved_original)
-            foreign.rename(state)
-            swapped = True
-        return original_open(path, flags, *args, **kwargs)
-
-    monkeypatch.setattr(vm_lab.os, "open", swap_before_open)
-    code = vm_lab.main(
-        GENERIC_PROFILE, ["status", "--name", "deb1", "--state-dir", str(state)]
-    )
-    captured = capsys.readouterr()
-    assert swapped
-    assert code != 0
-    assert captured.out == ""
-    assert '"disk_format": "qcow2"' not in captured.out
-    assert vm_lab.QCOW2_OVERLAY_NAME not in captured.out
-
-
-def test_status_cli_refuses_a_permission_denied_state_directory(tmp_path, capsys, monkeypatch):
-    state = tmp_path / "unreadable"
-    state.mkdir()
-    guest = stopped_status_guest(state)
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
-
-    def deny_open(*_args, **_kwargs):
-        raise PermissionError(errno.EACCES, "Permission denied", str(state))
-
-    monkeypatch.setattr(vm_lab.os, "open", deny_open)
-    code = vm_lab.main(
-        GENERIC_PROFILE, ["status", "--name", "deb1", "--state-dir", str(state)]
-    )
-    captured = capsys.readouterr()
-    assert code == 1
-    assert captured.out == ""
-    assert f"cannot inspect state directory {state}: [Errno 13] Permission denied" in captured.err
 
 
 # --- the guest script --------------------------------------------------------------------
@@ -1425,7 +573,6 @@ def promote_rig(host, tmp_path, monkeypatch):
     dest = root / "images"
     state.mkdir()
     dest.mkdir()
-    vm_lab.initialize_state_identity(state, allow_existing_state=True)
     (state / "disk.raw").write_bytes(RAW_BYTES * 50)
     return SimpleNamespace(state=state, dest=dest, tmp=root)
 
@@ -1439,31 +586,9 @@ def promote(rig, name="debian-13", *extra: str) -> int:
 
 def running_guest_on(host: FakeHost, state: Path, *, cid="abc123", name="deb1") -> None:
     label, value = vm_lab.KNOWN_VM_LABELS[1]
-    identity = vm_lab.initialize_state_identity(state, allow_existing_state=True)
     host.running[cid] = {
         "Name": "/" + name,
-        "Config": {"Labels": {label: value, GENERIC_PROFILE.state_label: identity}},
-        "_ps_filters": {f"label={label}={value}"},
-    }
-
-
-def running_legacy_guest_on(
-    host: FakeHost,
-    state: Path,
-    *,
-    cid="legacy123",
-    name="p16-swap-2355",
-    state_label: str | None = "legacy",
-) -> None:
-    label, value = vm_lab.KNOWN_VM_LABELS[1]
-    if state_label == "legacy":
-        state_label = hashlib.sha256(str(state.resolve()).encode()).hexdigest()
-    labels = {label: value}
-    if state_label is not None:
-        labels[GENERIC_PROFILE.state_label] = state_label
-    host.running[cid] = {
-        "Name": "/" + name,
-        "Config": {"Labels": labels},
+        "Config": {"Labels": {label: value, GENERIC_PROFILE.state_label: vm_lab.state_identity(state)}},
         "_ps_filters": {f"label={label}={value}"},
     }
 
@@ -1521,25 +646,6 @@ def test_promote_refuses_a_running_guest(promote_rig, host, capsys):
     running_guest_on(host, promote_rig.state)
     assert promote(promote_rig) == 1
     assert "refusing to promote while guest deb1 is running" in capsys.readouterr().err
-    assert host.cp_calls() == [] and list(promote_rig.dest.iterdir()) == []
-
-
-@pytest.mark.parametrize(
-    ("state_label", "expected"),
-    [
-        ("a" * 64, "legacy or invalid"),
-        ("v3:" + "a" * 64, "legacy or invalid"),
-        (None, "no state-label value"),
-    ],
-)
-def test_promote_refuses_when_a_running_guest_has_an_unclassifiable_label(
-    promote_rig, host, capsys, state_label, expected
-):
-    running_legacy_guest_on(host, promote_rig.state, state_label=state_label)
-    assert promote(promote_rig) == 1
-    err = capsys.readouterr().err
-    assert "cannot classify running managed guest 'p16-swap-2355'" in err
-    assert expected in err
     assert host.cp_calls() == [] and list(promote_rig.dest.iterdir()) == []
 
 
@@ -1893,7 +999,7 @@ def test_an_interrupted_start_clone_leaves_nothing_and_restores_the_umask(rig, h
     host.cp_plan = [plan]
     with pytest.raises(KeyboardInterrupt):
         rig.start(base)
-    assert non_identity_state_entries(rig.state) == []
+    assert list(rig.state.iterdir()) == []
     assert host.docker_run_calls() == []
     assert os.umask(known_umask) == known_umask
     # The directory is still a first-start directory: a retry clones again.

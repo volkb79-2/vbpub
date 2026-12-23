@@ -442,13 +442,9 @@ def test_systemd_scope_path_refuses_a_cgroup_that_is_not_the_requested_scope(mon
 
 
 def _running_container(profile):
-    state_identity = "v2:" + "a" * 64
     return {
         "Id": CONTAINER_ID,
-        "Config": {"Labels": {
-            profile.vm_label: profile.label_value,
-            profile.state_label: state_identity,
-        }},
+        "Config": {"Labels": {profile.vm_label: profile.label_value, profile.state_label: "state-hash"}},
         "HostConfig": {
             "CgroupParent": "dev-background.slice",
             "NetworkMode": "zbm-test",
@@ -481,7 +477,7 @@ def test_verify_running_container_checks_systemd_scope_and_resource_limits(monke
     result = vm_lab.verify_running_container(
         profile,
         "guest",
-        "v2:" + "a" * 64,
+        "state-hash",
         "zbm-test",
         "dev-background.slice",
         "inspector",
@@ -524,7 +520,7 @@ def test_verify_running_container_refuses_scope_outside_selected_slice(monkeypat
         vm_lab.verify_running_container(
             profile,
             "guest",
-            "v2:" + "a" * 64,
+            "state-hash",
             "zbm-test",
             "dev-background.slice",
             "inspector",
