@@ -65,12 +65,17 @@ FIRST_BOOT_ROOT_PASSWORD_SENTENCE = (
 )
 FIRST_BOOT_ROOT_PASSWORD_SHAPE = r"[A-Z0-9]{12}"
 FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER = "[redacted: first-boot root password]"
-_FIRST_BOOT_ROOT_PASSWORD_PARTIAL_RE = re.compile(r"[A-Z0-9]{1,12}")
 _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE = re.compile(
     rf"(?:(?<=\n)|(?<=\r)|\A){re.escape(FIRST_BOOT_ROOT_PASSWORD_SENTENCE)}"
     rf"(?P<newline>\r\n|\r|\n)(?P<password>{FIRST_BOOT_ROOT_PASSWORD_SHAPE})(?=\r\n|\r|\n|\Z)"
 )
 MARKED_SERIAL_HEAD_CONTEXT_BYTES = 8192
+# _safe_render_start examines 64 bytes either side of a candidate start. Read those bytes before
+# the head-context window too, so a bounded window without the look-behind cannot begin mid-escape.
+MARKED_SERIAL_RENDER_LOOKBEHIND_BYTES = 64
+MARKED_SERIAL_CONTEXT_READ_BYTES = (
+    MARKED_SERIAL_HEAD_CONTEXT_BYTES + MARKED_SERIAL_RENDER_LOOKBEHIND_BYTES
+)
 _SERIAL_CONTEXT_ESCAPE_BYTES = re.compile(
     rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
     rb"|\x1b\[[0-?]*[ -/]*[@-~]"
@@ -133,47 +138,78 @@ def _safe_render_start(raw: bytes, start: int) -> int:
     return start
 
 
+def _read_marked_serial_head(serial_log: Path, offset: int) -> tuple[bytes, int] | None:
+    """Read only the bounded pre-mark window needed to reconstruct one password block."""
+    context_start = max(0, offset - MARKED_SERIAL_HEAD_CONTEXT_BYTES)
+    read_start = max(0, context_start - MARKED_SERIAL_RENDER_LOOKBEHIND_BYTES)
+    read_size = min(MARKED_SERIAL_CONTEXT_READ_BYTES, offset - read_start)
+    try:
+        with Path(serial_log).open("rb") as serial:
+            size = os.fstat(serial.fileno()).st_size
+            if offset <= 0 or offset > size:
+                return None
+            serial.seek(read_start)
+            return serial.read(read_size), read_start
+    except OSError:
+        return None
+
+
+def _raw_sentence_ends_with_line_break(raw_head: bytes) -> bool:
+    """Whether the producer's sentence was followed by a line break before the mark."""
+    sentence = FIRST_BOOT_ROOT_PASSWORD_SENTENCE.encode("utf-8")
+    at = raw_head.rfind(sentence)
+    if at < 0:
+        return False
+    return raw_head[at + len(sentence) :].startswith((b"\n", b"\r"))
+
+
 def redact_marked_serial_text(text: str, *, serial_log: Path, mark: str) -> str:
     """Redact a password block when the mark precedes it or splits its password line.
 
     A mark is a byte offset into a live log; make_mark is EOF-anchored, but vmscreen also accepts
-    --from-offset, so it can land inside the password line. Render a bounded pre-mark window so
-    trailing escapes and CRs do not hide the sentence or prefix, then join that prefix to the
-    rendered text's first line when both together have the producer's password shape. Missing
-    context, an unavailable vmscreen import and every other ambiguity fall back to plain redaction:
-    secrecy handling never turns a readable marked log into a failed call.
+    --from-offset, so it can land anywhere in the producer's sentence-or-password block. Render a
+    bounded pre-mark window and append the already-rendered marked text as ONE stream, then run the
+    existing line-anchored redactor over it. A complete block that spans the mark is replaced from
+    its sentence's newline onward. Missing context, an unavailable vmscreen import and every other
+    ambiguity fall back to plain redaction: secrecy handling never turns a readable marked log into
+    a failed call.
     """
     redacted_text = redact_first_boot_root_password(text)
     try:
         offset = int(mark.split(".", 1)[0])
-        raw = Path(serial_log).read_bytes()
     except (AttributeError, OSError, TypeError, ValueError):
         return redacted_text
-    if offset <= 0 or offset > len(raw):
+    head = _read_marked_serial_head(Path(serial_log), offset)
+    if head is None:
         return redacted_text
+    raw_head, read_start = head
 
-    start = _safe_render_start(raw, max(0, offset - MARKED_SERIAL_HEAD_CONTEXT_BYTES))
+    context_start = max(0, offset - MARKED_SERIAL_HEAD_CONTEXT_BYTES)
+    start = _safe_render_start(raw_head, context_start - read_start)
     try:
-        rendered = render_serial(raw[start:offset])
+        rendered_head = render_serial(raw_head[start:])
     except (ImportError, UnicodeError, ValueError):
         return redacted_text
 
-    lines = [line.strip() for line in rendered.splitlines() if line.strip()]
-    last_line = lines[-1] if lines else ""
-    prev_line = lines[-2] if len(lines) > 1 else ""
-    first_line, newline, rest = text.partition("\n")
-    password_at_mark = (
-        last_line == FIRST_BOOT_ROOT_PASSWORD_SENTENCE
-        and re.fullmatch(FIRST_BOOT_ROOT_PASSWORD_SHAPE, first_line) is not None
-    )
-    password_split_at_mark = (
-        prev_line == FIRST_BOOT_ROOT_PASSWORD_SENTENCE
-        and _FIRST_BOOT_ROOT_PASSWORD_PARTIAL_RE.fullmatch(last_line) is not None
-        and re.fullmatch(FIRST_BOOT_ROOT_PASSWORD_SHAPE, last_line + first_line) is not None
-    )
-    if not (password_at_mark or password_split_at_mark):
-        return redacted_text
-    return FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER + newline + rest
+    # render() removes trailing line endings. When the mark lands in that stripped separator,
+    # restore it only from the raw producer shape so a sentence and following password remain
+    # separate lines in the combined stream.
+    if (
+        rendered_head.rsplit("\n", 1)[-1] == FIRST_BOOT_ROOT_PASSWORD_SENTENCE
+        and not text.startswith(("\r", "\n"))
+        and _raw_sentence_ends_with_line_break(raw_head)
+    ):
+        rendered_head += "\n"
+    combined = rendered_head + text
+    boundary = len(rendered_head)
+    for match in _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.finditer(combined):
+        if match.start() <= boundary <= match.end():
+            # The block crosses the mark: return what follows the sentence's (already matched)
+            # newline, so the pre-mark sentence and password prefix cannot remain in the result.
+            return FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER + redact_first_boot_root_password(
+                combined[match.end() :]
+            )
+    return redacted_text
 
 
 class TextEngineError(ConsoleError):

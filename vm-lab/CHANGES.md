@@ -35,8 +35,12 @@ All notable changes to vm-lab are recorded here.
   The password line written by debian-rollback's first-boot generator is
   replaced with `[redacted: first-boot root password]` in serial screen text,
   guest serial matching, and `GuestError` tails; the fixed sentence remains.
-  A marked read joins a password split across the mark before replacing its suffix.
-  The raw
+  A marked read renders a bounded pre-mark window as one stream with the marked
+  text, so the fixed sentence and password line are recognized when a complete
+  producer block is split at any mark position without stripping its line-start
+  anchor. Repeated
+  guest errors on an unchanged log reuse the rendered serial tail instead of
+  re-rendering it in every retry. The raw
   `<state-dir>/serial.log` is never rewritten and remains credential-shaped;
   the README and guest-session design say to keep it like a password.
 - **Cockpit collector discovery uses its Docker label.** `start` classifies the

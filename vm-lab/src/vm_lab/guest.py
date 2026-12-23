@@ -411,6 +411,8 @@ class Guest:
         self.clock = clock
         self.sleep = sleep
         self.serial_log = self.state_dir / "serial.log"
+        self._serial_tail_key: tuple[int, int, int, int] | None = None
+        self._serial_tail = ""
         self._closed = False
         self._validate_material()
         try:
@@ -440,12 +442,23 @@ class Guest:
             raise _guest_error(f"pinned host-key file {self.ssh.known_hosts} is empty; refusing first contact")
 
     def _tail(self) -> str:
-        # Error-path whole read is the bound: no finite raw prefix can prove a CR/escape-collapsed sentence remains.
+        # Rendering the whole log is the correctness bound: no finite raw prefix can prove a
+        # CR/escape-collapsed sentence remains. Retry loops call _guest_error repeatedly without
+        # changing the log, so cache the rendered tail until the file identity or timestamp moves.
+        try:
+            stat = self.serial_log.stat()
+        except OSError:
+            return ""
+        key = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        if key == self._serial_tail_key:
+            return self._serial_tail
         try:
             raw = self.serial_log.read_bytes()
         except OSError:
             return ""
-        return redact_first_boot_root_password(render_serial(raw))[-SERIAL_TAIL_BYTES:]
+        self._serial_tail_key = key
+        self._serial_tail = redact_first_boot_root_password(render_serial(raw))[-SERIAL_TAIL_BYTES:]
+        return self._serial_tail
 
     def _guest_error(self, error_type: type[GuestError], message: str, **kwargs: object) -> GuestError:
         return error_type(message, serial_tail=self._tail(), **kwargs)

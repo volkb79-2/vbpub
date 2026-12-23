@@ -21,6 +21,7 @@ from test_vm_lab_text import (  # noqa: F401  (fakes shared with the other text 
     Rig,
     Script,
     StubReader,
+    assert_no_password_fragment,
     labelled_guest,
     make_spec,
     ocr_ok,
@@ -146,7 +147,7 @@ def test_console_text_at_a_mark_joins_a_password_split_between_head_and_text(tmp
     assert shot.text == vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
 
 
-def test_console_text_at_a_mark_returns_text_when_head_context_does_not_align(tmp_path):
+def test_console_text_at_a_mark_redacts_a_sentence_immediately_before_it(tmp_path):
     password = "ABCDEFGHIJKL"
     serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
     serial_log.write_text(vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE)
@@ -158,7 +159,29 @@ def test_console_text_at_a_mark_returns_text_when_head_context_does_not_align(tm
 
     shot = rig.reader.read()
 
-    assert shot.text == f"\n{password}"
+    assert shot.text == vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+    assert_no_password_fragment(shot.text, password)
+
+
+@pytest.mark.parametrize("sentence_bytes_after_mark", [5, 40])
+def test_console_text_at_a_mark_redacts_a_sentence_split_at_the_mark(
+    tmp_path, sentence_bytes_after_mark
+):
+    password = "ABCDEFGHIJKL"
+    sentence = vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE
+    split_at = len(sentence) - sentence_bytes_after_mark
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_text(sentence[:split_at])
+    mark = make_mark(str(serial_log))
+    with serial_log.open("a") as output:
+        output.write(f"{sentence[split_at:]}\n{password}\n")
+    rig = Rig(tmp_path, engine="serial", vmscreen=[serial_ok(read_serial(str(serial_log), mark=mark).text)])
+    rig.reader.since_mark = mark
+
+    shot = rig.reader.read()
+
+    assert shot.text == vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+    assert_no_password_fragment(shot.text, password)
 
 
 def test_a_mark_is_passed_to_the_serial_read(tmp_path):
