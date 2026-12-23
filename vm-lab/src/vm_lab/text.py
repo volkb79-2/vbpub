@@ -504,11 +504,21 @@ def _bounded_marked_window_is_conclusive(
 def _whole_log_password_mark_result(
     serial_log: Path, offset: int, text: str
 ) -> str | None:
-    """Run the same shield predicate against the whole log when the bounded proof fails."""
+    """Derive a safe whole-log result; an unfinished escape uses redaction parity."""
     try:
         raw = Path(serial_log).read_bytes()
         rendered = render_serial(raw)
-        rendered_prefix = render_serial(raw[:offset])
+        raw_prefix = raw[:offset]
+        if (
+            _prefix_ends_inside_escape(raw_prefix)
+            and _marked_text_exposes_password(text)
+        ):
+            whole = redact_first_boot_root_password(rendered)
+            prefix = redact_first_boot_root_password(render_serial(raw_prefix))
+            if whole.startswith(prefix):
+                return whole[len(prefix) :]
+            return ""
+        rendered_prefix = render_serial(raw_prefix)
     except (ImportError, OSError, TypeError, UnicodeError, ValueError):
         return None
     boundary = len(rendered_prefix) if rendered.startswith(rendered_prefix) else None
@@ -668,7 +678,7 @@ def redact_marked_serial_text(
         crossing = _marked_block_crossing(rendered, boundary)
 
     def finish(result: str) -> str:
-        """Excise only the FULL producer password if it survives in the result."""
+        """Excise a surviving password block or use whole-log parity for unfinished escapes."""
         for match in _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.finditer(rendered):
             password = match.group("password")
             if not (
@@ -680,6 +690,21 @@ def redact_marked_serial_text(
                 result = result.replace(
                     password, FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
                 )
+        # An unterminated OSC can hide the sentence/password adjacency from the marked
+        # window while leaving its visible payload in the result. Its residue is a cheap
+        # signal to derive the marked suffix from the whole-log redaction, whose prefix
+        # side is authoritative for the same rendered mark.
+        raw_prefix = raw_window[: cut - read_start]
+        if (
+            _prefix_ends_inside_escape(raw_prefix)
+            and _marked_text_exposes_password(result)
+        ):
+            parity = _whole_log_password_mark_result(serial_path, offset, result)
+            if parity is not None:
+                return _cache_marked_result(cache, cache_key, parity)
+            osc = result.find("]0;")
+            fallback = result[:osc] if osc >= 0 else ""
+            return _cache_marked_result(cache, cache_key, fallback)
         return _cache_marked_result(cache, cache_key, result)
 
     result = _password_mark_result(
