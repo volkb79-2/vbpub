@@ -28,6 +28,7 @@ import math
 import os
 import posixpath
 import re
+import secrets
 import selectors
 import shlex
 import shutil
@@ -73,6 +74,18 @@ QCOW2_MAGIC = b"QFI\xfb"
 BASE_FORMATS = ("auto", "qcow2", "raw")
 RAW_DISK_NAME = "disk.raw"
 QCOW2_OVERLAY_NAME = "disk-overlay.qcow2"
+# A state directory's durable identity is a random nonce created in the directory
+# itself, never a digest of pathname/device/inode coordinates. The file format and
+# the Docker-label formula are versioned so an older label can be recognised and
+# refused instead of being mistaken for a mismatch or a matching current label.
+STATE_IDENTITY_FILENAME = ".vm-lab-state-identity"
+STATE_IDENTITY_FORMAT = "vm-lab-state-identity-v1"
+STATE_IDENTITY_LABEL_VERSION = "v2"
+STATE_IDENTITY_LABEL_DOMAIN = b"vm-lab.state-identity-label/v2\0"
+STATE_IDENTITY_MAX_BYTES = 512
+STATE_IDENTITY_NONCE_PATTERN = re.compile(r"[0-9a-f]{64}")
+STATE_IDENTITY_LABEL_PATTERN = re.compile(r"v2:[0-9a-f]{64}")
+LEGACY_STATE_IDENTITY_LABEL_PATTERN = re.compile(r"[0-9a-f]{64}")
 # A raw-disk checkpoint: a reflink clone of the guest's disk.raw beside it, taken
 # while no guest runs on the state directory, so an experiment that goes wrong
 # costs a restore instead of an install. The name is a plain filename stem so the
@@ -113,6 +126,14 @@ QEMU_IMAGE_CONTEXT = Path(__file__).resolve().parent / "qemu-image"
 
 class RunnerError(vm_lab_console.ConsoleCallError):
     """A fail-closed VM runner preflight or lifecycle error."""
+
+
+class StateIdentityError(RunnerError):
+    """The state directory's versioned identity is missing or invalid."""
+
+
+class StateIdentityMissing(StateIdentityError):
+    """The state directory has no versioned identity file yet."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -795,8 +816,47 @@ def docker_run(argv: list[str], *, check: bool = True, timeout: int = 30) -> sub
     return result
 
 
+_DOCKER_CONTAINER_ABSENCE_PATTERN = re.compile(
+    r"(?:error(?: response from daemon)?: )?no such (?:object|container): (?P<name>.*)",
+    re.IGNORECASE,
+)
+
+
+def _docker_container_inspect_argv(name: str, *options: str) -> list[str]:
+    """Build an inspect argv that cannot resolve a same-named non-container object."""
+    return ["docker", "inspect", "--type", "container", name, *options]
+
+
+def _docker_inspect_reports_container_absence(
+    name: str, result: subprocess.CompletedProcess[str]
+) -> bool:
+    """Return true only for Docker's exact typed container-absence diagnostic."""
+    if result.returncode == 0:
+        return False
+    detail = (result.stderr or result.stdout).strip()
+    match = _DOCKER_CONTAINER_ABSENCE_PATTERN.fullmatch(detail)
+    return match is not None and match.group("name") == name
+
+
+def _docker_container_absent(name: str) -> bool:
+    """Return true only when Docker explicitly reports that the container is absent."""
+    result = docker_run(_docker_container_inspect_argv(name), check=False)
+    if result.returncode == 0:
+        return False
+    if _docker_inspect_reports_container_absence(name, result):
+        return True
+    detail = (result.stderr or result.stdout).strip()
+    raise RunnerError(
+        f"cannot determine whether Docker container {name!r} exists: "
+        f"docker inspect exited {result.returncode}: {detail!r}"
+    )
+
+
 def docker_inspect(name: str) -> dict[str, Any]:
-    result = docker_run(["docker", "inspect", name, "--format", "{{json .}}"], check=False)
+    result = docker_run(
+        _docker_container_inspect_argv(name, "--format", "{{json .}}"),
+        check=False,
+    )
     if result.returncode:
         raise RunnerError(f"Docker container {name!r} is not available: {result.stderr.strip()}")
     try:
@@ -1163,7 +1223,9 @@ def verify_running_container(
     item = docker_inspect(name)
     config = item.get("Config", {})
     labels = config.get("Labels") or {}
-    if labels.get(profile.vm_label) != profile.label_value or labels.get(profile.state_label) != state_dir_hash:
+    if labels.get(profile.vm_label) != profile.label_value:
+        raise RunnerError(f"container {name!r} does not carry this {profile.product} runner's identity labels")
+    if require_versioned_state_label(profile, name, labels) != state_dir_hash:
         raise RunnerError(f"container {name!r} does not carry this {profile.product} runner's identity labels")
     host_config = item.get("HostConfig", {})
     if host_config.get("CgroupParent", "").split("/")[-1] != cgroup_parent:
@@ -1294,7 +1356,7 @@ def validate_console_guest(profile: VmProfile, name: str, state_dir: Path) -> Pa
     item = docker_inspect(name)
     labels = item.get("Config", {}).get("Labels") or {}
     require_managed_labels(profile, name, labels)
-    if labels.get(profile.state_label) != state_identity(resolved_state):
+    if require_versioned_state_label(profile, name, labels) != state_identity(resolved_state):
         raise RunnerError(f"container {name!r} does not belong to state directory {resolved_state}")
     if not item.get("State", {}).get("Running"):
         raise RunnerError(f"container {name!r} is not running")
@@ -1537,6 +1599,187 @@ def cmd_console_serial(profile: VmProfile, args: argparse.Namespace) -> int:
     return 0
 
 
+def _docker_result_diagnostic(result: subprocess.CompletedProcess[str]) -> str:
+    """Render both captured streams so a daemon error is not hidden by the other stream."""
+    details: list[str] = []
+    stderr = (result.stderr or "").strip()
+    stdout = (result.stdout or "").strip()
+    if stderr:
+        details.append(f"stderr={stderr}")
+    if stdout:
+        details.append(f"stdout={stdout}")
+    return "; ".join(details)
+
+
+def _run_cleanup_docker(
+    argv: list[str],
+) -> tuple[subprocess.CompletedProcess[str] | None, str]:
+    """Run a cleanup command without raising, retaining its exit and daemon diagnostics."""
+    command = shlex.join(argv)
+    try:
+        result = docker_run(argv, check=False)
+    except (OSError, RunnerError, subprocess.TimeoutExpired) as exc:
+        return None, f"{command} failed to run: {exc}"
+    diagnostic = _docker_result_diagnostic(result)
+    outcome = f"{command} exited {result.returncode}"
+    if diagnostic:
+        outcome = f"{outcome}; {diagnostic}"
+    return result, outcome
+
+
+def _docker_inspect_running(
+    payload: str, *, state_only: bool
+) -> tuple[bool | None, str | None]:
+    """Read an exact boolean Running state from either full or State-only inspect JSON."""
+    try:
+        decoded = json.loads(payload)
+    except json.JSONDecodeError as exc:
+        return None, f"Docker inspect output was malformed JSON ({exc}); output={payload!r}"
+    if state_only:
+        state = decoded
+        shape_problem = (
+            "" if isinstance(state, dict) else "the returned state is not an object"
+        )
+    else:
+        if not isinstance(decoded, dict):
+            state = None
+            shape_problem = "the returned document is not an object"
+        elif "State" not in decoded:
+            state = None
+            shape_problem = "State is missing"
+        else:
+            state = decoded["State"]
+            shape_problem = "" if isinstance(state, dict) else "State is not an object"
+    if shape_problem:
+        return (
+            None,
+            "Docker inspect returned valid JSON with the wrong shape at State.Running: "
+            f"{shape_problem}; output={payload!r}",
+        )
+    assert isinstance(state, dict)
+    if "Running" not in state:
+        return (
+            None,
+            "Docker inspect returned valid JSON with the wrong shape at State.Running: "
+            f"Running is missing; output={payload!r}",
+        )
+    running = state["Running"]
+    if not isinstance(running, bool):
+        return (
+            None,
+            "Docker inspect returned valid JSON with the wrong shape at State.Running: "
+            f"Running is not a boolean; output={payload!r}",
+        )
+    return running, None
+
+
+def _remove_stopped_container(name: str, prefix: str = "") -> str:
+    """Remove an already stopped container and report only a checked removal result."""
+    removed, removed_outcome = _run_cleanup_docker(["docker", "rm", name])
+    context = f"{prefix}; " if prefix else ""
+    if removed is not None and removed.returncode == 0:
+        return f"{context}stopped container removed; state files preserved"
+    if removed is not None and _docker_inspect_reports_container_absence(name, removed):
+        return f"{context}container is already absent"
+    return (
+        f"{context}stopped container removal is indeterminate ({removed_outcome}); "
+        "state files preserved"
+    )
+
+
+def _force_stop_and_remove(
+    name: str,
+    reason: str,
+    timeout: int,
+    *,
+    graceful_note: str = "",
+) -> str:
+    """Attempt kill and rm once, reporting every command outcome before any success claim."""
+    killed, killed_outcome = _run_cleanup_docker(["docker", "kill", name])
+    deadline = time.monotonic() + timeout
+    state_outcome = "indeterminate"
+    state_outcome_text = "no post-force-stop inspect completed before the deadline"
+    while time.monotonic() < deadline:
+        inspected, inspected_outcome = _run_cleanup_docker(
+            _docker_container_inspect_argv(name, "--format", "{{json .State}}")
+        )
+        if inspected is None:
+            state_outcome = "indeterminate"
+            state_outcome_text = f"container state is indeterminate; {inspected_outcome}"
+            break
+        if inspected.returncode:
+            if _docker_inspect_reports_container_absence(name, inspected):
+                state_outcome = "absent"
+            else:
+                state_outcome = "indeterminate"
+                state_outcome_text = (
+                    f"container state is indeterminate; {inspected_outcome}"
+                )
+            if state_outcome == "absent":
+                state_outcome_text = inspected_outcome
+            break
+        running, shape_problem = _docker_inspect_running(
+            inspected.stdout, state_only=True
+        )
+        if shape_problem is not None:
+            state_outcome = "indeterminate"
+            state_outcome_text = (
+                f"container state is indeterminate; {inspected_outcome}; {shape_problem}"
+            )
+            break
+        if running is False:
+            state_outcome = "stopped"
+            state_outcome_text = f"{inspected_outcome}; State.Running is false"
+            break
+        state_outcome = "running"
+        state_outcome_text = f"{inspected_outcome}; State.Running is true"
+        time.sleep(1)
+
+    removed, removed_outcome = _run_cleanup_docker(["docker", "rm", name])
+    removed_absent = (
+        removed is not None and _docker_inspect_reports_container_absence(name, removed)
+    )
+    if removed is not None and removed.returncode == 0:
+        removal_evidence = "docker rm exited 0"
+    elif removed_absent:
+        removal_evidence = "docker rm reporting the container absent"
+    elif state_outcome == "absent":
+        removal_evidence = "Docker inspect reporting the container absent"
+    else:
+        removal_evidence = None
+    details = [
+        f"cleanup reason: {reason}",
+        killed_outcome,
+        state_outcome_text,
+        removed_outcome,
+    ]
+    if graceful_note:
+        details.insert(1, f"graceful phase: {graceful_note}")
+    detail = "; ".join(details)
+    if removal_evidence is not None and killed is not None and killed.returncode == 0:
+        stop_summary = (
+            f"guest force-stopped ({graceful_note})"
+            if graceful_note
+            else "guest force-stopped"
+        )
+        return (
+            f"{stop_summary}; container absence confirmed by {removal_evidence} ({detail}); "
+            "state files preserved"
+        )
+    if removal_evidence is not None:
+        return (
+            f"container absence confirmed by {removal_evidence} after an unsuccessful "
+            f"docker kill ({detail}); "
+            "state files preserved"
+        )
+    # Keep the established force-stop failure wording; it is not a shared suffix
+    # of the stopped-container branch's diagnostic.
+    return (
+        f"container cleanup is indeterminate and removal was not confirmed ({detail}); "
+        "state files preserved"
+    )
+
+
 def cleanup_failed_start(name: str, state_dir: Path, timeout: int = STOP_TIMEOUT_SECONDS) -> str:
     """Stop the container of a failed start: graceful first, then a bounded force-stop.
 
@@ -1544,19 +1787,36 @@ def cleanup_failed_start(name: str, state_dir: Path, timeout: int = STOP_TIMEOUT
     graceful path is not always available: a placement or network-identity failure
     can be detected before QMP is usable, and a guest with no working logind
     ignores ACPI entirely. So the graceful attempt is bounded, and anything still
-    running afterwards is force-stopped. The container is removed either way, and
-    the disk and firmware state are always preserved.
+    running afterwards is force-stopped. Cleanup checks every kill and removal
+    result before claiming success, and the disk and firmware state are always
+    preserved.
+
+    Only Docker's exact container-absence diagnostic counts as absent. If an
+    inspect result is indeterminate, cleanup attempts both kill and removal and
+    returns the command diagnostics rather than claiming that no guest exists.
     """
-    inspected = docker_run(["docker", "inspect", name, "--format", "{{json .}}"], check=False)
+    inspected, inspected_outcome = _run_cleanup_docker(
+        _docker_container_inspect_argv(name, "--format", "{{json .}}"),
+    )
+    if inspected is None:
+        return _force_stop_and_remove(
+            name, f"initial Docker inspect was indeterminate ({inspected_outcome})", timeout
+        )
     if inspected.returncode:
-        return "container is already absent"
-    try:
-        item = json.loads(inspected.stdout)
-    except json.JSONDecodeError:
-        return "container remains for inspection; Docker inspect output was malformed"
-    if not item.get("State", {}).get("Running"):
-        docker_run(["docker", "rm", name], check=False)
-        return "stopped container removed; state files preserved"
+        if _docker_inspect_reports_container_absence(name, inspected):
+            return "container is already absent"
+        return _force_stop_and_remove(
+            name, f"initial Docker inspect was indeterminate ({inspected_outcome})", timeout
+        )
+    running, shape_problem = _docker_inspect_running(inspected.stdout, state_only=False)
+    if shape_problem is not None:
+        return _force_stop_and_remove(
+            name,
+            f"initial Docker inspect was indeterminate ({inspected_outcome}; {shape_problem})",
+            timeout,
+        )
+    if running is False:
+        return _remove_stopped_container(name)
     socket_path = state_dir / "qmp.sock"
     graceful_note = ""
     if not socket_path.exists():
@@ -1572,32 +1832,35 @@ def cleanup_failed_start(name: str, state_dir: Path, timeout: int = STOP_TIMEOUT
     else:
         deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        inspected = docker_run(["docker", "inspect", name, "--format", "{{json .State}}"], check=False)
-        if inspected.returncode == 0:
-            try:
-                if not json.loads(inspected.stdout).get("Running"):
-                    docker_run(["docker", "rm", name], check=False)
-                    return "guest shut down gracefully; stopped container removed; state files preserved"
-            except json.JSONDecodeError:
-                pass
-        time.sleep(1)
-    # Bounded graceful attempt is over and the guest is still up: force-stop the
-    # exact managed container, then remove it. State files are never touched.
-    docker_run(["docker", "kill", name], check=False)
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        inspected = docker_run(["docker", "inspect", name, "--format", "{{json .State}}"], check=False)
+        inspected, inspected_outcome = _run_cleanup_docker(
+            _docker_container_inspect_argv(name, "--format", "{{json .State}}")
+        )
+        if inspected is None:
+            graceful_note = (
+                "Docker inspect during graceful shutdown was indeterminate: "
+                f"{inspected_outcome}"
+            )
+            break
         if inspected.returncode:
-            return "container is already absent"
-        try:
-            if not json.loads(inspected.stdout).get("Running"):
-                docker_run(["docker", "rm", name], check=False)
-                reason = f" ({graceful_note})" if graceful_note else " after the graceful timeout"
-                return f"guest force-stopped{reason}; stopped container removed; state files preserved"
-        except json.JSONDecodeError:
-            pass
+            if _docker_inspect_reports_container_absence(name, inspected):
+                return "container is already absent"
+            graceful_note = (
+                "Docker inspect during graceful shutdown was indeterminate: "
+                f"{inspected_outcome}"
+            )
+            break
+        running, shape_problem = _docker_inspect_running(inspected.stdout, state_only=True)
+        if shape_problem is not None:
+            graceful_note = (
+                "Docker inspect during graceful shutdown was indeterminate: "
+                f"{inspected_outcome}; {shape_problem}"
+            )
+            break
+        if running is False:
+            return _remove_stopped_container(name, "guest shut down gracefully")
         time.sleep(1)
-    return f"container {name} remains running after a force-stop request; it must be removed by hand"
+    reason = "graceful shutdown did not complete before the timeout"
+    return _force_stop_and_remove(name, reason, timeout, graceful_note=graceful_note)
 
 
 def validate_name(value: str) -> None:
@@ -1727,8 +1990,214 @@ def container_labels(name: str) -> dict[str, str]:
     return item.get("Config", {}).get("Labels") or {}
 
 
+def _state_directory_from_fd(fd: int) -> Path:
+    """The resolved directory path named by an open directory descriptor."""
+    return Path(os.readlink(f"/proc/self/fd/{fd}"))
+
+
+def _state_identity_payload(nonce_hex: str) -> bytes:
+    return json.dumps(
+        {"format": STATE_IDENTITY_FORMAT, "nonce": nonce_hex},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8") + b"\n"
+
+
+def _state_identity_from_fd(fd: int) -> str:
+    """Return the versioned label derived from the nonce held by ``fd``.
+
+    Device and inode are deliberately absent: filesystems reuse them after a
+    directory is deleted. The nonce belongs to the guest's state directory and
+    survives a rename; it is opened relative to this descriptor so directory
+    replacement cannot redirect the read.
+
+    A copy, reflink or hard link of this identity file in another directory,
+    including a replacement at the same pathname, reproduces the same label.
+    That state-file copy remains the documented VML-BL-36 residual.
+    """
+    opened = os.fstat(fd)
+    if not stat.S_ISDIR(opened.st_mode):
+        raise NotADirectoryError(
+            errno.ENOTDIR, "not a directory", _state_directory_from_fd(fd)
+        )
+    try:
+        identity_fd = os.open(
+            STATE_IDENTITY_FILENAME,
+            os.O_RDONLY | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0),
+            dir_fd=fd,
+        )
+    except FileNotFoundError as exc:
+        raise StateIdentityMissing(
+            f"state directory {_state_directory_from_fd(fd)} has no versioned identity "
+            f"file {STATE_IDENTITY_FILENAME}; a legacy or unversioned state directory needs "
+            "--resume --adopt-unversioned-state after its old container is removed"
+        ) from exc
+    except OSError as exc:
+        raise StateIdentityError(
+            f"cannot read versioned identity file {STATE_IDENTITY_FILENAME} in "
+            f"{_state_directory_from_fd(fd)}: {exc}"
+        ) from exc
+    try:
+        metadata = os.fstat(identity_fd)
+        if not stat.S_ISREG(metadata.st_mode):
+            raise StateIdentityError(
+                f"{STATE_IDENTITY_FILENAME} in {_state_directory_from_fd(fd)} is not a regular file"
+            )
+        if metadata.st_size > STATE_IDENTITY_MAX_BYTES:
+            raise StateIdentityError(
+                f"{STATE_IDENTITY_FILENAME} in {_state_directory_from_fd(fd)} is larger than "
+                f"{STATE_IDENTITY_MAX_BYTES} bytes"
+            )
+        raw = os.read(identity_fd, STATE_IDENTITY_MAX_BYTES + 1)
+    finally:
+        os.close(identity_fd)
+    try:
+        payload = json.loads(raw)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise StateIdentityError(
+            f"{STATE_IDENTITY_FILENAME} in {_state_directory_from_fd(fd)} is not valid "
+            f"{STATE_IDENTITY_FORMAT} JSON"
+        ) from exc
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != {"format", "nonce"}
+        or payload.get("format") != STATE_IDENTITY_FORMAT
+        or not isinstance(payload.get("nonce"), str)
+        or STATE_IDENTITY_NONCE_PATTERN.fullmatch(payload["nonce"]) is None
+    ):
+        raise StateIdentityError(
+            f"{STATE_IDENTITY_FILENAME} in {_state_directory_from_fd(fd)} is not a valid "
+            f"{STATE_IDENTITY_FORMAT} record"
+        )
+    digest = hashlib.sha256(STATE_IDENTITY_LABEL_DOMAIN + bytes.fromhex(payload["nonce"])).hexdigest()
+    return f"{STATE_IDENTITY_LABEL_VERSION}:{digest}"
+
+
+def _write_all(fd: int, payload: bytes) -> None:
+    while payload:
+        written = os.write(fd, payload)
+        if written <= 0:
+            raise OSError(errno.EIO, "short write")
+        payload = payload[written:]
+
+
+def _create_state_identity_from_fd(fd: int, *, allow_existing_state: bool) -> str:
+    """Create the nonce atomically in ``fd`` and return its v2 label."""
+    opened = os.fstat(fd)
+    if not stat.S_ISDIR(opened.st_mode):
+        raise NotADirectoryError(
+            errno.ENOTDIR, "not a directory", _state_directory_from_fd(fd)
+        )
+    try:
+        return _state_identity_from_fd(fd)
+    except StateIdentityMissing:
+        pass
+    if not allow_existing_state and os.listdir(fd):
+        raise StateIdentityMissing(
+            f"state directory {_state_directory_from_fd(fd)} is not empty and has no "
+            f"versioned identity file {STATE_IDENTITY_FILENAME}; a legacy state directory "
+            "needs --resume --adopt-unversioned-state after its old container is removed"
+        )
+
+    nonce_hex = secrets.token_hex(32)
+    temporary_name = f".{STATE_IDENTITY_FILENAME}.{secrets.token_hex(8)}.partial"
+    temporary_fd = os.open(
+        temporary_name,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+        dir_fd=fd,
+    )
+    published = False
+    try:
+        os.fchmod(temporary_fd, 0o600)
+        _write_all(temporary_fd, _state_identity_payload(nonce_hex))
+        os.fsync(temporary_fd)
+        os.close(temporary_fd)
+        temporary_fd = -1
+        try:
+            os.link(
+                temporary_name,
+                STATE_IDENTITY_FILENAME,
+                src_dir_fd=fd,
+                dst_dir_fd=fd,
+                follow_symlinks=False,
+            )
+            published = True
+        except FileExistsError:
+            # Another starter published first. Its nonce, not this candidate, is authoritative.
+            pass
+        os.fsync(fd)
+    finally:
+        if temporary_fd >= 0:
+            os.close(temporary_fd)
+        try:
+            os.unlink(temporary_name, dir_fd=fd)
+        except FileNotFoundError:
+            pass
+    if not published:
+        return _state_identity_from_fd(fd)
+    return _state_identity_from_fd(fd)
+
+
+def initialize_state_identity(path: Path, *, allow_existing_state: bool = False) -> str:
+    """Read a state directory's v2 identity, creating its versioned nonce when absent.
+
+    Creation is allowed for a new empty state directory. An existing non-empty
+    directory is adopted only by the explicit migration path, which has already
+    required the old container to be removed.
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        return _create_state_identity_from_fd(fd, allow_existing_state=allow_existing_state)
+    finally:
+        os.close(fd)
+
+
 def state_identity(path: Path) -> str:
-    return hashlib.sha256(str(path.resolve(strict=True)).encode()).hexdigest()
+    """Read the versioned nonce identity of the directory named by ``path``.
+
+    This never creates or repairs identity. A caller that first prepares a state
+    directory uses ``initialize_state_identity`` instead.
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        return _state_identity_from_fd(fd)
+    finally:
+        os.close(fd)
+
+
+def state_label_kind(value: object) -> str:
+    """Classify a stored state label as ``versioned``, ``legacy`` or ``invalid``."""
+    if not isinstance(value, str):
+        return "invalid"
+    if STATE_IDENTITY_LABEL_PATTERN.fullmatch(value):
+        return "versioned"
+    if LEGACY_STATE_IDENTITY_LABEL_PATTERN.fullmatch(value):
+        return "legacy"
+    return "invalid"
+
+
+def require_versioned_state_label(
+    profile: VmProfile, name: str, labels: Mapping[str, str]
+) -> str:
+    """Return a current v2 state label, refusing legacy and malformed labels explicitly."""
+    value = labels.get(profile.state_label)
+    kind = state_label_kind(value)
+    if kind == "legacy":
+        raise StateIdentityError(
+            f"container {name!r} carries legacy or unversioned state label {value!r}; "
+            "that label cannot establish the state directory's identity. If it is running, "
+            "finish the live operation and stop it with the launcher that created it; then "
+            "remove the stopped container with `destroy` and run "
+            "`start --resume --adopt-unversioned-state` to create a versioned "
+            f"{STATE_IDENTITY_FILENAME} nonce in the preserved state directory"
+        )
+    if kind != "versioned":
+        raise StateIdentityError(
+            f"container {name!r} carries an invalid {profile.product} state label {value!r}; "
+            f"expected {STATE_IDENTITY_LABEL_VERSION}:<64 lowercase hex digits>"
+        )
+    return value
 
 
 def select_disk_format(profile: VmProfile, base_disk: Path, requested: str | None) -> str:
@@ -2605,10 +3074,13 @@ def docker_create_argv(
 
 def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
     plain_host = bool(getattr(args, "plain_host", False))
+    adopt_unversioned_state = bool(getattr(args, "adopt_unversioned_state", False))
     if plain_host:
         validate_plain_host_name(args.name)
     else:
         validate_name(args.name)
+    if adopt_unversioned_state and not args.resume:
+        raise RunnerError("--adopt-unversioned-state is valid only with --resume")
     require_registered_profile(profile)
     validate_max_concurrent_guests(args.max_concurrent_guests, profile.max_concurrent_guests)
     host_ports = host_ports_from_args(profile, args)
@@ -2675,13 +3147,46 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
         raise RunnerError(f"state directory is not a directory: {state_dir}")
     if not os.access(state_dir, os.W_OK | os.X_OK):
         raise RunnerError(f"state directory is not writable: {state_dir}")
-    with qmp_socket_address(state_dir / "qmp.sock"):
-        pass
-    state_hash = state_identity(state_dir)
-
     network_identity = inspect_network(network)
     if plain_host:
         validate_plain_host_network_identity(network, *network_identity)
+    # A path that creates a nonce must first establish that this exact container
+    # name is absent. Reuse that one result below instead of checking again.
+    creates_state_identity = not args.resume or adopt_unversioned_state
+    container_absent = _docker_container_absent(args.name)
+    if creates_state_identity and not container_absent:
+        if adopt_unversioned_state:
+            labels = container_labels(args.name)
+            if labels.get(profile.vm_label) == profile.label_value:
+                raise RunnerError(
+                    f"cannot adopt state identity while managed container {args.name!r} still exists; "
+                    "finish and stop it with the launcher that created it, remove the stopped "
+                    "container with `destroy`, then retry"
+                )
+            raise RunnerError(
+                f"cannot adopt state identity while Docker container {args.name!r} exists; "
+                "remove the container and retry"
+            )
+        labels = container_labels(args.name)
+        if labels.get(profile.vm_label) != profile.label_value:
+            raise RunnerError(f"container name {args.name!r} is owned by another workload")
+        raise RunnerError(
+            f"Docker container {args.name!r} already exists; a fresh start cannot create "
+            "a state identity until that container is removed; use --resume only with "
+            "the state directory recorded by that container"
+        )
+    with qmp_socket_address(state_dir / "qmp.sock"):
+        pass
+    try:
+        if args.resume and adopt_unversioned_state:
+            state_hash = initialize_state_identity(state_dir, allow_existing_state=True)
+        elif args.resume:
+            state_hash = state_identity(state_dir)
+        else:
+            state_hash = initialize_state_identity(state_dir)
+    except StateIdentityError as exc:
+        raise RunnerError(str(exc)) from exc
+
     selected_image_id = image_id(image)
     if plain_host:
         # The local Docker daemon sees the same namespace as this process.
@@ -2737,7 +3242,7 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
             allow_readonly_media_omission=readonly_media is None,
             allow_config_disk_omission=config_disk is None,
         )
-    elif any(state_dir.iterdir()):
+    elif any(path.name != STATE_IDENTITY_FILENAME for path in state_dir.iterdir()):
         raise RunnerError(f"state directory is not empty; use a fresh directory or --resume: {state_dir}")
 
     if plain_host:
@@ -2767,10 +3272,11 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
         "memory-check=current-usage-plus-next-guest-cap",
         flush=True,
     )
-    existing = docker_run(["docker", "inspect", args.name], check=False)
-    if existing.returncode == 0:
+    if not container_absent:
         labels = container_labels(args.name)
-        if labels.get(profile.vm_label) != profile.label_value or labels.get(profile.state_label) != state_hash:
+        if labels.get(profile.vm_label) != profile.label_value:
+            raise RunnerError(f"container name {args.name!r} is owned by another workload")
+        if require_versioned_state_label(profile, args.name, labels) != state_hash:
             raise RunnerError(f"container name {args.name!r} is owned by another workload")
         item = docker_inspect(args.name)
         if item.get("State", {}).get("Running"):
@@ -2921,15 +3427,80 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
     return 0
 
 
-def describe_state_disk(state_dir: Path) -> tuple[str | None, Path | None]:
+def describe_state_disk(
+    state_dir: Path, *, dir_fd: int | None = None
+) -> tuple[str | None, Path | None]:
     """The guest disk a state directory holds: ("raw", disk.raw), ("qcow2", overlay) or (None, None)."""
+
+    def is_file(name: str) -> bool:
+        if dir_fd is None:
+            return (state_dir / name).is_file()
+        try:
+            return stat.S_ISREG(os.stat(name, dir_fd=dir_fd).st_mode)
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise RunnerError(f"cannot inspect state directory {state_dir}: {exc}") from exc
+
     raw = state_dir / RAW_DISK_NAME
     overlay = state_dir / QCOW2_OVERLAY_NAME
-    if raw.is_file():
+    if is_file(RAW_DISK_NAME):
         return "raw", raw
-    if overlay.is_file():
+    if is_file(QCOW2_OVERLAY_NAME):
         return "qcow2", overlay
     return None, None
+
+
+def _state_directory_mismatch(container: str, supplied: object, resolved: Path) -> str:
+    return (
+        f"state directory does not match container {container!r}: "
+        f"supplied path {supplied!r}, resolved path {resolved}"
+    )
+
+
+def _open_status_state_directory(state_path: object) -> tuple[int, Path]:
+    """Open the supplied state directory exactly once and describe that descriptor."""
+    opened_path = Path(state_path)
+    try:
+        fd = os.open(opened_path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except FileNotFoundError as exc:
+        raise RunnerError(f"state directory is missing: {state_path}") from exc
+    except NotADirectoryError as exc:
+        try:
+            resolved = opened_path.resolve(strict=True)
+        except OSError:
+            raise RunnerError(f"cannot inspect state directory {state_path}: {exc}") from exc
+        raise RunnerError(f"state directory is not a directory: {resolved}") from exc
+    except OSError as exc:
+        raise RunnerError(f"cannot inspect state directory {state_path}: {exc}") from exc
+    try:
+        return fd, _state_directory_from_fd(fd)
+    except OSError as exc:
+        os.close(fd)
+        raise RunnerError(f"cannot inspect state directory {state_path}: {exc}") from exc
+
+
+def _require_state_path_names_fd(
+    state_path: object, state_dir: Path, state_fd: int, container: str
+) -> None:
+    """Require the supplied pathname to still name the held directory.
+
+    Device and inode are a transient same-object witness, not the durable
+    identity: the open descriptor keeps the original inode allocated for this
+    comparison, so the filesystem cannot reuse it for a replacement here.
+    """
+    try:
+        named = os.stat(state_path)
+    except OSError as exc:
+        if isinstance(exc, FileNotFoundError):
+            raise RunnerError(_state_directory_mismatch(container, state_path, state_dir)) from exc
+        raise RunnerError(f"cannot inspect state directory {state_path}: {exc}") from exc
+    opened = os.fstat(state_fd)
+    if (
+        not stat.S_ISDIR(named.st_mode)
+        or (named.st_dev, named.st_ino) != (opened.st_dev, opened.st_ino)
+    ):
+        raise RunnerError(_state_directory_mismatch(container, state_path, state_dir))
 
 
 def cmd_status(profile: VmProfile, args: argparse.Namespace) -> int:
@@ -2937,6 +3508,9 @@ def cmd_status(profile: VmProfile, args: argparse.Namespace) -> int:
     item = docker_inspect(args.name)
     labels = item.get("Config", {}).get("Labels") or {}
     require_managed_labels(profile, args.name, labels)
+    state_path = getattr(args, "state_dir", None)
+    if state_path is None:
+        raise RunnerError("status requires a state directory")
     state = item.get("State", {})
     result: dict[str, Any] = {
         "container": args.name,
@@ -2951,20 +3525,40 @@ def cmd_status(profile: VmProfile, args: argparse.Namespace) -> int:
         "published_ports": published_ports_from_inspect(item),
         "qmp_state": None,
     }
-    state_path = getattr(args, "state_dir", None)
-    if state_path:
-        disk_format, disk_file = describe_state_disk(Path(state_path))
+    state_fd, state_dir = _open_status_state_directory(state_path)
+    try:
+        state_label = require_versioned_state_label(profile, args.name, labels)
+
+        def current_identity() -> str:
+            try:
+                return _state_identity_from_fd(state_fd)
+            except StateIdentityError as exc:
+                raise RunnerError(
+                    _state_directory_mismatch(args.name, state_path, state_dir)
+                    + f"; {exc}"
+                ) from exc
+
+        _require_state_path_names_fd(state_path, state_dir, state_fd, args.name)
+        if state_label != current_identity():
+            raise RunnerError(_state_directory_mismatch(args.name, state_path, state_dir))
+        disk_format, disk_file = describe_state_disk(state_dir, dir_fd=state_fd)
+        if state_label != current_identity():
+            raise RunnerError(_state_directory_mismatch(args.name, state_path, state_dir))
+        _require_state_path_names_fd(state_path, state_dir, state_fd, args.name)
         if disk_file is not None:
             result["disk_format"] = disk_format
             result["disk_file"] = str(disk_file)
-    if state.get("Running"):
-        state_dir = Path(args.state_dir).resolve(strict=True)
-        if labels.get(profile.state_label) != state_identity(state_dir):
-            raise RunnerError(f"state directory does not match container {args.name!r}")
-        qmp_status = qmp_command(state_dir / "qmp.sock", "query-status")
-        result["qmp_status"] = qmp_status
-        if isinstance(qmp_status, Mapping) and isinstance(qmp_status.get("status"), str):
-            result["qmp_state"] = qmp_status["status"]
+        if state.get("Running"):
+            descriptor_socket = Path(f"/proc/self/fd/{state_fd}/qmp.sock")
+            qmp_status = qmp_command(descriptor_socket, "query-status")
+            if state_label != current_identity():
+                raise RunnerError(_state_directory_mismatch(args.name, state_path, state_dir))
+            _require_state_path_names_fd(state_path, state_dir, state_fd, args.name)
+            result["qmp_status"] = qmp_status
+            if isinstance(qmp_status, Mapping) and isinstance(qmp_status.get("status"), str):
+                result["qmp_state"] = qmp_status["status"]
+    finally:
+        os.close(state_fd)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 
@@ -2978,7 +3572,7 @@ def cmd_stop(profile: VmProfile, args: argparse.Namespace) -> int:
         print(f"[stopped] {args.name} is already {item.get('State', {}).get('Status')}")
         return 0
     state_dir = Path(args.state_dir).resolve(strict=True)
-    if labels.get(profile.state_label) != state_identity(state_dir):
+    if require_versioned_state_label(profile, args.name, labels) != state_identity(state_dir):
         raise RunnerError(f"state directory does not match container {args.name!r}")
     qmp_command(state_dir / "qmp.sock", "system_powerdown")
     deadline = time.monotonic() + STOP_TIMEOUT_SECONDS
@@ -3005,7 +3599,7 @@ def cmd_terminate_paused(profile: VmProfile, args: argparse.Namespace) -> int:
         return 0
 
     state_dir = Path(args.state_dir).resolve(strict=True)
-    if labels.get(profile.state_label) != state_identity(state_dir):
+    if require_versioned_state_label(profile, args.name, labels) != state_identity(state_dir):
         raise RunnerError(f"state directory does not match container {args.name!r}")
     status = qmp_command(state_dir / "qmp.sock", "query-status")
     if not isinstance(status, dict) or status.get("running") is not False:
@@ -3052,7 +3646,7 @@ def cmd_force_stop(profile: VmProfile, args: argparse.Namespace) -> int:
         return 0
 
     state_dir = Path(args.state_dir).resolve(strict=True)
-    if labels.get(profile.state_label) != state_identity(state_dir):
+    if require_versioned_state_label(profile, args.name, labels) != state_identity(state_dir):
         raise RunnerError(f"state directory does not match container {args.name!r}")
 
     # Unlike `terminate-paused` this verb deliberately does NOT require QMP to
@@ -3093,7 +3687,7 @@ def cmd_quit(profile: VmProfile, args: argparse.Namespace) -> int:
         print(f"[aborted] {args.name} is already {item.get('State', {}).get('Status')}")
         return 0
     state_dir = Path(args.state_dir).resolve(strict=True)
-    if labels.get(profile.state_label) != state_identity(state_dir):
+    if require_versioned_state_label(profile, args.name, labels) != state_identity(state_dir):
         raise RunnerError(f"state directory does not match container {args.name!r}")
     qmp_quit(state_dir / "qmp.sock")
     deadline = time.monotonic() + STOP_TIMEOUT_SECONDS
@@ -3133,7 +3727,7 @@ def cmd_rebind_media(profile: VmProfile, args: argparse.Namespace) -> int:
         item = docker_inspect(args.name)
         labels = item.get("Config", {}).get("Labels") or {}
         require_managed_labels(profile, args.name, labels)
-        if labels.get(profile.state_label) == state_identity(state_dir):
+        if require_versioned_state_label(profile, args.name, labels) == state_identity(state_dir):
             raise RunnerError(
                 f"container {args.name!r} still references this state directory; "
                 "stop the guest and destroy its stopped container before rebinding media"
@@ -3148,7 +3742,12 @@ def cmd_rebind_media(profile: VmProfile, args: argparse.Namespace) -> int:
 
 
 def guests_running_on_state_dir(state_dir: Path) -> list[str]:
-    """Names of running managed guests (any known profile) that use this state directory."""
+    """Names of running managed guests that provably use this state directory.
+
+    A legacy or malformed state label is unclassifiable: it may name this
+    directory's old path-only digest, so it can never be folded into an empty
+    result. Refusing is what keeps disk promotion fail-closed.
+    """
     identity = state_identity(state_dir)
     seen: set[str] = set()
     names: list[str] = []
@@ -3160,8 +3759,28 @@ def guests_running_on_state_dir(state_dir: Path) -> list[str]:
             seen.add(container_id)
             item = docker_inspect(container_id)
             labels = item.get("Config", {}).get("Labels") or {}
-            if identity in labels.values():
-                names.append(item.get("Name", "").lstrip("/") or container_id)
+            name = item.get("Name", "").lstrip("/") or container_id
+            state_values = [
+                (key, value)
+                for key, value in labels.items()
+                if key.endswith(".state-dir-sha256")
+            ]
+            if not state_values:
+                raise StateIdentityError(
+                    f"cannot classify running managed guest {name!r}: it has no state-label value; "
+                    f"refusing operations on {state_dir}"
+                )
+            for key, value in state_values:
+                if state_label_kind(value) != "versioned":
+                    raise StateIdentityError(
+                        f"cannot classify running managed guest {name!r}: its state label "
+                        f"{key}={value!r} is legacy or invalid. Refusing operations on {state_dir}; "
+                        "finish and remove the old container, then recreate it with a versioned "
+                        "state-directory nonce"
+                    )
+                if value == identity:
+                    names.append(name)
+                    break
     return names
 
 
@@ -3605,6 +4224,15 @@ def build_parser(
         help=(
             "raw base only: when the reflink clone is impossible (base and state directory not on one "
             "btrfs filesystem), copy the whole file instead of failing"
+        ),
+    )
+    start.add_argument(
+        "--adopt-unversioned-state",
+        action="store_true",
+        help=(
+            "with --resume only: after the old labeled container has been removed, create the "
+            "state directory's versioned nonce and recreate the container; the old path-only "
+            "label is never accepted as identity"
         ),
     )
     start.add_argument("--ovmf-code", required=True, help="local OVMF_CODE_4M.fd source file")
