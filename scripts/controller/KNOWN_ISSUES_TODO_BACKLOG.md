@@ -5760,6 +5760,49 @@ path, `6f187a4cc`), `hooks/ctx-hooks.py` (`resolve_plan_role`, `resolve_handoff`
   change).
 - Mutant-proven: restoring `return "main","default"` turns the new tests RED.
 
+**PROGRESS 2026-12-23 (item (b) DONE, and the carrier path was found broken).**
+- **The documented recovery path did not work.** Item (a) shipped a RECORDED-ROLE carrier and
+  told controllers to get one by running `ctl-session-dir.sh <role>`. MEASURED: that script
+  created directories and wrote NO role record, so a controller who followed the advice exactly
+  still resolved NO role at the next compaction. Two halves, both fixed (`989cab296`): it now
+  writes `<sessions>/<id>/role`, and its DEFAULT id is `CLAUDE_CODE_SESSION_ID` -- the id the hook
+  actually receives in its JSON -- instead of a generated `<role>-<stamp>-<pid>` the hook never
+  asks for. A path-shaped role writes no record (a refused record looks like a working one).
+  Mutant-proven: both new assertions go RED on the pre-fix script.
+- **(b) role enumerations no longer EXCLUDE `main` by name.** `ctx-hooks:derived_project_roles`,
+  `ctl-hygiene:controller_roles`, `resume-read:role_names` and `ctl new`'s refusal all keyed on
+  the NAME. All four now ask the FILE question (`STATE.md` readable, regular, non-symlink) that
+  `project_role` already asked. `role_roots` dropped its `["main"] +` prepend, which was the
+  same exception maintained in a second function. `--prime main` is allowed for the same reason:
+  `read_prime` prints WHAT EXISTS vs WHAT IS MISSING and never a PRIME or handover's content.
+  Witnesses: a `main` WITH `STATE.md` IS enumerated / scanned / creatable, and a `main` WITHOUT
+  one is not -- asserted both ways so "unconditional" cannot pass. Mutant-proven in ctx-hooks and
+  ctl-hygiene. NO estate behaviour changes today: main's directory has no STATE.md (measured).
+- **A third defect, found while reading the suite's one FAIL: `test-ctl-doctor.sh` was ALREADY
+  red at HEAD.** Two assertions pinned the pre-migration ROOT `state/HANDOFF.md`; hygiene stopped
+  reporting that path when step 2 moved a role's handover beside its `STATE.md`, so the fixture
+  was measuring a file no reader opens. Proven by running the test against a clean HEAD tree
+  (`git archive HEAD | tar -x`), not assumed: it fails there too. Fixed to the ROLE's path
+  (`state/main/{STATE,HANDOFF}.md`) and re-asserted. This is the same class as item (e) -- an
+  assertion that outlived the layout it described -- and it means the suite9 "69 PASS / 1 FAIL"
+  I reported had ALREADY lost a case, not merely tripped on contention.
+- **(c) SCOPED, and it is NOT a one-line array swap.** Measured the two lineups: topic-only
+  slices are `state`, `headings`, `successor`, `decision_file`; main-only are `decisions` (the
+  frozen-archive tail) and `git` (git log + worktree count). So unifying means main GAINS a STATE
+  slice, section 1-3 headings, a successor-handover read and a real `DECISIONS.md` slice, and
+  LOSES the git log and the frozen-archive tail -- unless those are re-expressed, which is the
+  actual work. Budget check: main's seven caps sum to 16,700 B against `RESUME_READ_TOTAL` 28,000
+  (it under-runs, so nothing is scaled today and there IS room), but the unified shape must sum
+  to <= ~28,500 and `test-resume-read.sh` PINS the ceiling (`TOTAL <= 28500`, Bash inline limit).
+  A `read_main` that keeps its git/frozen slices ADDS them to a shape that already nearly fills
+  the budget, so the caps would scale -- a visible change to every main read. Whoever takes this
+  must decide, as a DESIGN choice, which slices a `main` prints; it is not a mechanical edit.
+  The D1 payoff the ticket promises (hygiene starts measuring `main`'s own DECISIONS.md) follows
+  automatically once main's lineup carries `decision_file` -- `decision_roots` already asks the
+  authority rather than naming `main`.
+- **Still open:** (c) `slice_lineup`/`read_main` unification, (d) the overseer prose and ~40
+  sites, (e) the preserve-first migration of the root `HANDOFF.md` (248 KB) and `plan.yaml`.
+
 **STILL OPEN (original list, item (a) now DONE per PROGRESS above):** (a) `resolve_plan_role` must stop defaulting a carrier-less session to `main` (A3,
 CTL-161's carrier half; the recorded-role carrier lands with it); (b) role enumerations that EXCLUDE
 `main` (`ctx-hooks:derived_project_roles`, `ctl-hygiene:controller_roles`, `resume-read:role_names`,
