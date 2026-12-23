@@ -978,6 +978,14 @@ def test_marked_serial_password_shield_leaves_unrelated_tail_bytes_identical(
             len(SENTENCE) // 2,
             MARKER + "\nnote KL",
         ),
+        *(
+            (
+                (SENTENCE + "\n" + PASSWORD + "\n" + tail + "\n").encode("utf-8"),
+                2,
+                MARKER + "\n" + tail,
+            )
+            for tail in ("TABLE", "note KL", "ABOUT", "AB")
+        ),
     )
     for raw, mark_offset, expected in cases:
         serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME

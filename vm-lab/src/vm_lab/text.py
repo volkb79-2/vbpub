@@ -668,7 +668,7 @@ def redact_marked_serial_text(
         crossing = _marked_block_crossing(rendered, boundary)
 
     def finish(result: str) -> str:
-        """Excise surviving producer-password bytes from the bounded render."""
+        """Excise only the FULL producer password if it survives in the result."""
         for match in _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.finditer(rendered):
             password = match.group("password")
             if not (
@@ -680,30 +680,6 @@ def redact_marked_serial_text(
                 result = result.replace(
                     password, FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
                 )
-                continue
-            visible_password = rendered[
-                max(boundary, match.start("password")) : match.end("password")
-            ]
-            search_from = 0
-            while (marker_at := result.find(
-                FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER, search_from
-            )) >= 0:
-                fragment_at = marker_at + len(FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER)
-                while fragment_at < len(result) and result[fragment_at] in "\r\n":
-                    fragment_at += 1
-                for length in range(len(visible_password), 1, -1):
-                    fragment = visible_password[:length]
-                    if result.startswith(fragment, fragment_at):
-                        result = (
-                            result[:fragment_at]
-                            + FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
-                            + result[fragment_at + length :]
-                        )
-                        break
-                else:
-                    search_from = fragment_at
-                    continue
-                break
         return _cache_marked_result(cache, cache_key, result)
 
     result = _password_mark_result(
