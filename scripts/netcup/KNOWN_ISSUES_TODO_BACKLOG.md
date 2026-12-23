@@ -2496,6 +2496,9 @@ is less informative than the log it summarises). Not NC-80/NC-81.
 ## NC-87 — a debian-v2 bundle that advertises NO completion metadata submits with NO monitoring at all, so nothing certifies the attempt
 
 status: open (measured 2026-12-23; PRE-EXISTING on `origin/main`, NOT introduced by BL-31 r3)
+correction 2026-12-23T02:22Z (vbpub-rollback): the fail-open is a v2 LAUNCHER with no marker/
+attempt_token ASSIGNMENTS, not a bundle that merely omits the JSON fields; and presence-only-for-v2
+is REFUSED by the code while the README documents it. See CORRECTION at the end of this entry.
 2026-12-23 (vbpub-rollback controller, probe against `install-host.py` at `252d62680` and main `45027071b`)
 
 **THE OBSERVED.** `_load_custom_script_file` and `_load_custom_script_json` call
@@ -2548,3 +2551,37 @@ metadata-free path, and do not leave it undocumented either way.
 **MEASURE IT THE SAME WAY.** Build a v2 bundle, delete the `marker`/`attempt_token` assignments, omit
 the JSON fields, and inspect `_generated_attempt_contract(required=False)` and what
 `_bind_completion_attempt` returns `generated`.
+
+**CORRECTION 2026-12-23T02:22Z — measured with the producer's own `build_customscript_bundle`, and my
+first framing was WRONG about the mechanism and the open question.** Three facts, each from an
+`python3` probe against a REAL bundle (`Config(state_dir="/srv/vbpub/state", credential_mode="systemd")`):
+
+1. **The contract is parsed from the SCRIPT, not the bundle JSON.** `customscript_attempt_contract`
+   parses the launcher's own AST (`_attempt_contract_node`). So merely omitting the JSON
+   `completionMarker`/`attemptToken` fields does NOT make `required=False` return `None`: the probe
+   returned the full 3-tuple `('/var/lib/vbpub/customscript-complete', '0…0', '/srv/vbpub/state')`.
+   Functionally that is fine — the binding still happens, so no fail-open there.
+2. **The fail-open is a launcher that does not carry the assignments.** Stripping the `marker`/
+   `attempt_token`/`state_dir` assignment lines leaves the command STILL recognisable as v2
+   (`_customscript_v2_config(...) is not None` = True), and then `required=False` → `None`,
+   `required=True` → `CliFailure`. The guard at `:1718` is `if completion_marker or
+   completion_attempt_token:`, which is FALSE when nothing is advertised, so an UNRECOGNISED-but-v2
+   launcher takes `(script, None, None)`: no token, no materialization, no monitoring. That is the
+   real, narrow shape to fix: `is_v2_bundle` is known in that branch, so requiring the contract
+   unconditionally once `is_v2_bundle` is true closes it (or, for a foreign v2 launcher, refuse it).
+3. **The presence-only mode is NOT open — it is REFUSED, and the brief asked the wrong question.**
+   `README.md:841-842` tells a producer whose marker is intentionally presence-only to
+   `omit attemptToken and keep only completionMarker`. In the SAME v2 branch `:1705-1709` refuses
+   exactly that with "a presence-only marker cannot certify this attempt", and the JSON path has a
+   twin at `:2680-2693` (`marker and anchor is None and custom_script and (v2 config or contract)`).
+   So for a **debian-install-v2** bundle this documented mode is unreachable; it survives only for a
+   producer that ALSO supplies its own `customScript` (`custom_script` truthy, `:2688`). This is a
+   DOCS-vs-CODE contradiction, not a "ambiguous whether defect or documented mode". Settle it as:
+   either the README records that a v2 marker is ALWAYS token-bound (and presence-only applies only
+   to opaque producers), or `:1705-1709`/`:2680-2693` are relaxed. I would record the README —
+   BL-31's whole thesis is that a v2 marker must carry attempt identity, and `CHANGES.md:20` already
+   states presence-only markers promise no attempt identity. Do NOT relax the refusal without a
+   witness that proves a presence-only v2 marker cannot be confused with a retried attempt.
+**Relation to BL-29 (DIV2-BL-29):** the netcup poller here observes only `completionMarker`; BL-29's
+live witness needs the INSTALLED stage-two unit, not this poller. They are the same *family* (a
+consumer trusting a marker that can be absent) but are separate fixes; decide this one on its own.
