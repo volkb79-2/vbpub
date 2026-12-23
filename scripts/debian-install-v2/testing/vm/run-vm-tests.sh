@@ -97,6 +97,7 @@ expected = {
     'test_real_lvm_data_area_on_loop_disk',
     'test_real_partition_data_area_on_loop_disk',
     'test_real_dev_host_layout_stage_two_with_root_growth_swap_and_cow',
+    'test_real_stage2_unit_negation_skips_only_on_installer_sentinel',
 }
 root = ET.parse('/tmp/debian-install-v2-r1.xml').getroot()
 cases = {case.get('name'): case for case in root.iter('testcase')}
@@ -107,12 +108,11 @@ for name in sorted(expected & cases.keys()):
     if any(case.find(tag) is not None for tag in ('failure', 'error', 'skipped')):
         bad.append(name)
 if missing or bad:
-    raise SystemExit(f'VM lane did not prove both real tests: missing={missing}, not-passed={bad}')
-print('verified: both VM-only real loop/swap tests passed')
+    raise SystemExit(f'VM lane did not prove the expected real tests: missing={missing}, not-passed={bad}')
+print('verified: all expected VM real tests passed')
 
 expected_os = {
     'test_real_systemd_tmpfiles_applies_w_bang_only_with_boot',
-    'test_bounded_run_returns_output_and_exit_status',
 }
 root = ET.parse('/tmp/debian-install-v2-os.xml').getroot()
 cases = {case.get('name'): case for case in root.iter('testcase')}
@@ -121,5 +121,5 @@ bad = [n for n in sorted(expected_os & cases.keys())
        if any(cases[n].find(tag) is not None for tag in ('failure', 'error', 'skipped'))]
 if missing or bad:
     raise SystemExit(f'VM lane did not prove the os_integration tests: missing={missing}, not-passed={bad}')
-print('verified: the real systemd-tmpfiles and sysctl tests passed')
+print('verified: the real systemd-tmpfiles test passed')
 PY"

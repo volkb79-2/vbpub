@@ -5,20 +5,32 @@ swap are host-global state and must never be touched from a container or the con
 
 Each test drives the REAL stage-two steps in stage two's own order (`_apply_known_swap_shape` -> `_grow_root_to_plan` ->
 `_activate_swap_partitions` -> `_configure_data_area`) against the REAL planner on a 6 GiB sparse image that starts like the
-output of stage one: ESP, /boot and a small root, nothing else. Only the apt step and the guest's own /etc/fstab are replaced.
-Every command goes through the production HostActions allowlist (RedirectFstab is a REAL HostActions).
+output of stage one: ESP, /boot and a small root, nothing else. Only the apt step is replaced; fstab writes
+and the boot-time activation unit read a temp fstab copy. Every command goes through the production
+HostActions allowlist (RedirectFstab is a REAL HostActions).
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import subprocess
+import sys
+import textwrap
+from dataclasses import replace
+from pathlib import Path
 
 from debian_install_v2 import layout_policy as lp
 from debian_install_v2.actions import HostActions
 from debian_install_v2 import installer as installer_module
+from debian_install_v2.state import StateStore
+from debian_install_v2.templates import (
+    STAGE1_COMPLETE_MARKER,
+    STAGE2_INSTALLER_COMPLETE_SENTINEL,
+    STAGE2_SERVICE,
+)
 
 from .test_disk_policy import make_planner
 from .test_inuse_partition_editor_r1 import REAL_VM_SWAP_TEST_SKIP
@@ -39,14 +51,101 @@ def sh(*argv: str, input: str | None = None, check: bool = True) -> str:
     return done.stdout.strip()
 
 
+_STAGE2_UNIT_WORKER = textwrap.dedent(
+    """\
+    import json
+    import os
+    import traceback
+    from dataclasses import replace
+    from pathlib import Path
+
+    from debian_install_v2.state import StateStore
+    from debian_install_v2.tests.test_data_area_vm import Guest, sh
+
+
+    class _MonkeyPatch:
+        def setattr(self, target, name, value):
+            setattr(target, name, value)
+
+
+    run_dir = Path(os.environ["VBPUB_STAGE2_WITNESS_RUN_DIR"])
+    result_path = run_dir / "unit-result.json"
+    result = {"started": True}
+    guest = None
+    try:
+        guest = Guest(run_dir, _MonkeyPatch(), {"root": 1, "reserve_gb": "*"})
+        installer = guest.installer
+        config = replace(installer.config, credential_mode="systemd")
+        installer.config = config
+        state = StateStore(config.state_dir)
+        state.save_new(StateStore.new(config))
+        installer.state = state
+
+        result["stage2_complete_before_resume"] = installer.stage2_complete
+        if installer.stage2_complete:
+            raise AssertionError("caller-written stage2_done was treated as completion")
+
+        installer._stage2 = guest.stage_two
+        result["resume_returned"] = installer.resume()
+        table = guest.table()
+        result["loop"] = guest.loop
+        result["table"] = {str(number): list(geometry) for number, geometry in table.items()}
+        result["root_sectors"] = int(sh("blockdev", "--getsz", guest.root))
+        result["fs_bytes"] = int(
+            sh(
+                "sh",
+                "-c",
+                f"dumpe2fs -h {guest.root} 2>/dev/null | "
+                "awk '/^Block count:/ {c=$3} /^Block size:/ {s=$3} END {print c*s}'",
+            )
+        )
+        result["active_swaps"] = sh(
+            "swapon", "--show=NAME", "--noheadings", check=False
+        ).split()
+        result["fstab"] = guest.fstab.read_text("utf-8")
+        result["installer_sentinel_exists"] = (
+            Path(config.state_dir) / "stage2_installer_complete"
+        ).exists()
+        result["caller_marker_exists"] = (
+            Path(config.state_dir) / "stage2_done"
+        ).exists()
+        result["stage2_complete_after_resume"] = installer.stage2_complete
+        result["steps"] = guest.steps
+    except BaseException as exc:
+        result["error"] = repr(exc)
+        result["traceback"] = traceback.format_exc()
+        raise
+    finally:
+        if guest is not None:
+            guest.close()
+            result["loops_after_close"] = sh(
+                "losetup", "--list", "-O", "NAME", "--noheadings", check=False
+            ).split()
+            result["swaps_after_close"] = sh(
+                "swapon", "--show=NAME", "--noheadings", check=False
+            ).split()
+            result["root_mount_after_close"] = os.path.ismount(guest.root_mnt)
+        temporary = result_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(result, indent=2, sort_keys=True) + "\\n", "utf-8")
+        temporary.replace(result_path)
+    """
+)
+
+
 class RedirectFstab(HostActions):
-    """Real commands, but the guest's own /etc/fstab is never rewritten."""
+    """Real commands, but the guest's /etc/fstab and activator use one temp copy."""
 
     def __init__(self, fstab_copy: str):
         super().__init__(dry_run=False)
         self.fstab_copy = fstab_copy
 
     def write_file(self, path, content, mode=0o644):
+        if path == "/etc/systemd/system/vbpub-swap-activate.service":
+            content = content.replace(
+                "ExecStart=/usr/lib/vbpub/vbpub-swap-activate",
+                f"Environment=VBPUB_FSTAB={self.fstab_copy}\n"
+                "ExecStart=/usr/lib/vbpub/vbpub-swap-activate",
+            )
         super().write_file(self.fstab_copy if path == "/etc/fstab" else path, content, mode)
 
     def run(self, argv, *args, **kwargs):
@@ -139,6 +238,7 @@ class Guest:
             subprocess.run(["vgremove", "-f", "-y", vg], check=False, capture_output=True)
             subprocess.run(["pvremove", "-f", "-y", f"{self.loop}p4"], check=False, capture_output=True)
         subprocess.run(["losetup", "--detach", self.loop], check=False)
+        sh("udevadm", "settle")
 
     def table_numbers(self) -> list[int]:
         try:
@@ -308,3 +408,200 @@ def test_real_dev_host_layout_stage_two_with_root_growth_swap_and_cow(tmp_path, 
         assert guest.table() == table
     finally:
         guest.close()
+
+
+@REAL_VM_SWAP_TEST_SKIP
+def test_real_stage2_unit_negation_skips_only_on_installer_sentinel(tmp_path):
+    """The real systemd unit reruns resumed disk work beside caller stage2_done, and skips only on the installer sentinel."""
+    project_root = Path(__file__).resolve().parents[2]
+    # The lane copies the live /source tree into the guest; /source itself is a
+    # runner-container mount and is not visible to this guest pytest process.
+    source_template = Path("/source/debian_install_v2/templates.py")
+    copied_template = project_root / "debian_install_v2" / "templates.py"
+    built_template = source_template if source_template.is_file() else copied_template
+    templates_text = built_template.read_text("utf-8")
+
+    run_dir = tmp_path / "stage2-unit-witness"
+    state_dir = run_dir / "state"
+    state_dir.mkdir(parents=True)
+    installer_sentinel = state_dir / STAGE2_INSTALLER_COMPLETE_SENTINEL
+    assert not installer_sentinel.exists(), installer_sentinel
+    unfinished = StateStore.new(make_planner(run_dir).config)
+    assert unfinished["phase"] == "stage1" and unfinished["status"] == "running", unfinished
+    StateStore(str(state_dir)).save_new(unfinished)
+    (state_dir / STAGE1_COMPLETE_MARKER).touch()
+    (state_dir / "stage2_done").write_text("rc=0\n", encoding="utf-8")
+    worker = run_dir / "stage2-unit-worker.py"
+    worker.write_text(_STAGE2_UNIT_WORKER, encoding="utf-8")
+    env_file = run_dir / "witness.env"
+    env_file.write_text(
+        f"PYTHONPATH={project_root}\n"
+        f"VBPUB_STAGE2_WITNESS_RUN_DIR={run_dir}\n",
+        encoding="utf-8",
+    )
+    output = run_dir / "unit.log"
+    unit_path = Path("/etc/systemd/system/vbpub-bootstrap-stage2.service")
+    unit = STAGE2_SERVICE.format(
+        state_dir=state_dir,
+        stage1_complete_marker=STAGE1_COMPLETE_MARKER,
+        installer_complete_sentinel=STAGE2_INSTALLER_COMPLETE_SENTINEL,
+        stage2_done_marker=str(state_dir / "stage2_done"),
+        env_file=env_file,
+        python=sys.executable,
+        entrypoint=worker,
+        output=output,
+        working_directory=project_root,
+        load_credential_lines="",
+        failed_unit="vbpub-bootstrap-failed@%n.service",
+    )
+    negated_sentinel = f"ConditionPathExists=!{installer_sentinel}"
+
+    def show_properties() -> dict[str, str]:
+        lines = sh(
+            "systemctl",
+            "show",
+            "vbpub-bootstrap-stage2.service",
+            "-p",
+            "ActiveState",
+            "-p",
+            "Result",
+            "-p",
+            "ExecMainStatus",
+            "-p",
+            "ConditionResult",
+        ).splitlines()
+        return dict(line.split("=", 1) for line in lines)
+
+    def unit_diagnostics() -> str:
+        status = sh(
+            "systemctl",
+            "status",
+            "vbpub-bootstrap-stage2.service",
+            "--no-pager",
+            "--full",
+            check=False,
+        )
+        journal = sh(
+            "journalctl",
+            "-u",
+            "vbpub-bootstrap-stage2.service",
+            "-n",
+            "80",
+            "--no-pager",
+            check=False,
+        )
+        log = output.read_text("utf-8") if output.is_file() else ""
+        result = (
+            (run_dir / "unit-result.json").read_text("utf-8")
+            if (run_dir / "unit-result.json").is_file()
+            else ""
+        )
+        return f"status:\n{status}\njournal:\n{journal}\nunit log:\n{log}\nresult:\n{result}"
+
+    try:
+        unit_path.write_text(unit, encoding="utf-8")
+        subprocess.run(["systemctl", "daemon-reload"], check=True)
+
+        # The false green: caller marker alone. The production unit must execute
+        # resume(), which proceeds through the real stage-two disk vehicle.
+        started = subprocess.run(
+            ["systemctl", "start", "vbpub-bootstrap-stage2.service"],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if started.returncode:
+            raise AssertionError(unit_diagnostics())
+        properties = show_properties()
+        assert properties["ExecMainStatus"] == "0", properties
+        result_path = run_dir / "unit-result.json"
+        if not result_path.is_file():
+            raise AssertionError(unit_diagnostics())
+        first_journal = sh(
+            "journalctl",
+            "-u",
+            "vbpub-bootstrap-stage2.service",
+            "--no-pager",
+        )
+        assert "skipped, unmet condition check" not in first_journal, first_journal
+        result = json.loads(result_path.read_text("utf-8"))
+        if "error" in result:
+            raise AssertionError(result["traceback"])
+        assert result["stage2_complete_before_resume"] is False, result
+        assert result["resume_returned"] is True, result
+        table = {int(number): tuple(geometry) for number, geometry in result["table"].items()}
+        assert sorted(table) == [1, 2, 3, 4, 5, 6, 7], table
+        assert table[3] == (ROOT_START, GIB_S), table
+        assert result["root_sectors"] == GIB_S, result["root_sectors"]
+        assert abs(result["fs_bytes"] - GIB_S * 512) <= 4 * 1048576, result["fs_bytes"]
+        assert [table[n][1] for n in (4, 5, 6, 7)] == [256 * MIB] * 4, table
+        assert result["loop"] not in result["loops_after_close"], result
+        for number in (4, 5, 6, 7):
+            assert f"{result['loop']}p{number}" in result["active_swaps"], result
+        assert len(re.findall(
+            r"^PARTUUID=\S+ none swap sw,pri=.*nofail,noauto 0 0$",
+            result["fstab"],
+            re.M,
+        )) == 4, result["fstab"]
+        assert result["installer_sentinel_exists"] is True, result
+        assert result["caller_marker_exists"] is True, result
+        assert result["stage2_complete_after_resume"] is True, result
+        assert result["steps"][-1] == ["data_area", "not_needed"], result["steps"]
+        assert result["swaps_after_close"] == [], result
+        assert result["root_mount_after_close"] is False, result
+
+        # The guest was copied from the live /source tree; with a reverted unit
+        # these checks and the live worker result above go red.
+        assert templates_text.count("installer_complete_sentinel") >= 1, built_template
+        assert "ConditionPathExists=!{stage2_done_marker}" not in templates_text, built_template
+        assert "ConditionPathExists=!{state_dir}/stage2_done" not in templates_text, built_template
+        assert "ConditionPathExists=!{state_dir}/{stage2_done_marker}" not in templates_text, built_template
+        assert negated_sentinel in unit
+        assert f"ConditionPathExists=!{state_dir}/stage2_done" not in unit
+
+        # Once the installer sentinel exists, the same unit must skip before
+        # ExecStart. Keep the caller marker to prove which path is authoritative.
+        assert installer_sentinel.exists(), installer_sentinel
+        (run_dir / "unit-result.json").unlink()
+        cursor_line = sh(
+            "journalctl",
+            "-u",
+            "vbpub-bootstrap-stage2.service",
+            "-n",
+            "0",
+            "--show-cursor",
+            "--no-pager",
+        )
+        cursor = cursor_line.split("-- cursor: ", 1)[1]
+        subprocess.run(
+            ["systemctl", "reset-failed", "vbpub-bootstrap-stage2.service"],
+            check=False,
+        )
+        subprocess.run(
+            ["systemctl", "start", "vbpub-bootstrap-stage2.service"],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        properties = show_properties()
+        assert properties["ConditionResult"] == "no", properties
+        assert properties["ActiveState"] == "inactive", properties
+        assert not (run_dir / "unit-result.json").exists()
+        journal = sh(
+            "journalctl",
+            "-u",
+            "vbpub-bootstrap-stage2.service",
+            f"--after-cursor={cursor}",
+            "--no-pager",
+            check=False,
+        )
+        assert "skipped, unmet condition check" in journal, journal
+        assert negated_sentinel in journal, journal
+    finally:
+        subprocess.run(
+            ["systemctl", "disable", "vbpub-bootstrap-stage2.service"],
+            check=False,
+            capture_output=True,
+        )
+        unit_path.unlink(missing_ok=True)
+        subprocess.run(["systemctl", "daemon-reload"], check=False)
