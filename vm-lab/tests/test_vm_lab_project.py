@@ -450,3 +450,83 @@ def test_the_user_documents_carry_the_install_forms_and_the_path_recipes():
     for document in (readme, consumers, design):
         assert "VM_LAB_ADMISSION_LOCK_DIR" in document and "--lock-dir" in document
     assert "scripts/vm-lab" not in readme + consumers + design
+
+
+def test_the_user_documents_carry_the_status_directory_refusal():
+    readme = (PROJECT / "README.md").read_text()
+    consumers = (PROJECT / "docs" / "CONSUMERS.md").read_text()
+    design = (PROJECT / "docs" / "DESIGN-GUIDE.md").read_text()
+    phrases = (
+        (readme, "a path that is missing or not a directory, or one that belongs to another guest"),
+        (consumers, "a path that is missing or not a directory, or one that belongs to another guest"),
+        (
+            design,
+            "missing paths, paths that are not directories, unreadable or permission-denied "
+            "directories, or another guest's directory",
+        ),
+    )
+    for document, phrase in phrases:
+        assert phrase in " ".join(document.split()).lower(), phrase
+
+
+def test_the_user_documents_carry_the_status_permission_refusal():
+    documents = (
+        (PROJECT / "README.md").read_text(),
+        (PROJECT / "docs" / "CONSUMERS.md").read_text(),
+        (PROJECT / "docs" / "DESIGN-GUIDE.md").read_text(),
+        (REPO / "truenas" / "unchained" / "docs" / "CONSUMERS.md").read_text(),
+    )
+    for document in documents:
+        normalized = " ".join(document.split()).lower()
+        assert "unreadable or permission-denied" in normalized
+        assert "cannot inspect state directory" in normalized
+
+
+def test_the_user_documents_carry_the_status_mismatch_paths():
+    documents = (
+        (PROJECT / "README.md").read_text(),
+        (PROJECT / "docs" / "CONSUMERS.md").read_text(),
+        (PROJECT / "docs" / "DESIGN-GUIDE.md").read_text(),
+        (REPO / "truenas" / "unchained" / "docs" / "CONSUMERS.md").read_text(),
+    )
+    for document in documents:
+        normalized = " ".join(document.split()).lower()
+        assert "names both the supplied and resolved paths" in normalized
+
+
+def test_the_user_documents_carry_the_status_lifecycle_caveats():
+    documents = (
+        (PROJECT / "README.md").read_text(),
+        (PROJECT / "docs" / "CONSUMERS.md").read_text(),
+        (PROJECT / "docs" / "DESIGN-GUIDE.md").read_text(),
+    )
+    for document in documents:
+        normalized = " ".join(document.split()).lower()
+        assert "only while the container is running" in normalized
+        assert "already-stopped container takes its early return instead" in normalized
+
+
+def test_the_serial_console_documents_name_the_guest_instance_method():
+    readme = (PROJECT / "README.md").read_text()
+    guest = importlib.import_module("vm_lab.guest")
+    assert not hasattr(guest, "serial_write")
+    assert hasattr(guest.Guest, "serial_write")
+    assert "vm_lab.guest.serial_write" not in readme
+    assert "vm_lab.guest.Guest.serial_write" in readme
+
+
+def test_user_documents_pin_the_versioned_identity_migration_and_open_residual():
+    documents = (
+        (PROJECT / "README.md").read_text(),
+        (PROJECT / "docs" / "DESIGN-GUIDE.md").read_text(),
+        (PROJECT / "docs" / "CONSUMERS.md").read_text(),
+        (REPO / "truenas" / "unchained" / "docs" / "CONSUMERS.md").read_text(),
+    )
+    for document in documents:
+        normalized = " ".join(document.split())
+        assert "vm-lab-state-identity-v1" in normalized
+        assert "v2:" in normalized
+        assert "--adopt-unversioned-state" in normalized
+        assert "VML-BL-36" in normalized
+        assert "OPEN" in normalized
+        assert "copied, reflinked or hard-linked" in normalized
