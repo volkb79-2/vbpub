@@ -36,8 +36,8 @@ migration. `rollback` is LIVE — never touched until the operator says so.
 | cmru | `1b51f133-6891-457d-a531-323b611404ef` | own prime; role STATE 144 KB vs session 7.8 KB — decide |
 | rollback | `bd4e7b45-184e-48a6-9f3b-506bfdd0b2c6` | **LIVE — LAST or never** |
 | truenas | *(none)* | `RESUME-PROMPT-manual-restart.md` to refactor |
-| assay (pi) | `vbpub-assay-20261209T204625Z-573920` | 27 commits not in main; extract is the source |
-| hostobs (pi) | `vbpub-hostobs-20261128T213401Z-3581770` | 27 commits not in main; review/gate recheck |
+| assay (pi) | `vbpub-assay-20261209T204625Z-573920` | **167** commits not in main (the earlier "27" was hostobs' number carried across rows; measured on `assay-20261130_152055-v21design` head `abf9785ea`) |
+| hostobs (pi) | `vbpub-hostobs-20261128T213401Z-3581770` | 27 commits not in main (its own count); review/gate recheck |
 | core, edge, platform | *(no session given)* | role-dir roles; stale shared prime is the main defect |
 | main | `01a264ab-bb99-7119-bd56-0d96e84c45c5` | dead since 2026-11-24; frozen archive only |
 
@@ -107,7 +107,7 @@ use the bounded prose form.
 7. Retire `PROGRAM-2026-11-24/` after CTL-163 item 3.
 8. Final report + full suite + mutation suite green.
 
-## PROGRESS LEDGER (updated 2026-12-23T21:3xZ, `origin/main` = `6d30f68f9`)
+## PROGRESS LEDGER (updated 2026-12-23T22:4xZ, `origin/main` = `2d9861b30`)
 
 | step | state |
 |---|---|
@@ -118,9 +118,24 @@ use the bounded prose form.
 | 5. Codex fold-in | **INVESTIGATED + RULED**: thread delivered NL-70, landed on main; extract works via the bounded prose form. The handover block recording it is WRITTEN (#14); folding the extract text in is the remainder |
 | 6. rollback | **NOT TOUCHED** — LIVE pane `%68` |
 | 7. PROGRAM-2026-11-24 retirement | **NOT STARTED** — needs CTL-163 item 3 |
-| 8. suite green | **IN FLIGHT** — `/tmp/suite18.log`; read `^FAIL` AND the exit code |
+| 8. suite green | **RE-RUN CLEAN** (`/tmp/suite21.log`) after every fix this round; earlier runs were stopped mid-flight because they pre-dated the changes and I had edited `run-suite.sh` under them |
 | CTL-171 (new) | **FILED + FIXED** (`6d30f68f9`) — `ctl prime` shipped a guessed `docs/design/<role>/` |
-| **Blocking gap: REPOINTING** | **NO VERB CAN DO IT.** `ctl state` = `prune` only; `ctl compact` writes a whole new STATE and needs a live `--pane`. Stale authority lines in STATE can only be replaced by that role's own controller at its next compaction, or by an operator-authorised rewrite. Report it; do not improvise it. |
+| **Blocking gap: REPOINTING** | **DESIGNED, NOT BUILT** (`CTL-175`, `STATE-EDIT-AND-SELF-COMPACT.md`, commit `2d9861b30`) — was: **NO VERB CAN DO IT.** `ctl state` = `prune` only; `ctl compact` writes a whole new STATE and needs a live `--pane`. Stale authority lines in STATE can only be replaced by that role's own controller at its next compaction, or by an operator-authorised rewrite. Report it; do not improvise it. |
+
+
+### PER-ROLE MIGRATION — SIX AGENTS REPORTED (2026-12-23T22:1x–22:3xZ)
+
+| role | base | what the agent found | handoff delivered |
+|---|---|---|---|
+| core | role dir | STATE:16 "only main merges" is false (own PRIME + AGENTS.md), STATE:12/3 dead pointers; FD-074 7 commits undecided | **#1 created** (`created: true`, 3968 B) — the CTL-173 fix proven in production |
+| edge | role dir | STATE:3 "sub-controller of vbpub-main-controller" false on four claims; HANDOVER.md is frozen history, bootstrapped HANDOFF.md | #1–#4, contiguous |
+| platform | role dir | STATE:13's main socket DEAD (`kill -0` fails); 34a/29 ARE merged (STATE said not); blocks were stored OLDEST-FIRST | #67–#69, contiguous |
+| rustdesk | role dir | `operator-decisions.md` deleted 2026-12-23; plan.yaml one commit stale; HANDOFF #14's byte figure wrong | #15 + #16 erratum |
+| assay (pi) | session dir | **"27 commits not in main" is WRONG — 167**; V5b review FIX-FIRST with B1/B2 still open at the tip; no DECISIONS.md | #1 |
+| hostobs (pi) | session dir | in flight | pending |
+
+**The pi rows' "27 commits not in main" was carried across rows** (hostobs' number applied to assay).
+166/167 is measured on `assay-20261130_152055-v21design` head `abf9785ea`. GOAL:39 corrected below.
 
 Measured contaminated lines still awaiting that decision: core `STATE:16`, edge `STATE:3`,
 platform `STATE:7`+`:13`, assay `STATE:8`; plus `../PROGRAM-2026-11-24/PLAN-<role>.md` and
