@@ -138,17 +138,37 @@ readout=$(env RESUME_READ_STATE="$PREC" RESUME_READ_REPO="$ROOT/repo" \
   bash "$CONTROLLER_DIR/resume-read.sh" unprimed 2>&1) || fail 'resume-read refused the unprimed fixture'
 [[ $readout == *SHARED-FALLBACK-MARKER* ]] || fail 'an unprimed role lost its shared PRIME fallback'
 
-# --- 9. A GUESSED PATH IS NEVER SHIPPED: docs/design/<role> only when the caller stated it ------
-# MEASURED 2026-12-23 (CTL-171): the template hard-codes `docs/design/{{PROJECT}}/`, and for seven
+# --- 9. A GUESSED PATH IS NEVER SHIPPED: the owned list is the CALLER's statement only ------------
+# MEASURED 2026-12-23 (CTL-171): the template hard-coded `docs/design/{{PROJECT}}/`, and for seven
 # of the thirteen roles that directory DOES NOT EXIST (core, edge, platform, assay, ciu, truenas,
 # wp-aio and harness-audit all rendered it; none of those dirs is on disk). The verb's own help
 # promises it "never invents paths", so a successor was handed a write path it cannot use by the
-# verb that promised the opposite. Both arms are asserted: unstated => dropped, stated => kept.
+# verb that promised the opposite.
+#
+# THE FIRST VERSION OF THIS WITNESS WAS HALF DECORATION, and a review measured it: the
+# "stated => kept" arm asserted `out == *docs/design/guess/*`, but the caller's OWN `--owns` line
+# contains that string, so the assertion passed even against a mutant that ALWAYS dropped the
+# template line. An assertion satisfiable by an unrelated line is not a witness. It now counts
+# the occurrences, which only the real behaviour can produce: stated TWICE (caller's line + the
+# template's), unstated zero, and never a third invented copy.
 mkdir -p "$STATE/guess"
+owned_count() { grep -oF -- 'docs/design/guess/' <<<"$1" | wc -l | tr -d ' '; }
+# The real fresh-role default: NO --owns at all. This is what `ctl session --apply` does when the
+# operator states no paths, so the invented path must not appear even here.
+out=$(prime guess --dry-run) || fail "the no-owns render failed: $out"
+[[ $(owned_count "$out") == 0 ]] || fail 'ctl prime INVENTED docs/design/<role>/ when --owns was never given'
 out=$(prime guess --owns guess/ --dry-run) || fail "the unstated-path render failed: $out"
-[[ $out != *'docs/design/guess/'* ]] || fail 'ctl prime INVENTED an owned path the caller never stated'
+[[ $(owned_count "$out") == 0 ]] || fail 'ctl prime INVENTED an owned path the caller never stated'
 out=$(prime guess --owns guess/ --owns docs/design/guess/ --dry-run) \
   || fail "the stated-path render failed: $out"
-[[ $out == *'docs/design/guess/'* ]] || fail 'ctl prime dropped an owned path the caller DID state'
+# ONCE when stated: the caller's own line, and NOT a second copy from the template. Both an
+# always-invent mutant (2) and an always-drop-the-caller's-line mutant (0) fail this.
+[[ $(owned_count "$out") == 1 ]] \
+  || fail "a stated design path must appear exactly once (the caller's own line), saw $(owned_count "$out")"
+# The template's guessed line carried this comment and nothing else does, so its ABSENCE is the
+# direct proof that the template no longer contributes an owned path at all -- regardless of how a
+# caller spells its own --owns.
+[[ $out != *'<!-- design docs, investigations, DECISION-*.md -->'* ]] \
+  || fail 'the template still contributes its guessed design-docs line'
 
 echo 'PASS ctl-prime: generic contract, no stale prose, no overwrite, placeholder reported, substitution verified, bad name refused, dry-run writes nothing, own prime beats the shared one, no invented path'

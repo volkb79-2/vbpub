@@ -73,10 +73,15 @@ matters. Measured on the live binary (`NYXLOOM 0.13.1.dev7954+g61e67476f`):
 | `extract --preset readback --format codex` | **refused** — "does not support 'codex' yet — supported formats: claude-code, pi" |
 | `extract --format codex --prose-only --max-words 600 --max-checkpoints 4` | **WORKS** — 4,666 B of prose |
 
-So the limitation belongs to `--successor-brief` and `--preset readback` ONLY; the plain prose
-extract reads codex fine, which is exactly the "few KB of prose" a successor wants. **Decision:
-fold in the extract after all.** Re-run the working form above, and turn its result into one
-handover block with `ctl handoff --block-file`.
+**CORRECTED AGAIN 2026-12-23 after the independent review — the "ONLY" above was wrong too.** The
+refusal surface is WIDE: `--successor-brief`, `--preset review`, `--preset ledger`, `--preset
+readback`, `--tool-calls`, `--agent-comms` and `--strip-cd-prefix` all refuse codex; only
+`--preset watch`, `--stop-state` and `--show-tool-calls` accept it. The gate is in
+`nyxloom/src/nyxloom/cli.py:1273-1276` plus `session_extract/presets.py` (readback
+`("claude-code","pi")` at :132) — **not in agctl**, which an earlier version of this file named.
+What survives: the bounded `--prose-only` form reads codex fine, which is exactly the "few KB of
+prose" a successor wants. **Decision: fold in the extract with that form**, and turn its result
+into one handover block with `ctl handoff --block-file`.
 
 **WHAT THE EXTRACT SHOWS THE THREAD ACTUALLY DID — it was not a stray, it finished a delivered
 package.** NL-70 (nyxloom) completed: the `tester-unified` gate passed on candidate `28229727`

@@ -86,16 +86,23 @@ def render(project: str, owns: list[str], out_of_scope: list[str]) -> str:
     # later search for it finds nothing and the replacement silently does not happen. That is the
     # "a substitution naming the wrong string ships a plausible file" defect -- so the search
     # strings below are the TEMPLATE's, and a miss is a REFUSAL, never a quiet pass.
-    if owns:
-        stated = "\n".join(f"- `{path}`" for path in owns)
-        marker = "- `{{PROJECT}}/`             <!-- the project directory -->\n"
-        before = text
-        text = text.replace(marker, f"{stated}\n")
-        if text == before:
-            raise Refusal(
-                "the --owns substitution did not match the template's project line; the template "
-                "changed under this verb, so refusing rather than shipping an unfilled prime"
-            )
+    # THE WHOLE "Where you act" LIST COMES FROM --owns (CTL-171, corrected after review): the
+    # template used to carry BOTH `- \`{{PROJECT}}/\`` and a guessed `- \`docs/design/{{PROJECT}}/\``,
+    # and only the first was substituted. Dropping the guess under `if owns:` left the no-`--owns`
+    # branch still emitting it -- and `ctl session --apply` with no `--owns` is the REAL fresh-role
+    # path, so the verb whose help says "never invents paths" invented one in its default mode.
+    # A measured consequence: core/edge/platform/assay/ciu/truenas/wp-aio/harness-audit all had a
+    # `docs/design/<role>/` that does not exist. A path a role owns must be MEASURED, so the template
+    # now carries ONE marker and everything under it is the caller's statement.
+    stated = "\n".join(f"- `{path}`" for path in owns) if owns else ""
+    marker = "{{OWNED_PATHS}}\n"
+    before = text
+    text = text.replace(marker, stated)
+    if text == before:
+        raise Refusal(
+            "the --owns substitution did not match the template's owned-paths marker; the template "
+            "changed under this verb, so refusing rather than shipping an unfilled prime"
+        )
     if out_of_scope:
         stated = "; ".join(out_of_scope)
         marker = (
@@ -113,15 +120,6 @@ def render(project: str, owns: list[str], out_of_scope: list[str]) -> str:
         text = text.replace(
             "<!-- FILL THIS IN PER ROLE. These are the only paths you may write. -->\n", ""
         )
-        # The template's own `docs/design/{{PROJECT}}/` line is a GUESS, and for seven of the
-        # thirteen roles it names a directory that does not exist. Measured 2026-12-23: core,
-        # edge, platform, assay, ciu, truenas, wp-aio and harness-audit all rendered it and none
-        # of those directories exists -- so a successor was handed a write path it cannot use,
-        # by the very verb whose help promises it "never invents paths". Drop the guessed line
-        # unless the caller stated that path itself; a path a role owns must be MEASURED.
-        design_line = "- `docs/design/{{PROJECT}}/` <!-- design docs, investigations, DECISION-*.md -->\n"
-        if design_line in text and f"docs/design/{project}/" not in owns:
-            text = text.replace(design_line, "")
     text = text.replace("{{PROJECT}}", project)
     if "{{PROJECT}}" in text:
         raise Refusal("the packaged prime template contains an unresolved project marker")
