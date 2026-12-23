@@ -557,16 +557,20 @@ EMIT path (`console text`, `console wait-for-text`, or a `GuestError` serial
 tail) redacts a first-boot password block that is visible in the window it
 reads: the password line after the fixed sentence is replaced with
 `[redacted: first-boot root password]`. A marked read ordinarily renders one
-bounded 8,384-byte window across the mark and assembles one evidence stream from
-a sentinel-terminated prefix render plus the marked suffix render. The sentinel's
-index is the exact rendered mark after the log renderer's stripping, CR reprints
-and escapes, so its bytes cannot move the seam. If the sentinel cannot represent
-the mark, vm-lab retries from the log start and then, if needed, classifies on the
-whole-log render. The
-bounded window is sufficient when the mark is at EOF or at least one complete
-block's rendered width follows the seam; otherwise vm-lab widens once to EOF
-and renders the evidence before emitting text. A live EOF that exposes only the
-sentence and a strict prefix of the password is shielded until the line completes.
+bounded 8,384-byte window across the mark as one evidence stream. A separately
+rendered prefix proves the mark only when that render ends with the appended
+`VBPUB-SEAM` sentinel and its text through the mark is a prefix of the evidence
+render; guest-printable sentinel text alone cannot satisfy that proof. If fewer
+than one complete block's rendered width follows the seam, vm-lab widens once
+to EOF before emitting text. If the sentinel proof or prefix agreement fails and
+the marked output exposes a password-shaped line or fragment, vm-lab proves the
+cut once from the true log start; without visible password-shaped text it returns
+and caches a bounded plain result. The bounded window is sufficient when the mark
+is at EOF or when the proof exposes enough following text to rule out a straddling
+block. An unchanged marked poll reuses a cached redaction result, so an unfinished
+escape cannot cause repeated fallback reads and renders. A live EOF that exposes
+only the sentence and a strict prefix of the password is shielded until the line
+completes.
 The producer's line-start anchor is preserved, so an indented lookalike is not
 redacted. The
 raw `<state-dir>/serial.log` is not rewritten: it still contains the password,

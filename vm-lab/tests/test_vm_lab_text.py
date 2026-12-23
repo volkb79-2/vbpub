@@ -495,35 +495,268 @@ def test_marked_serial_password_shield_redacts_after_a_large_osc_exact_mark(tmp_
 
 
 def test_marked_serial_password_shield_sweeps_every_large_osc_block_offset(tmp_path):
-    raw, sentence_start = _big_osc_password_stream()
-    checked = 0
-    for bytes_after_sentence_start in range(
-        vm_lab_text.MARKED_SERIAL_BLOCK_RENDER_CHARS
-    ):
-        mark_offset = sentence_start + bytes_after_sentence_start
+    raw, _ = _big_osc_password_stream()
+    oracle = vm_lab_text.redact_first_boot_root_password(
+        vm_lab_text.render_serial(raw)
+    )
+    assert MARKER in oracle
+    for mark_offset in range(len(raw) + 1):
         serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
         serial_log.write_bytes(raw[:mark_offset])
         mark = make_mark(str(serial_log))
         with serial_log.open("ab") as output:
             output.write(raw[mark_offset:])
 
-        whole_log = vm_lab_text.redact_first_boot_root_password(
-            vm_lab_text.render_serial(raw)
-        )
-        if MARKER not in whole_log:
-            continue
-        checked += 1
         text = read_serial(str(serial_log), mark=mark).text
         redacted = vm_lab_text.redact_marked_serial_text(
             text, serial_log=serial_log, mark=mark
         )
-        for length in range(2, len(PASSWORD) + 1):
-            for start in range(len(PASSWORD) - length + 1):
-                fragment = PASSWORD[start : start + length]
-                assert fragment not in redacted, (
-                    f"offset {bytes_after_sentence_start} leaked {fragment!r}: {redacted!r}"
-                )
-    assert checked == vm_lab_text.MARKED_SERIAL_BLOCK_RENDER_CHARS
+        assert_no_password_fragment(redacted, PASSWORD)
+
+
+def test_marked_serial_password_shield_sweeps_suffix_cr_password_reprints(tmp_path):
+    raw = (
+        b"boot ok\nlocal-fs: done\n"
+        + SENTENCE.encode("utf-8")
+        + b"\n"
+        + PASSWORD.encode("utf-8")
+        + b"\r"
+        + PASSWORD.encode("utf-8")
+        + b"\n"
+    )
+    oracle = vm_lab_text.redact_first_boot_root_password(
+        vm_lab_text.render_serial(raw)
+    )
+    assert MARKER in oracle
+    for mark_offset in range(len(raw) + 1):
+        serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+        serial_log.write_bytes(raw[:mark_offset])
+        mark = make_mark(str(serial_log))
+        with serial_log.open("ab") as output:
+            output.write(raw[mark_offset:])
+
+        text = read_serial(str(serial_log), mark=mark).text
+        redacted = vm_lab_text.redact_marked_serial_text(
+            text, serial_log=serial_log, mark=mark
+        )
+        assert_no_password_fragment(redacted, PASSWORD)
+
+
+def test_marked_serial_password_shield_suffix_cr_sweep_is_bounded_mid_file(tmp_path):
+    raw = (
+        b"old boot output\n" * 7_000
+        + b"boot ok\nlocal-fs: done\n"
+        + SENTENCE.encode("utf-8")
+        + b"\n"
+        + PASSWORD.encode("utf-8")
+        + b"\r"
+        + PASSWORD.encode("utf-8")
+        + b"\n"
+    )
+    block_start = len(raw) - (
+        len(SENTENCE) + 1 + len(PASSWORD) + 1 + len(PASSWORD) + 1
+    )
+    password_start = block_start + len(SENTENCE) + 1
+    assert len(raw) > vm_lab_text.MARKED_SERIAL_CONTEXT_READ_BYTES
+    oracle = vm_lab_text.redact_first_boot_root_password(
+        vm_lab_text.render_serial(raw)
+    )
+    assert MARKER in oracle
+    for bytes_into_password in range(len(PASSWORD) + 1):
+        mark_offset = password_start + bytes_into_password
+        serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+        serial_log.write_bytes(raw[:mark_offset])
+        mark = make_mark(str(serial_log))
+        with serial_log.open("ab") as output:
+            output.write(raw[mark_offset:])
+
+        text = read_serial(str(serial_log), mark=mark).text
+        redacted = vm_lab_text.redact_marked_serial_text(
+            text, serial_log=serial_log, mark=mark
+        )
+        assert_no_password_fragment(redacted, PASSWORD)
+
+
+def test_marked_serial_password_shield_does_not_miss_the_line_after_a_bare_cr(
+    tmp_path,
+):
+    pre = b"head\r"
+    appended = b"\n" + SENTENCE.encode("utf-8") + b"\n" + PASSWORD.encode("utf-8") + b"\n"
+    oracle = vm_lab_text.redact_first_boot_root_password(
+        vm_lab_text.render_serial(pre + appended)
+    )
+    assert MARKER in oracle
+    for mark_offset in range(len(pre + appended) + 1):
+        serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+        serial_log.write_bytes((pre + appended)[:mark_offset])
+        mark = make_mark(str(serial_log))
+        with serial_log.open("ab") as output:
+            output.write((pre + appended)[mark_offset:])
+
+        text = read_serial(str(serial_log), mark=mark).text
+        redacted = vm_lab_text.redact_marked_serial_text(
+            text, serial_log=serial_log, mark=mark
+        )
+        assert_no_password_fragment(redacted, PASSWORD)
+
+        if mark_offset == len(pre):
+            plain = vm_lab_text.redact_first_boot_root_password(text)
+            assert redacted == plain
+            assert MARKER in redacted
+
+
+def test_marked_serial_password_shield_does_not_treat_a_prefix_coincidence_as_a_crossing(
+    tmp_path,
+):
+    pre = (SENTENCE + "\n" + PASSWORD + "\noccupied\r").encode("utf-8")
+    appended = b"AB"
+    password_end = len(f"{SENTENCE}\n{PASSWORD}".encode("utf-8"))
+    for mark_offset in range(len(pre + appended) + 1):
+        serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+        serial_log.write_bytes((pre + appended)[:mark_offset])
+        mark = make_mark(str(serial_log))
+        with serial_log.open("ab") as output:
+            output.write((pre + appended)[mark_offset:])
+
+        text = read_serial(str(serial_log), mark=mark).text
+        redacted = vm_lab_text.redact_marked_serial_text(
+            text, serial_log=serial_log, mark=mark
+        )
+        if mark_offset < password_end:
+            assert MARKER in redacted
+            assert PASSWORD not in redacted
+        else:
+            assert redacted == vm_lab_text.redact_first_boot_root_password(text)
+            assert MARKER not in redacted
+
+
+def test_marked_serial_password_shield_sweeps_max_col_mask_without_over_redacting(
+    tmp_path,
+):
+    raw = (
+        ("L" * 4090 + "\r" + SENTENCE + "\n" + PASSWORD + "\n").encode("utf-8")
+    )
+    oracle = vm_lab_text.redact_first_boot_root_password(
+        vm_lab_text.render_serial(raw)
+    )
+    assert MARKER not in oracle
+    for mark_offset in range(len(raw) + 1):
+        serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+        serial_log.write_bytes(raw[:mark_offset])
+        mark = make_mark(str(serial_log))
+        with serial_log.open("ab") as output:
+            output.write(raw[mark_offset:])
+
+        text = read_serial(str(serial_log), mark=mark).text
+        redacted = vm_lab_text.redact_marked_serial_text(
+            text, serial_log=serial_log, mark=mark
+        )
+        assert redacted == vm_lab_text.redact_first_boot_root_password(text), (
+            f"offset {mark_offset} changed oracle-silent text: {redacted!r}"
+        )
+
+
+def test_marked_serial_password_shield_never_uses_a_guest_printed_sentinel(
+    tmp_path,
+):
+    raw = (
+        b"boot line\nVBPUB-SEAM\n"
+        + SENTENCE.encode("utf-8")[:40]
+        + b"\x1b]0;"
+        + b"x" * 200
+        + b"\x07"
+        + SENTENCE.encode("utf-8")[40:]
+        + b"\n"
+        + PASSWORD.encode("utf-8")
+        + b"\n"
+    )
+    oracle = vm_lab_text.redact_first_boot_root_password(
+        vm_lab_text.render_serial(raw)
+    )
+    assert MARKER in oracle
+    for mark_offset in range(len(raw) + 1):
+        serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+        serial_log.write_bytes(raw[:mark_offset])
+        mark = make_mark(str(serial_log))
+        with serial_log.open("ab") as output:
+            output.write(raw[mark_offset:])
+
+        text = read_serial(str(serial_log), mark=mark).text
+        redacted = vm_lab_text.redact_marked_serial_text(
+            text, serial_log=serial_log, mark=mark
+        )
+        assert_no_password_fragment(redacted, PASSWORD)
+
+
+def test_sentinel_proof_rejects_an_occurrence_that_is_not_at_the_end(
+    monkeypatch,
+):
+    def render_with_guest_sentinel(raw):
+        if vm_lab_text.VBPUB_SERIAL_SEAM_SENTINEL in raw:
+            return (
+                "boot line\n"
+                + vm_lab_text.VBPUB_SERIAL_SEAM_TEXT
+                + "\nstill visible"
+            )
+        return "boot line\n"
+
+    monkeypatch.setattr(vm_lab_text, "render_serial", render_with_guest_sentinel)
+
+    assert vm_lab_text._render_sentinel_prefix(b"guest prefix") is None
+
+
+def test_marked_serial_password_shield_caches_an_unchanged_unfinished_osc(
+    monkeypatch, tmp_path
+):
+    raw = (
+        b"old boot output\n" * 125_000
+        + b"\x1b]0;"
+        + b"unfinished-osc" * 20
+    )
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_bytes(raw)
+    mark = make_mark(str(serial_log))
+    text = read_serial(str(serial_log), mark=mark).text
+    cache = vm_lab_text.MarkedSerialRedactionCache()
+
+    reads: list[int] = []
+    real_open = Path.open
+
+    class ReadSpy:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc_info):
+            self.stream.close()
+
+        def __getattr__(self, name):
+            return getattr(self.stream, name)
+
+        def read(self, size=-1):
+            data = self.stream.read(size)
+            reads.append(len(data))
+            return data
+
+    def tracked_open(path, *args, **kwargs):
+        return ReadSpy(real_open(path, *args, **kwargs))
+
+    monkeypatch.setattr(Path, "open", tracked_open)
+    for _ in range(3):
+        redacted = vm_lab_text.redact_marked_serial_text(
+            text, serial_log=serial_log, mark=mark, cache=cache
+        )
+        assert redacted == vm_lab_text.redact_first_boot_root_password(text)
+
+    bounded_proof_bytes = (
+        vm_lab_text.MARKED_SERIAL_CONTEXT_READ_BYTES
+        + vm_lab_text.MARKED_SERIAL_SEAM_SLACK_BYTES
+    )
+    assert reads, "the first poll did not inspect the log"
+    assert max(reads) <= bounded_proof_bytes
+    assert len(reads) == 1, "unchanged polls repeated the proof-window read"
 
 
 def test_marked_serial_password_shield_uses_a_strict_upper_bound(tmp_path):
@@ -686,7 +919,7 @@ def test_marked_serial_password_shield_widens_the_read_exactly_once_when_bounded
     )
     assert reads[0] <= bounded_read
     assert reads[1:] == [len(before) + len(after)]
-    assert len(renders) == 4, "the sentinel prefix and suffix render once; each full window renders once"
+    assert len(renders) == 4, "each bounded and widened window renders its sentinel proof once"
     assert max(renders[:2]) <= bounded_read
     assert redacted.startswith(MARKER)
     assert_no_password_fragment(redacted, PASSWORD)
@@ -748,7 +981,7 @@ def test_marked_serial_password_shield_reads_only_the_bounded_window_across_the_
     assert max(reads) <= bounded_read, (
         f"shield read {max(reads)} bytes, bound is {bounded_read}"
     )
-    assert len(renders) == 2, "the bounded sentinel prefix and marked suffix each render once"
+    assert len(renders) == 2, "the bounded window renders its sentinel proof once"
     assert max(renders) <= bounded_read
     assert redacted == MARKER
 

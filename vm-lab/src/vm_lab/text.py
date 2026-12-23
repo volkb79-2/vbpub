@@ -85,6 +85,14 @@ MARKED_SERIAL_CONTEXT_READ_BYTES = (
 )
 VBPUB_SERIAL_SEAM_SENTINEL = b"\x01VBPUB-SEAM"
 VBPUB_SERIAL_SEAM_TEXT = "VBPUB-SEAM"
+# A renderer drops an incomplete escape at the end of its input, including the appended sentinel.
+# These harmless terminators are tried in order to represent the visible prefix at the mark:
+# BEL closes OSC, ``m`` closes CSI as a no-op SGR, ``B`` closes a charset, ``\\`` closes ST.
+VBPUB_SERIAL_SEAM_BRIDGES = (b"", b"\n", b"\x07", b"m", b"B", b"=", b"\\")
+VBPUB_SERIAL_SEAM_ERASE_REST = b"\x1b[K"
+_TRAILING_OSC = re.compile(rb"\x1b\][^\x07\x1b]*\x1b?\Z")
+_TRAILING_CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*\Z")
+_TRAILING_CHARSET = re.compile(rb"\x1b[()#]\Z")
 # One complete producer block renders as the fixed 80-character sentence, one LF, and its
 # password. If the bounded render has fewer rendered characters after the seam,
 # controls before the window end may still be hiding the rest of a block that straddles it.
@@ -164,7 +172,7 @@ def _read_marked_serial_window(
     to_eof: bool = False,
     from_start: bool = False,
 ) -> tuple[bytes, int, int, int] | None:
-    """Read the bounded proof window, or deliberately widen it to EOF."""
+    """Read the bounded proof window, or deliberately widen it from the chosen start."""
     context_start = max(0, offset - MARKED_SERIAL_HEAD_CONTEXT_BYTES)
     read_start = (
         0
@@ -187,105 +195,119 @@ def _read_marked_serial_window(
 
 
 def _render_sentinel_prefix(raw_prefix: bytes) -> tuple[str, int] | None:
-    """Render a prefix with a terminal sentinel and return its exact rendered length.
+    """Return rendered text through the mark and its exact sentinel boundary.
 
-    A sentinel appended after a bare CR cannot describe a following LF without the same stream
-    context. A line already at vmscreen's column limit can also hide the line-start anchor in a
-    window that began inside an OSC. Both are untrusted placements: the caller retries from the
-    log start or classifies the whole log. In every other shape the sentinel's own index is the
-    seam; no prefix-length arithmetic is used.
+    The appended sentinel must be the bytes at the end of the render. A guest can print the same
+    text, so ``endswith`` is the proof that the appended sentinel survived. Erasing the rest of
+    that line leaves only content the stream had written before the cursor reached the mark; a
+    CR may have left older characters farther right, and those are not pre-mark content. A bare
+    CR is followed by a synthetic LF because the real suffix's next LF belongs to that line
+    boundary. When an unfinished escape swallows direct appends, harmless terminators close that
+    escape without emitting text.
     """
-    from vmscreen.serialtext import MAX_COL
-
     if raw_prefix.endswith(b"\r"):
-        return None
-    rendered = render_serial(raw_prefix + VBPUB_SERIAL_SEAM_SENTINEL)
-    seam = rendered.rfind(VBPUB_SERIAL_SEAM_TEXT)
-    if seam < 0:
-        return None
-    before_sentinel = rendered[:seam]
-    if len(before_sentinel.split("\n", 1)[0]) >= MAX_COL:
-        sentence = FIRST_BOOT_ROOT_PASSWORD_SENTENCE.encode("utf-8")
-        raw_has_sentence_fragment = any(
-            sentence[index : index + 2] in raw_prefix
-            for index in range(len(sentence) - 1)
+        bridges = (b"\n",)
+    elif _TRAILING_OSC.search(raw_prefix):
+        bridges = (b"\\" if raw_prefix.endswith(b"\x1b") else b"\x07", *VBPUB_SERIAL_SEAM_BRIDGES)
+    elif _TRAILING_CSI.search(raw_prefix):
+        bridges = (b"m", *VBPUB_SERIAL_SEAM_BRIDGES)
+    elif _TRAILING_CHARSET.search(raw_prefix):
+        bridges = (b"B", *VBPUB_SERIAL_SEAM_BRIDGES)
+    elif raw_prefix.endswith(b"\x1b"):
+        bridges = (b"=", *VBPUB_SERIAL_SEAM_BRIDGES)
+    else:
+        bridges = VBPUB_SERIAL_SEAM_BRIDGES
+    for bridge in bridges:
+        candidate = render_serial(
+            raw_prefix
+            + bridge
+            + VBPUB_SERIAL_SEAM_SENTINEL
+            + VBPUB_SERIAL_SEAM_ERASE_REST
         )
-        render_has_sentence_fragment = any(
-            FIRST_BOOT_ROOT_PASSWORD_SENTENCE[index : index + 2] in before_sentinel
-            for index in range(len(FIRST_BOOT_ROOT_PASSWORD_SENTENCE) - 1)
-        )
-        if raw_has_sentence_fragment and not render_has_sentence_fragment:
-            return None
-    return rendered, seam
+        if not candidate.endswith(VBPUB_SERIAL_SEAM_TEXT):
+            continue
+        seam = len(candidate) - len(VBPUB_SERIAL_SEAM_TEXT)
+        rendered_through_mark = candidate[:seam]
+        if bridge == b"\n" and rendered_through_mark.endswith("\n"):
+            rendered_through_mark = rendered_through_mark[:-1]
+            seam -= 1
+        return rendered_through_mark, seam
+    return None
 
 
 def _render_marked_window(
     raw_window: bytes, read_start: int, start: int, cut: int, read_end: int
 ) -> tuple[str, int, int] | None:
-    """Render one stream across the seam, with the bounded prefix carrying a sentinel.
-
-    The sentinel is the final printable bytes of the prefix render, so its index is the rendered
-    prefix length after rstrip, incomplete escapes, CR reprints and every other log-renderer
-    effect have been applied. The suffix is rendered from the same byte window so one stream
-    supplies the complete line-anchored block. If an unfinished escape swallows the sentinel,
-    the caller must retry with the log's true start or classify on the whole-log render.
-    """
+    """Render one evidence stream and prove the mark's rendered boundary independently."""
     prefix_start = start - read_start
     cut_start = cut - read_start
     read_stop = read_end - read_start
     sentinel_prefix = _render_sentinel_prefix(raw_window[prefix_start:cut_start])
     if sentinel_prefix is None:
         return None
-    rendered_prefix, seam = sentinel_prefix
-    rendered = rendered_prefix[:seam] + render_serial(raw_window[cut_start:read_stop])
+    rendered_through_mark, seam = sentinel_prefix
+    rendered = render_serial(raw_window[prefix_start:read_stop])
+    if not rendered.startswith(rendered_through_mark):
+        return None
     return rendered, seam, start
 
 
-def _marked_text_starts_before_password(text: str) -> bool:
-    """Whether marked output begins with pre-password context rather than the password line."""
-    first_line, separator, _ = text.partition("\n")
-    if separator and not first_line:
-        return True
-    return any(
-        first_line and first_line in FIRST_BOOT_ROOT_PASSWORD_SENTENCE[index:]
-        for index in range(len(FIRST_BOOT_ROOT_PASSWORD_SENTENCE))
+def _render_marked_window_from_log_start(
+    serial_log: Path, offset: int
+) -> tuple[tuple[str, int, int], bytes, int, int, int, int] | None:
+    """Render the whole log once and prove the cut as a boundary in that same stream."""
+    window = _read_marked_serial_window(serial_log, offset, to_eof=True, from_start=True)
+    if window is None:
+        return None
+    raw_window, read_start, read_end, size = window
+    try:
+        start = read_start + _safe_render_start(raw_window, 0)
+        cut = read_start + _safe_render_start(raw_window, offset - read_start)
+        marked_window = _render_marked_window(raw_window, read_start, start, cut, read_end)
+    except (ImportError, UnicodeError, ValueError):
+        return None
+    if marked_window is None:
+        return None
+    return marked_window, raw_window, read_start, read_end, size, cut
+
+
+def _prefix_ends_inside_escape(raw_prefix: bytes) -> bool:
+    """Whether the cut is inside an unfinished escape that can suppress following text."""
+    return bool(
+        _TRAILING_OSC.search(raw_prefix)
+        or _TRAILING_CSI.search(raw_prefix)
+        or _TRAILING_CHARSET.search(raw_prefix)
+        or raw_prefix.endswith(b"\x1b")
     )
 
 
-def _render_whole_log_window(
-    serial_log: Path, text: str
-) -> tuple[str, re.Match[str], bool] | None:
-    """Classify on the whole-log render when no bounded prefix can place the mark.
+def _marked_text_exposes_password(text: str) -> bool:
+    """Whether the rendered marked text contains a password-shaped line or fragment."""
+    return any(
+        re.search(
+            rf"[A-Z0-9]{{2,{FIRST_BOOT_ROOT_PASSWORD_CHARACTERS}}}",
+            line,
+        )
+        for line in text.splitlines()
+    )
 
-    The marked suffix may begin inside an escape or directly after CR, where no append-only
-    sentinel can represent its rendered position. The whole-log block is the evidence in that
-    case; it is a candidate only when the already-marked text still exposes some of that block's
-    password bytes. The first byte inside the whole block is a conservative seam: the block spans
-    it, and the output slicer starts after the block's password line.
+
+def _marked_window_needs_log_start(
+    raw_window: bytes, read_start: int, cut: int, text: str
+) -> bool:
+    """Whether a bounded proof began after an escape opener it cannot reconstruct.
+
+    A terminator inside the window with no matching opener is evidence that rendering from the
+    bounded start treated escape payload as printable text. An unfinished escape at the mark has
+    the same problem for the display from which the redaction result is built. Retry once from the
+    true log start only when the marked text also exposes password-shaped text or a fragment; a
+    proof failure with no password remains on the bounded path.
     """
-    try:
-        raw = Path(serial_log).read_bytes()
-        rendered = render_serial(raw)
-    except (ImportError, OSError, UnicodeError, ValueError, TypeError):
-        return None
-
-    for match in _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.finditer(rendered):
-        password = match.group("password")
-        if any(
-            password[index : index + width] in text
-            for width in range(2, len(password) + 1)
-            for index in range(len(password) - width + 1)
-        ):
-            return rendered, match, _marked_text_starts_before_password(text)
-    for match in _PARTIAL_FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.finditer(rendered):
-        password = match.group("password")
-        if match.end() == len(rendered) and any(
-            password[index : index + width] in text
-            for width in range(2, len(password) + 1)
-            for index in range(len(password) - width + 1)
-        ):
-            return rendered, match, _marked_text_starts_before_password(text)
-    return None
+    prefix = raw_window[: cut - read_start]
+    escape_problem = _prefix_ends_inside_escape(prefix) or any(
+        terminator in prefix for terminator in (b"\x07", b"\x1b\\")
+    )
+    return escape_problem and _marked_text_exposes_password(text)
 
 
 def _marked_block_crossing(
@@ -301,6 +323,21 @@ def _marked_block_crossing(
     return None
 
 
+def _block_at_boundary_after_an_unfinished_escape(
+    rendered: str, boundary: int
+) -> tuple[re.Match[str], bool] | None:
+    """Return a complete block beginning at the rendered boundary of an unfinished escape.
+
+    vmscreen drops the unfinished escape and can therefore expose a line-anchored block exactly
+    at the rendered boundary. DEC-009's strict crossing rule still applies to ordinary text; this
+    helper is called only after a log-start proof found the mark inside an unfinished escape.
+    """
+    for match in _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.finditer(rendered):
+        if match.start() == boundary:
+            return match, False
+    return None
+
+
 def _partial_block_at_eof(
     rendered: str, boundary: int
 ) -> tuple[re.Match[str], bool] | None:
@@ -308,6 +345,31 @@ def _partial_block_at_eof(
     for match in _PARTIAL_FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.finditer(rendered):
         if match.end() == len(rendered) and match.start() <= boundary < match.end():
             return match, boundary < match.start("password")
+    return None
+
+
+def _password_reprinted_at_boundary(
+    rendered: str,
+    boundary: int,
+    *,
+    raw_prefix: bytes,
+    raw_suffix: bytes,
+    text: str,
+) -> tuple[re.Match[str], str] | None:
+    """Return a complete block whose password is immediately reprinted after the mark.
+
+    A CR at the exact upper boundary makes ``start < mark < end`` false while the marked
+    render still shows the complete password as a bare line. Requiring both the exact block
+    end and a CR on one side of the boundary keeps ordinary bare password-shaped lines out.
+    """
+    if not (raw_prefix.endswith(b"\r") or raw_suffix.startswith(b"\r")):
+        return None
+    first_line, separator, rest = text.partition("\n")
+    if not first_line:
+        return None
+    for match in _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.finditer(rendered):
+        if match.end() == boundary and first_line == match.group("password"):
+            return match, separator + rest
     return None
 
 
@@ -325,117 +387,160 @@ def _bounded_marked_window_is_conclusive(
     return max(0, len(rendered) - boundary) >= MARKED_SERIAL_BLOCK_RENDER_CHARS
 
 
-def _text_after_marked_block_password(text: str, *, mark_before_password: bool) -> str:
-    """Return marked text from the delimiter after the block's password line onward."""
-    if mark_before_password:
-        _, _, after_sentence_line = text.partition("\n")
-        _, password_separator, after_password_line = after_sentence_line.partition("\n")
-    else:
-        _, password_separator, after_password_line = text.partition("\n")
-    return password_separator + after_password_line
+@dataclass
+class MarkedSerialRedactionCache:
+    """One ScreenReader's last redaction, reusable only for an unchanged marked poll."""
+
+    key: tuple[object, ...] | None = None
+    result: str | None = None
 
 
-def redact_marked_serial_text(text: str, *, serial_log: Path, mark: str) -> str:
+def _marked_serial_cache_key(
+    serial_log: Path, mark: str, text: str
+) -> tuple[object, ...] | None:
+    try:
+        stat = serial_log.stat()
+    except OSError:
+        return None
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, mark, text)
+
+
+def _cache_marked_result(
+    cache: MarkedSerialRedactionCache | None,
+    key: tuple[object, ...] | None,
+    result: str,
+) -> str:
+    if cache is not None and key is not None:
+        cache.key = key
+        cache.result = result
+    return result
+
+
+def redact_marked_serial_text(
+    text: str,
+    *,
+    serial_log: Path,
+    mark: str,
+    cache: MarkedSerialRedactionCache | None = None,
+) -> str:
     """Redact a password block when the mark splits any part of it.
 
     A mark is a byte offset into a live log; make_mark is EOF-anchored, but vmscreen also accepts
-    --from-offset, so it can land anywhere in the producer's sentence-or-password block. An
-    ordinary poll renders one stream whose prefix ends in a sentinel; its index is the exact
-    rendered mark after every log-renderer effect. If an unfinished escape eats the sentinel,
-    retry from the log start, then classify on the whole-log render. A live EOF with only a
-    strict password-prefix shields that prefix too. When the bounded window cannot prove a block
-    does not continue past it, widen to EOF once. Missing context, an unavailable vmscreen import
-    and every other ambiguity fall back to plain redaction: secrecy handling never turns a
-    readable marked log into a failed call.
+    --from-offset, so it can land anywhere in the producer's sentence-or-password block. One
+    evidence render supplies the full stream; an independently rendered prefix ending in a
+    sentinel proves where the mark landed in that same render. A live EOF with only a strict
+    password-prefix shields that prefix too. When the bounded window cannot prove a block does
+    not continue past it, widen to EOF once. When the bounded proof fails and the marked output
+    exposes password-shaped text or a fragment, prove the cut once from the true log start.
+    Missing context, an unavailable vmscreen import and a
+    proof failure with no visible password fall back to plain redaction: secrecy handling never
+    turns a readable marked log into a failed call. The optional cache reuses the result only while
+    the log identity, mark and rendered poll text are unchanged, so an unfinished escape cannot
+    force repeated proof-window reads.
     """
     redacted_text = redact_first_boot_root_password(text)
+    serial_path = Path(serial_log)
+    cache_key = _marked_serial_cache_key(serial_path, mark, text)
+    if cache is not None and cache.key == cache_key and cache.result is not None:
+        return cache.result
     try:
         offset = int(mark.split(".", 1)[0])
     except (AttributeError, OSError, TypeError, ValueError):
         return redacted_text
-    window = _read_marked_serial_window(Path(serial_log), offset)
+    window = _read_marked_serial_window(serial_path, offset)
     if window is None:
         return redacted_text
     raw_window, read_start, read_end, size = window
 
-    context_start = max(0, offset - MARKED_SERIAL_HEAD_CONTEXT_BYTES)
     try:
-        start = _safe_render_start(raw_window, context_start - read_start)
+        # Render from the proof window's own boundary. Moving forward to the preferred head
+        # context can begin inside a guest escape whose opener is already in the window but
+        # farther back than the local safe-start scan; vmscreen would then print payload bytes
+        # that the whole-log render suppresses.
+        start = read_start + _safe_render_start(raw_window, 0)
         cut = read_start + _safe_render_start(raw_window, offset - read_start)
         marked_window = _render_marked_window(raw_window, read_start, start, cut, read_end)
     except (ImportError, UnicodeError, ValueError):
         return redacted_text
 
-    used_whole_log = marked_window is None
-    whole_crossing: tuple[re.Match[str], bool] | None = None
+    used_log_start = False
     if marked_window is None:
-        prefix_window = _read_marked_serial_window(
-            Path(serial_log), offset, from_start=True
-        )
-        if prefix_window is None:
-            return redacted_text
-        raw_window, read_start, read_end, size = prefix_window
-        try:
-            start = _safe_render_start(raw_window, 0)
-            cut = _safe_render_start(raw_window, offset)
-            marked_window = _render_marked_window(
-                raw_window, read_start, start, cut, read_end
-            )
-        except (ImportError, UnicodeError, ValueError):
-            return redacted_text
-        if marked_window is None:
-            used_whole_log = True
-            whole_window = _render_whole_log_window(Path(serial_log), text)
-            if whole_window is None:
-                return redacted_text
-            rendered, whole_match, mark_before_password = whole_window
-            whole_crossing = (whole_match, mark_before_password)
-            boundary = whole_match.start() + 1
-            start = 0
-            read_end, size = offset, offset
-        else:
-            used_whole_log = False
-            rendered, boundary, start = marked_window
-    else:
-        rendered, boundary, start = marked_window
+        if not _marked_text_exposes_password(text):
+            return _cache_marked_result(cache, cache_key, redacted_text)
+        log_start = _render_marked_window_from_log_start(serial_path, offset)
+        if log_start is None:
+            return _cache_marked_result(cache, cache_key, redacted_text)
+        marked_window, raw_window, read_start, read_end, size, cut = log_start
+        used_log_start = True
 
-    crossing = whole_crossing if used_whole_log else _marked_block_crossing(rendered, boundary)
-    if crossing is None and not used_whole_log:
+    rendered, boundary, start = marked_window
+    crossing = _marked_block_crossing(rendered, boundary)
+    if crossing is None and not used_log_start:
         if not _bounded_marked_window_is_conclusive(
             rendered, boundary, read_end=read_end, size=size
         ):
-            widened = _read_marked_serial_window(
-                Path(serial_log), offset, to_eof=True, from_start=read_start == 0
-            )
+            widened = _read_marked_serial_window(serial_path, offset, to_eof=True)
             if widened is None:
-                return redacted_text
+                return _cache_marked_result(cache, cache_key, redacted_text)
             raw_window, read_start, read_end, size = widened
             try:
                 marked_window = _render_marked_window(
                     raw_window, read_start, start, cut, read_end
                 )
             except (ImportError, UnicodeError, ValueError):
-                return redacted_text
+                return _cache_marked_result(cache, cache_key, redacted_text)
             if marked_window is None:
-                return redacted_text
+                return _cache_marked_result(cache, cache_key, redacted_text)
             rendered, boundary, start = marked_window
             crossing = _marked_block_crossing(rendered, boundary)
 
-    if crossing is None and not used_whole_log:
+    if (
+        crossing is None
+        and not used_log_start
+        and _marked_window_needs_log_start(raw_window, read_start, cut, text)
+    ):
+        log_start = _render_marked_window_from_log_start(serial_path, offset)
+        if log_start is None:
+            return _cache_marked_result(cache, cache_key, redacted_text)
+        marked_window, raw_window, read_start, read_end, size, cut = log_start
+        used_log_start = True
+        rendered, boundary, start = marked_window
+        crossing = _marked_block_crossing(rendered, boundary)
+
+    if (
+        crossing is None
+        and used_log_start
+        and _prefix_ends_inside_escape(raw_window[: cut - read_start])
+    ):
+        crossing = _block_at_boundary_after_an_unfinished_escape(rendered, boundary)
+
+    if crossing is None:
         partial = _partial_block_at_eof(rendered, boundary)
         if partial is not None:
             crossing = partial
         else:
-            return redacted_text
+            reprinted = _password_reprinted_at_boundary(
+                rendered,
+                boundary,
+                raw_prefix=raw_window[: cut - read_start],
+                raw_suffix=raw_window[cut - read_start :],
+                text=text,
+            )
+            if reprinted is None:
+                return _cache_marked_result(cache, cache_key, redacted_text)
+            _match, after_password_line = reprinted
+            result = (
+                FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+                + redact_first_boot_root_password(after_password_line)
+            )
+            return _cache_marked_result(cache, cache_key, result)
 
-    _match, mark_before_password = crossing
-    after_password_line = _text_after_marked_block_password(
-        text, mark_before_password=mark_before_password
-    )
-    return (
+    match, _mark_before_password = crossing
+    result = (
         FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
-        + redact_first_boot_root_password(after_password_line)
+        + redact_first_boot_root_password(rendered[match.end() :])
     )
+    return _cache_marked_result(cache, cache_key, result)
 
 
 class TextEngineError(ConsoleError):
@@ -564,6 +669,7 @@ class ScreenReader:
         self._implicit_mark = implicit_mark
         self._mark_ignored_noted = False
         self._quiet_ocr_noted = False
+        self._marked_serial_redaction_cache = MarkedSerialRedactionCache()
 
     @property
     def serial_log(self) -> Path:
@@ -830,7 +936,12 @@ class ScreenReader:
                 raise TextReadError("vmscreen JSON has no text field")
             self._worked.add("serial")
             text = (
-                redact_marked_serial_text(data["text"], serial_log=log, mark=self.since_mark)
+                redact_marked_serial_text(
+                    data["text"],
+                    serial_log=log,
+                    mark=self.since_mark,
+                    cache=self._marked_serial_redaction_cache,
+                )
                 if self.since_mark is not None
                 else redact_first_boot_root_password(data["text"])
             )
