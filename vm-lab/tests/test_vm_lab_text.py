@@ -98,6 +98,17 @@ def test_first_boot_password_redaction_changes_only_the_password_line():
     assert vm_lab_text.redact_first_boot_root_password(source) == expected
 
 
+def test_first_boot_password_at_the_start_and_end_of_rendered_text_is_redacted():
+    source = (
+        f"{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n{DUMMY_FIRST_BOOT_PASSWORD}"
+    )
+    expected = (
+        f"{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n"
+        f"{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER}"
+    )
+    assert vm_lab_text.redact_first_boot_root_password(source) == expected
+
+
 @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
 def test_first_boot_password_redaction_preserves_each_line_ending(newline):
     source = (
