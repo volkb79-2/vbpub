@@ -4635,15 +4635,37 @@ is the third reader of that one number).
 
 ## CTL-146 — a Codex review with a COMPLETE report in its stream is classified REVIEW-NO-REPORT and exits 6, because the adjudicator looks for the text in the one place the harness never writes it
 
-**State: OPEN — measured 2026-12-18 on the `sol` route, reproduced exactly.**
+**State: FIXED on `main` 2026-12-23 (`b9e2c00a0`, three mutants killed, `ls-remote`-verified).**
+**The stated mechanism below was WRONG and is corrected in this ticket rather than left standing:
+`codex_extract_last_text` DOES write the text to `<run>.last.txt` on both launch paths, and every
+`agent_message` in every stored stream (76/76) is `item.completed`-wrapped -- exactly what that
+extractor reads. The text was there; the adjudicator never looked.**
 
-**The defect, in one line.** `review_adjudicate` (`lib.sh:1969-1982`) decides there is no report by
-testing `[[ ! -s $CONTROLLER_RUNS_DIR/<name>.last.txt ]]`. On the Codex route the reviewer's
-**complete** answer was an `agent_message` item in the run stream and `.last.txt` was **empty**;
-`read_run_outcome` had already classified the run `NO-REPORT` (`codex-impl.sh` writes that class for
-any exit-0 run with no `--report`, which is correct — a review is not given one), and `NO-REPORT` is
-in the FAILURE list at `lib.sh:1970`, so the wrapper returns **6 REVIEW-NOT-SETTLED** and the
-monitor reports "exited with NO report file".
+**What was actually broken (measured 2026-12-23 with a fixture before any edit).**
+`review_adjudicate` listed `NO-REPORT` in the SETTLED-FAILURE list, so the class short-circuited
+the `.last.txt` test entirely: `NO-REPORT` **with** a complete review on disk returned **6
+REVIEW-NOT-SETTLED** and **wrote no verdict at all** -- a false failure that no reader could even
+see. The defect is real; only the mechanism was mis-stated, and "the harness never writes it there"
+would have led a successor to build a write path that already existed.
+
+**The fix.** The text decides. `NO-REPORT` left the failure list, and the FILE question is settled
+afterwards, by the caller that owns that path (`pi-review.sh`) or by a reader of the class.
+It is NOT finalised as `REVIEW-NO-REPORT` when there is no text either: AGC-64 (binding) records
+that a `NO-REPORT` run may still have its body in `<run>.prime.md` or the worktree's own commits, so
+that case is UNSETTLED with the pointer printed. The class stays in the closed vocabulary (AGC-64:
+the discriminator is ADDITIVE, never a rename -- `agctl/estate.py:111` reads it too).
+
+**Witnesses, each failing before the fix, each killed by its own mutant:** with text -> 0; without
+text -> 6 + AGC-64 pointer; an EMPTY `last.txt` is not text either. The last one is why the first
+fixture was inadequate: it DELETED the file in every text-less case, so `-s` and `-e` were
+indistinguishable and a mutant relaxing them **survived the whole suite**. pi writes empty text for
+a message cut off by its context window, so that case is live. `review-adjudicate-s-is-not-e.sh`
+now pins it.
+
+**The existing mutation pin pointed the wrong way** -- it re-added `NO-REPORT` to the failure list,
+i.e. it rewarded reintroducing this defect. Inverted. Both review-wrapper pairs (`codex-review.sh` /
+`h-codex-review.sh` are BYTE-IDENTICAL) are unaffected by this change, but that duplication is its
+own hazard, filed separately.
 
 **The evidence (review `rev-design-holistic-20261218`).** `.done` = `EXIT=0 OUTCOME=NO-REPORT`;
 `turn.completed` present with `output_tokens=14325`; the review text was **47,380 characters** in

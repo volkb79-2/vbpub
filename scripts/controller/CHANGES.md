@@ -6,6 +6,26 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### `review_adjudicate`: a review WITH complete text no longer exits 6 (CTL-146, 2026-12-23)
+- **`NO-REPORT` was in the settled-FAILURE list, so it short-circuited the review-text test.** The class is
+  `codex-impl.sh`'s word for "a `--report` path was given and the child wrote no file there" — a fact about
+  the FILE. A consumer reads it as a verdict on the WORK, so a review whose complete answer was on disk
+  returned **6 REVIEW-NOT-SETTLED** and wrote **no verdict at all**: a false failure no reader could see.
+- **The ticket's mechanism was stale and was corrected by measurement.** `codex_extract_last_text` writes the
+  child's last `agent_message` to `<run>.last.txt` on BOTH launch paths, and every `agent_message` in every
+  stored stream (76/76) is `item.completed`-wrapped — exactly what that extractor reads. Nothing needed to
+  write the text; something needed to look at it.
+- The text now decides. The `--report` FILE question is settled afterwards by the caller that owns the path
+  (`pi-review.sh`) or by a reader of the class. With NO text either, the verdict is **UNSETTLED plus a
+  pointer**, never a final `REVIEW-NO-REPORT`: AGC-64 (binding) records that the body may be in
+  `<run>.prime.md` or the worktree's own commits. `NO-REPORT` stays in the closed vocabulary — AGC-64's
+  discriminator is additive, and `agctl/estate.py:111` reads the name.
+- Witnesses: with text -> 0 (failed before the fix); without text -> 6 with the pointer; an EMPTY `last.txt`
+  is not text either. The empty case is the lesson: the first fixture DELETED the file in every text-less
+  case, so `-s` and `-e` were indistinguishable and a mutant relaxing them **passed the whole suite**. It is
+  registered as `review-adjudicate-s-is-not-e.sh`. The pre-existing mutation pin was inverted — it rewarded
+  reintroducing this defect.
+
 ### `ctl compact`: the documented BARE guidance no longer crashes (CTL-159 defect 1, 2026-12-22)
 - **`--guidance-text` is documented OPTIONAL** (AGC-39: "omit it for a bare `/compact`", repeated in the
   verb's own help) and the four-file form dereferenced it unconditionally: `read_element_text(None)` ran
