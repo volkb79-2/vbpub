@@ -544,10 +544,20 @@ needs the equals form, for example `--type=-x` or `--text=-x`.
 `console text` prints the screen text once on stdout and one line
 `vm-lab: engine=<name> exact=<true|partial|n/a>` on stderr. `exact` is
 vmscreen's verdict (`true`: every cell agrees with the screendump, `partial`:
-all but a possible cursor cell, `stream` for the serial log: exactly what the
-guest printed to ttyS0, escape sequences and CR already rendered by vmscreen);
+all but a possible cursor cell; `stream` for the serial log: the rendered stream
+the guest printed to ttyS0, escape sequences and CR already applied by vmscreen);
 OCR text is never exact (`n/a`). `console record` needs Pillow: run the launcher
 with a Python that has it (the vmscreen venv may not).
+
+A serial capture of a first-boot install is **credential-shaped**. The
+debian-rollback first-boot generator writes the password block to
+`/run/issue.d/50-dr-root-password.issue`, and `serial-getty@ttyS0` reprints it
+above every login prompt until the first interactive root login. Whenever
+vm-lab emits serial text (`console text`, `console wait-for-text`, or a
+`GuestError` serial tail), it replaces the password line with
+`[redacted: first-boot root password]`. The raw `<state-dir>/serial.log` is not
+rewritten: it still contains the password, so keep that file like a credential
+and do not paste it into reports or stored evidence.
 
 `console wait-for-text` exit codes (module constants in `vm_lab/text.py`):
 
