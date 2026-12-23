@@ -6011,7 +6011,12 @@ the socket. Unblocks CIU-161 for the cockpit case.
 
 ## CIU-162 — `ciu env generate` and `ciu up --dry-run` have side effects: they create a Docker network and attach the devcontainer
 
-**Status: OPEN (filed 2026-11-04, observed live the same day).**
+**Status: FIXED — PKG-11 (2026-12-18) on `origin/main`**: the network step is split and a dry run
+REPORTS instead of creating. Verified in the code, not from the row: `deploy.py:7154` passes
+`report_only=True`, and `workspace_env.py:2836` derives `plan_only=report_only` from it. Witness:
+`0cc489f12` ("make env generate's report_only a stated witness"). **This line said OPEN until
+2026-12-23** — the fix shipped and the entry was never closed. (Filed 2026-11-04, observed live the
+same day.)
 
 **Observed.** Commands documented as generation or dry-run create a Docker network and attach the running devcontainer to it as a side effect
 (shared-infra join in the workspace environment step). A dry run must not change Docker state; an attached network also outlives the command and
@@ -6064,7 +6069,9 @@ the controller, not this package.
 
 ## CIU-163 — a standalone CIU root that is not a git repository cannot run `ciu env generate` or `ciu up`
 
-**Status: OPEN (filed 2026-11-04, found while packaging tls-edge as a get.py instance).**
+**Status: FIXED — `116c37155` on `origin/main`**, whose body names CIU-163 among the four it fixes
+"at the seam". **This line said OPEN until 2026-12-23** — the fix shipped and the entry was never
+closed. (Filed 2026-11-04, found while packaging tls-edge as a get.py instance.)
 
 **Observed.** A standalone root (`[ciu] standalone_root = true`) installed by a CMRU installer lives in `<root>/stack/`, which is not a
 git repository. `ciu env generate` stops with `[S16.3] git rev-parse --git-common-dir failed ... not a git repository`; with a repository
@@ -6109,7 +6116,10 @@ may drop its `git init` once this releases. Witnesses:
 `tests/test_ciu_pkg6_s16_git_shape.py` `TestTheNonGitRoot`.
 ## CIU-167 — `ciu up` of a NEW ciu root inside a linked git worktree always fails S16.3 ("derived primary CIU root ... does not exist")
 
-**Status: OPEN (filed 2026-11-04, observed live the same day on `voice-screen-share/fluxer-server`).**
+**Status: FIXED — `116c37155` on `origin/main`**, whose body names CIU-167 among the four it fixes
+"at the seam"; PKG-7's report (`2e3a90855`) records the CIU-167 correction as "already delivered by
+PKG-6". **This line said OPEN until 2026-12-23** — the fix shipped and the entry was never closed.
+(Filed 2026-11-04, observed live the same day on `voice-screen-share/fluxer-server`.)
 
 **Observed.** A ciu root that exists only on a feature branch (a new project, not yet merged) cannot be started from its own worktree: `ciu up` renders
 and writes everything, reaches `docker compose up`, then aborts with
@@ -7432,7 +7442,11 @@ declares it a separate decision.
 
 ## CIU-222 — `ciu up` in a standalone, non-git instance directory aborts at the S16.3 git requirement
 
-**Status:** OPEN (filed 2026-11-18, found by the controller's cockpit provisioning check on ciu 7.25.1; evidence: the cockpit provisioning report under `artifacts/release-program-20261027/reports/` (its pwmcp items 1-3, the later "pwmcp started" update and its closing paragraph); still to be re-checked by running against ciu 7.26.0, the code locations below are read on the 7.26.0 sources); severity: Minor (a documented path fails; a four-step workaround was verified once, on 7.25.1).
+**Status: FIXED — `116c37155` on `origin/main`** ("S16 identity is root-independent — ownership
+lookup, merged labels, **non-git roots**, absent-cap policy"; its body names CIU-222 explicitly, and
+a positively non-git root skips the family allocation lock). **This line said OPEN until 2026-12-23**
+— the fix shipped and the entry was never closed. (Filed 2026-11-18 by the controller's cockpit
+provisioning check on ciu 7.25.1; severity: Minor — a documented path failed.)
 
 **Observed.** The mdt-cockpit image ships a standalone CIU instance at `/srv/pwmcp-instance` (not a mount, not a git repository), and its README says `cd /srv/pwmcp-instance && ciu up` starts the PWMCP browser service. Run there: `ciu env generate` writes `ciu.env` and `ciu.instance.generated.toml` and then ends with `[ERROR] [S16.3] git rev-parse --git-common-dir failed in /srv/pwmcp-instance: not a git repository`; `ciu up --dry-run --yes` passes `ciu check` (render, shape, secrets and compose-render) and then fails at step 3/17 with the same S16.3 error, after writing `ciu.global.toml` and `ciu.toml` into the directory. After a bare `git init -b main` (plus a `safe.directory` setting, because the directory owner differs from the invoking user) the failure moves to `[S16] could not determine whether /srv/pwmcp-instance is a managed checkout ...: git rev-parse HEAD failed (128): ambiguous argument 'HEAD'`, i.e. a repository without a commit is refused as well. The provisioning agent then measured the complete list ciu 7.25.1 demands of a standalone instance directory: (1) a git repository (S16.3 `git rev-parse --git-common-dir`), (2) a `HEAD` commit (S16 `git rev-parse HEAD`), (3) the `.ciu` directory ignored (added to `.git/info/exclude`; SPEC S1.7 refuses an un-ignored `.ciu`), and (4) a `safe.directory` setting because the image directory is owned by a different uid than the invoking user ("dubious ownership"). With those four in place `ciu up --yes` returned 0 and the service came up healthy; without any one of them it fails with the errors above. Details: the same report (the update section and its closing paragraph).
 
@@ -7668,7 +7682,9 @@ from a subdirectory with `--root-folder`, where `apps/one` must name `<sub>/apps
 
 ## CIU-229 — `ciu worktree rm` defects seen during the 2026-11-24 worktree cleanup
 
-**Status:** OPEN (filed 2026-11-24, T1/T2 controller observations); severity: Minor.
+**Status: FIXED — `ec1d123a3` (PKG-2, 2026-12-16) on `origin/main`**; see the Resolution section
+below. **This line said OPEN until 2026-12-23** — the fix shipped and the entry was never closed.
+(Filed 2026-11-24, T1/T2 controller observations; severity: Minor.)
 
 **Observed.**
 1. The first `ciu worktree rm` fails with "ignored state changed since the initial inventory". A retry succeeds.
@@ -8210,8 +8226,10 @@ ADVANCE the trunk, refork, second run byte-identical;
 
 ## CIU-242 — No per-stack reset, and the `--dir` verb surface is asymmetric
 
-**Status:** OPEN (filed 2026-12-11). Related: CIU-231 (`down --dir` refusals), CIU-205 (`--dir`
-selection facts). Severity: Major (blocks a supported workflow in any shared workspace).
+**Status: FIXED 2026-12-18 — `c1583577e` on `origin/main`** (`test_ciu_242_clean_dir_scope.py`);
+the ONE `--dir` rule landed with CIU-246/231b in `227d6a405` (PKG-12). **This line said OPEN until
+2026-12-23** — the fix shipped and the entry was never closed. (Filed 2026-12-11; Related: CIU-231
+(`down --dir` refusals), CIU-205 (`--dir` selection facts). Severity: Major.)
 
 **Observed** (consumer converting a plain-compose fixture into a ciu stack, ciu 7.28.0, in a
 workspace that already runs other stacks):
@@ -8366,8 +8384,11 @@ template — ciu does not inject container env vars, and there is no per-service
 
 ## CIU-246 — `up --dir` starts an unselected stack that `down --dir` refuses to stop
 
-**Status:** OPEN (filed 2026-12-11). Related: CIU-205/CIU-231 (selection facts and `--dir`
-refusals), CIU-242. Severity: High (a running stack cannot be stopped by the spelling that started it).
+**Status: FIXED 2026-12-18 — `1dbe9d8b3` on `origin/main`** (`test_ciu_246_down_dir_selection.py`,
+6 tests); R1 "an explicit `--dir` is an explicit one-stack selection on every verb" landed in
+`227d6a405` (PKG-12, with CIU-242/231b). **This line said OPEN until 2026-12-23** — the fix shipped
+and the entry was never closed. (Filed 2026-12-11; Related: CIU-205/CIU-231, CIU-242. Severity:
+High — a running stack could not be stopped by the spelling that started it.)
 
 **Observed** (consumer converting a fixture into a ciu stack, ciu 7.28.0, workspace
 `/workspaces/vbpub`, new root `wordpress-salvage/`):
@@ -9524,7 +9545,11 @@ design).
 
 ## CIU-257 — a NATIVE install adopts ANOTHER project's physical root and identity
 
-**Status:** OPEN (filed 2026-12-18 by the `wp-aio` project controller, measured on the HOST).
+**Status: FIXED-gating 2026-12-18 — `0bd1b13e6` on `origin/main`**, merged as `b1fa4426a` (PKG-14,
+"ONE root-identity rule — CIU-257 + CIU-247 enumeration face"): a devcontainer-origin label answers
+only for a root it CONTAINS. **This line said OPEN until 2026-12-23** — the index row said
+FIXED-gating and the body never followed. (Filed 2026-12-18 by the `wp-aio` project controller,
+measured on the HOST.)
 **Severity: High for any native/standalone install** — it is silent and it corrupts identity
 instead of failing.
 
