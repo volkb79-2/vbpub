@@ -1649,7 +1649,7 @@ def _load_custom_script_file(path: str) -> tuple[str, Optional[str], Optional[st
         if embedded_config is None:
             return raw, None, None
         contract = _generated_attempt_contract(raw, source=path, required=False)
-        return raw, *(contract if contract else (None, None))
+        return raw, *(contract[:2] if contract else (None, None))
     if not isinstance(parsed, dict) or not isinstance(parsed.get("customScript"), str):
         raise CliFailure(
             "customScript JSON must be an object containing a string customScript field",
@@ -1722,7 +1722,7 @@ def _load_custom_script_file(path: str) -> tuple[str, Optional[str], Optional[st
                     "but its customScript has no generated attempt-token contract",
                     exit_code=2,
                 )
-            contract_marker, contract_anchor = contract
+            contract_marker, contract_anchor, _contract_state_dir = contract
             if completion_marker != contract_marker:
                 raise CliFailure(
                     f"customScript bundle {path} completionMarker does not match "
@@ -1736,7 +1736,7 @@ def _load_custom_script_file(path: str) -> tuple[str, Optional[str], Optional[st
                     exit_code=2,
                 )
         if contract is not None:
-            completion_marker, completion_attempt_token = contract
+            completion_marker, completion_attempt_token, _contract_state_dir = contract
     if completion_attempt_token and not completion_marker:
         raise CliFailure(
             f"customScript bundle {path} declares attemptToken but no completionMarker",
@@ -1773,8 +1773,8 @@ def _generated_attempt_contract(
     *,
     source: str,
     required: bool,
-) -> Optional[tuple[str, str]]:
-    """Return the generated launcher's marker and token anchor, if present."""
+) -> Optional[tuple[str, str, str]]:
+    """Return the generated launcher's marker, token anchor, and state dir."""
     if "VBPUB_CONFIG_EXTRA_JSON=" not in custom_script:
         return None
     module = _producer_customscript_module(source)
@@ -1819,7 +1819,7 @@ def _bind_completion_attempt(
             required=bool(direct_marker or advertised_marker or advertised_anchor),
         )
         if generated:
-            script_marker, script_anchor = generated
+            script_marker, script_anchor, _script_state_dir = generated
             for label, marker in (
                 ("--completion-marker", direct_marker),
                 ("completionMarker", advertised_marker),

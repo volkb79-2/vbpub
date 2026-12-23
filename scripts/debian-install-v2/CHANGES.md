@@ -5,22 +5,30 @@ All notable changes to debian-install-v2 are recorded here.
 ## [Unreleased]
 
 ### Fixed (installed swap activates after boot; the memory floor reaches /usr before local-fs)
+- 2026-12-22: the customScript completion marker moved from
+  `<state_dir>/customscript_done` to the fixed
+  `/var/lib/vbpub/customscript-complete` path. The launcher now receives
+  `state_dir` explicitly and derives `stage1_done`, `state.json`, `stage2_done`,
+  and `stage2_installer_complete` from it. A btrfs rollback that replaces an
+  `@os-*` state no longer changes the marker's path, content, or meaning.
 - 2026-12-22: `materialize_customscript_attempt()` now replaces the unique
   executable `attempt_token` assignment by its AST source range instead of a
   string search. A comment containing identical assignment text can no longer
   make the rewrite target the wrong text. The function re-parses the rewritten
   customScript and refuses to return unless its contract reports the requested
   attempt token.
-- 2026-12-22: `build_customscript_bundle` advertises
-  `<state_dir>/customscript_done` as `completionMarker` and emits an all-zero
-  32-hex `attemptToken` replacement anchor. A consumer must materialize one
-  fresh token immediately before each submission; the generated launcher refuses
-  the unmaterialized anchor. Reusing a saved bundle now produces a different
-  token on every launch, and a round-7 bundle's random token is treated as an
-  anchor by the new materializer and consumer. The generated customScript's
-  outermost launcher clears stale evidence before the download and writes the
-  materialized attempt token into the marker only after the bootstrap exits
-  successfully. The launcher clears stale
+- 2026-12-22: `build_customscript_bundle` advertises the fixed
+  `/var/lib/vbpub/customscript-complete` path as `completionMarker` and emits
+  an all-zero 32-hex `attemptToken` replacement anchor. A consumer must
+  materialize one fresh token immediately before each submission; the generated
+  launcher refuses the unmaterialized anchor. Reusing a saved bundle now
+  produces a different token on every launch, and a round-7 bundle's random
+  token is treated as an anchor by the new materializer and consumer; its
+  two-assignment launcher derives the state directory from `dirname(marker)`,
+  exactly as round 7 did. The
+  generated customScript's outermost launcher clears stale evidence before the
+  download and writes the materialized attempt token into the marker only after
+  the bootstrap exits successfully. The launcher clears stale
   stage-one resume evidence only for installer-accepted, unfinished state;
   completed-install markers or state and every manifest `StateStore` refuses
   preserve it. A consumer must reject a marker carrying a foreign attempt token.

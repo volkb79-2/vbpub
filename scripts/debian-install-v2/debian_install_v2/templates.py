@@ -1232,10 +1232,9 @@ STAGE2_INSTALLER_COMPLETE_SENTINEL = "stage2_installer_complete"
 # This is an IN-GUEST unit condition, not the caller-facing completion marker.
 STAGE1_COMPLETE_MARKER = "stage1_done"
 
-# Written by the generated customScript's outermost launcher only after the
-# bootstrap process exits successfully. The installer's stage-one resume marker
-# is written earlier and must remain usable if the outer wrapper dies after the
-# child has finished, so the provider-facing consumer uses this separate file.
+# Legacy basename retained for consumers that still construct a state-relative
+# path. Current bundles use the fixed CUSTOMSCRIPT_COMPLETE_MARKER_PATH value in
+# installer.py so a state rollback cannot change the caller-facing marker.
 CUSTOMSCRIPT_COMPLETE_MARKER = "customscript_done"
 
 STAGE2_SERVICE = """\
