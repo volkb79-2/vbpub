@@ -71,6 +71,13 @@ _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE = re.compile(
     rf"(?:(?<=\n)|(?<=\r)|\A){re.escape(FIRST_BOOT_ROOT_PASSWORD_SENTENCE)}"
     rf"(?P<newline>\r\n|\r|\n)(?P<password>{FIRST_BOOT_ROOT_PASSWORD_SHAPE})(?=\r\n|\r|\n|\Z)"
 )
+MARKED_SERIAL_HEAD_CONTEXT_BYTES = 8192
+_SERIAL_CONTEXT_ESCAPE_BYTES = re.compile(
+    rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    rb"|\x1b\[[0-?]*[ -/]*[@-~]"
+    rb"|\x1b[()#][0-9A-Za-z]"
+    rb"|\x1b[=>78DEHMNOc]"
+)
 # A vmscreen mark: OFFSET.INODE.HEADLEN.HEADHASH.TAILLEN.TAILHASH (decimal numbers and hex hashes,
 # as `vmscreen mark` prints it; vmscreen rejects any other shape with exit 2).
 MARK_TOKEN_PATTERN = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-f]+\.[0-9]+\.[0-9a-f]+")
@@ -109,35 +116,47 @@ def redact_first_boot_root_password(text: str) -> str:
     )
 
 
-def redact_marked_serial_text(text: str, *, serial_log: Path, mark: str) -> str:
-    """Redact a password block whose sentence is the line immediately before the mark.
+def _safe_render_start(raw: bytes, start: int) -> int:
+    """Move a window start out of an escape sequence or UTF-8 character."""
+    lo = max(0, start - 64)
+    for match in _SERIAL_CONTEXT_ESCAPE_BYTES.finditer(raw, lo, min(len(raw), start + 64)):
+        if match.start() < start < match.end():
+            start = match.end()
+    while start < len(raw) and 0x80 <= raw[start] < 0xC0:
+        start += 1
+    return start
 
-    A marked serial read starts at the password line when the mark was taken after the sentence's
-    newline. Render the preceding log line and the marked tail together once, so detection sees the
-    sentence and the redaction is complete before the marked tail is returned.
+
+def redact_marked_serial_text(text: str, *, serial_log: Path, mark: str) -> str:
+    """Redact a password line when the rendered line before the mark is the fixed sentence.
+
+    Render a bounded pre-mark window so trailing escapes, CRs and a mark taken mid-escape do not
+    hide the sentence. Missing context and every other ambiguity fall back to plain redaction:
+    secrecy handling never turns a readable marked log into a failed call.
     """
     redacted_text = redact_first_boot_root_password(text)
     try:
         offset = int(mark.split(".", 1)[0])
         raw = Path(serial_log).read_bytes()
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"cannot read head context for marked serial text: {exc}") from exc
+    except (AttributeError, OSError, TypeError, ValueError):
+        return redacted_text
     if offset <= 0 or offset > len(raw):
         return redacted_text
 
-    head_end = offset
-    while head_end > 0 and raw[head_end - 1] in (ord("\r"), ord("\n")):
-        head_end -= 1
-    head_start = max(raw.rfind(b"\r", 0, head_end), raw.rfind(b"\n", 0, head_end)) + 1
-    rendered = render_serial(raw[head_start:])
-    match = _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.match(rendered)
-    if match is None:
+    start = _safe_render_start(raw, max(0, offset - MARKED_SERIAL_HEAD_CONTEXT_BYTES))
+    try:
+        rendered = render_serial(raw[start:offset])
+    except (UnicodeError, ValueError):
         return redacted_text
 
-    plain_marked_tail = rendered[match.start("password") :]
-    if plain_marked_tail != text:
-        raise ValueError("marked serial text does not align with the sentence and password block in the log")
-    return redact_first_boot_root_password(rendered)[match.start("password") :]
+    last_line = next((line.strip() for line in reversed(rendered.splitlines()) if line.strip()), "")
+    if last_line != FIRST_BOOT_ROOT_PASSWORD_SENTENCE:
+        return redacted_text
+
+    first_line, newline, rest = text.partition("\n")
+    if re.fullmatch(FIRST_BOOT_ROOT_PASSWORD_SHAPE, first_line) is None:
+        return redacted_text
+    return FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER + newline + rest
 
 
 class TextEngineError(ConsoleError):
@@ -531,14 +550,11 @@ class ScreenReader:
             if not isinstance(data, dict) or not isinstance(data.get("text"), str):
                 raise TextReadError("vmscreen JSON has no text field")
             self._worked.add("serial")
-            try:
-                text = (
-                    redact_marked_serial_text(data["text"], serial_log=log, mark=self.since_mark)
-                    if self.since_mark is not None
-                    else redact_first_boot_root_password(data["text"])
-                )
-            except ValueError as exc:
-                raise TextReadError(str(exc)) from exc
+            text = (
+                redact_marked_serial_text(data["text"], serial_log=log, mark=self.since_mark)
+                if self.since_mark is not None
+                else redact_first_boot_root_password(data["text"])
+            )
             shot = ScreenText(text, "serial", data.get("exact", "stream"))
             if not shot.text.strip() and not forced:
                 raise TextNotApplicable("the serial log has no text yet")

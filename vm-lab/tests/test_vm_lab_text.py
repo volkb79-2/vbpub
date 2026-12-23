@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from vmscreen.sources import make_mark, read_serial
 
 from vm_lab import core as vm_lab
 from vm_lab import text as vm_lab_text
@@ -162,6 +163,40 @@ def test_repeated_banner_interleaved_blocks_are_all_redacted_and_the_result_is_i
 def test_a_bare_password_shaped_line_or_the_sentence_without_a_password_is_not_the_block():
     source = f"ordinary output\n{DUMMY_FIRST_BOOT_PASSWORD}\n{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n"
     assert vm_lab_text.redact_first_boot_root_password(source) == source
+
+
+PASSWORD = DUMMY_FIRST_BOOT_PASSWORD
+SENTENCE = vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE
+MARKER = vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+
+
+@pytest.mark.parametrize(
+    ("pre", "post", "expected"),
+    [
+        pytest.param(f"{SENTENCE}\n", f"{PASSWORD}\n", MARKER, id="newline"),
+        pytest.param(f"{SENTENCE}\n\x1b[2K", f"{PASSWORD}\n", MARKER, id="erase-line"),
+        pytest.param(f"{SENTENCE}\n\x1b[", f"2K{PASSWORD}\n", MARKER, id="mid-escape"),
+        pytest.param(f"{SENTENCE}\r\n", f"{PASSWORD}\n", MARKER, id="crlf"),
+        pytest.param(f"{SENTENCE}\n", f"{PASSWORD}\nnext line\n", f"{MARKER}\nnext line", id="keep-rest"),
+        pytest.param("boot ok\n", f"{PASSWORD}\n", PASSWORD, id="no-sentence"),
+        pytest.param(f"{SENTENCE}\nok\n", f"{PASSWORD}\n", PASSWORD, id="sentence-not-last"),
+        pytest.param(SENTENCE, f"\n{PASSWORD}\n", f"\n{PASSWORD}", id="no-raise-on-misalignment"),
+    ],
+)
+def test_marked_serial_password_shield_uses_only_the_rendered_pre_mark_context(tmp_path, pre, post, expected):
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_bytes(pre.encode("utf-8"))
+    mark = make_mark(str(serial_log))
+    with serial_log.open("ab") as output:
+        output.write(post.encode("utf-8"))
+
+    text = read_serial(str(serial_log), mark=mark).text
+    redacted = vm_lab_text.redact_marked_serial_text(text, serial_log=serial_log, mark=mark)
+
+    assert redacted == expected
+    if MARKER in expected:
+        for length in range(len(PASSWORD), 0, -1):
+            assert PASSWORD[-length:] not in redacted, f"password suffix of length {length} leaked"
 
 
 def ocr_ok(text: str) -> RunResult:
