@@ -229,7 +229,7 @@ why the headline is "the code head" and not "HEAD".
   for children: /proc/5/task`. Both are cockpit limits, not product failures. Use
   `remote-gate.sh … cmru r0-r1 <sha>`.
 
-## 1a. Five proxies that have each been mistaken for the truth (measured 2026-12-22)
+## 1a. Six proxies that have each been mistaken for the truth (measured 2026-12-22/23)
 
 Every one of these cost a real cycle on 2026-12-22, and the common shape is: **a derived value is
 cheap to read, so it gets read INSTEAD of the thing it is derived from.** Read the second column
@@ -242,11 +242,18 @@ before acting on the first.
 | a remote run's local `heartbeat` file | the **HOST** (CTL-150, §1). A frozen heartbeat means "finished-uncollected OR dead", never "dead". |
 | a lane/campaign summary line ("first failing test: coverage", `NO_MUTANTS`) | the lane's own **event stream** (`.assay/progress-*.jsonl`) and the verdict JSON. `NO_MUTANTS` from a shard that selected 0 candidates is "no work", not a failure. |
 | a `ps … \| grep … \| head -N` listing | the COUNT. `head` truncates **oldest-first**, so the newest pid — the one you want — is exactly what falls off. `\| wc -l` first; if it exceeds N, you have not seen the item. |
+| **a monitor filter that names only the TERMINAL events of a long phase** | the event that fires **INSIDE** it. Measured 2026-12-23: an R2 watch on `shard\|canary_attempt\|end\|verdict_written` delivered ZERO events in 30 min while the lane was healthy — R2's mid-phase event is **`candidate`**, one per judged mutant. Silence from a terminal-only filter is indistinguishable from a stall. |
 
 **The observer itself demonstrated the rule mid-run**: `run-gate: WARNING profiling: daemon watch
 reported lane 'ciu-gate' stalled: no progress-stream event for 316.8s (idle bound 300.0s) **while
 cpu grew 29.8s over the trailing 30s**` — the daemon disproved its own stall verdict in the same
 line. When a tool reports BOTH a proxy and the underlying measurement, believe the measurement.
+
+**Before calling a long phase stalled, in this order:** the progress file's `mtime` and MAX
+`elapsed_s` (is it still advancing?), then a **YOUNG child's CPU and `etime` inside the container**
+(`docker exec <c> ps -eo pid,pcpu,etime,args`), and only then a stall claim. A 60 s heartbeat tick can
+repeat the same `elapsed_s` value twice when two reads land inside one tick window — that is a TICK
+artefact, not a freeze (measured 2026-12-23: 1048.792 -> 1108.793 -> 1168.794).
 
 ### A check phrased "if it reads X, stop" waves through a failure that reads Y
 
