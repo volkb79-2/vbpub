@@ -20,6 +20,12 @@ right** and is simply unreachable without also compacting:
   * it refuses an already-applied payload with evidence rather than inviting a renumber (AGC-62);
   * it writes atomically.
 
+ONE ORDERING RULE (CTL-159): do NOT prepend block #N here and then hand #N to `ctl compact` -- the
+compact refuses it ALREADY APPLIED, CORRECTLY, because AGC-62 must stop a second compaction of a pane
+the first run freed, and the two cases are indistinguishable from state (both arrive with the block
+already in the file). Prepending here then compacting with the NEXT number (#N+1) works; so does giving
+`ctl compact --spec` the block and letting it write it.
+
 WHAT IT DOES NOT DO: no pane preflight, no STATE rotation, no compaction. The verb that moves bytes is
 `satisfied`; this one only prepends a block.
 
