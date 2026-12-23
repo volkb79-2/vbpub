@@ -1,0 +1,135 @@
+"""``ctl state rotate`` — a fresh STATE holding only what the controller names (CTL-175 part 2).
+
+THE DISTINCTION THIS PINS. `ctl state edit` changes a fact and keeps the file's shape; `rotate`
+REPLACES the live file with the sections the controller says belong to the next session. The
+operator's correction is the reason they are separate verbs: *"not every compaction should result in
+fresh state files. just update what is needed, delete superseded, archive what is done but should be
+remembered."*
+
+The contracts witnessed here:
+  * the controller names what STAYS; the verb never chooses what leaves, and it never empties a file;
+  * everything it drops goes to the archive, and the prior file is backed up, written in the order
+    backup -> archive -> STATE so each earlier write makes the later one recoverable;
+  * `--first` HOISTS a kept section (a `sorted()` here would silently undo the only thing it does);
+  * dropping the only live copy of a binding decision needs the controller to say where it went;
+  * content is never re-derived: what the controller keeps is byte-verbatim.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CONTROLLER = HERE.parent
+UNDER_TEST = CONTROLLER / "ctl-state-rotate.py"
+
+
+def load_module(name: str = "ctl_state_rotate_under_test"):
+    spec = importlib.util.spec_from_file_location(name, UNDER_TEST)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def read_cap(module) -> int:
+    return module.edit.prune.ctl_compact.read_caps(CONTROLLER / ".env.controller")["state"]
+
+
+def write_state(root: Path, text: str) -> Path:
+    directory = root / "role"
+    directory.mkdir(parents=True, exist_ok=True)
+    state = directory / "STATE.md"
+    state.write_text(text, encoding="utf-8", newline="\n")
+    return state
+
+
+FIXTURE = (
+    "# state\n\n"
+    "## 2026-12-14T09:12Z done work\n\nfinished long ago\n\n"
+    "## 2026-12-16T04:20Z authority\n\nrule one stays\n\n"
+    "## 2026-12-23T21:00Z forward\n\nnext task is this\n"
+)
+
+
+def test_keep_is_verbatim_and_the_rest_is_archived(tmp_path):
+    module = load_module("r1")
+    state = write_state(tmp_path, FIXTURE)
+    plan = module.plan_state_rotate(
+        state, ["heading-ts:2026-12-16T04:20Z", "heading-ts:2026-12-23T21:00Z"], [], read_cap(module))
+    live = plan["after_text"]
+    assert "rule one stays" in live and "next task is this" in live
+    assert "finished long ago" not in live, "a section the controller did not keep stayed in the file"
+    assert "finished long ago" in plan["archive_text"], "the dropped section was not archived"
+    # byte-verbatim: the kept section's exact text survives, not a re-render of it
+    assert "## 2026-12-16T04:20Z authority\n\nrule one stays\n" in live
+    assert plan["receipt"].count("keep") >= 2
+    assert "rotate  " in plan["receipt"] or "rotate " in plan["receipt"]
+
+
+def test_first_hoists_a_kept_section_to_the_top(tmp_path):
+    """A defensive `sorted()` destroys this and the flag does nothing -- measured in dev."""
+    module = load_module("r2")
+    state = write_state(tmp_path, FIXTURE)
+    plan = module.plan_state_rotate(
+        state,
+        ["heading-ts:2026-12-16T04:20Z", "heading-ts:2026-12-23T21:00Z"],
+        ["heading-ts:2026-12-23T21:00Z"],
+        read_cap(module),
+    )
+    live = plan["after_text"]
+    assert live.index("2026-12-23T21:00Z") < live.index("2026-12-16T04:20Z"), \
+        "--first did not hoist; a sort undid it"
+    assert plan["kept"][0].startswith("2026-12-23T21:00Z")
+
+
+def test_apply_writes_backup_then_archive_then_state(tmp_path, monkeypatch):
+    """Order IS the safety: each earlier write makes the later one recoverable."""
+    module = load_module("r3")
+    state = write_state(tmp_path, FIXTURE)
+    keep = ["heading-ts:2026-12-16T04:20Z", "heading-ts:2026-12-23T21:00Z"]
+    preview = module.plan_state_rotate(state, keep, [], read_cap(module))
+    writes = []
+    real = module.write_atomic
+
+    def counted(path, text):
+        writes.append(path)
+        real(path, text)
+
+    monkeypatch.setattr(module, "write_atomic", counted)
+    module.rotate_state(state, keep, [], read_cap(module), preview["plan_id"])
+    names = [path.name for path in writes]
+    assert names[0].startswith("STATE-backup-"), names
+    assert names[1] == "STATE-archive.md", names
+    assert names[2] == "STATE.md", names
+    # the backup holds the PRIOR file byte for byte
+    backup = [path for path in writes if path.name.startswith("STATE-backup-")][0]
+    assert backup.read_bytes() == FIXTURE.encode()
+    assert "finished long ago" in (tmp_path / "role" / "STATE-archive.md").read_text()
+
+
+def test_it_never_empties_a_file_or_chooses_what_to_drop(tmp_path):
+    module = load_module("r4")
+    state = write_state(tmp_path, FIXTURE)
+    with __import__("pytest").raises(module.Refusal, match="never chooses what to drop"):
+        module.plan_state_rotate(state, [], [], read_cap(module))
+    # keeping EVERYTHING is likewise refused: that is not a rotation, it is a no-op shape change
+    all_sections = ["heading-ts:2026-12-14T09:12Z", "heading-ts:2026-12-16T04:20Z",
+                    "heading-ts:2026-12-23T21:00Z"]
+    with __import__("pytest").raises(module.Refusal, match="nothing to rotate"):
+        module.plan_state_rotate(state, all_sections, [], read_cap(module))
+
+
+def test_a_stale_plan_id_is_refused_and_writes_nothing(tmp_path):
+    module = load_module("r5")
+    state = write_state(tmp_path, FIXTURE)
+    keep = ["heading-ts:2026-12-16T04:20Z", "heading-ts:2026-12-23T21:00Z"]
+    preview = module.plan_state_rotate(state, keep, [], read_cap(module))
+    state.write_text(state.read_text() + "\n## 2026-12-24T00:00Z peer\n\npeer write\n")
+    changed = state.read_bytes()
+    with __import__("pytest").raises(module.Refusal, match="changed since --plan"):
+        module.rotate_state(state, keep, [], read_cap(module), preview["plan_id"])
+    assert state.read_bytes() == changed
