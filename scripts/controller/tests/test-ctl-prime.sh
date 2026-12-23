@@ -138,4 +138,17 @@ readout=$(env RESUME_READ_STATE="$PREC" RESUME_READ_REPO="$ROOT/repo" \
   bash "$CONTROLLER_DIR/resume-read.sh" unprimed 2>&1) || fail 'resume-read refused the unprimed fixture'
 [[ $readout == *SHARED-FALLBACK-MARKER* ]] || fail 'an unprimed role lost its shared PRIME fallback'
 
-echo 'PASS ctl-prime: generic contract, no stale prose, no overwrite, placeholder reported, substitution verified, bad name refused, dry-run writes nothing, own prime beats the shared one'
+# --- 9. A GUESSED PATH IS NEVER SHIPPED: docs/design/<role> only when the caller stated it ------
+# MEASURED 2026-12-23 (CTL-171): the template hard-codes `docs/design/{{PROJECT}}/`, and for seven
+# of the thirteen roles that directory DOES NOT EXIST (core, edge, platform, assay, ciu, truenas,
+# wp-aio and harness-audit all rendered it; none of those dirs is on disk). The verb's own help
+# promises it "never invents paths", so a successor was handed a write path it cannot use by the
+# verb that promised the opposite. Both arms are asserted: unstated => dropped, stated => kept.
+mkdir -p "$STATE/guess"
+out=$(prime guess --owns guess/ --dry-run) || fail "the unstated-path render failed: $out"
+[[ $out != *'docs/design/guess/'* ]] || fail 'ctl prime INVENTED an owned path the caller never stated'
+out=$(prime guess --owns guess/ --owns docs/design/guess/ --dry-run) \
+  || fail "the stated-path render failed: $out"
+[[ $out == *'docs/design/guess/'* ]] || fail 'ctl prime dropped an owned path the caller DID state'
+
+echo 'PASS ctl-prime: generic contract, no stale prose, no overwrite, placeholder reported, substitution verified, bad name refused, dry-run writes nothing, own prime beats the shared one, no invented path'

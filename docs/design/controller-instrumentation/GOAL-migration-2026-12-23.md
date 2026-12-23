@@ -63,13 +63,32 @@ reference is `handovers/pi-tmux-guard-20261214.md`.
 - It served no controller role: cwd is `/workspaces/vbpub/mdt-cockpit`, and the only controller-state
   mention is the tmux-layout note above.
 
-**Decision: fold in the FINDING, not the transcript.** Record in the owning role's handover
-(`harness-audit` or `platform`, whichever next touches tmux-guard) that this thread ended
-2026-12-14T05:12Z, is 692 MB, and is readable only by hand because the extract has no codex format.
-Two follow-ups, neither a migration blocker:
-(a) file the `--successor-brief` codex gap against nyxloom (it is a tool limitation, not this
-migration's job to fix); (b) if its content is ever needed, read the rollout by hand — do not
-re-extract 692 MB into a handover.
+**CORRECTED 2026-12-23 by the operator and then by measurement: `--format codex` IS SUPPORTED.**
+My first conclusion ("cannot be folded in by tool") was WRONG, and wrong by exactly the amount that
+matters. Measured on the live binary (`NYXLOOM 0.13.1.dev7954+g61e67476f`):
+
+| form | result |
+|---|---|
+| `extract --successor-brief --format codex` | **refused** — "does not support 'codex' yet — supported formats: claude-code" |
+| `extract --preset readback --format codex` | **refused** — "does not support 'codex' yet — supported formats: claude-code, pi" |
+| `extract --format codex --prose-only --max-words 600 --max-checkpoints 4` | **WORKS** — 4,666 B of prose |
+
+So the limitation belongs to `--successor-brief` and `--preset readback` ONLY; the plain prose
+extract reads codex fine, which is exactly the "few KB of prose" a successor wants. **Decision:
+fold in the extract after all.** Re-run the working form above, and turn its result into one
+handover block with `ctl handoff --block-file`.
+
+**WHAT THE EXTRACT SHOWS THE THREAD ACTUALLY DID — it was not a stray, it finished a delivered
+package.** NL-70 (nyxloom) completed: the `tester-unified` gate passed on candidate `28229727`
+(2,974/2,974 changed executable lines, 628/628 branches), local `main` advanced to `118484fb`, the
+round-9 Volker review passed with no blockers, both NL-70 worktrees were removed with their branches
+retained, and nothing was pushed or released. **Verified 2026-12-23 in this checkout: `118484fb`,
+`f64c21e4` and `28229727` all exist and all three ARE ancestors of `origin/main`.** So the work is
+already landed — what a successor needs is the RECORD, not a repair.
+
+The only follow-up worth filing is the two-form codex gap (readback/successor-brief), against
+nyxloom — a tool limitation, not this migration's blocker. Do NOT re-extract 692 MB into a handover;
+use the bounded prose form.
 
 ## Order
 

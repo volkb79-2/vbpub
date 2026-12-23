@@ -66,6 +66,41 @@ Then fill in the new `STATE.md`: what this role is for, what it owns and what it
 first coherent result plus the evidence that will show it is done. A primer with no stated scope is
 generic on purpose, not complete.
 
+## 2b. Recover what the state files compressed away — the last session's own prose
+
+`STATE.md` and the handover block are the AUTHORITY, but they are lossy on purpose: they compress a
+whole session into a few kilobyte. What they drop is exactly what a successor flounders on — what
+was mid-flight when the session stopped, why a decision was made, and what was tried and abandoned.
+`nyxloom-harness extract` recovers a few KB of that prose. Read it AFTER the state files, as a
+supplement: **the state files win wherever they disagree**, because they were written deliberately
+and the prose was not.
+
+Find the last session's transcript, then extract a bounded slice:
+
+| harness | transcript | format |
+|---|---|---|
+| Claude Code | `~/.claude/projects/<project-slug>/<session-id>.jsonl` | `--format claude-code` |
+| pi | id in `$HOME/controller/pi-ctl/sessions/<role>.session`, file `~/.pi/agent/sessions/*_<id>.jsonl` | `--format pi` |
+| Codex | `~/.codex/sessions/**/rollout-*-<thread-id>.jsonl` | `--format codex` |
+
+```
+nyxloom-harness extract --format claude-code --prose-only --max-words 600 --max-checkpoints 4 \
+  ~/.claude/projects/<project-slug>/<session-id>.jsonl
+```
+
+Measured 2026-12-23 on the live binary: that form yields **~4–8 KB** for all three formats and is
+the only bounded one. Do NOT reach for the unbounded variants — `--successor-brief` emitted **1.8 MB**
+and `--preset readback` **87 KB** on the same transcripts. `--budget-tokens` belongs to
+`--preset readback` and will be refused with any other form.
+
+Two limits worth knowing before you blame the transcript: `--successor-brief` and
+`--preset readback` **refuse codex** ("does not support 'codex' yet"), while the plain prose form
+above reads codex fine — so a codex session is recoverable, just not by the presets.
+
+**Fold what still matters into ONE handover block** with `ctl handoff --block-file` — never paste
+the extract wholesale, and never let it overwrite a state file. Its job is to tell you why the
+persisted state reads as it does, not to become new state.
+
 ## 3. Say what you concluded, then proceed
 
 Open with two lines — the role, and whether you resumed or created it — then start work. That

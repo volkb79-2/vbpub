@@ -5878,6 +5878,31 @@ instructs a session to message "your main controller" when no `main/STATE.md` ex
 
 **Cross-repo:** the agctl-facing half is **AGC-87**; this ticket owns `scripts/controller/**`.
 
+## CTL-171 — `ctl prime` SHIPS a guessed path: it always renders `docs/design/<role>/`, and for seven of thirteen roles that directory does not exist (FIXED 2026-12-23)
+
+**Found while rendering the eight primes the migration needed — in my own output.** `ctl prime
+core --owns 'cmru/' …` rendered a `Where you act` block that included ``- `docs/design/core/` ``
+with the comment *"design docs, investigations, DECISION-*.md"*. `docs/design/core/` **does not
+exist**. Measured across the roles I rendered: **core, edge, platform, assay, ciu, truenas, wp-aio
+and harness-audit all rendered it, and in every one the directory is absent.**
+
+**Cause.** The renderer only substitutes the `- \`{{PROJECT}}/\`` line from `--owns`; the template's
+own `- \`docs/design/{{PROJECT}}/\`` line survives the `{{PROJECT}}` substitution and is emitted
+regardless. So the verb's help — *"never invents paths: state them with --owns"* — is false for
+exactly the line a successor would act on, and it hands that successor a write path it cannot use.
+This is CTL-163's class (a plausible-looking artefact that misdirects) arriving through the verb
+built to prevent it.
+
+**Fix.** `render()` drops the template's `docs/design/{{PROJECT}}/` line unless the caller itself
+stated that path in `--owns`. A path a role owns must be MEASURED, not templated.
+
+**Witness.** `test-ctl-prime.sh` case 9 asserts BOTH arms: unstated ⇒ the guessed path is absent,
+stated ⇒ it is preserved. Proven to fail without the fix (`FAIL: ctl prime INVENTED an owned path
+the caller never stated`) and pass with it.
+
+**Follow-up, not done here.** The same template always emits `.controller-state/{{PROJECT}}/` with
+the note *"your own state; git-ignored"* — that one is correct for every role, so it is left alone.
+
 ## CTL-168 — starting a controller required knowing the kit: the SessionStart hook printed raw script commands and a 13-role list, and nothing derived which role a new session was (PREPARED 2026-12-23)
 
 **The operator's bar (verbatim, 2026-12-23):** *"usually a operator would just start a harness of
