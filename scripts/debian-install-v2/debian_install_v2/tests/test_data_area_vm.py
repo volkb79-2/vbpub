@@ -101,9 +101,6 @@ _STAGE2_UNIT_WORKER = textwrap.dedent(
         result["active_swaps"] = sh(
             "swapon", "--show=NAME", "--noheadings", check=False
         ).split()
-        result["cow_uuid"] = sh(
-            "blkid", "-s", "UUID", "-o", "value", f"{guest.loop}p5"
-        )
         result["fstab"] = guest.fstab.read_text("utf-8")
         result["installer_sentinel_exists"] = (
             Path(config.state_dir) / "stage2_installer_complete"
@@ -484,7 +481,11 @@ def test_real_stage2_unit_negation_skips_only_on_installer_sentinel(tmp_path):
         assert result["loop"] not in result["loops_after_close"], result
         for number in (4, 5, 6, 7):
             assert f"{result['loop']}p{number}" in result["active_swaps"], result
-        assert f"UUID={result['cow_uuid']} {MOUNT} btrfs noatime,user_subvol_rm_allowed,nofail 0 0" in result["fstab"]
+        assert len(re.findall(
+            r"^PARTUUID=\S+ none swap sw,pri=.*nofail,noauto 0 0$",
+            result["fstab"],
+            re.M,
+        )) == 4, result["fstab"]
         assert result["installer_sentinel_exists"] is True, result
         assert result["caller_marker_exists"] is True, result
         assert result["stage2_complete_after_resume"] is True, result
