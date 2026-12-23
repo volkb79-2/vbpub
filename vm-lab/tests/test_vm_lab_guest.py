@@ -508,10 +508,10 @@ def test_serial_mark_framing_rejects_a_truncated_and_regrown_log(lab: Lab):
 
 def test_guest_error_serial_tail_redacts_the_password_without_rewriting_the_log(lab: Lab):
     password = "ABCDEFGHIJKL"
-    # This suffix makes the old 4096-byte raw tail begin inside the fixed sentence. Reading only
-    # that slice would leave the following password line bare and leak it in the exception.
+    # This makes the log 4150 bytes, so the old 4096-byte raw tail begins 54 bytes inside the
+    # fixed sentence. Reading only that slice leaves the following password line bare.
     serial_bytes = (
-        f"{FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n{password}\n" + ("z" * 4000) + "\n"
+        f"{FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n{password}\n" + ("z" * 4055) + "\n"
     ).encode("utf-8")
     lab.machine.serial_log.write_bytes(serial_bytes)
     before = lab.machine.serial_log.read_bytes()
@@ -526,13 +526,16 @@ def test_guest_error_serial_tail_redacts_the_password_without_rewriting_the_log(
     assert lab.machine.serial_log.read_bytes() == before
 
 
-def test_guest_error_serial_tail_keeps_the_whole_password_block_before_its_slice(lab: Lab):
+def test_guest_error_serial_tail_redacts_a_collapsed_block_before_the_rendered_cut(lab: Lab):
     PASSWORD = "ABCDEFGHIJKL"
-    # The password line ends 4085 bytes before EOF, in the band where the old raw-read margin
-    # starts one byte inside the fixed sentence. CR overwrites keep the rendered suffix short.
+    # 2048 CR-and-x pairs render to one surviving x: each CR returns to column zero and the x
+    # overwrites the same cell. With 4097 raw bytes after the password line, the current
+    # 4189-byte window starts inside the sentence and loses its redaction anchor.
+    overwrite_count = 2048
     serial_bytes = (
-        f"filler\n{FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n{PASSWORD}\n".encode("utf-8")
-        + b"\rx" * 2042
+        b"filler\n"
+        + f"{FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n{PASSWORD}\n".encode("utf-8")
+        + b"\rx" * overwrite_count
         + b"\r"
     )
     lab.machine.serial_log.write_bytes(serial_bytes)
@@ -543,8 +546,8 @@ def test_guest_error_serial_tail_keeps_the_whole_password_block_before_its_slice
         lab.guest.run("true")
 
     message = str(raised.value)
-    for length in range(len(PASSWORD), 1, -1):
-        assert PASSWORD[-length:] not in message
+    for length in range(len(PASSWORD), 0, -1):
+        assert PASSWORD[-length:] not in message, f"password suffix of length {length} leaked"
     assert FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER in message
     assert lab.machine.serial_log.read_bytes() == before
 
@@ -558,6 +561,20 @@ def test_guest_serial_matching_uses_the_redacted_block_not_the_password(lab: Lab
         lab.guest.wait_serial(re.compile(password), 1, since=mark)
 
     assert password not in str(raised.value)
+
+
+def test_a_marked_serial_read_uses_the_sentence_before_the_mark_as_head_context(lab: Lab):
+    password = "ABCDEFGHIJKL"
+    lab.machine.append_serial(f"{FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n")
+    mark = lab.guest.serial_mark()
+    lab.machine.append_serial(f"{password}\n")
+
+    with pytest.raises(vm_guest.GuestTimeout) as raised:
+        lab.guest.wait_serial(re.compile(password), 0.1, since=mark)
+
+    message = str(raised.value)
+    for length in range(len(password), 0, -1):
+        assert password[-length:] not in message, f"password suffix of length {length} leaked"
 
 
 def test_a_malformed_serial_mark_becomes_a_guest_error(lab: Lab):
