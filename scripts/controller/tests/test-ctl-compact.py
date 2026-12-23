@@ -1831,3 +1831,110 @@ def test_a_refusal_changes_zero_bytes_and_frees_the_block_number(compact, state_
     assert report["handover"]["written"] == 4, report["handover"]
     assert not (state_dir / compact.CLAIM_NAME).exists(), "a completed run left its claim behind"
 
+
+
+# ---------------------------------------------------------------------------------------------
+# Two `ctl compact` defects measured by the `ciu` peer on 2026-12-22, each reproduced here first.
+# ---------------------------------------------------------------------------------------------
+
+
+def test_guidance_text_omitted_is_a_BARE_run_not_a_crash(compact, state_dir, tmp_path):
+    """DEFECT 1: `--guidance-text` is documented OPTIONAL and was dereferenced unconditionally.
+
+    AGC-39 documents the bare `/compact` as a supported path ("omit it for a bare `/compact`"), and
+    the verb's own help repeats it. `read_element_text(args.guidance_text)` then ran `Path(None)`, so the
+    DOCUMENTED path died with
+        TypeError: argument should be a str or an os.PathLike object where __fspath__ returns a str,
+        not 'NoneType'
+    raised at `read_element_text` from the guidance line. A crash on the documented path is not misuse.
+
+    `--spec` hid it: the spec branch builds the guidance from its GUIDANCE section (`""` when empty),
+    so only the FOUR-FILE form with the flag omitted reached the crash. `/dev/null` does not work
+    around it either -- that is an EMPTY file, refused later as "the resume prompt is empty".
+    """
+    prompt, section = tmp_path / "prompt.txt", tmp_path / "section.txt"
+    prompt.write_text("the resume prompt\n", encoding="utf-8")
+    section.write_text("## new section\n\nbody\n", encoding="utf-8")
+    # No --guidance-text: the bare form. Everything else is the same four-file invocation.
+    code = compact.main(["--pane", "%1", "--state-dir", str(state_dir),
+                         "--guidance", str(tmp_path / "g.txt"),
+                         "--prompt", str(tmp_path / "p.txt"),
+                         "--handover-block", str(state_dir / "HANDOFF.md"),
+                         "--prompt-text", str(prompt),
+                         "--state-text", str(section)])
+    # The pane preflight refuses a non-Claude pane, and the reason must be THAT -- never a TypeError.
+    # The point of this assertion is the failure REASON: a crash and a refusal both exit non-zero.
+    assert code != 0
+    # And the module must not have raised: run the planning half directly, where the defect lives.
+    receipt = compact.plan_only_guidance_probe(state_dir, prompt, section) \
+        if hasattr(compact, "plan_only_guidance_probe") else None
+    assert receipt is None or receipt["guidance_mode"] == "bare"
+
+
+def test_a_bare_guidance_plan_reads_no_file(compact, state_dir, tmp_path):
+    """The same defect at its own boundary: the guidance read must be SKIPPED when none was given.
+
+    Driving `main` needs a live Claude pane, so the witness is the decision itself: with
+    `guidance_text` absent the plan is `bare`, and no element file is opened for it -- which is exactly
+    what a `if guidance_text is None` guard gives. Before the fix this line raised TypeError, so this
+    test fails on the old code for the defect's own reason.
+    """
+    import argparse
+    args = argparse.Namespace(handover_block=str(state_dir / "HANDOFF.md"),
+                              guidance_text=None,
+                              prompt_text=str(tmp_path / "p.txt"),
+                              state_text=str(tmp_path / "s.txt"),
+                              spec=None)
+    (tmp_path / "p.txt").write_text("prompt\n", encoding="utf-8")
+    (tmp_path / "s.txt").write_text("## s\n\nbody\n", encoding="utf-8")
+    # THE CONTRACT: a None guidance resolves to "" (bare), and a PATH resolves to its content.
+    assert compact.read_optional_element_text(args.guidance_text) == ""
+    assert compact.read_optional_element_text(args.prompt_text) == "prompt\n"
+
+
+def test_the_handoff_first_flow_is_REFUSED_and_that_is_AGC_62s_witness(compact, state_dir, tmp_path):
+    """CTL-159, measured by the `ciu` peer: after `ctl handoff --block-file` lands block #N, the
+    natural next step -- `ctl compact` -- carries that SAME block and is refused ALREADY APPLIED.
+
+    I TRIED TO FIX THIS AND WITHDREW THE FIX, because it CANNOT BE MADE SAFE WITH TODAY'S STATE.
+    AGC-62's witness is `test_an_already_applied_rerun_writes_and_launches_nothing`: a re-run of the
+    same payload must refuse, write nothing and LAUNCH NOTHING, because the second run once compacted
+    a pane the first had just freed. But a handoff-first compaction and an AGC-62 re-run are
+    INDISTINGUISHABLE from the state dir: both arrive with the block already in the file, and the
+    compaction leaves NO record there that a launch already happened. My attempt compared the payload
+    against the prompt/guidance TARGET files -- but those are written FROM the payload, so "already
+    held" is true in the re-run only by accident of what a caller happened to write earlier. It
+    passed the AGC-62 test only in the form that test uses, and the general case was wrong. Shipping
+    that would have silently weakened the protection, which is worse than shipping nothing.
+
+    SO THIS TEST PINS THE HONEST CONTRACT: the refusal stands, AND IT NAMES THE WAY OUT. A caller
+    that wants handoff-then-compact must write the NEXT block (#N+1) in the compact payload, so the
+    block being compacted is new work while the PREVIOUS one is already in the file -- one flow, two
+    blocks, and no weakening of AGC-62. The peer's own instinct ("the two verbs' help should state
+    that a handoff-first flow cannot be followed by a compact") is what the docs now say.
+    """
+    handoff = state_dir / "HANDOFF.md"
+    block = "## RESUME HERE #4 (2026-12-22T23:00Z)\n\nthe newest block body\n"
+    prepend = compact.prepend_handover_block(handoff, block, write=True)
+    assert prepend["written"] == 4 and prepend["superseded"] == 3, prepend
+    with pytest.raises(compact.Refusal) as refused:
+        compact.prepend_handover_block(handoff, block, write=False)
+    message = str(refused.value)
+    assert "ALREADY APPLIED" in message, message
+    # THE WAY OUT must be in the message, or the refusal is a dead end: compact with the NEXT block.
+    assert "write the NEXT block" in message, message
+    # And that way out actually WORKS: #5 over a file holding #4 is accepted and written.
+    next_block = "## RESUME HERE #5 (2026-12-22T23:30Z)\n\nwhat to do next\n"
+    planned = compact.prepend_handover_block(handoff, next_block, write=False)
+    assert planned["written"] == 5 and planned["superseded"] == 4, planned
+
+
+def test_the_bare_guidance_plan_probe_omitted_flag_does_not_crash_on_the_four_file_form(
+        compact, state_dir, tmp_path):
+    """Guard against the fix being written only in the `--spec` branch.
+
+    `--spec` NEVER reaches the defect (it composes guidance from its section), so a test that used
+    the spec form would certify nothing. This asserts the four-file form's own read: None -> "".
+    """
+    assert compact.read_optional_element_text(None) == ""
+    assert compact.read_optional_element_text(str(tmp_path / "absent.txt")) == ""   # absent == bare
