@@ -38,6 +38,7 @@ from .core import (
     validate_name,
     validate_port,
 )
+from .text import redact_first_boot_root_password, redact_marked_serial_text
 
 SSH_KEY_FILENAME = "id_ed25519"
 HOST_KEYS_FILENAME = "known_hosts"
@@ -410,6 +411,8 @@ class Guest:
         self.clock = clock
         self.sleep = sleep
         self.serial_log = self.state_dir / "serial.log"
+        self._serial_tail_key: tuple[int, int, int, int] | None = None
+        self._serial_tail = ""
         self._closed = False
         self._validate_material()
         try:
@@ -439,15 +442,23 @@ class Guest:
             raise _guest_error(f"pinned host-key file {self.ssh.known_hosts} is empty; refusing first contact")
 
     def _tail(self) -> str:
+        # Rendering the whole log is the correctness bound: no finite raw prefix can prove a
+        # CR/escape-collapsed sentence remains. Retry loops call _guest_error repeatedly without
+        # changing the log, so cache the rendered tail until the file identity or timestamp moves.
         try:
-            with self.serial_log.open("rb") as source:
-                source.seek(0, os.SEEK_END)
-                size = source.tell()
-                source.seek(max(0, size - SERIAL_TAIL_BYTES))
-                raw = source.read(SERIAL_TAIL_BYTES)
+            stat = self.serial_log.stat()
         except OSError:
             return ""
-        return render_serial(raw)[-SERIAL_TAIL_BYTES:]
+        key = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        if key == self._serial_tail_key:
+            return self._serial_tail
+        try:
+            raw = self.serial_log.read_bytes()
+        except OSError:
+            return ""
+        self._serial_tail_key = key
+        self._serial_tail = redact_first_boot_root_password(render_serial(raw))[-SERIAL_TAIL_BYTES:]
+        return self._serial_tail
 
     def _guest_error(self, error_type: type[GuestError], message: str, **kwargs: object) -> GuestError:
         return error_type(message, serial_tail=self._tail(), **kwargs)
@@ -704,7 +715,8 @@ class Guest:
 
     def _serial_text(self, since: str) -> str:
         try:
-            return read_serial(str(self.serial_log), mark=since).text
+            text = read_serial(str(self.serial_log), mark=since).text
+            return redact_marked_serial_text(text, serial_log=self.serial_log, mark=since)
         except (NoExactText, ValueError) as exc:
             raise self._guest_error(GuestError, str(exc)) from exc
 

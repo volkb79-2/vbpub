@@ -507,6 +507,13 @@ screen as text with three engines, because no single reader covers every screen:
   engines get their turn.
   vmscreen connects to QMP for every `text` call, serial included, so the guest
   must be running.
+  The one deliberate exception is a first-boot password block: because serial
+  captures are copied as evidence, vm-lab replaces the exact generated password
+  line with `[redacted: first-boot root password]` before returning screen text.
+  It does not rewrite `<state>/serial.log`, which remains raw evidence and must
+  be kept like a password; the producer writes the block through
+  `/run/issue.d/50-dr-root-password.issue`, which `serial-getty@ttyS0` reprints
+  until the first root login.
 
 - **vmscreen** reads the VGA text buffer through QMP and cross-checks it
   against a screendump, so the text is exact, not recognised. It applies only

@@ -48,6 +48,45 @@ seconds instead of at the SSH deadline, and menu selection on loaders that read 
 (GRUB in debian-rollback). Serial is read from `<state-dir>/serial.log`, which QEMU appends for every
 guest; the socket is opened only to write keys, and only for that write.
 
+**A first-boot serial capture is credential-shaped.** The debian-rollback producer writes the
+password block to `/run/issue.d/50-dr-root-password.issue`; `serial-getty@ttyS0` reprints it above
+every prompt until the first interactive root login. Every vm-lab EMIT path (`console text`,
+`console wait-for-text`, serial matches searched by `wait_serial`/`press_until`, and
+`GuestError.serial_tail`) redacts a first-boot password block that is visible in the window it
+reads: the password line after the fixed sentence is replaced with
+`[redacted: first-boot root password]`. An ordinary marked read reads at most 8,384 bytes across
+the mark (8,192 bytes of head context, 64 bytes for `_safe_render_start`'s look-behind, and 128
+bytes of seam slack). The window is rendered once as evidence. A separately rendered prefix proves
+the mark only when that render ends with the appended `VBPUB-SEAM` sentinel and its text through
+the mark prefixes the evidence render; guest-printable sentinel text alone cannot satisfy that
+proof. The bounded evidence is conclusive only at EOF or when at least one complete block's
+rendered width follows the seam; otherwise the read widens once to EOF and renders that evidence
+before emitting text. If the sentinel proof or prefix agreement fails and the marked output
+exposes password-shaped text or a fragment, the read proves the cut once from the true log
+start; without visible
+password-shaped text it returns a cached bounded plain result. Whole-log fallback output contains
+only marked text and its marker, never text that existed solely before the mark; if no producer
+block crosses the mark, the result is plain redaction of the marked text. A marked poll whose log
+identity, mark and rendered marked text are unchanged reuses the redaction cache, so invisible
+growth inside an unfinished escape cannot force repeated fallback reads and renders. A live EOF
+exposing only the sentence and a strict prefix of the password is shielded until the line
+completes; a prefix of two or more characters reprinted after a marked CR is also shielded. The
+ordinary line-anchored redactor then sees a complete sentence/password block split
+at the mark exactly as it sees an unmarked block. This is DEC-005's
+"never narrow the window" rule applied to marked evidence: if the bounded window cannot prove a
+block is absent, vm-lab emits only the widened, redacted text.
+Leading spaces remain significant, matching the producer and the redactor's line-start anchor.
+It does not rewrite `<state-dir>/serial.log`, which remains raw evidence and must be kept like a
+password.
+
+`GuestError` serial tails are memoized by the log's device, inode, size and nanosecond mtime.
+Retry loops catch timeout/transport errors and rebuild those errors every 0.5 seconds; an unchanged
+4.2 MB log is therefore rendered once, not once per retry. The cache moves as soon as the log
+changes, and the final error a caller surfaces still carries the complete rendered-and-redacted
+tail. Deferring tail construction to a final propagation boundary was rejected: the retried
+timeout/transport errors use those same caller-visible types, so an internal one could escape
+without its tail.
+
 **After exec-breaking damage there is no command channel.** Once a scenario moves the ELF loader
 (recovery-library) or otherwise breaks `execve`, nothing new starts: sshd execs `sshd-session` per
 connection, a mux channel execs the shell, and `timeout`, `setsid`, `sleep` and `sh` are dynamic.
@@ -175,9 +214,16 @@ Semantics:
   `send_sequence` on a short-lived `QmpClient`.
 - **`serial_mark` / `wait_serial`**: `serial_mark()` is `make_mark(serial.log)` (offset, inode, head
   and tail hashes: truncate-and-regrow is caught); `wait_serial` polls `read_serial(serial.log,
-  mark=since)`, rendered by `serialtext.render`. Each rendered line is searched with the caller's
-  pattern unchanged (a match cannot cross lines). A stale mark becomes `GuestError`. No local ANSI
-  handling.
+  mark=since)`, rendered by `serialtext.render`; one bounded 8,384-byte window across the mark
+  is rendered once as evidence, while a separately rendered prefix proves its seam only when the
+  render ends with the appended `VBPUB-SEAM` sentinel and its text through the mark prefixes that
+  evidence. A bounded window that cannot prove the block does not continue past it widens once
+  to EOF instead of returning unproved text. If the proof fails and the marked output
+  exposes password-shaped text or a fragment, the read proves the cut once from the true log
+  start and emits no pre-mark text that is not represented by the marker; polls with the same
+  log identity, mark and rendered marked text then reuse the redaction cache. Each remaining
+  rendered line is searched with the caller's pattern
+  unchanged (a match cannot cross lines). A stale mark becomes `GuestError`. No local ANSI handling.
 - **`serial_write`** raises `SerialInputUnavailable` unless `runner.json` has `serial_console: true`
   (only then does `serial.sock` exist), then connects via `unix_socket_client_path`, writes, closes.
   ENOENT and ECONNREFUSED are retried until the deadline; any other `OSError` (`ENAMETOOLONG`) fails.
