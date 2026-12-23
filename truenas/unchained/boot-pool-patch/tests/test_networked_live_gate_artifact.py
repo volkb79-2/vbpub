@@ -1493,6 +1493,29 @@ def test_tester_cleanup_treats_lowercase_docker_missing_object_as_absent(monkeyp
     assert calls[0][1] == "inspect"
 
 
+def test_tester_cleanup_scopes_a_same_named_image_out_of_container_presence(monkeypatch) -> None:
+    runner = load_runner()
+    image = {"Id": "sha256:" + "1" * 64, "Config": {"Labels": {}}}
+    calls = []
+
+    def fake_docker_run(argv, *, check=True, timeout=30):
+        calls.append(argv)
+        if argv[1:4] == ["inspect", "--type", "container"]:
+            return SimpleNamespace(
+                returncode=1,
+                stdout="",
+                stderr="error: no such object: truenas-live-acceptance-runner",
+            )
+        return SimpleNamespace(returncode=0, stdout=json.dumps(image), stderr="")
+
+    monkeypatch.setattr(runner, "docker_run", fake_docker_run)
+    runner.cleanup_owned_tester("prior-run")
+    assert calls == [[
+        "docker", "inspect", "--type", "container", runner.TESTER_NAME,
+        "--format", "{{json .}}",
+    ]]
+
+
 def test_tester_cleanup_rechecks_after_late_container_creation(monkeypatch) -> None:
     runner = load_runner()
     calls = []
@@ -1565,6 +1588,7 @@ def test_stale_tester_recovery_removes_only_the_inspected_exited_identity(monkey
     def fake_docker_run(argv, *, check=True, timeout=30):
         calls.append(argv)
         if argv[1] == "inspect":
+            assert argv[2:4] == ["--type", "container"]
             assert argv[-2:] == ["--format", "{{json .}}"]
             return SimpleNamespace(returncode=0, stdout=json.dumps(item), stderr="")
         if argv[1] == "rm":
@@ -1575,8 +1599,8 @@ def test_stale_tester_recovery_removes_only_the_inspected_exited_identity(monkey
     monkeypatch.setattr(runner, "docker_run", fake_docker_run)
     assert runner.recover_stale_tester() == container_id
     assert [call[1] for call in calls] == ["inspect", "inspect", "rm"]
-    assert calls[0][2] == runner.TESTER_NAME
-    assert calls[1][2] == container_id
+    assert calls[0][4] == runner.TESTER_NAME
+    assert calls[1][4] == container_id
 
 
 def test_stale_tester_recovery_refuses_running_container(monkeypatch) -> None:
