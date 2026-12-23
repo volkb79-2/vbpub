@@ -378,7 +378,7 @@ run "$ROOT/ss-print.out" session-start "$MAIN_JSON" --state-dir "$ROOT/state-pri
 contains "$ROOT/ss-print.out" 'BUILD IT BY HAND' 'a session with no readback still gets the by-hand command'
 [[ -s $FAKE_EXTRACT_HELP_LOG ]] || fail 'printing the by-hand command did not probe the extract --help'
 contains "$ROOT/ss.out" 'CONTROLLER RESUME' 'session-start prints the read order'
-contains "$ROOT/ss.out" 'operator-decisions.md' 'the read order names the decision log'
+contains "$ROOT/ss.out" 'DECISIONS-FROZEN-ARCHIVE.md' 'the read order names main frozen decision archive (CTL-163: the root log is estate-wide history)'
 contains "$ROOT/ss.out" 'HANDOFF.md' 'the read order names the handoff file'
 contains "$ROOT/ss.out" "$STATE/readback-sess-1-4.md" 'session-start names the newest readback'
 contains "$ROOT/ss.out" 'estimated tokens' 'session-start reports the readback size'

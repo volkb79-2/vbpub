@@ -351,8 +351,8 @@ ROLE_RULE = (
     "Find your role from your session name (/rename, --name) or from your own last messages. Your FIRST COMMAND is ONE "
     "tool call, which prints exactly your slices (each under a header with its size and cap):\n"
     " MAIN CONTROLLER ({main}): `{rr} main` = PROGRAM-*/PRIME-main-controller.md; the newest 'RESUME HERE #N' block "
-    "of {state}/HANDOFF.md + its (#N) update lines; PROGRAM.md section 8 (last 40 lines); the last 3 sections of "
-    "operator-decisions.md; git log -8 origin/main; the worktree count.\n"
+    "of {state}/main/HANDOFF.md + its (#N) update lines; PROGRAM.md section 8 (last 40 lines); the last 3 sections of "
+    "{state}/main/DECISIONS-FROZEN-ARCHIVE.md (frozen); git log -8 origin/main; the worktree count.\n"
     " SUB-CONTROLLER vbpub-<topic>: `{rr} <topic>` = (1) "
     "{state}/<topic>/STATE.md (your living state), plus {state}/<topic>/HANDOFF.md's newest RESUME block when that "
     "file HAS one -- the file decides, so there is no list of which topics keep a handover; (2) "
@@ -1493,7 +1493,7 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None) -> s
         out.append(
             f"FALLBACK (no READ FIRST list found in {handoff}): read the newest 'RESUME HERE #N' block "
             f"of {state / 'main' / 'HANDOFF.md'} (the last one) first, then {plan_path(state, resolve_plan_role()[0])} "
-            f"and {state / 'operator-decisions.md'}."
+            f"and {state / 'main' / 'DECISIONS-FROZEN-ARCHIVE.md'}."
         )
     return "\n".join(out + [REALITY_CHECK])
 
