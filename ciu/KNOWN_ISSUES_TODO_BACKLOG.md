@@ -9756,6 +9756,31 @@ The misleading part is cost: 89% of the 43m53s was two legs unrelated to the emp
 4. Document the N ≤ candidate_total rule where the campaign is described, so the next controller
    does not have to measure it.
 
+#### Addendum 2026-12-22T23:49Z — the SILENT part, measured on `assay plan` itself
+
+The family is silent degradation, not a crash. `assay plan` (read-only, no lane command) called with
+an empty diff and with a real one is indistinguishable by status:
+
+```
+assay plan ciu --request-base 06b5beecb --json      -> candidate_count 0, status "ok"
+assay plan ciu --request-base ciu-v7.31.1 --json    -> candidate_count 11, status "ok"
+```
+
+A **zero-candidate plan is `status: "ok"`**. Both entries differ only in `candidate_count`,
+`by_file: {}` and the two estimated-seconds fields being `0.0`. Nothing at the planning layer is
+positioned to refuse a `shard_count > candidate_total` request, because planning never sees the two
+numbers as a contradiction — which is why the first symptom an operator meets is eight lanes running
+for ~44 min and an exit-5 verdict that reads like a mutation failure.
+
+**Also measured the same evening, and directly useful to the next controller:** the released tag is
+NOT always a usable base. `--request-base ciu-v7.31.2` reports `candidate_count 0` because PKG-19 is
+already an ancestor of the tag; only `ciu-v7.31.1` (the previous release) reports 11. The same
+silence covers this: an act of R2 against the tag would have exited
+`INCONCLUSIVE/NO_MUTANTS` exactly like shard 1, and would have been written down as "no work to do"
+rather than "wrong base". **Consider, under fix direction (1): an empty plan on a lane declaring
+`base_source = "request"` should WARN with the resolved base named**, since a caller-passed base
+that yields nothing is far more often a mis-specified base than a genuinely exhausted inventory.
+
 ### Where it was paid for
 
 `/workspaces/vbpub/.controller-state/ciu/reports/R2-shard1-verdict-20261222.md` (findings A and B;

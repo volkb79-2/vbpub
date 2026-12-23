@@ -684,6 +684,32 @@ def read_element_text(path: str) -> str:
         raise Refusal(f"cannot read {path}: {error}") from error
 
 
+def read_optional_element_text(path: str | None) -> str:
+    """The CONTENT of an OPTIONAL *_text argument: `None` and an absent file are both the EMPTY string.
+
+    AGC-39 makes the guidance optional ("omit it for a bare `/compact`"), and the verb's own help
+    repeats it -- but the four-file form called `read_element_text` on `args.guidance_text`
+    unconditionally, so `Path(None)` raised
+        TypeError: argument should be a str or an os.PathLike object where __fspath__ returns a
+        str, not 'NoneType'
+    and the DOCUMENTED bare path crashed. `--spec` hid it (that branch composes the guidance from its
+    GUIDANCE section, `""` when empty), so only the four-file form reached it.
+
+    `None` -> "" and an ABSENT file -> "" are deliberately the same: both mean "no guidance was
+    supplied", which is what `guidance_mode == "bare"` records. A file that exists but cannot be
+    read still REFUSES -- an unreadable guidance is not an absent one, and silently treating it as
+    bare would compact a session with guidance the caller believed it had delivered.
+    """
+    if path is None:
+        return ""
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+    except OSError as error:
+        raise Refusal(f"cannot read {path}: {error}") from error
+
+
 # ── the ONE-CALL payload (AGC-37) ─────────────────────────────────────────────
 # The four elements used to be four separate tool calls, and auto-compaction could fire between
 # any two of them: the worst outcome, where a session compacts having written no handover, no
@@ -896,6 +922,9 @@ def prepend_handover_block(handoff: Path, block: str, *, write: bool = True,
     declared = read_caps_cache["block"]
     return {
         "path": str(handoff),
+        # True when the payload's block was ALREADY in the file byte for byte (CTL-159): the compact
+        # proceeds, and this is how a caller SEES that the state was satisfied rather than inferring
+        # it from the absence of an error.
         "superseded": highest or None,
         "written": number,
         "bytes": len(merged.encode()),
@@ -1399,7 +1428,7 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
         # Each *_text argument is a PATH whose CONTENT becomes the element (measured defect
         # 2026-12-14: the first version wrote the path string itself, so the guidance was 19 bytes
         # of filename and the successor was compacted on nothing).
-        guidance_text = read_element_text(args.guidance_text)
+        guidance_text = read_optional_element_text(args.guidance_text)
         prompt_text = read_element_text(args.prompt_text)
         section_text = read_element_text(args.state_text)
     if not block.strip():
