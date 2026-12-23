@@ -298,17 +298,20 @@ mkdir -p "$STATE/planrole"
 printf 'STATE-PLANROLE-MARKER\n' > "$STATE/planrole/STATE.md"
 printf 'updated: 2026-12-16\nrole: planrole\nPLAN-ROLE-ONLY\n' > "$STATE/planrole/plan.yaml"
 printf 'updated: 2026-12-16\nrole: main\nPLAN-HOSTILE-MAIN\n' > "$ROOT/plan.yaml"
+mkdir -p "$STATE/main"
+printf 'updated: 2026-12-16\nrole: main\nPLAN-MAIN-OWN\n' > "$STATE/main/plan.yaml"
 rr planrole
 [[ $RC == 0 ]] || fail "the planrole read exited $RC, not 0"
 contains "$O" "$STATE/planrole/plan.yaml [PLAN (the plan this role owns)]" \
   'a project role: the plan slice names the DERIVED project path (<state>/<role>/plan.yaml)'
 contains "$O" 'PLAN-ROLE-ONLY' 'a project role reads its OWN plan'
-not_contains "$O" 'PLAN-HOSTILE-MAIN' "a project role never reads main's plan.yaml (the AGC-43 incident)"
+not_contains "$O" 'PLAN-MAIN-OWN' "a project role never reads main's plan.yaml (the AGC-43 incident)"
+not_contains "$O" 'PLAN-HOSTILE-MAIN' "a project role never reads the out-of-tree root plan.yaml"
 rr main
 [[ $RC == 0 ]] || fail "the main read exited $RC, not 0"
-contains "$O" "$ROOT/plan.yaml [PLAN (the plan this role owns)]" \
-  "main reads its own plan, at the state root's parent (the repo <state>/../plan.yaml)"
-contains "$O" 'PLAN-HOSTILE-MAIN' 'main reads the plan it owns'
+contains "$O" "$STATE/main/plan.yaml [PLAN (the plan this role owns)]" \
+  "main reads its own plan, beside its own STATE.md (<state>/main/plan.yaml) -- it is a role like any other"
+contains "$O" 'PLAN-MAIN-OWN' 'main reads the plan it owns'
 not_contains "$O" 'PLAN-ROLE-ONLY' "main does not print a project role's plan"
 # ABSENT is a NAMED line, not silence, and the rest of the read still happens (the plan is
 # git-ignored state: a role that has not written one yet is normal).
@@ -352,8 +355,8 @@ planpath() { # planpath [role] [VAR=val ...]: the hook's derived path on stdout
   shift
   env "$@" python3 "$CONTROLLER_DIR/hooks/ctx-hooks.py" plan-path "$role" --state-dir "$STATE" </dev/null
 }
-[[ $(planpath main) == "$ROOT/plan.yaml" ]] \
-  || fail "the hook derives main's plan somewhere other than <state>/../plan.yaml: $(planpath main)"
+[[ $(planpath main) == "$STATE/main/plan.yaml" ]] \
+  || fail "the hook derives main's plan somewhere other than <state>/main/plan.yaml (it is a role like every other): $(planpath main)"
 mkdir -p "$STATE/xcheck"
 printf 'STATE-XCHECK-MARKER\n' > "$STATE/xcheck/STATE.md"
 printf 'XCHECK-PLAN\n' > "$STATE/xcheck/plan.yaml"
@@ -363,9 +366,9 @@ printf 'XCHECK-PLAN\n' > "$STATE/xcheck/plan.yaml"
   || fail 'CTX_ROLE does not reach the derivation'
 [[ $(planpath '' PI_CTL_NAME=vbpub-xcheck) == "$STATE/xcheck/plan.yaml" ]] \
   || fail 'a managed pane PI_CTL_NAME alias does not reach the derivation'
-[[ $(planpath) == "$ROOT/plan.yaml" ]] \
+[[ $(planpath) == "$STATE/main/plan.yaml" ]] \
   || fail 'a session with no role carrier does not fall back to main'
-[[ $(planpath '' PI_CTL_NAME=vbpub-main-controller) == "$ROOT/plan.yaml" ]] \
+[[ $(planpath '' PI_CTL_NAME=vbpub-main-controller) == "$STATE/main/plan.yaml" ]] \
   || fail 'the main controller long name does not resolve to main'
 rr xcheck
 contains "$O" "$STATE/xcheck/plan.yaml [PLAN (the plan this role owns)]" \
@@ -444,7 +447,7 @@ contains "$O" "[... TRUNCATED: $((size - 50)) B omitted after the first 50 B (ca
 # like a complete document. So the notice is a HEADER line (it must not eat the cap), and it NAMES
 # what is not shown instead of only counting bytes.
 PLAN_CAP=200
-{ printf 'PLAN-START-'; printf 'y%.0s' $(seq 1 $((PLAN_CAP - 11 - 16))); printf 'CAP-END-SENTINEL'; printf '\ngoal: OPERATIVE-BELOW-CUT\nBODY-SECRET-BELOW-CUT\n'; } > "$ROOT/plan.yaml"
+{ printf 'PLAN-START-'; printf 'y%.0s' $(seq 1 $((PLAN_CAP - 11 - 16))); printf 'CAP-END-SENTINEL'; printf '\ngoal: OPERATIVE-BELOW-CUT\nBODY-SECRET-BELOW-CUT\n'; } > "$STATE/main/plan.yaml"
 rr main RESUME_READ_CAP_PLAN=$PLAN_CAP
 notice_line=$(grep -n -m1 -F "TRUNCATED: only the first $PLAN_CAP B" "$O" | cut -d: -f1)
 content_line=$(grep -n -m1 -F 'PLAN-START-' "$O" | cut -d: -f1)

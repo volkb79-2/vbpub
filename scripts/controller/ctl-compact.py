@@ -189,11 +189,12 @@ def compact_write_base(state_dir: Path, role: str) -> tuple[Path, str]:
 
 
 def plan_file_for(state_dir: Path, role: str) -> Path:
-    """The plan file a role's read prints: main's is `<root>/../plan.yaml`, a role's is
-    `<root>/<role>/plan.yaml` (the derivation `hooks/ctx-hooks.py plan_path` owns, restated here as
-    ONE function for the geometry reporters; it is a PATH, never a parse)."""
+    """The plan file a role's read prints: `<root>/<role>/plan.yaml` for EVERY role, `main`
+    included (the derivation `hooks/ctx-hooks.py plan_path` owns, restated here as ONE function for
+    the geometry reporters; it is a PATH, never a parse). CTL-163 removed the `main`-only branch
+    that put its plan at `<root>/../plan.yaml`: a `main` is a controller like every other."""
     root = state_root(state_dir)
-    return root.parent / "plan.yaml" if role == "main" else root / role / "plan.yaml"
+    return root / role / "plan.yaml"
 
 
 def handover_block_at(text: str, number: int) -> str | None:
