@@ -220,7 +220,7 @@ fi
 before=$(stat -c %Y -- "$recfile")
 CTL_SESSION_ID='' CLAUDE_CODE_SESSION_ID='9dc103db-e2e-4b7f-8c1a-000000000001' \
   "$REC/scripts/controller/ctl-session-dir.sh" harness-audit >/dev/null 2>&1
-[[ $(stat -c %Y -- "$recfile") == $before ]] || bad 'a rerun rewrote an unchanged role record'
+[[ $(stat -c %Y -- "$recfile") == "$before" ]] || bad 'a rerun rewrote an unchanged role record'
 # A role the hook would SKIP (its ROLE_NAME_RE refuses a path) must not be written as though it
 # were recorded: a record the reader refuses is worse than none, because it looks like one.
 "$REC/scripts/controller/ctl-session-dir.sh" '..escape' --id pathrole >/dev/null 2>&1
