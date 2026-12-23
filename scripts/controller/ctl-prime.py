@@ -113,6 +113,15 @@ def render(project: str, owns: list[str], out_of_scope: list[str]) -> str:
         text = text.replace(
             "<!-- FILL THIS IN PER ROLE. These are the only paths you may write. -->\n", ""
         )
+        # The template's own `docs/design/{{PROJECT}}/` line is a GUESS, and for seven of the
+        # thirteen roles it names a directory that does not exist. Measured 2026-12-23: core,
+        # edge, platform, assay, ciu, truenas, wp-aio and harness-audit all rendered it and none
+        # of those directories exists -- so a successor was handed a write path it cannot use,
+        # by the very verb whose help promises it "never invents paths". Drop the guessed line
+        # unless the caller stated that path itself; a path a role owns must be MEASURED.
+        design_line = "- `docs/design/{{PROJECT}}/` <!-- design docs, investigations, DECISION-*.md -->\n"
+        if design_line in text and f"docs/design/{project}/" not in owns:
+            text = text.replace(design_line, "")
     text = text.replace("{{PROJECT}}", project)
     if "{{PROJECT}}" in text:
         raise Refusal("the packaged prime template contains an unresolved project marker")
