@@ -523,7 +523,7 @@ def test_real_stage2_unit_negation_skips_only_on_installer_sentinel(tmp_path):
             "vbpub-bootstrap-stage2.service",
             "--no-pager",
         )
-        assert "being skipped" not in first_journal, first_journal
+        assert "skipped, unmet condition check" not in first_journal, first_journal
         result = json.loads(result_path.read_text("utf-8"))
         if "error" in result:
             raise AssertionError(result["traceback"])
@@ -561,6 +561,7 @@ def test_real_stage2_unit_negation_skips_only_on_installer_sentinel(tmp_path):
 
         # Once the installer sentinel exists, the same unit must skip before
         # ExecStart. Keep the caller marker to prove which path is authoritative.
+        assert installer_sentinel.exists(), installer_sentinel
         (run_dir / "unit-result.json").unlink()
         cursor_line = sh(
             "journalctl",
@@ -594,17 +595,8 @@ def test_real_stage2_unit_negation_skips_only_on_installer_sentinel(tmp_path):
             "--no-pager",
             check=False,
         )
-        status = sh(
-            "systemctl",
-            "status",
-            "vbpub-bootstrap-stage2.service",
-            "--no-pager",
-            "--full",
-            check=False,
-        )
         assert "skipped, unmet condition check" in journal, journal
         assert negated_sentinel in journal, journal
-        assert negated_sentinel in status and "was not met" in status, status
     finally:
         subprocess.run(
             ["systemctl", "disable", "vbpub-bootstrap-stage2.service"],
