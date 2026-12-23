@@ -15,6 +15,10 @@ import pytest
 from guest_fakes import BOOT_IDS, HOST_KEY, FakeClock, FakeMachine, FakeQmp, FakeSerial, write_fake_ssh
 from vm_lab import GENERIC_PROFILE, PortForward
 from vm_lab import guest as vm_guest
+from vm_lab.text import (
+    FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER,
+    FIRST_BOOT_ROOT_PASSWORD_SENTENCE,
+)
 
 INIT_FAILURE = re.compile(
     r"Kernel panic - not syncing: (?:No working init found|Attempted to kill init!)", re.IGNORECASE
@@ -500,6 +504,179 @@ def test_serial_mark_framing_rejects_a_truncated_and_regrown_log(lab: Lab):
     lab.machine.serial_log.write_text("regrown boot\nafter\n")
     with pytest.raises(vm_guest.GuestError, match="truncated or replaced"):
         lab.guest.wait_serial(re.compile("after"), 1, since=mark)
+
+
+def test_guest_error_serial_tail_redacts_the_password_without_rewriting_the_log(lab: Lab):
+    password = "ABCDEFGHIJKL"
+    # This makes the log 4150 bytes, so the old 4096-byte raw tail begins 54 bytes inside the
+    # fixed sentence. Reading only that slice leaves the following password line bare.
+    serial_bytes = (
+        f"{FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n{password}\n" + ("z" * 4055) + "\n"
+    ).encode("utf-8")
+    lab.machine.serial_log.write_bytes(serial_bytes)
+    before = lab.machine.serial_log.read_bytes()
+    lab.guest.close()
+
+    with pytest.raises(vm_guest.GuestError, match="guest session is closed") as raised:
+        lab.guest.run("true")
+
+    message = str(raised.value)
+    assert password not in message
+    assert FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER in message
+    assert lab.machine.serial_log.read_bytes() == before
+
+
+def test_guest_error_serial_tail_redacts_a_collapsed_block_before_the_rendered_cut(lab: Lab):
+    PASSWORD = "ABCDEFGHIJKL"
+    # 2048 CR-and-x pairs render to one surviving x: each CR returns to column zero and the x
+    # overwrites the same cell. With 4097 raw bytes after the password line, the current
+    # 4189-byte window starts inside the sentence and loses its redaction anchor.
+    overwrite_count = 2048
+    serial_bytes = (
+        b"filler\n"
+        + f"{FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n{PASSWORD}\n".encode("utf-8")
+        + b"\rx" * overwrite_count
+        + b"\r"
+    )
+    lab.machine.serial_log.write_bytes(serial_bytes)
+    before = lab.machine.serial_log.read_bytes()
+    lab.guest.close()
+
+    with pytest.raises(vm_guest.GuestError, match="guest session is closed") as raised:
+        lab.guest.run("true")
+
+    message = str(raised.value)
+    for length in range(len(PASSWORD), 0, -1):
+        assert PASSWORD[-length:] not in message, f"password suffix of length {length} leaked"
+    assert FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER in message
+    assert lab.machine.serial_log.read_bytes() == before
+
+
+def test_guest_error_serial_tail_renders_once_for_repeated_errors_on_an_unchanged_log(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch
+):
+    lab.machine.serial_log.write_bytes(b"z" * 4_200_000)
+    renders: list[int] = []
+    real_render = vm_guest.render_serial
+
+    def counted_render(raw: bytes) -> str:
+        renders.append(len(raw))
+        return real_render(raw)
+
+    monkeypatch.setattr(vm_guest, "render_serial", counted_render)
+    for attempt in range(10):
+        error = lab.guest._guest_error(vm_guest.GuestTimeout, f"retry {attempt}")
+        assert isinstance(error, vm_guest.GuestTimeout)
+
+    assert len(renders) == 1, f"rendered {len(renders)} times for one unchanged log"
+    assert renders == [4_200_000]
+
+
+def test_guest_error_serial_tail_cache_moves_when_the_log_changes(lab: Lab, monkeypatch: pytest.MonkeyPatch):
+    lab.machine.serial_log.write_bytes(b"first\n")
+    renders: list[bytes] = []
+    real_render = vm_guest.render_serial
+
+    def counted_render(raw: bytes) -> str:
+        renders.append(raw)
+        return real_render(raw)
+
+    monkeypatch.setattr(vm_guest, "render_serial", counted_render)
+    lab.guest._guest_error(vm_guest.GuestTimeout, "first")
+    lab.machine.serial_log.write_bytes(
+        f"{FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\nABCDEFGHIJKL\nsecond\n".encode("utf-8")
+    )
+    error = lab.guest._guest_error(vm_guest.GuestTimeout, "second")
+
+    assert len(renders) == 2
+    assert FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER in str(error)
+    assert "ABCDEFGHIJKL" not in str(error)
+
+
+def test_guest_serial_matching_uses_the_redacted_block_not_the_password(lab: Lab):
+    password = "ABCDEFGHIJKL"
+    mark = lab.guest.serial_mark()
+    lab.machine.append_serial(f"{FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n{password}\n")
+
+    with pytest.raises(vm_guest.GuestTimeout) as raised:
+        lab.guest.wait_serial(re.compile(password), 1, since=mark)
+
+    assert password not in str(raised.value)
+
+
+def test_a_marked_serial_read_uses_the_sentence_before_the_mark_as_head_context(lab: Lab):
+    password = "ABCDEFGHIJKL"
+    lab.machine.append_serial(f"{FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n")
+    mark = lab.guest.serial_mark()
+    lab.machine.append_serial(f"{password}\n")
+
+    with pytest.raises(vm_guest.GuestTimeout) as raised:
+        lab.guest.wait_serial(re.compile(password), 0.1, since=mark)
+
+    message = str(raised.value)
+    for length in range(len(password), 0, -1):
+        assert password[-length:] not in message, f"password suffix of length {length} leaked"
+
+
+def test_a_marked_serial_read_redacts_through_a_trailing_erase_sequence(lab: Lab):
+    password = "ABCDEFGHIJKL"
+    lab.machine.append_serial(f"{FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n\x1b[2K")
+    mark = lab.guest.serial_mark()
+    lab.machine.append_serial(f"{password}\n")
+
+    with pytest.raises(vm_guest.GuestTimeout):
+        lab.guest.wait_serial(re.compile(password), 0.1, since=mark)
+
+
+@pytest.mark.parametrize("split_at", [1, 11])
+def test_a_marked_serial_wait_does_not_match_a_password_suffix_split_at_the_mark(lab: Lab, split_at):
+    password = "ABCDEFGHIJKL"
+    lab.machine.append_serial(f"{FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n{password[:split_at]}")
+    mark = lab.guest.serial_mark()
+    lab.machine.append_serial(f"{password[split_at:]}\n")
+
+    with pytest.raises(vm_guest.GuestTimeout) as raised:
+        lab.guest.wait_serial(re.compile(password[split_at:]), 0.1, since=mark)
+
+    message = str(raised.value)
+    for length in range(len(password), 0, -1):
+        assert password[-length:] not in message, f"password suffix of length {length} leaked"
+    assert FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER in message
+
+
+def test_a_marked_serial_read_redacts_a_sentence_immediately_before_the_mark(lab: Lab):
+    password = "ABCDEFGHIJKL"
+    lab.machine.append_serial(FIRST_BOOT_ROOT_PASSWORD_SENTENCE)
+    mark = lab.guest.serial_mark()
+    lab.machine.append_serial(f"\n{password}\n")
+
+    with pytest.raises(vm_guest.GuestTimeout) as raised:
+        lab.guest.wait_serial(re.compile(password), 0.1, since=mark)
+
+    message = str(raised.value)
+    assert FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER in message
+    for length in range(2, len(password) + 1):
+        for start in range(len(password) - length + 1):
+            fragment = password[start : start + length]
+            assert fragment not in message, f"password fragment {fragment!r} leaked"
+
+
+def test_a_marked_serial_read_widens_through_an_osc_inside_the_sentence(lab: Lab):
+    password = "ABCDEFGHIJKL"
+    lab.machine.append_serial(f"xyzzy\n{FIRST_BOOT_ROOT_PASSWORD_SENTENCE[:50]}")
+    mark = lab.guest.serial_mark()
+    osc = "\x1b]0;" + ("x" * 195) + "\x07"
+    lab.machine.append_serial(f"{osc}{FIRST_BOOT_ROOT_PASSWORD_SENTENCE[50:]}\n{password}\n")
+
+    with pytest.raises(vm_guest.GuestTimeout) as raised:
+        lab.guest.wait_serial(re.compile(password), 0.1, since=mark)
+
+    message = str(raised.value)
+    assert FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER in message
+    for length in range(2, len(password) + 1):
+        for start in range(len(password) - length + 1):
+            fragment = password[start : start + length]
+            assert fragment not in message, f"password fragment {fragment!r} leaked"
 
 
 def test_a_malformed_serial_mark_becomes_a_guest_error(lab: Lab):

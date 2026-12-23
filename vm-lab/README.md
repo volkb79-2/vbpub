@@ -544,10 +544,42 @@ needs the equals form, for example `--type=-x` or `--text=-x`.
 `console text` prints the screen text once on stdout and one line
 `vm-lab: engine=<name> exact=<true|partial|n/a>` on stderr. `exact` is
 vmscreen's verdict (`true`: every cell agrees with the screendump, `partial`:
-all but a possible cursor cell, `stream` for the serial log: exactly what the
-guest printed to ttyS0, escape sequences and CR already rendered by vmscreen);
+all but a possible cursor cell; `stream` for the serial log: the rendered stream
+the guest printed to ttyS0, escape sequences and CR already applied by vmscreen);
 OCR text is never exact (`n/a`). `console record` needs Pillow: run the launcher
 with a Python that has it (the vmscreen venv may not).
+
+A serial capture of a first-boot install is **credential-shaped**. The
+debian-rollback first-boot generator writes the password block to
+`/run/issue.d/50-dr-root-password.issue`, and `serial-getty@ttyS0` reprints it
+above every login prompt until the first interactive root login. Every vm-lab
+EMIT path (`console text`, `console wait-for-text`, or a `GuestError` serial
+tail) redacts a first-boot password block that is visible in the window it
+reads: the password line after the fixed sentence is replaced with
+`[redacted: first-boot root password]`. A marked read ordinarily renders one
+bounded 8,384-byte window across the mark as one evidence stream. A separately
+rendered prefix proves the mark only when that render ends with the appended
+`VBPUB-SEAM` sentinel and its text through the mark is a prefix of the evidence
+render; guest-printable sentinel text alone cannot satisfy that proof. If fewer
+than one complete block's rendered width follows the seam, vm-lab widens once
+to EOF before emitting text. If the sentinel proof or prefix agreement fails and
+the marked output exposes a password-shaped line or fragment, vm-lab proves the
+cut once from the true log start; without visible password-shaped text it returns
+and caches a bounded plain result. Whole-log fallback output contains only marked
+text and its marker, never text that existed solely before the mark; if no producer
+block crosses the mark, the result is plain redaction of the marked text. The
+bounded window is sufficient when the mark is at EOF or when the proof exposes
+enough following text to rule out a straddling block. A marked poll whose log
+identity, mark, and rendered marked text are unchanged reuses the cached redaction
+result, so invisible bytes appended inside an unfinished escape cannot cause
+repeated fallback reads and renders. A live EOF that exposes only the sentence and
+a strict prefix of the password is shielded until the line completes; a prefix
+reprinted after a marked CR is shielded from two characters upward.
+The producer's line-start anchor is preserved, so an indented lookalike is not
+redacted. The
+raw `<state-dir>/serial.log` is not rewritten: it still contains the password,
+so keep that file like a credential and do not paste it into reports or stored
+evidence.
 
 `console wait-for-text` exit codes (module constants in `vm_lab/text.py`):
 
