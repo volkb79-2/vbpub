@@ -858,9 +858,21 @@ mutant("scripts/controller/lib.sh", "review-adjudication-verdict-overwrites.sh",
 # Step 3: `review_adjudicate` is the one adjudicator the Codex and Claude review
 # wrappers call instead of `exec`ing their child. A mutant that lets an unsettled
 # or report-less review read CLEAN is the defect this whole unit exists to close.
-mutant("scripts/controller/lib.sh", "review-adjudicate-any-outcome-clean.sh",
-       "    CONTEXT-FULL | TOOL-CALL-NO-TEXT | NO-REPORT | INCOMPLETE | ERROR | \\",
-       "    CONTEXT-FULL | NO-REPORT | INCOMPLETE) \\")
+# CTL-146 read that pin the other way round: keeping NO-REPORT in this list made
+# a review WITH complete text on disk exit 6 and write no verdict at all, so the
+# mutant now REINTRODUCES the class into the failure list -- restoring exactly the
+# false failure -- while the text-less sibling is caught by REVIEW-NO-REPORT.
+mutant("scripts/controller/lib.sh", "review-adjudicate-no-report-class-fails.sh",
+       "    CONTEXT-FULL | TOOL-CALL-NO-TEXT | INCOMPLETE | ERROR | \\",
+       "    CONTEXT-FULL | TOOL-CALL-NO-TEXT | NO-REPORT | INCOMPLETE | ERROR | \\")
+# CTL-146's text test must ask for NON-EMPTY text. `-e` (exists) survived the
+# whole suite until an empty-last.txt case was added: pi writes empty or
+# whitespace-only text for a message cut off by its context window, so a review
+# that said nothing would have been certified with a zero exit. Measured
+# 2026-12-23 -- the first fixture could not distinguish the cases.
+mutant("scripts/controller/lib.sh", "review-adjudicate-s-is-not-e.sh",
+       '      if [[ ! -s ${CONTROLLER_RUNS_DIR:-}/$(basename -- "$marker_file" .done).last.txt ]]; then',
+       '      if [[ ! -e ${CONTROLLER_RUNS_DIR:-}/$(basename -- "$marker_file" .done).last.txt ]]; then')
 # The route -> trailer mapping must stay in ONE place. A wrapper's private copy
 # (which both wrappers had, while claiming to read job-check.sh's) drifts silently
 # because only job-check's was exercised; this mutant drifts the shared helper.
