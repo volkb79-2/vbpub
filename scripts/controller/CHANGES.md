@@ -24,6 +24,13 @@ no separate version number, so entries are grouped by the work that landed.
   elements land in the session dir, the caller dir gains nothing), pin the INERT case for a role with
   no index row, and pin the no-drift contract against `role_base`.
 
+### Measured: no live pane carries a role carrier, so "export on the launch path" is not the fix (CTL-161 addendum, 2026-12-23)
+- CTL-127 already shipped the export (`ctl new` prints `CTX_ROLE`, `claude-window.sh` forwards it).
+  Measured on the estate: **7 of 7 Claude panes carry NO `CTX_ROLE`, NO `CTX_STATE_DIR`, NO
+  `RESUME_READ_STATE`, and an EMPTY `pane_start_command`** -- every one started by hand. There is
+  no launch path to export on, so the durable fix is a RECORDED role (read by `resolve_plan_role`),
+  which belongs with CTL-163 because it changes that same derivation.
+
 ### `run-suite.sh`'s shellcheck gate no longer blocks every test (2026-12-23)
 - The gate ran at line 117 and `exit $?`-ed before ANY test, so four shellcheck hits meant the
   controller suite reported nothing at all — including the hits CTL-156 introduced and this kit's own
