@@ -36,10 +36,12 @@ scripts/controller/migration-inventory.sh --json   # machine-readable
 Regenerate it immediately before a migration run — it is a snapshot, and the estate moves. The
 headline numbers from this snapshot:
 
-- **10 of 13 roles would read a STALE shared prime** (a `PROGRAM-2026-11-24/PRIME-<role>.md` naming
-  a main controller that has not existed since 2026-11-24), and 3 of those have NO prime at all
-  (`ciu`, `truenas`, `wp-aio`). Only `agctl`, `rustdesk` and `cmru` have their own.
-- **No role has a `plan.yaml` except five**, and three of those are massively over their read cap
+- **6 of 13 roles read a STALE shared prime** (`assay`, `core`, `edge`, `hostobs`, `platform`,
+  `rollback` — a `PROGRAM-2026-11-24/PRIME-<role>.md` naming a main controller that has not existed
+  since 2026-11-24), and a further 3 have NO prime at all
+  (`ciu`, `truenas`, `wp-aio` — there is no `PRIME-<role>.md` for them). Only `agctl`,
+  `rustdesk` and `cmru` have their own.
+- **Five roles have a `plan.yaml`**, and three of those are massively over their read cap
   (`ciu` 35,437 B against 1,312, `truenas` 36,625 B against 1,500, `wp-aio` 15,380 B against 1,500).
 - **Three roles keep no `HANDOFF.md` at all** (`core`, `edge`, `hostobs` — hostobs keeps
   `HANDOVER.md` instead), so a successor reading them gets a MISSING slice.

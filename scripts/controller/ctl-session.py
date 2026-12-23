@@ -1,92 +1,112 @@
 #!/usr/bin/env python3
 """Resolve WHICH controller role this session is, and say what to do next (CTL-168).
 
-WHY THIS EXISTS. Starting a controller used to require knowing the kit: the operator had to
-remember `CTX_ROLE`, which state directory a role keeps, whether a `sessions/index.tsv` row exists,
-and that a session's own directory wins over the role's. The SessionStart hook then printed those
-raw commands (`run scripts/controller/resume-read.sh <role>`, `run ctl-session-dir.sh <role>`) and a
-list of thirteen role names, leaving the reader to work out which one applied. The operator's rule
-(2026-12-23): "usually an operator would just start a harness of his choice and start typing - the
-agctl/controller scripts skill should be used to do anything needed / derived dynamically. the user
-should not need to know how to call scripts."
+WHY THIS EXISTS. Starting a controller used to require knowing the kit: `CTX_ROLE`, which state
+directory a role keeps, whether a `sessions/index.tsv` row exists, and that a session's own
+directory wins over the role's. The operator's rule (2026-12-23): "usually an operator would just
+start a harness of his choice and start typing - the agctl/controller scripts skill should be used
+to do anything needed / derived dynamically. the user should not need to know how to call scripts,
+all in the skill."
 
 So this verb DERIVES the answer from the estate and reports it in one call:
+  * an existing role RESUMES from its files;
+  * a role with no state is NEW -- it gets the skeleton, a generic prime, and the role record;
+  * no role carrier at all is UNCONFIGURED -- the verb names the candidates and the skill asks the
+    operator. It NEVER guesses: CTL-163's whole defect class was a guess that sent a session to
+    another role's files.
 
-  * an existing role RESUMES from its files -- a session-directory row in `sessions/index.tsv` wins
-    for STATE/HANDOFF/DECISIONS (that is the reader's own rule, `resume-read.sh:499-501`), the role
-    directory supplies the plan and the prime;
-  * a role with no STATE.md is NEW -- it gets the skeleton, a generic prime from the template, and
-    the role record that makes every later compaction resolve to it;
-  * no role carrier at all is UNCONFIGURED -- the verb says so and NAMES the candidate roles, and
-    the skill around it asks the operator instead of guessing. It never invents a role: CTL-163's
-    whole class of defect was a guess ("absent means main") that sent a session to another role's
-    files.
+THE GEOMETRY IS NOT RE-DERIVED HERE (CTL-170). An earlier version of this file restated the
+reader's rules in its own words and got THREE of them wrong -- measured by a reviewer on
+2026-12-23: `main`'s prime path (`PRIME-main-controller.md`, not `PRIME-main.md`), `main`'s handover
+(a registered session dir's HANDOFF wins even with NO STATE.md), and `CTL_SESSION_DIR` (which
+`pi-ctl-launch.sh` exports and `resume-read.sh` honours before the index). A second implementation
+of a rule drifts from the first -- that is CTL-164's lesson. So the write base comes from
+`ctl-compact.py:compact_write_base` (THE ONE RULE), the plan path from `ctx-hooks.py:plan-path`, and
+only the PRIME/successor slices -- which `ctl-compact` does not model -- are mirrored here, stated
+against `resume-read.sh` line by line.
 
-IT WRITES NOTHING unless `--apply` is given, because a wrong guess written to disk is the
-contamination this ticket exists to end. `--apply` is idempotent: an existing role is never
-overwritten, a prime is never replaced, and a role record already naming this role is left alone.
-
-WHAT IT CANNOT ESTABLISH. A harness hook receives only `session_id`; it cannot read the session
-NAME. So when neither `--role` nor an environment carrier nor a recorded role exists, this verb
-lists candidates and refuses to pick one -- an unknown session name is not a role.
+IT WRITES NOTHING unless `--apply`. `--apply` validates EVERYTHING first and only then writes, so a
+refusal leaves the tree exactly as it was (a refusal that half-created a role directory was
+measured on the earlier version). `--apply` is idempotent: an existing STATE, prime or matching
+record is kept, never overwritten.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
-from importlib import resources
 from pathlib import Path
 
 ROLE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 STATE_ROOT_NAME = ".controller-state"
-MAIN_NAMES = {"main", "vbpub-main-controller", "vbpub-main"}
-INDEX = "sessions/index.tsv"
+# `ctx-hooks.py:PLAN_MAIN_NAMES` -- the spellings that mean the main role. `vbpub-main` is NOT one
+# of them (it is an ordinary role name there), so it is not one here either: two tools must not
+# disagree about which directory a role's files are in.
+MAIN_NAMES = ("main", os.environ.get("CTX_MAIN_CONTROLLER") or "vbpub-main-controller")
+MAIN_PRIME = "PRIME-main-controller.md"
+# Directories under the state root that are the ESTATE's, not a role's. `project_roles` skips them
+# when listing candidates, so `--apply` must refuse them: writing a role into `sessions/` would
+# create a role its own candidate list refuses to show.
+RESERVED = {"sessions", "handovers", "archive", "briefs", "runs", "logs", "hooks", "successor-runs"}
+SCRIPT_DIR = Path(__file__).resolve().parent
 
 
 class Refusal(ValueError):
-    """A refusal that writes nothing."""
+    """A refusal that writes nothing (every check runs before the first write)."""
 
 
-def state_root(raw: str | None) -> Path:
+def shared_module():
+    """`ctl-compact.py` loaded by path under its own shared name, so ONE rule decides the base."""
+    path = SCRIPT_DIR / "ctl-compact.py"
+    name = "ctl_compact_helpers"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise Refusal(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def state_root(raw: str | None, base: Path) -> Path:
     if raw is not None:
         if not raw.strip():
             raise Refusal("--state-dir names no directory (the value is empty)")
         return Path(raw).expanduser().absolute()
-    current = Path.cwd().resolve()
-    for candidate in (current, *current.parents):
-        if (candidate / STATE_ROOT_NAME).is_dir():
-            return candidate / STATE_ROOT_NAME
+    for candidate in (state_root_of(base), *state_root_of(base).parents):
         if candidate.name == STATE_ROOT_NAME:
             return candidate
     raise Refusal("cannot find .controller-state; run inside a checkout or pass --state-dir")
 
 
-def session_dirs(root: Path) -> dict[str, Path]:
-    """role -> registered session directory, from `<root>/sessions/index.tsv`.
+def state_root_of(path: Path) -> Path:
+    for candidate in (path, *path.parents):
+        if (candidate / STATE_ROOT_NAME).is_dir():
+            return (candidate / STATE_ROOT_NAME).resolve()
+    return path
 
-    The SAME index `resume-read.sh`'s `session_dir()` reads and the same absolute-or-relative rule
-    (AGC-71/T4): two tools naming one role's files must not disagree about which file that is.
-    """
+
+def plan_path(root: Path, role: str) -> Path:
+    """THE plan path, asked of `ctx-hooks.py plan-path` so it cannot disagree with the reader."""
     try:
-        lines = (root / INDEX).read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return {}
-    found: dict[str, Path] = {}
-    for line in lines:
-        role, sep, directory = line.partition("\t")
-        if not sep or not role or not directory:
-            continue
-        found[role] = Path(directory).absolute() if Path(directory).is_absolute() else root / "sessions" / directory
-    return found
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT_DIR / "hooks/ctx-hooks.py"), "plan-path", role, "--state-dir", str(root)],
+            check=False, capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return root / role / "plan.yaml"
+    out = result.stdout.strip()
+    return Path(out) if result.returncode == 0 and out else root / role / "plan.yaml"
 
 
 def recorded_role(root: Path, session: str) -> str:
-    """The role recorded for this session id, or "" when none is a plain role name."""
     if not session or not ROLE_NAME_RE.fullmatch(session):
         return ""
     try:
@@ -97,240 +117,272 @@ def recorded_role(root: Path, session: str) -> str:
 
 
 def project_roles(root: Path) -> list[str]:
-    """Every role whose directory holds a readable regular STATE.md (symlinks refused).
+    """Every role whose own directory holds a readable regular STATE.md (symlinks refused).
 
-    The ONE predicate for "a role is present", the same one `resume-read.sh:project_role` and
-    `ctx-hooks.derived_project_roles` ask, so the candidate list here cannot disagree with the
-    list a hook prints.
+    Mirrors `resume-read.sh:project_role`. `ctx-hooks.derived_project_roles` also skips the reserved
+    directories; the exclusion set is shared with `--apply`'s guard below so the two agree.
     """
     roles = []
-    for entry in sorted(root.iterdir() if root.is_dir() else []):
-        if entry.name in {"sessions", "handovers", "archive", "briefs", "runs", "logs", "hooks"}:
-            continue
+    if not root.is_dir():
+        return roles
+    for entry in sorted(root.iterdir()):
         state = entry / "STATE.md"
-        if entry.is_dir() and not entry.is_symlink() and state.is_file() and not state.is_symlink() and os.access(state, os.R_OK):
+        if (
+            entry.name not in RESERVED
+            and not entry.name.startswith("PROGRAM-")
+            and entry.is_dir()
+            and not entry.is_symlink()
+            and state.is_file()
+            and not state.is_symlink()
+            and os.access(state, os.R_OK)
+        ):
             roles.append(entry.name)
     return roles
 
 
-def resolve(root: Path, args: argparse.Namespace) -> tuple[str, str]:
-    """(role, how it was derived). Carriers in the order a launcher's statement beats a record."""
-    for source, value in (("--role", args.role), ("CTX_ROLE env", os.environ.get("CTX_ROLE")), ("PI_CTL_NAME env", os.environ.get("PI_CTL_NAME"))):
-        name = (value or "").strip()
-        if not name:
-            continue
-        if name in MAIN_NAMES:
-            return "main", source
-        if source == "PI_CTL_NAME env" and name.startswith("vbpub-"):
-            name = name[len("vbpub-"):]
-        if ROLE_NAME_RE.fullmatch(name):
-            return name, source
-    name = (args.session_name or "").strip()
-    if name.startswith("vbpub-"):
+def normalise(name: str, source: str) -> str:
+    """The role a carrier NAMES, or "" -- the same mapping `ctx-hooks.resolve_plan_role` applies."""
+    name = (name or "").strip()
+    if not name:
+        return ""
+    if name in MAIN_NAMES:
+        return "main"
+    if source == "PI_CTL_NAME env" and name.startswith("vbpub-"):
         name = name[len("vbpub-"):]
-    if name and ROLE_NAME_RE.fullmatch(name):
-        return name, "--session-name"
+    return name if ROLE_NAME_RE.fullmatch(name) else ""
+
+
+def resolve(root: Path, args: argparse.Namespace) -> tuple[str, str]:
+    for source, value in (
+        ("--role", args.role),
+        ("CTX_ROLE env", os.environ.get("CTX_ROLE")),
+        ("PI_CTL_NAME env", os.environ.get("PI_CTL_NAME")),
+        ("--session-name", args.session_name),
+    ):
+        role = normalise(value or "", source)
+        if role:
+            return role, source
     recorded = recorded_role(root, args.session)
     if recorded:
-        return recorded, "recorded session role"
+        return normalise(recorded, "recorded session role"), "recorded session role"
     return "", "none"
 
 
-def base_geometry(root: Path, role: str, index: dict[str, Path]) -> tuple[Path, Path, str]:
-    """(state_base, plan_base, explanation) -- WHICH directory supplies STATE/HANDOFF/DECISIONS.
+def geometry(root: Path, role: str, session: str) -> dict[str, object]:
+    """What the READER will open for this role, taken from the reader's own rule.
 
-    `state_base` follows the reader: a registered session directory with a STATE.md owns the role's
-    persistence and the role directory is frozen history for those files (`resume-read.sh:499-501`).
-    `plan_base` is always the role directory: `plan_slice` asks `ctl plan-path`, which derives
-    `<root>/<role>/plan.yaml` for EVERY role including any `main` (AGC-43/CTL-163).
+    `state_base` and its source come from `ctl-compact.py:compact_write_base` (THE ONE RULE, CTL-164).
+    For `main` the reader additionally prefers a session dir's HANDOFF even when it has no STATE.md
+    (`resume-read.sh:468-470`), so main's handover base is computed the same way here: the reader's
+    `session_dir main` when that directory holds a HANDOFF.md, else `<root>/main`.
     """
-    role_dir = root / role
-    registered = index.get(role)
-    if registered is not None and (registered / "STATE.md").exists():
-        return registered, role_dir, f"session directory {registered.name} (registered in {INDEX})"
-    return role_dir, role_dir, f"role directory {role_dir.name} (no session row with a STATE.md)"
-
-
-def describe(root: Path, role: str, how: str, index: dict[str, Path], session: str) -> list[str]:
-    state_base, plan_base, why = base_geometry(root, role, index)
-    rows = [f"role: {role} (from {how})"]
-    rows.append(f"state base: {state_base}  <- {why}")
-    state_file = state_base / "STATE.md"
-    rows.append(f"STATE: {'present' if state_file.is_file() else 'MISSING'} at {state_file}")
-    for name, label in (("HANDOFF.md", "HANDOFF"), ("DECISIONS.md", "DECISIONS"), ("HANDOVER.md", "successor handover")):
-        path = state_base / name
-        if path.is_file():
-            rows.append(f"{label}: {path.stat().st_size} B at {path}")
-    plan = plan_base / "plan.yaml"
-    rows.append(f"PLAN: {'present' if plan.is_file() else 'MISSING'} at {plan}")
-    prime = root / role / "PRIME.md"
-    shared = next(iter(sorted(root.glob(f"PROGRAM-*/PRIME-{role}.md"))), None) if role else None
-    if prime.is_file():
-        rows.append(f"PRIME: {prime.stat().st_size} B at {prime} (wins over any shared prime)")
-    elif shared is not None:
-        rows.append(
-            f"PRIME: none of this role's own; it would READ the stale shared {shared} -- render one "
-            f"with `ctl prime {role} --owns <path>`"
-        )
+    compact = shared_module()
+    base, source = compact.compact_write_base(root, role)
+    # CTL_SESSION_DIR IS THE READER'S STRONGEST CARRIER AND MUST BE HONOURED FIRST (CTL-170).
+    # `resume-read.sh:159` returns it BEFORE the index, and `pi-ctl-launch.sh:312` exports it for
+    # every pi pane WITHOUT writing an index row -- so on a pi pane the report's base was the role
+    # directory while the reader opened the launcher's directory. `ctl-compact.py`'s docstring also
+    # names it ("may be the state root, a role directory or a session directory"). Honouring it here
+    # is what makes the report agree with the reader on every launch path, not just `index.tsv`.
+    override = (os.environ.get("CTL_SESSION_DIR") or "").strip()
+    if override:
+        candidate = Path(override).expanduser().absolute()
+        if candidate.is_dir():
+            base, source = candidate, "CTL_SESSION_DIR (the launcher's own directory)"
+    handoff_base = base
+    if role == "main":
+        directory = compact.session_dirs(root).get("main")
+        if directory is not None and (directory / "HANDOFF.md").exists():
+            handoff_base = directory
+    plan = plan_path(root, role)
+    if role == "main":
+        own_prime = sorted(root.glob(f"PROGRAM-*/{MAIN_PRIME}"))
+        own_prime_text = f"the shared {MAIN_PRIME}" if own_prime else ""
     else:
-        rows.append(f"PRIME: none (own or shared) -- render one with `ctl prime {role} --owns <path>`")
+        own_prime = [root / role / "PRIME.md"] if (root / role / "PRIME.md").is_file() else []
+        own_prime_text = "this role's own PRIME"
+    shared_prime = []
+    if role != "main":
+        shared_prime = sorted(root.glob(f"PROGRAM-*/PRIME-{role}.md"))
+    successor = base / "HANDOVER.md"
+    if not successor.exists():
+        successor = root / "handovers" / f"vbpub-{role}-successor.md"
+    return {
+        "state_base": base, "state_base_source": source, "handoff_base": handoff_base,
+        "plan": plan, "own_prime": own_prime, "shared_prime": shared_prime,
+        "own_prime_text": own_prime_text, "successor": successor,
+        "state_present": (base / "STATE.md").is_file(),
+        "handoff_present": (handoff_base / "HANDOFF.md").is_file(),
+        "decisions_present": (base / "DECISIONS.md").is_file(),
+    }
+
+
+def describe(root: Path, role: str, how: str, geo: dict[str, object], session: str) -> list[str]:
+    base = geo["state_base"]
+    rows = [f"role: {role} (from {how})"]
+    rows.append(f"state base: {base}  <- {geo['state_base_source']}"
+                + ("" if geo["handoff_base"] == base else f"; handover from {geo['handoff_base']} (main's rule)"))
+    rows.append(f"STATE: {'present' if geo['state_present'] else 'MISSING'} at {base}/STATE.md")
+    if geo["decisions_present"]:
+        rows.append(f"DECISIONS: {(base / 'DECISIONS.md').stat().st_size} B at {base}/DECISIONS.md")
+    if geo["handoff_present"]:
+        rows.append(f"HANDOFF: {(geo['handoff_base'] / 'HANDOFF.md').stat().st_size} B at {geo['handoff_base']}/HANDOFF.md")
+    rows.append(f"PLAN: {'present' if geo['plan'].is_file() else 'MISSING'} at {geo['plan']}")
+    own, shared = geo["own_prime"], geo["shared_prime"]
+    if own:
+        rows.append(f"PRIME: {(own[0]).stat().st_size} B at {own[0]} ({geo['own_prime_text']})")
+    elif shared:
+        rows.append(f"PRIME: none of this role's own; it READS the stale shared {shared[0]} -- "
+                    f"render one with `ctl prime {role} --owns <path>`")
+    else:
+        rows.append(f"PRIME: NONE (own or shared) -- render one with `ctl prime {role} --owns <path>`")
+    if geo["successor"].exists():
+        rows.append(f"successor handover: {geo['successor']}")
     if session:
-        rec = root / "sessions" / session / "role"
         current = recorded_role(root, session)
-        rows.append(
-            f"role record: {rec} -> {'(none)' if not current else current}"
-            + ("" if not current else (" (matches)" if current == role else f" (DIFFERS from {role}; --replace-record rewrites it)"))
-        )
+        rec = root / "sessions" / session / "role"
+        rows.append(f"role record: {rec} -> {current or '(none)'}"
+                    + (" (matches)" if current == role else (f" (DIFFERS from {role}; --replace-record rewrites it)" if current else "")))
     return rows
 
 
-def apply_role(
-    root: Path, role: str, session: str, owns: list[str], render_prime: bool, replace_record: bool
-) -> list[str]:
-    """Create/complete this role's state and record it for this session. Idempotent; never overwrites.
+def validate(root: Path, role: str, session: str, replace: bool) -> None:
+    """EVERY refusal, before ANY write. A half-created role dir is worse than a refused one."""
+    if not ROLE_NAME_RE.fullmatch(role):
+        raise Refusal(f"role {role!r} is not a plain role name")
+    if role in RESERVED or role.startswith("PROGRAM-"):
+        raise Refusal(
+            f"{role!r} is an ESTATE directory under the state root, not a controller role; "
+            "writing a role there would create one the candidate list refuses to show"
+        )
+    if session:
+        current = recorded_role(root, session)
+        if current and current != role and not replace:
+            raise Refusal(
+                f"this session is already recorded as {current!r} at {root / 'sessions' / session / 'role'}; "
+                f"refusing to rewrite it to {role!r}. If that role is wrong, re-run with "
+                "--replace-record (it moves this session's persistence, so state it deliberately)"
+            )
+    # The prime must be RENDERABLE before we write anything, or a render refusal would leave a
+    # STATE.md with no prime and no way to know.
+    if not (root / role / "PRIME.md").exists():
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT_DIR / "ctl-prime.py"), role, "--state-dir", str(root), "--dry-run"],
+            check=False, capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            raise Refusal(f"the generic prime cannot be rendered for {role!r}: {(result.stderr or result.stdout).strip()}")
 
-    A record that DIFFERS is refused unless `--replace-record`: it means this session id is already
-    known under another role, and overwriting it would silently move a live controller's
-    persistence. The refusal names both roles so the operator decides, rather than the tool.
-    """
+
+def apply_role(root: Path, role: str, session: str, owns: list[str]) -> list[str]:
     done = []
-    role_dir = root / role
-    state_file = role_dir / "STATE.md"
+    state_file = root / role / "STATE.md"
     if state_file.is_file():
         done.append(f"STATE kept: {state_file}")
     else:
-        skeleton = state_skeleton(role)
-        role_dir.mkdir(parents=True, exist_ok=True)
-        state_file.write_text(skeleton, encoding="utf-8", newline="\n")
+        (root / role).mkdir(parents=True, exist_ok=True)
+        temporary = state_file.with_name(f".STATE.{os.getpid()}")
+        temporary.write_text(state_skeleton(role), encoding="utf-8", newline="\n")
+        temporary.replace(state_file)
         done.append(f"STATE created from the skeleton: {state_file}")
-    if render_prime:
-        done.append(render_prime_for(root, role, owns))
-    if session and ROLE_NAME_RE.fullmatch(session):
-        record = root / "sessions" / session / "role"
-        current = recorded_role(root, session)
-        if current == role:
-            done.append(f"role record kept: {record}")
-        elif current and not replace_record:
-            raise Refusal(
-                f"this session is already recorded as {current!r} at {record}; refusing to rewrite it "
-                f"to {role!r}. If that role is wrong, re-run with --replace-record (it moves this "
-                "session's persistence, so state it deliberately)"
-            )
-        else:
-            record.parent.mkdir(parents=True, exist_ok=True)
-            temporary = record.with_name(f".role.{os.getpid()}")
-            temporary.write_text(role + "\n", encoding="utf-8")
-            temporary.replace(record)
-            done.append(f"role recorded: {record} -> {role}")
+    prime = root / role / "PRIME.md"
+    if prime.is_file():
+        done.append(f"PRIME kept: {prime} (never replaced implicitly; use `ctl prime {role} --force`)")
     else:
-        done.append("role NOT recorded: no usable session id (pass --session; a record is what makes every later compaction resolve here)")
+        command = [sys.executable, str(SCRIPT_DIR / "ctl-prime.py"), role, "--state-dir", str(root)]
+        for path in owns:
+            command += ["--owns", path]
+        result = subprocess.run(command, check=False, capture_output=True, text=True)
+        done.append(f"PRIME rendered: {prime}" if result.returncode == 0
+                    else f"PRIME NOT rendered: {(result.stderr or result.stdout).strip()}")
+    if session:
+        record = root / "sessions" / session / "role"
+        record.parent.mkdir(parents=True, exist_ok=True)
+        temporary = record.with_name(f".role.{os.getpid()}")
+        temporary.write_text(role + "\n", encoding="utf-8")
+        temporary.replace(record)
+        done.append(f"role recorded: {record} -> {role}")
+    else:
+        done.append("role NOT recorded: no usable session id (a record is what makes every later "
+                    "compaction resolve here)")
     return done
 
 
 def state_skeleton(role: str) -> str:
-    try:
-        from importlib import resources as res
-
-        return res.files("agctl").joinpath("templates/controller-state.md").read_text(encoding="utf-8").replace("{{PROJECT}}", role)
-    except Exception:
-        source_package = Path(__file__).resolve().parents[2] / "agctl/src"
-        if (source_package / "agctl").is_dir():
-            sys.path.insert(0, str(source_package))
-            try:
-                return res.files("agctl").joinpath("templates/controller-state.md").read_text(encoding="utf-8").replace("{{PROJECT}}", role)
-            except Exception:
-                pass
-    current = Path.cwd()
-    for candidate in (current, *current.parents):
-        template = candidate / "agctl/src/agctl/templates/controller-state.md"
+    for package_root in (SCRIPT_DIR.parents[1] / "agctl/src",):
+        template = package_root / "agctl/templates/controller-state.md"
         if template.is_file():
-            return template.read_text(encoding="utf-8").replace("{{PROJECT}}", role)
-    raise Refusal("cannot read the packaged controller STATE template from agctl")
+            text = template.read_text(encoding="utf-8")
+            if "{{PROJECT}}" not in text:
+                raise Refusal(f"the STATE template has no {{{{PROJECT}}}} marker: {template}")
+            return text.replace("{{PROJECT}}", role)
+    try:
+        from importlib import resources
 
-
-def render_prime_for(root: Path, role: str, owns: list[str]) -> str:
-    """Delegate to `ctl prime` so ONE verb owns the rendered prime, and a refusal is its own."""
-    prime = root / role / "PRIME.md"
-    if prime.is_file():
-        return f"PRIME kept: {prime} (never replaced implicitly; use `ctl prime {role} --force` deliberately)"
-    command = [sys.executable, str(Path(__file__).resolve().parent / "ctl-prime.py"), role, "--state-dir", str(root)]
-    for path in owns:
-        command += ["--owns", path]
-    result = subprocess.run(command, check=False, capture_output=True, text=True)
-    if result.returncode != 0:
-        return f"PRIME NOT rendered: {(result.stderr or result.stdout).strip()}"
-    return f"PRIME rendered: {prime}"
+        text = resources.files("agctl").joinpath("templates/controller-state.md").read_text(encoding="utf-8")
+        return text.replace("{{PROJECT}}", role)
+    except Exception as error:  # noqa: BLE001 - any read failure is the same refusal
+        raise Refusal(f"cannot read the packaged controller STATE template: {error}") from None
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="ctl session",
-        description=(
-            "Derive which controller role this session is and report what to do next. Writes nothing "
-            "without --apply; an existing role is never overwritten."
-        ),
-    )
+        description=("Derive which controller role this session is and report what to do next. Writes "
+                     "nothing without --apply; an existing role is never overwritten."))
     parser.add_argument("--state-dir", help="controller state root (default: discover .controller-state)")
     parser.add_argument("--role", help="state the role explicitly (beats every other carrier)")
-    parser.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID", ""), help="this session's id (default: $CLAUDE_CODE_SESSION_ID)")
+    parser.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
+                        help="this session's id (default: $CLAUDE_CODE_SESSION_ID)")
     parser.add_argument("--session-name", help="this session's NAME when a hook cannot read it (e.g. vbpub-rustdesk)")
-    parser.add_argument("--owns", action="append", default=[], metavar="PATH", help="a path this role owns; repeatable (passed to `ctl prime`)")
-    parser.add_argument("--apply", action="store_true", help="create the role's STATE, render its prime and record the role for this session")
+    parser.add_argument("--owns", action="append", default=[], metavar="PATH",
+                        help="a path this role owns; repeatable (passed to `ctl prime`)")
+    parser.add_argument("--apply", action="store_true",
+                        help="create the role's STATE, render its prime and record the role for this session")
     parser.add_argument("--no-prime", action="store_true", help="with --apply, do not render a PRIME.md")
-    parser.add_argument(
-        "--replace-record",
-        action="store_true",
-        help="with --apply, rewrite a role record that DIFFERS from the resolved role (refused otherwise)",
-    )
+    parser.add_argument("--replace-record", action="store_true",
+                        help="with --apply, rewrite a role record that DIFFERS from the resolved role")
     parser.add_argument("--json", action="store_true", help="machine-readable report")
     args = parser.parse_args(argv)
 
     try:
-        root = state_root(args.state_dir)
-        index = session_dirs(root)
+        root = state_root(args.state_dir, Path.cwd().resolve())
         role, how = resolve(root, args)
-        if args.role and not ROLE_NAME_RE.fullmatch(args.role):
-            raise Refusal(f"--role {args.role!r} is not a plain role name")
         if not role:
             candidates = project_roles(root)
-            report = {
-                "status": "unconfigured",
-                "state_root": str(root),
-                "session": args.session,
-                "candidates": candidates,
-                "next": "the skill asks the operator which role this session is; do not guess",
-            }
             if args.json:
-                print(json.dumps(report, indent=2))
+                print(json.dumps({"status": "unconfigured", "state_root": str(root), "session": args.session,
+                                  "candidates": candidates, "next": "ask the operator which role this is"}, indent=2))
             else:
                 print(f"UNCONFIGURED: no role carrier for this session ({args.session or 'no session id'}).")
                 print("Candidates on disk: " + (", ".join(candidates) or "none"))
-                print("Ask the operator which role this session is. A role is never guessed: a wrong one")
+                print("ASK the operator which role this session is. A role is never guessed: a wrong one")
                 print("writes another controller's files (CTL-163).")
                 print(f"Then: `ctl session --role <name> --session {args.session or '<id>'} --apply`")
             return 0
-        state_base, _plan, _why = base_geometry(root, role, index)
-        registered_ok = index.get(role) is not None and (index[role] / "STATE.md").exists()
-        status = "existing" if (root / role / "STATE.md").is_file() or registered_ok else "new"
+        geo = geometry(root, role, args.session)
+        status = "existing" if (geo["state_present"] or geo["handoff_present"]) else "new"
         applied: list[str] = []
-        # APPLY FIRST, THEN DESCRIBE: the report is what the caller acts on, so it must state the
-        # estate AS IT IS NOW. Describing before applying printed "PRIME: none -- render one" and
-        # then rendered one in the same breath, so the operator could not tell whether it existed.
         if args.apply:
-            applied = apply_role(root, role, args.session, args.owns, not args.no_prime, args.replace_record)
-        rows = describe(root, role, how, index, args.session)
+            validate(root, role, args.session, args.replace_record)
+            applied = apply_role(root, role, args.session, args.owns) if not args.no_prime else apply_role(
+                root, role, args.session, [])
+            geo = geometry(root, role, args.session)
+        rows = describe(root, role, how, geo, args.session)
         if args.json:
-            print(json.dumps({"status": status, "role": role, "derived_from": how, "state_base": str(state_base), "report": rows, "applied": applied}, indent=2))
-        else:
-            for line in rows:
-                print(line)
-            for line in applied:
-                print(line)
-            print(f"next: `scripts/controller/resume-read.sh {role}` prints every slice you need (ONE call).")
-            if status == "new":
-                print("This role is NEW: fill in its STATE.md (what it is for, scope, first boundary) before work.")
-            if not args.apply:
-                print("Nothing was written. Re-run with --apply to create the role, render its prime and record it.")
+            print(json.dumps({"status": status, "role": role, "derived_from": how,
+                              "state_base": str(geo["state_base"]), "plan": str(geo["plan"]),
+                              "report": rows, "applied": applied}, indent=2))
+            return 0
+        for line in rows:
+            print(line)
+        for line in applied:
+            print(line)
+        print(f"next: `scripts/controller/resume-read.sh {role}` prints every slice you need (ONE call).")
+        if status == "new":
+            print("This role is NEW: fill in its STATE.md (what it is for, scope, first boundary) before work.")
+        if not args.apply:
+            print("Nothing was written. Re-run with --apply to create the role, render its prime and record it.")
         return 0
     except Refusal as error:
         print(f"ctl session: {error}", file=sys.stderr)

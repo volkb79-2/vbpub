@@ -10,7 +10,7 @@
 # This script writes NOTHING and MIGRATES NOTHING. It is a report, so the plan that follows it is
 # derived from the estate rather than from anyone's memory of it.
 #
-#   usage: scripts/controller/migration-inventory.sh [--state-dir DIR] [--role ROLE] [--json]
+#   usage: scripts/controller/migration-inventory.sh [--state-dir DIR] [--role ROLE]
 set -uo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -21,7 +21,7 @@ while [[ $# -gt 0 ]]; do
   case $1 in
     --state-dir) STATE_ROOT=$2; shift 2 ;;
     --role) ONLY_ROLE=$2; shift 2 ;;
-    --json) JSON=1; shift ;;
+    --json) printf 'migration-inventory: --json is not implemented; this script emits markdown only\n' >&2; exit 2 ;;
     *) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
   esac
 done
@@ -107,7 +107,9 @@ for p in "$STATE_ROOT"/PROGRAM-*; do
     case $name in
       PRIME-*)
         role=${name#PRIME-}; role=${role%.md}; role=${role%-controller}
-        if [[ -f $STATE_ROOT/$role/PRIME.md ]]; then readby="NO (role has its own)"; else readby="role $role (STALE)"; fi ;;
+        if [[ $role == main ]]; then readby="role main (ITS OWN; not stale)";
+        elif [[ -f $STATE_ROOT/$role/PRIME.md ]]; then readby="NO (role has its own)";
+        else readby="role $role (STALE)"; fi ;;
       PLAN-*) readby="nothing (dead; plan is <role>/plan.yaml)" ;;
       PROGRAM.md) readby="every role: sections 1-3 headings + section 8 tail" ;;
       *) readby="nothing" ;;
