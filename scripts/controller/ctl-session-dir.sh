@@ -9,9 +9,25 @@
 #   1. CTL_SESSION_DIR (set by the harness launcher; verified absolute)
 #   2. --id ID
 #   3. CTL_SESSION_ID
-#   4. a generated <role>-<UTC stamp>-<pid> id (a NEW session, never a shared one)
+#   4. CLAUDE_CODE_SESSION_ID (the id the HOOK receives in its JSON; see the note below)
+#   5. a generated <role>-<UTC stamp>-<pid> id (a NEW session, never a shared one)
 # The directory is `.controller-state/sessions/<id>` in the checkout holding this
 # script. Standard subdirs (compact, briefs, reviews, runs) are created.
+#
+# THE ROLE IS RECORDED IN THE SESSION DIRECTORY (CTL-163 item 1). `hooks/ctx-hooks.py`
+# resolves a session's role from `CTX_ROLE`, then `PI_CTL_NAME`, then the RECORDED
+# `<state>/sessions/<session_id>/role` — and the hook's `session_id` is the harness's
+# Claude Code session id, not any id a human picks. So this verb MUST be the writer of
+# that record, and its default id MUST be the id the hook will ask for: otherwise the
+# advertised recovery ("run ctl-session-dir.sh <role> and it RECORDS it") writes the
+# record under a directory the hook never reads, and the next compaction resolves NO
+# role again. Measured 2026-12-23: the hook's docstring and the SessionStart note both
+# promised this write and the script did not do it, so the promise was false.
+#
+# An explicitly generated `<role>-<stamp>-<pid>` id is still allowed (`--id`, or
+# `CTL_SESSION_ID` from a launcher that named its own session), and the record is
+# written there too — but such a directory is only reachable by the hook when the
+# launcher passes the SAME id in the hook JSON. The default is the id that always works.
 set -euo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # The STATE root, which is NOT the install root. This script ships in the deployed flat bin/
@@ -40,7 +56,11 @@ esac
 role=${1:-}
 [[ -n $role && $role != */* ]] || { printf 'ctl-session-dir: a plain role name is required\n' >&2; exit 2; }
 shift || true
-id=${CTL_SESSION_ID:-}
+# The default id is the one the HOOK will ask for: `CLAUDE_CODE_SESSION_ID` is the id
+# Claude Code puts in the hook JSON, so a record written under it is reachable by
+# `resolve_plan_role()` with no launcher cooperation at all. `CTL_SESSION_ID` stays
+# ahead of it: a harness that names its own session has said which id it will use.
+id=${CTL_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-}}
 print_export=0
 while (($#)); do
   case $1 in
@@ -150,6 +170,24 @@ esac
 # would advertise a directory whose containment was never measured.
 dir=$resolved
 mkdir -p -- "$dir"/{compact,briefs,reviews,runs}
+# THE ROLE RECORD (CTL-163 item 1): `<state>/sessions/<session_id>/role`, the durable carrier
+# `resolve_plan_role()` reads when neither env carrier is exported -- the case measured on 6 of
+# 6 live panes. Two conditions, both because the hook's lookup is narrow:
+#   * a DIRECT child of the sessions root, because the hook keys the record on the session id
+#     alone and the id IS that leaf; a deeper directory would hold a record nobody reads.
+#   * a PLAIN role name (the hook's `ROLE_NAME_RE`), because a value it would skip must not be
+#     written as though it were a role -- writing `../escape` here would look recorded.
+# Silent on success: this verb's contract is to PRINT a directory, and a note on stderr would
+# also be the wrong channel for a fact that belongs in the file. Re-running with the same role
+# rewrites nothing, so a session that calls this repeatedly does not churn its own mtime.
+if [[ $(dirname -- "$dir") == "$root_resolved" && $role =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+  record=$dir/role
+  current=$(cat -- "$record" 2>/dev/null || :)
+  if [[ $role != $current ]]; then
+    printf '%s\n' "$role" > "$dir/.role.$$"
+    mv -f -- "$dir/.role.$$" "$record"
+  fi
+fi
 if ((print_export)); then
   printf 'export CTL_SESSION_DIR=%q CTL_SESSION_ID=%q\n' "$dir" "${id:-${dir##*/}}"
 else
