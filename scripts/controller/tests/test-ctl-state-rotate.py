@@ -133,3 +133,47 @@ def test_a_stale_plan_id_is_refused_and_writes_nothing(tmp_path):
     with __import__("pytest").raises(module.Refusal, match="changed since --plan"):
         module.rotate_state(state, keep, [], read_cap(module), preview["plan_id"])
     assert state.read_bytes() == changed
+
+
+def test_the_plan_id_does_not_depend_on_the_wall_clock(tmp_path, monkeypatch):
+    """A rotate plan id bound THREE clock-bearing outputs: the pointer line, the archive header and
+    the timestamped BACKUP FILENAME. So two plans on a byte-identical file one minute apart differed
+    (`1d4ca853…` at 23:33, `666e9013…` at 23:34, md5 of STATE unchanged) and the apply was refused
+    as "the plan inputs changed" although nothing had moved. The fix must cover all three: dropping
+    the stamp from any ONE of them leaves the id clock-dependent through the others.
+    """
+    module = load_module("r6")
+    state = write_state(tmp_path, FIXTURE)
+    keep = ["heading-ts:2026-12-16T04:20Z", "heading-ts:2026-12-23T21:00Z"]
+    import pytest
+    ids = []
+    for stamp in ("2026-12-23T23:33Z", "2026-12-23T23:34Z"):
+        monkeypatch.setattr(module, "now_utc", lambda s=stamp: s)
+        ids.append(module.plan_state_rotate(state, keep, [], read_cap(module))["plan_id"])
+    assert ids[0] == ids[1], (
+        f"the rotate plan id moved with the clock alone: {ids[0]} then {ids[1]}"
+    )
+    monkeypatch.setattr(module, "now_utc", lambda: "2026-12-23T23:33Z")
+    preview = module.plan_state_rotate(state, keep, [], read_cap(module))
+    state.write_text(state.read_text() + "\n## 2026-12-24T00:00Z peer\n\npeer write\n")
+    with pytest.raises(module.Refusal, match="changed since --plan"):
+        module.rotate_state(state, keep, [], read_cap(module), preview["plan_id"])
+
+
+def test_all_three_stamped_outputs_keep_their_date_at_apply(tmp_path, monkeypatch):
+    """The placeholder must reach the ID and nothing else: the pointer line, the archive header and
+    the backup FILENAME all still carry the APPLY time."""
+    module = load_module("r7")
+    state = write_state(tmp_path, FIXTURE)
+    keep = ["heading-ts:2026-12-16T04:20Z", "heading-ts:2026-12-23T21:00Z"]
+    monkeypatch.setattr(module, "now_utc", lambda: "2026-12-23T23:33Z")
+    preview = module.plan_state_rotate(state, keep, [], read_cap(module))
+    monkeypatch.setattr(module, "now_utc", lambda: "2026-12-24T07:05Z")
+    module.rotate_state(state, keep, [], read_cap(module), preview["plan_id"])
+    live = state.read_text()
+    assert "2026-12-24T07:05Z" in live, "the rotation pointer lost its date"
+    assert module.PLAN_STAMP not in live, "the placeholder leaked into the live STATE"
+    backups = sorted((tmp_path / "role").glob("STATE-backup-*.md"))
+    assert [path.name for path in backups] == ["STATE-backup-2026-12-24T0705Z-before-rotate.md"], backups
+    archive = (tmp_path / "role" / "STATE-archive.md").read_text()
+    assert "2026-12-24T07:05Z" in archive and module.PLAN_STAMP not in archive

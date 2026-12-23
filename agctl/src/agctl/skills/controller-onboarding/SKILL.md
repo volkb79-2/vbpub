@@ -149,16 +149,31 @@ not two opinions to arbitrate.
   override after YOU have decided section by section which content to prune, archive, relocate or
   keep — and read the `--plan` receipt before applying it. High-level information is not housekeeping:
   no automatic or bulk "get under the cap" pass is acceptable.
-- **What cannot be rewritten yet, and what is designed.** `ctl state prune` can only delete or
-  leave a one-line pointer; `ctl compact` writes a whole new STATE and needs a live tmux pane. So a
-  single stale FACT (an authority line, a dead path) cannot be fixed in place by any verb today — a
-  role's own next compaction or an operator-authorised rewrite is the only route. The mechanism that
-  closes this — `ctl state edit` (remove / replace / update-a-line / append / insert / pointer over
-  prune's selectors, content supplied by FILE, receipt = delta only), `ctl state rotate` (the separate
-  heavy verb), and the two self-compaction forms — is designed in
-  `docs/design/controller-instrumentation/STATE-EDIT-AND-SELF-COMPACT.md` (CTL-175) and NOT YET
-  BUILT. Until it is, record the correction in a handover block and say plainly that STATE still
-  holds the stale line.
+- **Fixing a stale FACT in place: `ctl state edit` (SHIPPED).** A single wrong line — an authority
+  naming a dead controller, a path that no longer exists — is corrected with
+  `ctl state edit --role <yours> --plan` then `--apply <id>`. Operations: `--remove <sel>`,
+  `--pointer <sel> <text>`, `--replace <sel> <file>`, `--update <sel> <match> <file>`,
+  **`--update-preamble <match> <file>`** (the role/authority line lives BEFORE the first `## `,
+  where no section selector reaches), `--append <after|eof> <file>`, `--insert-before <sel> <file>`.
+  Content comes by FILE and the receipt is a DELTA, so a rewrite costs you no output tokens for the
+  text itself. Mechanics that matter in practice:
+  - **`--apply` REPLACES `--plan`** (they are mutually exclusive): re-run the same command with
+    `--apply <id>` in place of `--plan`.
+  - **`--update` is repeatable ACROSS sections, not within one**: a section may carry ONE edit per
+    apply (overlap is refused as ambiguous), so two stale lines in one section need two applies.
+  - **A plan id does not expire**: it binds the file bytes and your operations, never the clock
+    (CTL-178), so `--plan` at 09:00:59 and `--apply` at 09:01:00 agree. It refuses only when the
+    file or the archive genuinely moved.
+  - Use `--role` rather than `--state-dir`: it resolves the base through the reader's own rule, so
+    you edit the file your successor will read.
+- **`ctl state rotate` (SHIPPED) is the OTHER, rare verb**, not a default: it writes a FRESH STATE
+  holding only the sections you NAME (`--keep`, `--first` to hoist), archives the rest and writes a
+  timestamped backup first. Use it when the file's SHAPE is wrong for the work ahead, not to fix a
+  sentence. The two remaining pieces of CTL-175 — self-compaction on idle and with a pane — are
+  designed in `docs/design/controller-instrumentation/STATE-EDIT-AND-SELF-COMPACT.md`.
+- **Neither verb ever chooses an edit.** No operation ⇒ a refusal; there is no tidy-up mode, no
+  automatic under-cap pass, and the decision of what is superseded, what moves and what is remembered
+  is YOURS. That is the operator's rule, and the reason `prune` is forbidden as a default.
 - **Where your persistence LIVES depends on your role.** A role with a registered session dir
   (`sessions/index.tsv`) keeps STATE/HANDOFF/DECISIONS **there**, and its `<role>/` directory is
   frozen history. Your PRIME's "Persistence contract" table names the right base (CTL-176 fills it

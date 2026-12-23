@@ -101,6 +101,25 @@ def _newline_of(text: str) -> str:
     return "\r\n" if "\r\n" in text else "\n"
 
 
+# THE PLAN ID MUST NOT DEPEND ON THE CLOCK (measured defect, 2026-12-23). `--plan` prints the id and
+# `--apply <id>` re-plans and compares. The archive header carries `now_utc()` at MINUTE resolution,
+# so two `--plan` calls on a byte-identical file one minute apart produced different ids
+# (`bb4475bd…` at 23:33, `200fede6…` at 23:34), and the documented two-step flow was refused with
+# "the STATE file or the plan inputs changed since --plan" when NOTHING had moved. The clock is an
+# OUTPUT of the plan, not an input: it decides the stamp written into the archive at apply time.
+# So every derived text is built ONCE by a template function, hashed with this placeholder, and
+# re-rendered with the real stamp for the write -- one constructor for both, so they cannot drift.
+PLAN_STAMP = "<<plan-stamp>>"
+
+
+def _archive_header(state_name: str, stamp: str) -> str:
+    return (
+        f"\n\n# Rewritten out of {state_name} by ctl state edit at {stamp} "
+        f"(the exact superseded text follows, in order; archived so a deliberate rewrite stays "
+        f"recoverable).\n\n"
+    )
+
+
 def plan_state_edit(state_file: Path, ops: dict[str, list[tuple[str, ...]],], cap: int) -> dict[str, Any]:
     """Resolve every stated operation against ONE read of STATE.md, then return one proposed result."""
     total = sum(len(v) for v in ops.values())
@@ -275,14 +294,13 @@ def plan_state_edit(state_file: Path, ops: dict[str, list[tuple[str, ...]],], ca
     # --apply can never archive one thing and delete another.
     archive = state_file.with_name("STATE-archive.md")
     archive_current = archive.read_text(encoding="utf-8") if archive.exists() else ""
-    archive_new = archive_current
-    if archived:
-        header = (
-            f"\n\n# Rewritten out of {state_file.name} by ctl state edit at {now_utc()} "
-            f"(the exact superseded text follows, in order; archived so a deliberate rewrite stays "
-            f"recoverable).\n\n"
-        )
-        archive_new = archive_current + header + "".join(archived)
+    archive_body = "".join(archived)
+    # The STAMP-FREE form is what the plan id binds; the stamped form is what the apply writes.
+    # See PLAN_STAMP: an id that moves with the wall clock refuses its own apply across a minute.
+    archive_plan = (archive_current + _archive_header(state_file.name, PLAN_STAMP) + archive_body
+                    if archived else archive_current)
+    archive_new = (archive_current + _archive_header(state_file.name, now_utc()) + archive_body
+                   if archived else archive_current)
 
     before, after = stats(current), stats(after_text)
     over = max(0, after["bytes"] - cap)
@@ -297,7 +315,8 @@ def plan_state_edit(state_file: Path, ops: dict[str, list[tuple[str, ...]],], ca
         "cap": cap,
         "decisions": decisions_snapshot,
         "ops": {key: [list(item) for item in ops[key]] for key in ops},
-        "archive": archive_new,
+        # THE STAMP-FREE ARCHIVE (PLAN_STAMP): the id binds WHAT would be appended, never WHEN.
+        "archive": archive_plan,
     }
     plan_id = "sha256:" + hashlib.sha256(
         json.dumps(basis, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
@@ -373,7 +392,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--update", action="append", nargs=3, default=[],
                         metavar=("SELECTOR", "MATCH", "FILE"),
                         help=("replace the ONE line inside SELECTOR's section that contains MATCH "
-                              "with the one line in FILE -- the repointing operation; repeatable"))
+                              "with the one line in FILE -- the repointing operation. Repeatable "
+                              "ACROSS sections, but ONE operation per section per plan (two "
+                              "overlapping edits of one section are ambiguous and refused, so two "
+                              "stale lines in one section need two applies)"))
     parser.add_argument("--update-preamble", action="append", nargs=2, default=[],
                         metavar=("MATCH", "FILE"),
                         help=("replace the ONE line in the PREAMBLE (before the first '## ') that "

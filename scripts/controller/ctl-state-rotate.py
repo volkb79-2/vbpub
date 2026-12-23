@@ -75,6 +75,33 @@ stats = edit.stats
 DEFAULT_STATE_ROOT = edit.DEFAULT_STATE_ROOT
 
 
+# THE PLAN ID MUST NOT DEPEND ON THE CLOCK (measured defect, 2026-12-23; shared with `ctl state
+# edit`). This verb's id bound THREE clock-bearing OUTPUTS: the rotation pointer line, the archive
+# header, and the timestamped backup FILENAME. Two `--plan` calls one minute apart on a
+# byte-identical file therefore produced different ids (`1d4ca853…` at 23:33, `666e9013…` at 23:34),
+# and the documented two-step flow was refused with "the STATE file or the plan inputs changed"
+# when nothing had moved. The stamp is an output: `--plan` shows one, `--apply` writes its own.
+# Every stamped text is built ONCE by these three functions, hashed with PLAN_STAMP, re-rendered
+# with the real stamp -- one constructor for both, so the two forms cannot drift.
+PLAN_STAMP = edit.PLAN_STAMP
+
+
+def _pointer_line(archive_name: str, stamp: str, nl: str) -> str:
+    return (f"# Sections above this line were rotated to {archive_name} by ctl state rotate at "
+            f"{stamp} (exact text, in order; the live file keeps the sections the controller "
+            f"named).{nl}{nl}")
+
+
+def _archive_header(state_name: str, stamp: str) -> str:
+    return (f"\n\n# Rotated out of {state_name} by ctl state rotate at {stamp} "
+            f"(the exact removed text follows, in order; kept so a rotation stays recoverable)."
+            f"\n\n")
+
+
+def _backup_name(stamp: str) -> str:
+    return f"STATE-backup-{stamp.replace(':', '')}-before-rotate.md"
+
+
 def plan_state_rotate(state_file: Path, keep: list[str], first: list[str], cap: int) -> dict[str, Any]:
     """Resolve what stays and what leaves, against ONE read, and return the complete proposal."""
     if not keep:
@@ -138,36 +165,39 @@ def plan_state_rotate(state_file: Path, keep: list[str], first: list[str], cap: 
     nl = edit._newline_of(current)
     # The pointer line goes FIRST and names the archive, exactly as `ctl compact` and prune expect.
     archive = state_file.with_name("STATE-archive.md")
-    pointer = (f"# Sections above this line were rotated to {archive.name} by ctl state rotate at "
-               f"{now_utc()} (exact text, in order; the live file keeps the sections the controller "
-               f"named).{nl}{nl}")
     kept_text = "".join(part["text"] for part in ordered)
     if kept_text and not kept_text.endswith(("\n", "\r\n")):
         kept_text += nl
-    after_text = pointer + kept_text
-    if after_text == current:
-        raise Refusal("nothing would change: the requested keep-set already is the whole file")
-
     removed = "".join(part["text"] for part in dropped)
     archive_current = archive.read_text(encoding="utf-8") if archive.exists() else ""
-    header = (f"\n\n# Rotated out of {state_file.name} by ctl state rotate at {now_utc()} "
-              f"(the exact removed text follows, in order; kept so a rotation stays recoverable)."
-              f"\n\n")
-    archive_new = archive_current + header + removed
 
-    backup = state_file.with_name(f"STATE-backup-{now_utc().replace(':', '')}-before-rotate.md")
+    # TWO RENDERINGS, ONE CONSTRUCTOR (PLAN_STAMP). `*_plan` is what the id binds; `*_write` is what
+    # the apply lands. Built by the same three functions so they cannot drift apart.
+    def _render(stamp: str) -> dict[str, Any]:
+        return {
+            "after_text": _pointer_line(archive.name, stamp, nl) + kept_text,
+            "archive_text": archive_current + _archive_header(state_file.name, stamp) + removed,
+            "backup_path": state_file.with_name(_backup_name(stamp)),
+        }
+
+    plan_form, write_form = _render(PLAN_STAMP), _render(now_utc())
+    after_text = write_form["after_text"]
+    if after_text == current:
+        raise Refusal("nothing would change: the requested keep-set already is the whole file")
+    archive_new = write_form["archive_text"]
+    backup = write_form["backup_path"]
 
     before, after = stats(current), stats(after_text)
     over = max(0, after["bytes"] - cap)
     basis = {
         "state_path": str(state_file.resolve()),
         "before": current,
-        "after": after_text,
+        "after": plan_form["after_text"],
         "cap": cap,
         "keep": keep,
         "first": first,
-        "archive": archive_new,
-        "backup": str(backup),
+        "archive": plan_form["archive_text"],
+        "backup": plan_form["backup_path"].name,
         "backup_text": current,
     }
     plan_id = "sha256:" + hashlib.sha256(
