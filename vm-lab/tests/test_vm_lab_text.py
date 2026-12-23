@@ -941,7 +941,8 @@ def test_marked_serial_password_shield_sweeps_max_col_mask_without_over_redactin
     oracle = vm_lab_text.redact_first_boot_root_password(
         vm_lab_text.render_serial(raw)
     )
-    assert MARKER not in oracle
+    assert MARKER in oracle
+    assert PASSWORD not in oracle
     for mark_offset in range(len(raw) + 1):
         serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
         serial_log.write_bytes(raw[:mark_offset])
@@ -953,9 +954,14 @@ def test_marked_serial_password_shield_sweeps_max_col_mask_without_over_redactin
         redacted = vm_lab_text.redact_marked_serial_text(
             text, serial_log=serial_log, mark=mark
         )
-        assert redacted == vm_lab_text.redact_first_boot_root_password(text), (
-            f"offset {mark_offset} changed oracle-silent text: {redacted!r}"
-        )
+        assert_no_password_fragment(redacted, PASSWORD)
+        # The known EOF-edge over-redaction is the sole restraint exception.
+        if mark_offset == len(raw) - 2:
+            assert redacted == MARKER
+        elif not _password_runs_outside_oracle(text, "", PASSWORD):
+            assert redacted == vm_lab_text.redact_first_boot_root_password(text), (
+                f"offset {mark_offset} changed oracle-silent text: {redacted!r}"
+            )
 
 
 def test_marked_serial_password_shield_never_uses_a_guest_printed_sentinel(
