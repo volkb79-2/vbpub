@@ -45,9 +45,19 @@ layout; the inventory is a SNAPSHOT, so re-measure rather than trusting its numb
 - Never touch role `rollback` if you are not the rollback agent, and never touch it while it is LIVE.
 - Never `git stash`; a peer session shares this checkout.
 - Never hand-edit a persistence file. Use `ctl compact`, `ctl handoff --block-file`,
-  `ctl decisions archive <ID>`, `ctl persistence --move`, `ctl state prune`.
+  `ctl decisions archive <ID>`, `ctl persistence --move`.
+- **Never run `ctl state prune` mechanically** (operator rule, 2026-12-23: *"prune must use explicit
+  override, otherwise forbidden … we must not use mechanical stupid actions on high level
+  information!"*). It is allowed ONLY after YOU have decided, section by section, which content to
+  prune, archive, relocate or keep, and after reading its `--plan` receipt. It now archives what it
+  removes (CTL-133), but the DECISION is yours, never a bulk "get under the cap" pass.
 - Never delete a large HANDOFF/STATE/DECISIONS to fit a cap. The cap is advisory; relocate a named
   block whole and leave a pointer.
+- **A DISAGREEMENT IS A DEFECT, NOT A WINNER.** Where two accounts of the same session differ —
+  STATE vs HANDOFF vs DECISIONS vs `plan.yaml` vs the extract — one of them is WRONG. Reconcile it
+  from the evidence (a commit, a gate verdict, a run receipt), fix the wrong one with the verb that
+  owns it, and say in your report which side was wrong and why. Never pick the newer-sounding
+  account: surfacing exactly these inconsistencies is a primary purpose of folding in the extract.
 - Never carry an old prime forward, and never copy an estate-wide rule into one project's DECISIONS.
 - Never migrate half a role. If you cannot reconcile it, leave it untouched and report the measured
   gap instead of guessing.
