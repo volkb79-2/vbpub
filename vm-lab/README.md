@@ -557,12 +557,16 @@ EMIT path (`console text`, `console wait-for-text`, or a `GuestError` serial
 tail) redacts a first-boot password block that is visible in the window it
 reads: the password line after the fixed sentence is replaced with
 `[redacted: first-boot root password]`. A marked read ordinarily renders one
-bounded 8,384-byte window across the mark and derives the seam by rendering the
-raw pre-mark prefix, so a complete producer block split anywhere in its sentence
-or password line is still one block without searching guest text for the seam.
-When that window cannot prove a possible block does not continue past it, vm-lab
-widens to EOF and renders the complete evidence window before emitting text;
-arbitrarily many CR or escape bytes therefore cannot hide a straddling block.
+bounded 8,384-byte window across the mark and assembles one evidence stream from
+a sentinel-terminated prefix render plus the marked suffix render. The sentinel's
+index is the exact rendered mark after the log renderer's stripping, CR reprints
+and escapes, so its bytes cannot move the seam. If the sentinel cannot represent
+the mark, vm-lab retries from the log start and then, if needed, classifies on the
+whole-log render. The
+bounded window is sufficient when the mark is at EOF or at least one complete
+block's rendered width follows the seam; otherwise vm-lab widens once to EOF
+and renders the evidence before emitting text. A live EOF that exposes only the
+sentence and a strict prefix of the password is shielded until the line completes.
 The producer's line-start anchor is preserved, so an indented lookalike is not
 redacted. The
 raw `<state-dir>/serial.log` is not rewritten: it still contains the password,
