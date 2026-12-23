@@ -551,7 +551,7 @@ def test_real_stage2_unit_negation_skips_only_on_installer_sentinel(tmp_path):
         assert result["root_mount_after_close"] is False, result
 
         # The guest was copied from the live /source tree; with a reverted unit
-        # these checks and the ConditionResult=yes above go red.
+        # these checks and the live worker result above go red.
         assert templates_text.count("installer_complete_sentinel") >= 1, built_template
         assert "ConditionPathExists=!{stage2_done_marker}" not in templates_text, built_template
         assert "ConditionPathExists=!{state_dir}/stage2_done" not in templates_text, built_template
