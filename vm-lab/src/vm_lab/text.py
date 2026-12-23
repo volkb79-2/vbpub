@@ -73,8 +73,14 @@ MARKED_SERIAL_HEAD_CONTEXT_BYTES = 8192
 # _safe_render_start examines 64 bytes either side of a candidate start. Read those bytes before
 # the head-context window too, so a bounded window without the look-behind cannot begin mid-escape.
 MARKED_SERIAL_RENDER_LOOKBEHIND_BYTES = 64
+# A complete block can have the fixed 80-byte sentence and its 13-byte password line after a mark
+# inside that sentence. Read 128 bytes past the mark as ample seam cover while keeping the whole
+# window bounded.
+MARKED_SERIAL_SEAM_SLACK_BYTES = 128
 MARKED_SERIAL_CONTEXT_READ_BYTES = (
-    MARKED_SERIAL_HEAD_CONTEXT_BYTES + MARKED_SERIAL_RENDER_LOOKBEHIND_BYTES
+    MARKED_SERIAL_HEAD_CONTEXT_BYTES
+    + MARKED_SERIAL_RENDER_LOOKBEHIND_BYTES
+    + MARKED_SERIAL_SEAM_SLACK_BYTES
 )
 _SERIAL_CONTEXT_ESCAPE_BYTES = re.compile(
     rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
@@ -103,7 +109,7 @@ OCR_HINT = "the OCR sidecar must be enabled (`pwmcp.ocr.enabled = true` in the p
 
 
 def render_serial(raw: bytes) -> str:
-    """Render pre-mark bytes through vmscreen only when that context is needed."""
+    """Render a serial byte window through vmscreen only when that context is needed."""
     from vmscreen.serialtext import render
 
     return render(raw)
@@ -138,77 +144,94 @@ def _safe_render_start(raw: bytes, start: int) -> int:
     return start
 
 
-def _read_marked_serial_head(serial_log: Path, offset: int) -> tuple[bytes, int] | None:
-    """Read only the bounded pre-mark window needed to reconstruct one password block."""
+def _read_marked_serial_window(serial_log: Path, offset: int) -> tuple[bytes, int] | None:
+    """Read only the bounded window spanning the mark and one complete block around it."""
     context_start = max(0, offset - MARKED_SERIAL_HEAD_CONTEXT_BYTES)
     read_start = max(0, context_start - MARKED_SERIAL_RENDER_LOOKBEHIND_BYTES)
-    read_size = min(MARKED_SERIAL_CONTEXT_READ_BYTES, offset - read_start)
     try:
         with Path(serial_log).open("rb") as serial:
             size = os.fstat(serial.fileno()).st_size
             if offset <= 0 or offset > size:
                 return None
+            read_end = min(size, offset + MARKED_SERIAL_SEAM_SLACK_BYTES)
+            read_size = min(MARKED_SERIAL_CONTEXT_READ_BYTES, read_end - read_start)
             serial.seek(read_start)
             return serial.read(read_size), read_start
     except OSError:
         return None
 
 
-def _raw_sentence_ends_with_line_break(raw_head: bytes) -> bool:
-    """Whether the producer's sentence was followed by a line break before the mark."""
-    sentence = FIRST_BOOT_ROOT_PASSWORD_SENTENCE.encode("utf-8")
-    at = raw_head.rfind(sentence)
+def _rendered_mark_boundary(rendered: str, text: str, match: re.Match[str]) -> int | None:
+    """Locate the first marked line inside one complete rendered block.
+
+    ``read_serial`` renders the marked suffix independently, so its first nonempty line is the
+    stable hand-off between the two views. A line outside the matched block means the block is
+    wholly before the mark and must not be used to discard marked output.
+    """
+    leading_newlines = len(text) - len(text.lstrip("\n"))
+    first_line = next((line for line in text.split("\n") if line), "")
+    if not first_line:
+        return None
+    at = rendered.rfind(first_line, match.start(), match.end())
     if at < 0:
-        return False
-    return raw_head[at + len(sentence) :].startswith((b"\n", b"\r"))
+        return None
+    return at - leading_newlines
+
+
+def _text_after_marked_block_password(text: str, *, mark_before_password: bool) -> str:
+    """Return marked text from the delimiter after the block's password line onward."""
+    if mark_before_password:
+        _, _, after_sentence_line = text.partition("\n")
+        _, password_separator, after_password_line = after_sentence_line.partition("\n")
+    else:
+        _, password_separator, after_password_line = text.partition("\n")
+    return password_separator + after_password_line
 
 
 def redact_marked_serial_text(text: str, *, serial_log: Path, mark: str) -> str:
-    """Redact a password block when the mark precedes it or splits its password line.
+    """Redact a password block when the mark splits any part of it.
 
     A mark is a byte offset into a live log; make_mark is EOF-anchored, but vmscreen also accepts
     --from-offset, so it can land anywhere in the producer's sentence-or-password block. Render a
-    bounded pre-mark window and append the already-rendered marked text as ONE stream, then run the
-    existing line-anchored redactor over it. A complete block that spans the mark is replaced from
-    its sentence's newline onward. Missing context, an unavailable vmscreen import and every other
-    ambiguity fall back to plain redaction: secrecy handling never turns a readable marked log into
-    a failed call.
+    bounded window across the mark ONCE, then run the existing line-anchored redactor over it. The
+    seam is never created by gluing separately rendered strings. When a complete block crosses the
+    mark, the marked text supplies the remainder after its password line. Missing context, an
+    unavailable vmscreen import and every other ambiguity fall back to plain redaction: secrecy
+    handling never turns a readable marked log into a failed call.
     """
     redacted_text = redact_first_boot_root_password(text)
     try:
         offset = int(mark.split(".", 1)[0])
     except (AttributeError, OSError, TypeError, ValueError):
         return redacted_text
-    head = _read_marked_serial_head(Path(serial_log), offset)
-    if head is None:
+    window = _read_marked_serial_window(Path(serial_log), offset)
+    if window is None:
         return redacted_text
-    raw_head, read_start = head
+    raw_window, read_start = window
 
     context_start = max(0, offset - MARKED_SERIAL_HEAD_CONTEXT_BYTES)
-    start = _safe_render_start(raw_head, context_start - read_start)
+    start = _safe_render_start(raw_window, context_start - read_start)
     try:
-        rendered_head = render_serial(raw_head[start:])
+        rendered = render_serial(raw_window[start:])
     except (ImportError, UnicodeError, ValueError):
         return redacted_text
 
-    # render() removes trailing line endings. When the mark lands in that stripped separator,
-    # restore it only from the raw producer shape so a sentence and following password remain
-    # separate lines in the combined stream.
-    if (
-        rendered_head.rsplit("\n", 1)[-1] == FIRST_BOOT_ROOT_PASSWORD_SENTENCE
-        and not text.startswith(("\r", "\n"))
-        and _raw_sentence_ends_with_line_break(raw_head)
-    ):
-        rendered_head += "\n"
-    combined = rendered_head + text
-    boundary = len(rendered_head)
-    for match in _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.finditer(combined):
-        if match.start() <= boundary <= match.end():
-            # The block crosses the mark: return what follows the sentence's (already matched)
-            # newline, so the pre-mark sentence and password prefix cannot remain in the result.
-            return FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER + redact_first_boot_root_password(
-                combined[match.end() :]
-            )
+    for match in _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.finditer(rendered):
+        boundary = _rendered_mark_boundary(rendered, text, match)
+        if boundary is None and not text:
+            password_bytes = match.group("password").encode("utf-8")
+            if raw_window[: offset - read_start].endswith(password_bytes):
+                boundary = match.end()
+        if boundary is None or not (match.start() <= boundary <= match.end()):
+            continue
+        mark_before_password = boundary < match.start("password")
+        after_password_line = _text_after_marked_block_password(
+            text, mark_before_password=mark_before_password
+        )
+        return (
+            FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+            + redact_first_boot_root_password(after_password_line)
+        )
     return redacted_text
 
 

@@ -194,7 +194,9 @@ def assert_no_password_fragment(text: str, password: str) -> None:
         pytest.param(SENTENCE, f"\n{PASSWORD}\n", MARKER, id="sentence-immediately-before-mark"),
     ],
 )
-def test_marked_serial_password_shield_uses_only_the_rendered_pre_mark_context(tmp_path, pre, post, expected):
+def test_marked_serial_password_shield_uses_the_rendered_window_across_the_mark(
+    tmp_path, pre, post, expected
+):
     serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
     serial_log.write_bytes(pre.encode("utf-8"))
     mark = make_mark(str(serial_log))
@@ -229,7 +231,17 @@ def test_marked_serial_password_shield_joins_a_password_split_at_the_mark(
     assert_no_password_fragment(redacted, PASSWORD)
 
 
-@pytest.mark.parametrize("sentence_bytes_after_mark", [1, 5, 40, 78])
+SENTENCE_SPACE_BYTES_AFTER_MARK = tuple(
+    len(SENTENCE) - (offset + 1)
+    for offset, character in enumerate(SENTENCE)
+    if character == " "
+)
+
+
+@pytest.mark.parametrize(
+    "sentence_bytes_after_mark",
+    [1, 5, 40, 78, *SENTENCE_SPACE_BYTES_AFTER_MARK],
+)
 def test_marked_serial_password_shield_reassembles_a_sentence_split_at_the_mark(
     tmp_path, sentence_bytes_after_mark
 ):
@@ -248,10 +260,54 @@ def test_marked_serial_password_shield_reassembles_a_sentence_split_at_the_mark(
 
 
 @pytest.mark.parametrize(
+    ("before_mark", "after_mark", "expected"),
+    [
+        pytest.param(
+            b"\x1b[2K\r" + SENTENCE[:50].encode("utf-8"),
+            f"{SENTENCE[50:]}\n{PASSWORD}\n",
+            MARKER,
+            id="escape-cr-before-sentence-split-after-space",
+        ),
+        pytest.param(
+            f"{SENTENCE}\n{PASSWORD[:4]}\r".encode("utf-8"),
+            f"{PASSWORD}\nnext line\n",
+            f"{MARKER}\nnext line",
+            id="cr-reprinted-password-split-at-mark",
+        ),
+    ],
+)
+def test_marked_serial_password_shield_redacts_control_reprints_at_the_mark(
+    tmp_path, before_mark, after_mark, expected
+):
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_bytes(before_mark)
+    mark = make_mark(str(serial_log))
+    with serial_log.open("ab") as output:
+        output.write(after_mark.encode("utf-8"))
+
+    raw = before_mark + after_mark.encode("utf-8")
+    whole_log = vm_lab_text.redact_first_boot_root_password(vm_lab_text.render_serial(raw))
+    assert MARKER in whole_log
+    assert_no_password_fragment(whole_log, PASSWORD)
+
+    text = read_serial(str(serial_log), mark=mark).text
+    redacted = vm_lab_text.redact_marked_serial_text(text, serial_log=serial_log, mark=mark)
+
+    assert redacted == expected
+    assert_no_password_fragment(redacted, PASSWORD)
+
+
+@pytest.mark.parametrize(
     ("pre", "post", "expected"),
     [
         pytest.param("boot ok\nABC", "DEF\n", "DEF", id="ordinary-prefix"),
         pytest.param(f"{SENTENCE}\nok\nABC", "DEF\n", "DEF", id="sentence-not-immediately-before-prefix"),
+        pytest.param(
+            f"{SENTENCE}\n{PASSWORD}\nbefore-mark\n",
+            "after-mark\n",
+            "after-mark",
+            id="complete-block-entirely-before-mark",
+        ),
         pytest.param("status: FOO\n", f"{PASSWORD}\n", PASSWORD, id="ordinary-12-char-line"),
         pytest.param(f"head {SENTENCE}\n", f"{PASSWORD}\n", PASSWORD, id="sentence-mid-line"),
         pytest.param(f"  {SENTENCE}\n", f"{PASSWORD}\n", PASSWORD, id="indented-sentence"),
@@ -270,7 +326,9 @@ def test_marked_serial_password_shield_does_not_join_lookalike_context(tmp_path,
     assert redacted == expected
 
 
-def test_marked_serial_password_shield_reads_only_the_bounded_pre_mark_context(monkeypatch, tmp_path):
+def test_marked_serial_password_shield_reads_only_the_bounded_window_across_the_mark(
+    monkeypatch, tmp_path
+):
     serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
     serial_log.write_bytes(b"z" * (30_000 + vm_lab_text.MARKED_SERIAL_HEAD_CONTEXT_BYTES) + b"\n")
     with serial_log.open("ab") as output:
@@ -282,7 +340,9 @@ def test_marked_serial_password_shield_reads_only_the_bounded_pre_mark_context(m
     # read_serial necessarily reads the log once. The shield's second read must be bounded.
     text = read_serial(str(serial_log), mark=mark).text
     reads: list[int] = []
+    renders: list[int] = []
     real_open = Path.open
+    real_render = vm_lab_text.render_serial
 
     class ReadSpy:
         def __init__(self, stream):
@@ -305,14 +365,24 @@ def test_marked_serial_password_shield_reads_only_the_bounded_pre_mark_context(m
     def tracked_open(path, *args, **kwargs):
         return ReadSpy(real_open(path, *args, **kwargs))
 
+    def counted_render(raw):
+        renders.append(len(raw))
+        return real_render(raw)
+
     monkeypatch.setattr(Path, "open", tracked_open)
+    monkeypatch.setattr(vm_lab_text, "render_serial", counted_render)
     redacted = vm_lab_text.redact_marked_serial_text(text, serial_log=serial_log, mark=mark)
 
-    bounded_read = vm_lab_text.MARKED_SERIAL_HEAD_CONTEXT_BYTES + 64
+    bounded_read = (
+        vm_lab_text.MARKED_SERIAL_HEAD_CONTEXT_BYTES
+        + vm_lab_text.MARKED_SERIAL_RENDER_LOOKBEHIND_BYTES
+        + vm_lab_text.MARKED_SERIAL_SEAM_SLACK_BYTES
+    )
     assert reads, "the bounded shield read did not happen"
     assert max(reads) <= bounded_read, (
         f"shield read {max(reads)} bytes, bound is {bounded_read}"
     )
+    assert len(renders) == 1, "the bounded shield window must be rendered exactly once"
     assert redacted == MARKER
 
 
