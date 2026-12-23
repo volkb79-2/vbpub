@@ -238,6 +238,7 @@ class Guest:
             subprocess.run(["vgremove", "-f", "-y", vg], check=False, capture_output=True)
             subprocess.run(["pvremove", "-f", "-y", f"{self.loop}p4"], check=False, capture_output=True)
         subprocess.run(["losetup", "--detach", self.loop], check=False)
+        sh("udevadm", "settle")
 
     def table_numbers(self) -> list[int]:
         try:
