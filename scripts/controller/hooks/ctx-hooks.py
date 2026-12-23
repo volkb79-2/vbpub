@@ -1356,7 +1356,8 @@ def summariser_note(result: dict, state: Path, handoff_note: str = "") -> str:
     )
 
 
-def handoff_note(handoff: Path | None, repo: Path | None, role: str = "main") -> str:
+def handoff_note(handoff: Path | None, repo: Path | None, role: str = "main",
+                 role_source: str = "default") -> str:
     """For the summariser: WHICH handover this session read, how old it is, and what merged since,
     because everything after its last write exists only in the conversation.
 
@@ -1366,14 +1367,31 @@ def handoff_note(handoff: Path | None, repo: Path | None, role: str = "main") ->
     own handoff was two minutes fresh was told `HANDOFF.md was last written at 05:31Z (15391 min
     before this compaction)`, and 05:31Z was main's file, frozen ten days earlier. The wrong file
     was invisible BECAUSE the note named no path. It now says which file it read, so a wrong role
-    (or a stale main handover) is a fact the summariser can act on rather than a trusted number."""
+    (or a stale main handover) is a fact the summariser can act on rather than a trusted number.
+
+    THE CARRIER HALF (CTL-161(c)). Naming the file still leaves the CASE indistinguishable from a
+    real main controller: `role_source == "default"` means NO carrier was set, so the role was not
+    derived but ASSUMED. This estate has no main controller (dead since 2026-11-24), so a
+    "default" answer is far more likely to be an unconfigured pane than a real main -- and the note
+    must say so, or the summariser carries main's frozen handover forward as its own. A pane WITH
+    a carrier must not carry the mark, or it would mean nothing."""
     age = handoff_age(handoff)
     if not age:
         return ""
     merged = merges_since(repo, age[1])
     where = f" {handoff}" if handoff is not None else ""
+    # `default` is the hook's name for "no carrier at all" (see `resolve_plan_role`). It is the
+    # ONLY source string that is an assumption rather than a derivation; every other value names
+    # the environment variable that carried the role.
+    assumed = (
+        " ROLE NOT CONFIGURED: no role carrier (CTX_ROLE/PI_CTL_NAME) was set, so `main` was "
+        "ASSUMED -- this estate has had no main controller since 2026-11-24, so treat the role and "
+        "the handover below as a guess and set CTX_ROLE on the launch path before relying on it."
+        if role_source == "default" else ""
+    )
     return (
-        f" This session's role is `{role}` and the HANDOVER IT READ is{where}; last written at "
+        assumed
+        + f" This session's role is `{role}` and the HANDOVER IT READ is{where}; last written at "
         f"{age[0]} ({age[1]} min before this compaction). Everything after that exists only in this "
         "conversation, so the summary must carry it explicitly: operator turns, decisions, runs "
         "started or finished, open branches with heads, and the exact next steps."
@@ -2016,7 +2034,9 @@ def run(mode: str, args: argparse.Namespace) -> int:
     fill = last_assistant(transcript)[0]
     repo = resolve_repo_root(args, state)
     # The role decides WHICH handover: a project controller must not be handed main's (AGC-41).
-    role_name = resolve_plan_role()[0]
+    # The SOURCE is carried too (CTL-161(c)): "default" means no carrier was set and `main` was
+    # ASSUMED, which the summariser note must say out loud rather than present as a real role.
+    role_name, role_source = resolve_plan_role()
     handoff = resolve_handoff(args, state, role_name)
     budget = args.budget_tokens or env_int("CTX_READBACK_BUDGET_TOKENS", READBACK_BUDGET_TOKENS)
     tail = args.tail_prose_tokens
@@ -2152,7 +2172,7 @@ def run(mode: str, args: argparse.Namespace) -> int:
             result = {"ok": False, "path": "", "reason": "no transcript or state directory",
                       "command": [], "n": 0, "estimated_tokens": 0}
             log(log_path, {"ev": "readback", **result, "trigger": hook.get("trigger")})
-            print(summariser_note(result, state or Path("."), handoff_note(handoff, repo, role_name)))
+            print(summariser_note(result, state or Path("."), handoff_note(handoff, repo, role_name, role_source)))
             return 0
         session = safe_id(hook.get("session_id"))
         result = build_readback(
@@ -2160,7 +2180,7 @@ def run(mode: str, args: argparse.Namespace) -> int:
             bool(patterns),
         )
         prune(state, session)
-        print(summariser_note(result, state, handoff_note(handoff, repo, role_name)))
+        print(summariser_note(result, state, handoff_note(handoff, repo, role_name, role_source)))
         return 0
 
     # Unknown or missing mode: log and stay silent.

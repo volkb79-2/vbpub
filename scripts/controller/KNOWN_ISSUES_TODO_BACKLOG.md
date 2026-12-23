@@ -5683,8 +5683,10 @@ because the verb and the skill are agctl's.
 
 ## CTL-161 — the pre-compact and STALE-STATE notes cite a HANDOVER they did not read, and name no path, so a CTX_ROLE-less pane is told main's frozen file is its own (FIXED 2026-12-23)
 
-**State: FIXED on `main` 2026-12-23.** Witness: `tests/test-ctx-hooks.sh` (the `pcn`/`stale-old`
-assertions and the new `10d3a` role block), RED-first against the old hook and mutation-proven.
+**State: FIXED on `main` 2026-12-23** — both halves. (a) the notes NAME the file and role
+(`7ad17ac41`); (b) a pane with NO carrier is now MARKED as an assumption (CTL-161(c)). Witnesses:
+`tests/test-ctx-hooks.sh` (the `pcn`/`stale-old` assertions, the `10d3a` role block, and the
+`CTL-161(c)` unconfigured block), RED-first against the old hook and mutation-proven.
 
 **Measured, in production, twice.** Session `5c5f14c4` (a `vbpub-agctl` controller) received at its
 pre-compact: `HANDOFF.md was last written at 05:31Z (15391 min before this compaction)`, then

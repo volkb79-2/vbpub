@@ -1485,3 +1485,15 @@ about 3x. An unmeasured lane adds no CPU term and the admission line says `cpu u
 - `HUNG-TOOL` is no longer decided on wall-clock alone (CTL-18), and
   `.live`/`job-status` no longer publish a placeholder `0` as the context size or
   an unqualified base-commit age as `since-commit` (CTL-15, CTL-16).
+
+### A pane with no role carrier is MARKED as unconfigured, not presented as a real `main` (CTL-161(c), 2026-23-23)
+- The safety half (`7ad17ac41`) named the file a compaction read; it did NOT make the CASE visible.
+  `resolve_plan_role()` still answers `("main", "default")` for a pane carrying no
+  `CTX_ROLE`/`PI_CTL_NAME`, and the note then states that role as a fact — indistinguishable from a
+  real main controller, which this estate has not had since 2026-11-24. Measured: the wrong-file
+  note fired on THREE real compactions in one session, every one an unconfigured pane.
+- The note now leads with `ROLE NOT CONFIGURED: no role carrier … `main` was ASSUMED` when — and
+  only when — the source is `default`. A pane WITH a carrier never carries the mark (the negative
+  control), because a mark printed for every session would mean nothing.
+- Witness: `tests/test-ctx-hooks.sh` `CTL-161(c)` block, RED first (the mark was absent), with the
+  positive control that a `CTX_ROLE='agctl'` pane is NOT marked.

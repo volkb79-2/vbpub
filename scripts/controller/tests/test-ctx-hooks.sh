@@ -2122,3 +2122,24 @@ guard_denied 'kill-server' || fail 'a single & hid the verb'
 # shellcheck disable=SC2016 # the fixture carries a literal $(...)
 guard_call 'scripts/controller/lab.sh run -- echo $(tmux kill-server)'
 guard_denied 'kill-server' || fail 'a lab prefix hid an outer command substitution'
+
+# ── CTL-161 carrier half: an unconfigured pane must not silently BECOME main ────────────────────
+# The safety half (`7ad17ac41`) made a wrong role VISIBLE by naming the path -- and on this estate
+# it fired in production three times in one session, always the same way: a pane carrying no
+# `CTX_ROLE` resolved to `main` and was told main's frozen 2026-12-12 handover was its own. The
+# refusal that remains after naming it is that "absent" is still read as "main" with NO mark on
+# the output, so a reader cannot tell a real main from an unconfigured pane. This pins the mark.
+CTL_NOROLE=$ROOT/ctl-norole.out
+run "$CTL_NOROLE" pre-compact \
+  '{"session_id":"sess-1","transcript_path":"'"$TRANSCRIPT"'","cwd":"'"$ROOT"'","trigger":"auto"}' \
+  --state-dir "$ROOT/state-pc" --extract "$BIN/fake-extract" --repo-root "$GREPO"
+grep -qE '(role|role_source).*default|unconfigured|no CARRIER|no role carrier' "$CTL_NOROLE" \
+  || fail 'CTL-161(c): a pane with NO role carrier is not marked as UNCONFIGURED (it reads as a real main)'
+# THE POSITIVE CONTROL: a pane that DOES carry a role must not be marked unconfigured, or the mark
+# would be printed for every session and mean nothing.
+CTL_WITHROLE=$ROOT/ctl-withrole.out
+CTX_ROLE='agctl' PI_CTL_NAME='' run "$CTL_WITHROLE" pre-compact \
+  '{"session_id":"sess-1","transcript_path":"'"$TRANSCRIPT"'","cwd":"'"$ROOT"'","trigger":"auto"}' \
+  --state-dir "$ROOT/state-pc" --extract "$BIN/fake-extract" --repo-root "$GREPO"
+! grep -qE 'unconfigured|no CARRIER|no role carrier' "$CTL_WITHROLE" \
+  || fail 'CTL-161(c) negative control: a pane WITH a carrier must not be called unconfigured'
