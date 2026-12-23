@@ -64,11 +64,14 @@ rendered width follows the seam; otherwise the read widens once to EOF and rende
 before emitting text. If the sentinel proof or prefix agreement fails and the marked output
 exposes password-shaped text or a fragment, the read proves the cut once from the true log
 start; without visible
-password-shaped text it returns a cached bounded plain result. An unchanged marked poll reuses
-the redaction cache, so an unfinished escape cannot force repeated fallback reads and renders. A
-live EOF
+password-shaped text it returns a cached bounded plain result. Whole-log fallback output contains
+only marked text and its marker, never text that existed solely before the mark; if no producer
+block crosses the mark, the result is plain redaction of the marked text. A marked poll whose log
+identity, mark and rendered marked text are unchanged reuses the redaction cache, so invisible
+growth inside an unfinished escape cannot force repeated fallback reads and renders. A live EOF
 exposing only the sentence and a strict prefix of the password is shielded until the line
-completes. The ordinary line-anchored redactor then sees a complete sentence/password block split
+completes; a prefix of two or more characters reprinted after a marked CR is also shielded. The
+ordinary line-anchored redactor then sees a complete sentence/password block split
 at the mark exactly as it sees an unmarked block. This is DEC-005's
 "never narrow the window" rule applied to marked evidence: if the bounded window cannot prove a
 block is absent, vm-lab emits only the widened, redacted text.
@@ -217,7 +220,8 @@ Semantics:
   evidence. A bounded window that cannot prove the block does not continue past it widens once
   to EOF instead of returning unproved text. If the proof fails and the marked output
   exposes password-shaped text or a fragment, the read proves the cut once from the true log
-  start; unchanged polls then reuse the redaction cache. Each remaining
+  start and emits no pre-mark text that is not represented by the marker; polls with the same
+  log identity, mark and rendered marked text then reuse the redaction cache. Each remaining
   rendered line is searched with the caller's pattern
   unchanged (a match cannot cross lines). A stale mark becomes `GuestError`. No local ANSI handling.
 - **`serial_write`** raises `SerialInputUnavailable` unless `runner.json` has `serial_console: true`

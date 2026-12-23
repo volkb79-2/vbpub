@@ -43,10 +43,15 @@ All notable changes to vm-lab are recorded here.
   text. If the sentinel proof or prefix agreement fails and the marked output
   exposes a password-shaped line or fragment, vm-lab proves the cut once from the
   true log start; without visible password-shaped text it returns a cached
-  bounded plain result. A live EOF exposing only a strict password prefix is
-  shielded until the line completes. Unchanged marked polls reuse the cached
-  redaction result, so an unfinished escape cannot force repeated fallback reads
-  and renders. Repeated guest errors on an unchanged log reuse
+  bounded plain result. Whole-log fallback output contains only marked text and
+  its marker, never text that existed solely before the mark; if no producer block
+  crosses the mark, the result is plain redaction of the marked text. A live EOF
+  exposing only a strict password prefix is shielded until the line completes, and
+  a strict prefix of two or more characters reprinted after a marked CR is
+  shielded. Marked polls whose log identity, mark, and rendered marked text are
+  unchanged reuse the cached redaction result, so invisible growth inside an
+  unfinished escape cannot force repeated fallback reads and renders. Repeated
+  guest errors on an unchanged log reuse
   the rendered serial tail instead of re-rendering it in every retry. The raw
   `<state-dir>/serial.log` is never rewritten and remains credential-shaped;
   the README and guest-session design say to keep it like a password.
