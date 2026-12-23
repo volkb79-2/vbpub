@@ -31,6 +31,30 @@ All notable changes to vm-lab are recorded here.
   README documents the option and the Debian firmware pair.
 
 ### Changed
+- **First-boot serial captures are redacted when vm-lab emits them (DR-155).**
+  The password line written by debian-rollback's first-boot generator is
+  replaced with `[redacted: first-boot root password]` in serial screen text,
+  guest serial matching, and `GuestError` tails; the fixed sentence remains.
+  A marked read renders one bounded 8,384-byte window across the mark as one
+  evidence stream. A separately rendered prefix proves the seam only when it
+  ends with the appended `VBPUB-SEAM` sentinel and its text through the mark
+  prefixes the evidence render; guest-printable sentinel text cannot satisfy
+  that proof. An inconclusive bounded window widens once to EOF before emitting
+  text. If the sentinel proof or prefix agreement fails and the marked output
+  exposes a password-shaped line or fragment, vm-lab proves the cut once from the
+  true log start; without visible password-shaped text it returns a cached
+  bounded plain result. Whole-log fallback output contains only marked text and
+  its marker, never text that existed solely before the mark; if no producer block
+  crosses the mark, the result is plain redaction of the marked text. A live EOF
+  exposing only a strict password prefix is shielded until the line completes, and
+  a strict prefix of two or more characters reprinted after a marked CR is
+  shielded. Marked polls whose log identity, mark, and rendered marked text are
+  unchanged reuse the cached redaction result, so invisible growth inside an
+  unfinished escape cannot force repeated fallback reads and renders. Repeated
+  guest errors on an unchanged log reuse
+  the rendered serial tail instead of re-rendering it in every retry. The raw
+  `<state-dir>/serial.log` is never rewritten and remains credential-shaped;
+  the README and guest-session design say to keep it like a password.
 - **Cockpit collector discovery uses its Docker label.** `start` classifies the
   host cgroup inspector by `io.vbpub.hostctx=1`, refuses duplicate labelled
   containers, and still refuses any labelled container whose cgroup or system
