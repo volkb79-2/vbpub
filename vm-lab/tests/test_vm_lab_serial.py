@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 
 import pytest
+from vmscreen.sources import make_mark, read_serial
 
 from vm_lab import core as vm_lab
 from vm_lab import text as vm_lab_text
@@ -20,6 +21,7 @@ from test_vm_lab_text import (  # noqa: F401  (fakes shared with the other text 
     Rig,
     Script,
     StubReader,
+    assert_no_password_fragment,
     labelled_guest,
     make_spec,
     ocr_ok,
@@ -64,6 +66,140 @@ def test_the_serial_engine_runs_vmscreen_text_with_the_serial_log(tmp_path):
         "--serial-log", str(tmp_path / "serial.log"), "--json",
         "--qmp", str(tmp_path / "short-qmp.sock"),
     ]]
+
+
+def test_console_text_redacts_the_first_boot_password_without_rewriting_the_log(tmp_path, capsys):
+    password = "ABCDEFGHIJKL"
+    serial_text = (
+        "banner\n"
+        f"{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n"
+        f"{password}\n"
+        "localhost login:"
+    )
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_bytes(serial_text.encode("utf-8"))
+    before = serial_log.read_bytes()
+    rig = Rig(tmp_path, engine="serial", vmscreen=[serial_ok(serial_text)])
+
+    assert vm_lab_text.run_text(rig.reader, as_json=True) == 0
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    expected = (
+        "banner\n"
+        f"{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n"
+        f"{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER}\n"
+        "localhost login:"
+    )
+    assert payload["text"] == expected
+    assert password not in captured.out + captured.err
+    assert serial_log.read_bytes() == before
+
+
+def test_console_text_at_a_mark_uses_the_sentence_before_the_mark_as_head_context(tmp_path):
+    password = "ABCDEFGHIJKL"
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_text(f"{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n")
+    mark = make_mark(str(serial_log))
+    with serial_log.open("a") as output:
+        output.write(f"{password}\n")
+    rig = Rig(tmp_path, engine="serial", vmscreen=[serial_ok(password)])
+    rig.reader.since_mark = mark
+
+    shot = rig.reader.read()
+
+    for length in range(len(password), 0, -1):
+        assert password[-length:] not in shot.text, f"password suffix of length {length} leaked"
+    assert shot.text == vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+
+
+def test_console_text_at_a_mark_redacts_through_a_trailing_erase_sequence(tmp_path):
+    password = "ABCDEFGHIJKL"
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_text(f"{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n\x1b[2K")
+    mark = make_mark(str(serial_log))
+    with serial_log.open("a") as output:
+        output.write(f"{password}\n")
+    rig = Rig(tmp_path, engine="serial", vmscreen=[serial_ok(read_serial(str(serial_log), mark=mark).text)])
+    rig.reader.since_mark = mark
+
+    shot = rig.reader.read()
+
+    for length in range(len(password), 0, -1):
+        assert password[-length:] not in shot.text, f"password suffix of length {length} leaked"
+    assert shot.text == vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+
+
+@pytest.mark.parametrize("split_at", [1, 11])
+def test_console_text_at_a_mark_joins_a_password_split_between_head_and_text(tmp_path, split_at):
+    password = "ABCDEFGHIJKL"
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_text(f"{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n{password[:split_at]}")
+    mark = make_mark(str(serial_log))
+    with serial_log.open("a") as output:
+        output.write(f"{password[split_at:]}\n")
+    rig = Rig(tmp_path, engine="serial", vmscreen=[serial_ok(read_serial(str(serial_log), mark=mark).text)])
+    rig.reader.since_mark = mark
+
+    shot = rig.reader.read()
+
+    for length in range(len(password), 0, -1):
+        assert password[-length:] not in shot.text, f"password suffix of length {length} leaked"
+    assert shot.text == vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+
+
+def test_console_text_at_a_mark_redacts_a_sentence_immediately_before_it(tmp_path):
+    password = "ABCDEFGHIJKL"
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_text(vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE)
+    mark = make_mark(str(serial_log))
+    with serial_log.open("a") as output:
+        output.write(f"\n{password}\n")
+    rig = Rig(tmp_path, engine="serial", vmscreen=[serial_ok(read_serial(str(serial_log), mark=mark).text)])
+    rig.reader.since_mark = mark
+
+    shot = rig.reader.read()
+
+    assert shot.text == vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+    assert_no_password_fragment(shot.text, password)
+
+
+@pytest.mark.parametrize("sentence_bytes_after_mark", [5, 40])
+def test_console_text_at_a_mark_redacts_a_sentence_split_at_the_mark(
+    tmp_path, sentence_bytes_after_mark
+):
+    password = "ABCDEFGHIJKL"
+    sentence = vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE
+    split_at = len(sentence) - sentence_bytes_after_mark
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_text(sentence[:split_at])
+    mark = make_mark(str(serial_log))
+    with serial_log.open("a") as output:
+        output.write(f"{sentence[split_at:]}\n{password}\n")
+    rig = Rig(tmp_path, engine="serial", vmscreen=[serial_ok(read_serial(str(serial_log), mark=mark).text)])
+    rig.reader.since_mark = mark
+
+    shot = rig.reader.read()
+
+    assert shot.text == vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+    assert_no_password_fragment(shot.text, password)
+
+
+def test_console_text_at_a_mark_widens_past_control_bytes_that_render_nothing(tmp_path):
+    password = "ABCDEFGHIJKL"
+    before = f"xyzzy\n{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE}".encode("utf-8")
+    serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+    serial_log.write_bytes(before)
+    mark = make_mark(str(serial_log))
+    with serial_log.open("ab") as output:
+        output.write(b"\n" + (b"\r" * 129) + f"{password}\n".encode("utf-8"))
+
+    rig = Rig(tmp_path, engine="serial", vmscreen=[serial_ok(read_serial(str(serial_log), mark=mark).text)])
+    rig.reader.since_mark = mark
+
+    shot = rig.reader.read()
+
+    assert shot.text == vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+    assert_no_password_fragment(shot.text, password)
 
 
 def test_a_mark_is_passed_to_the_serial_read(tmp_path):
