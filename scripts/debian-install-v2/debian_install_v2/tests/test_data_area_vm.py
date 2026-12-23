@@ -512,7 +512,8 @@ def test_real_stage2_unit_negation_skips_only_on_installer_sentinel(tmp_path):
         if started.returncode:
             raise AssertionError(unit_diagnostics())
         properties = show_properties()
-        assert properties["ConditionResult"] == "yes", properties
+        if properties["ConditionResult"] != "yes":
+            raise AssertionError(f"{properties}\n{unit_diagnostics()}")
         assert properties["ExecMainStatus"] == "0", properties
         result = json.loads((run_dir / "unit-result.json").read_text("utf-8"))
         if "error" in result:
