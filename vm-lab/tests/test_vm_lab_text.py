@@ -6,6 +6,7 @@ import importlib.util
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -76,6 +77,7 @@ PROBE_OLD = RunResult(0, "usage: vmscreen text [--qmp SOCK] [--dump-dir DIR] [--
 
 DUMMY_FIRST_BOOT_PASSWORD = "ABCDEFGHIJKL"
 DUMMY_FIRST_BOOT_PASSWORD_2 = "MNOPQRSTUVWX"
+PRODUCER = REPO / "scripts" / "debian-rollback" / "poc" / "install-btrfs.sh"
 
 
 def first_boot_password_block(password=DUMMY_FIRST_BOOT_PASSWORD, *, newline="\n"):
@@ -83,6 +85,16 @@ def first_boot_password_block(password=DUMMY_FIRST_BOOT_PASSWORD, *, newline="\n
         f"{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE}{newline}"
         f"{password}{newline}"
     )
+
+
+def test_first_boot_password_contract_is_pinned_to_the_producer_script():
+    # install-btrfs.sh:799 writes the sentence; :787 generates the 12-character A-Z0-9 password.
+    producer = PRODUCER.read_text()
+    sentence = re.search(r"\n  '([^']+)' \\\n  \"\$password\" >\"\$ISSUE\"", producer)
+    shape = re.search(r"tr -dc '([^']+)' \| head -c (\d+)", producer)
+    assert sentence is not None and shape is not None
+    assert vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE == sentence.group(1)
+    assert vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SHAPE == f"[{shape.group(1)}]{{{shape.group(2)}}}"
 
 
 def test_first_boot_password_redaction_changes_only_the_password_line():

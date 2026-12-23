@@ -50,11 +50,14 @@ guest; the socket is opened only to write keys, and only for that write.
 
 **A first-boot serial capture is credential-shaped.** The debian-rollback producer writes the
 password block to `/run/issue.d/50-dr-root-password.issue`; `serial-getty@ttyS0` reprints it above
-every prompt until the first interactive root login. vm-lab replaces the password line with
-`[redacted: first-boot root password]` whenever it emits serial text: `console text` and
+every prompt until the first interactive root login. Every vm-lab EMIT path (`console text`,
 `console wait-for-text`, serial matches searched by `wait_serial`/`press_until`, and
-`GuestError.serial_tail`. It does not rewrite `<state-dir>/serial.log`, which remains raw evidence
-and must be kept like a password.
+`GuestError.serial_tail`) redacts a first-boot password block that is visible in the window it
+reads: the password line after the fixed sentence is replaced with
+`[redacted: first-boot root password]`. A marked read is shielded by one line of head context
+before detection, so a password line at the mark is paired with the sentence immediately before
+it. It does not rewrite `<state-dir>/serial.log`, which remains raw evidence and must be kept like
+a password.
 
 **After exec-breaking damage there is no command channel.** Once a scenario moves the ELF loader
 (recovery-library) or otherwise breaks `execve`, nothing new starts: sshd execs `sshd-session` per

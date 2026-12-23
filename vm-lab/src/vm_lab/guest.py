@@ -38,7 +38,7 @@ from .core import (
     validate_name,
     validate_port,
 )
-from .text import FIRST_BOOT_ROOT_PASSWORD_SENTENCE, redact_first_boot_root_password
+from .text import redact_first_boot_root_password, redact_marked_serial_text
 
 SSH_KEY_FILENAME = "id_ed25519"
 HOST_KEYS_FILENAME = "known_hosts"
@@ -440,16 +440,11 @@ class Guest:
             raise _guest_error(f"pinned host-key file {self.ssh.known_hosts} is empty; refusing first contact")
 
     def _tail(self) -> str:
-        # The 4096-character returned tail can start inside the password block, so the raw read
-        # must contain the whole block: the 80-byte sentence, one newline, and the 12-byte
-        # password, for 93 bytes total. That needs a 13-byte margin beyond the sentence.
-        read_bytes = SERIAL_TAIL_BYTES + len(FIRST_BOOT_ROOT_PASSWORD_SENTENCE.encode("utf-8")) + 13
+        # Read [0, EOF) because CR and escape sequences can make any number of raw bytes contribute
+        # no rendered character. A finite raw-byte margin cannot prove that the sentence needed by
+        # the redactor is still present when the password remains in the rendered 4096-character tail.
         try:
-            with self.serial_log.open("rb") as source:
-                source.seek(0, os.SEEK_END)
-                size = source.tell()
-                source.seek(max(0, size - read_bytes))
-                raw = source.read(read_bytes)
+            raw = self.serial_log.read_bytes()
         except OSError:
             return ""
         return redact_first_boot_root_password(render_serial(raw))[-SERIAL_TAIL_BYTES:]
@@ -710,7 +705,7 @@ class Guest:
     def _serial_text(self, since: str) -> str:
         try:
             text = read_serial(str(self.serial_log), mark=since).text
-            return redact_first_boot_root_password(text)
+            return redact_marked_serial_text(text, serial_log=self.serial_log, mark=since)
         except (NoExactText, ValueError) as exc:
             raise self._guest_error(GuestError, str(exc)) from exc
 

@@ -552,10 +552,13 @@ with a Python that has it (the vmscreen venv may not).
 A serial capture of a first-boot install is **credential-shaped**. The
 debian-rollback first-boot generator writes the password block to
 `/run/issue.d/50-dr-root-password.issue`, and `serial-getty@ttyS0` reprints it
-above every login prompt until the first interactive root login. Whenever
-vm-lab emits serial text (`console text`, `console wait-for-text`, or a
-`GuestError` serial tail), it replaces the password line with
-`[redacted: first-boot root password]`. The raw `<state-dir>/serial.log` is not
+above every login prompt until the first interactive root login. Every vm-lab
+EMIT path (`console text`, `console wait-for-text`, or a `GuestError` serial
+tail) redacts a first-boot password block that is visible in the window it
+reads: the password line after the fixed sentence is replaced with
+`[redacted: first-boot root password]`. A marked read is shielded by one line of
+head context before detection, so a password line at the mark is paired with
+the sentence immediately before it. The raw `<state-dir>/serial.log` is not
 rewritten: it still contains the password, so keep that file like a credential
 and do not paste it into reports or stored evidence.
 
