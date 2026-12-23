@@ -30,7 +30,7 @@ how a half-migrated role happens. If it meets legacy state it should stop and re
 
 ```
 scripts/controller/migration-inventory.sh          # markdown, one row per role
-scripts/controller/migration-inventory.sh --json   # machine-readable
+scripts/controller/migration-inventory.sh --json   # REFUSES: emits markdown only (no JSON yet)
 ```
 
 Regenerate it immediately before a migration run — it is a snapshot, and the estate moves. The

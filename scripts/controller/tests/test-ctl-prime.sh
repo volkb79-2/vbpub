@@ -170,5 +170,16 @@ out=$(prime guess --owns guess/ --owns docs/design/guess/ --dry-run) \
 # caller spells its own --owns.
 [[ $out != *'<!-- design docs, investigations, DECISION-*.md -->'* ]] \
   || fail 'the template still contributes its guessed design-docs line'
+# EACH OWNED PATH MUST SIT ON ITS OWN LINE (CTL-174). Counting occurrences cannot see a FUSED line:
+# the first form replaced `{{OWNED_PATHS}}\n` with text that had no newline, so the caller's last
+# line ran into the `.controller-state/...` line and rendered
+#   - `tls-edge/`- `.controller-state/edge/` <!-- your own state; git-ignored -->
+# which is one broken path to any reader AND passed a pure occurrence count. This asserts that every
+# `- \`...\`` line in the block is a single owned path and that the state line starts a line.
+block=$(sed -n '/^## Where you act/,/^Out of scope/p' <<<"$out")
+[[ $(grep -c '^- `guess/`- `' <<<"$block") == 0 ]] \
+  || fail "ctl prime FUSED two owned paths onto one line: $(grep '^- `guess/`- `' <<<"$block")"
+grep -qxF -- '- `.controller-state/guess/` <!-- your own state; git-ignored -->' <<<"$block" \
+  || fail "the state line is not on its own line after the owned paths; block is: $block"
 
 echo 'PASS ctl-prime: generic contract, no stale prose, no overwrite, placeholder reported, substitution verified, bad name refused, dry-run writes nothing, own prime beats the shared one, no invented path'

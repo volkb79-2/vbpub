@@ -112,6 +112,11 @@ together.
 | CTL-128 | two netcup mutants are judged through a pytest NODE-ID selection with no `--cli-case-partial`, so cli-extended's CLI-case guard aborts collection (exit 4, "no tests ran") before the killing test executes; `expect_killed` accepts any non-zero status, so both are recorded KILLED by a collection error, not by the assertion | Medium | OPEN 2026-12-16 |
 | CTL-129 | `test-hardening-tools.sh` leaks its backgrounded lock holders: when the fixture dir vanishes mid-block the script's `fail`→`exit` cannot run its EXIT trap while those jobs are alive, so they park forever in `wait_for_partner` on a deleted FIFO — a later test file then HANGS, reads as "the change broke the suite", and burns the run; three instances measured, one three days old | Medium | FIXED 2026-12-16 (`8fe2c13db`, on main) |
 | CTL-130 | `ctl compact`'s multi-file apply is not crash-atomic: one claim file serializes plan-and-apply (A5), but a process killed between two `write_atomic` renames can leave the later element unwritten while the earlier one landed. Known limit, recorded rather than engineered away — a refusal changes zero bytes, which is the guarantee the review asked for | Minor | KNOWN LIMIT 2026-12-18 |
+| CTL-171 | `ctl prime` SHIPS a guessed path: it always rendered `docs/design/<role>/`, which does not exist for seven of thirteen roles, and handed a successor a write path it cannot use | Major | FIXED 2026-12-23 (`6d30f68f9`, corrected `377b31d54`) |
+| CTL-172 | `ctl-session.project_roles` adds a `RESERVED` exclusion set that `ctx-hooks.derived_project_roles` lacks, so the two role lists can disagree — the very drift its own docstring claims cannot happen. The two migration files the kit created (`migration-inventory.sh`, `ctl-session.py`) were also absent from the suite's shellcheck and AST-parse lists, so the lane linted neither; `migration-inventory.sh --json` was advertised as machine-readable but emits markdown | Minor | FIXED 2026-12-23 |
+| CTL-173 | `ctl handoff --block-file` REFUSES a role that has no `HANDOFF.md`, and NO verb can create a first one, so a role whose HANDOFF is simply missing (the migration inventory lists `core`, `edge`, `hostobs`) cannot be given its first handover block by the only verb allowed to write one — the migration brief assumes it "will create it" and it does not | Major | FIXED 2026-12-23 (creation admitted ONLY for block #1 onto an absent file; #2+ and `--check` still refuse, symlink refused) |
+| CTL-175 | **NO verb can rewrite STATE in place** — `ctl state` is `prune` only (delete whole sections or leave a pointer) and `ctl compact` writes a whole new STATE but needs a live pane. So a controller could only delete sections or replace the entire file, never change a FACT, and stale authority lines in core/edge/platform/assay STATE could only be fixed by a role's next full compaction or an operator rewrite. The mechanism for selective rewrite + rotation + self-compaction is designed in `docs/design/controller-instrumentation/STATE-EDIT-AND-SELF-COMPACT.md` | Major | OPEN 2026-12-23 (design agreed; build order edit → rotate → on-idle → with-pane) |
+| CTL-174 | `ctl prime` FUSED every owned path onto one line: the `{{OWNED_PATHS}}\n` marker ate the template's newline while substituting a string with none, rendering ``- `tls-edge/`- `.controller-state/edge/` `` — one broken path to any reader. Measured on 9 of 12 rendered primes; the occurrence-count witness could not see it | Major | FIXED 2026-12-23 (marker names no newline, each stated line carries its own; witness asserts line structure and is mutant-proven) |
 
 ---
 
@@ -5887,6 +5892,83 @@ is read once the migration lands; the archived copies are named. (d) The `ROLE_R
 instructs a session to message "your main controller" when no `main/STATE.md` exists.
 
 **Cross-repo:** the agctl-facing half is **AGC-87**; this ticket owns `scripts/controller/**`.
+
+## CTL-173 — `ctl handoff --block-file` refused a role with NO `HANDOFF.md`, and no verb could create the first one (FIXED 2026-12-23)
+
+**Found by the `core` migration agent, against the brief it was given.** The migration brief
+(`docs/design/controller-instrumentation/MIGRATION-AGENT-BRIEF.md:31`) instructs the agent to deliver
+its finding with `ctl handoff --block-file`, and the work order notes "`core` has NO HANDOFF.md yet —
+`ctl handoff` will create it; that is expected and wanted". **It does not.**
+
+**Measured 2026-12-23** on `origin/main` = `a966219fe`, `NYXLOOM 0.13.1.dev7954`:
+
+```
+$ ctl handoff --handoff .controller-state/core/HANDOFF.md --block-file /tmp/core-migration-block.md
+ctl handoff: the handoff file does not exist: .controller-state/core/HANDOFF.md   # exit 2
+```
+
+`ctl-handoff.py:138-139` refuses on `not handoff.is_file()` before doing anything else. The one
+function that COULD create the file, `ctl-compact.prepend_handover_block` (`ctl-compact.py:894-920`),
+already tolerates a missing file (`except FileNotFoundError: current = ""`) and would append the block
+after an empty preamble — **but `ctl compact` needs a live `--pane`**, so a migration agent (which has
+no pane) cannot reach it, and `ctl handoff` is the only verb that does not.
+
+**Consequence for the migration itself, three roles wide.** The inventory lists `core`, `edge` and
+`hostobs` with `HANDOFF` = `-`. For those roles the permitted verb is unusable and the block was
+recorded instead at `.controller-state/core/MIGRATION-HANDOVER-BLOCK-core-20261223.md` (3968 B, under
+the 4000 B block cap; it starts `## RESUME HERE #1` and is ready to prepend verbatim). The successor
+must run `ctl handoff --handoff .controller-state/core/HANDOFF.md --block-file <that file>` once the
+verb works, or the operator must authorise a first-file creation.
+
+**Proposed minimal solution.** Widen the refusal to the ONE case where an empty file is correct: when
+`--block-file` carries `## RESUME HERE #1` and the target is absent, create it (through
+`write_atomic`) holding exactly that block, and report `created: true` in the receipt. A `--check` on
+an absent file keeps refusing (there is no sequence to report). Do NOT make this a general "create on
+prepend" rule: `prepend_handover_block`'s missing-file tolerance exists for `ctl compact`, and a
+number > 1 onto nothing must stay a refusal.
+
+**Witness.** A fixture role dir with no `HANDOFF.md`: `--block-file` of a `#1` block exits 0 and the
+file holds that block verbatim; the same block numbered `#2` is refused naming the absence; `--check`
+on the absent path is refused. A second case pins the migration shape: the created file then takes a
+`#2` block with `--check` reporting `[1, 2]` contiguous.
+
+**FIXED 2026-12-23 (this session).** The minimal solution above was implemented exactly as proposed:
+creation ONLY for `#1` onto an absent file, `--check` on absent still refuses, a number > 1 onto
+nothing still refuses, and a symlinked path is refused. Receipt gains `created: true`. Two witnesses
+added to `test-ctl-handoff.py`, both PROVEN to fail against a `if False:` mutant of the guard.
+
+## CTL-174 — `ctl prime` FUSED every owned path onto one line, rendering one broken path per role (FIXED 2026-12-23)
+
+**Found by the `edge` migration agent, against the prime I had rendered an hour earlier.** `edge`'s
+rendered prime held:
+
+```
+- `tls-edge/`- `.controller-state/edge/` <!-- your own state; git-ignored -->
+```
+
+That is **one line, two paths, no separator** — to any reader it is the single (nonexistent) path
+`` `tls-edge/`- `.controller-state/edge/` ``. It was not only edge: **9 of the 12 primes I rendered at
+21:41Z** were fused (`assay`, `ciu`, `core`, `edge`, `harness-audit`, `hostobs`, `platform`, `truenas`,
+`wp-aio`). Every role with an `--owns` list was damaged, and the damage was invisible to the witness
+I had just written for CTL-171.
+
+**Cause — mine, in the CTL-171 correction.** `render()` did `text.replace("{{OWNED_PATHS}}\n", stated)`
+where `stated = "\n".join(...)`: the marker **consumed the template's newline** and the substituted
+string supplied none, so the caller's last line was glued to the next template line. This is the same
+class as CTL-171 (a substitution that names a string the template does not contain in the shape it
+assumes), which is why the CTL-171 witness could not see it: it counted OCCURRENCES, and a fused line
+still contains the string once.
+
+**Fix.** The marker names no newline; each stated line carries its own. `stated = "".join(f"- `{path}`\n")`,
+`marker = "{{OWNED_PATHS}}"`.
+
+**Witness.** `test-ctl-prime.sh` case 9 now asserts STRUCTURE, not a count: the block must not contain
+`` `guess/`- ` `` and the state line must match a whole-line `grep -qxF`. PROVEN: restoring the fused
+form exits 1 with `FAIL: the state line is not on its own line after the owned paths`.
+
+**Repair.** The 9 damaged primes were re-rendered with each role's ORIGINAL `--owns` list (recovered
+from the session record) and verified: 0 fused lines, every owned path on its own line, the state line
+alone.
 
 ## CTL-171 — `ctl prime` SHIPS a guessed path: it always renders `docs/design/<role>/`, and for seven of thirteen roles that directory does not exist (FIXED 2026-12-23)
 

@@ -94,8 +94,14 @@ def render(project: str, owns: list[str], out_of_scope: list[str]) -> str:
     # A measured consequence: core/edge/platform/assay/ciu/truenas/wp-aio/harness-audit all had a
     # `docs/design/<role>/` that does not exist. A path a role owns must be MEASURED, so the template
     # now carries ONE marker and everything under it is the caller's statement.
-    stated = "\n".join(f"- `{path}`" for path in owns) if owns else ""
-    marker = "{{OWNED_PATHS}}\n"
+    # EACH STATED LINE CARRIES ITS OWN NEWLINE, and the marker itself names NO newline (CTL-174).
+    # The first form searched for `{{OWNED_PATHS}}\n` and substituted a string without one, so it
+    # ate the template's newline and fused the caller's last line onto the `.controller-state/...`
+    # line: `- \`tls-edge/\`- \`.controller-state/edge/\`` -- one broken path as far as a reader is
+    # concerned. Measured on 9 of the 12 primes rendered 2026-12-23. A marker that owns a newline it
+    # does not emit is the same class as a marker naming the wrong string.
+    stated = "".join(f"- `{path}`\n" for path in owns)
+    marker = "{{OWNED_PATHS}}"
     before = text
     text = text.replace(marker, stated)
     if text == before:
