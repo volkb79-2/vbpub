@@ -9786,3 +9786,51 @@ that yields nothing is far more often a mis-specified base than a genuinely exha
 `/workspaces/vbpub/.controller-state/ciu/reports/R2-shard1-verdict-20261222.md` (findings A and B;
 B is a separate surface: `WARNING profiling: daemon watch failed: watch returned a malformed verdict`,
 which is cgprofile↔run-gate and is NOT ciu's).
+
+## CIU-260 — an empty-stderr decode `or ""` has no test, so the failing-command message can silently drop its stderr context
+
+**Status:** OPEN (filed 2026-12-23 by the `ciu` project controller from a **SURVIVING R2 MUTANT**, not
+from reading code). Severity: low behaviourally, but it is the only survivor of the 11-candidate R2
+campaign, which is what makes it worth a test rather than a shrug.
+
+### Measured
+
+R2 lane `ciu`, sha `4af6a7322`, base **`ciu-v7.31.1`**, `--jobs 1`, run pid 2492319, 2026-12-23T00:52Z.
+Candidate index 3: `ciu/src/ciu/procutil.py`, **lineno 159**, operator `python:boolop-swap`,
+`description "Or->And"`, `elapsed_seconds 1364.221`, `outcome_bucket: **survived**`,
+`first_failing_test: null`. Every other candidate was killed (`BUCKETS: killed 5, survived 1`).
+
+Lineno 159 is:
+
+```python
+        stderr_text = _decode_output(result.stderr) or ""
+```
+
+`_decode_output` (`procutil.py:42`) returns `""` for empty/absent stderr and a decoded string
+otherwise, so `or ""` and its `and ""` mutant agree **only when stderr is empty**:
+
+| stderr | `x or ""` | `x and ""` |
+|---|---|---|
+| `""` | `""` | `""` — identical, this is why the fixture path survives |
+| `"some error"` | `"some error"` | **`""`** — the mutant DROPS the text |
+
+Downstream, `stderr_text.splitlines()[-20:]` then yields nothing, so the `stderr:` block is omitted
+from the `Command failed (exit N)` message — **the operator loses the most useful part of a failing
+command's diagnostic, silently**, because the message still renders, just without its stderr section.
+
+### Why it survived
+
+No test asserts the `stderr:` section of the failing-command message. Grepping
+`ciu/tests/tests/test_ciu_paths_procutil.py` for `stderr:` returns nothing. The neighbouring test
+`test_error_message_contains_returncode` checks the returncode and the marker text of a DIFFERENT
+branch; `test_check_false_does_not_raise` (`:275`) only asserts `returncode != 0`.
+
+Note the direction: this is **not** new code. Line 159 is CONTEXT in `git diff ciu-v7.31.1 HEAD --
+ciu/src/ciu/procutil.py`, so the gap predates the units shipped in 7.31.2. The R2 base choice is what
+made it visible — a base of `ciu-v7.31.2` measures 0 candidates and would never have reached it.
+
+### Fix direction
+
+A test that runs a failing command **with non-empty stderr** under `check=True` and asserts the
+`stderr:` section is present with the marker text would kill this mutant outright. Worth doing
+regardless of the mutant: the assertion also pins that stderr survives the 20-line tail bound.
