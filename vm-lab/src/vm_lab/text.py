@@ -292,6 +292,54 @@ def _marked_text_exposes_password(text: str) -> bool:
     )
 
 
+def _password_evidence_length(password: str, text: str) -> int:
+    """Return the longest contiguous password fragment present in marked text."""
+    for width in range(len(password), 1, -1):
+        if any(
+            password[start : start + width] in text
+            for start in range(len(password) - width + 1)
+        ):
+            return width
+    return 0
+
+
+def _whole_log_marked_block(
+    serial_log: Path, text: str
+) -> tuple[str, re.Match[str]] | None:
+    """Return the last whole-log password block whose bytes the marked text exposes.
+
+    A failed seam proof is a known-unknown: the marked text may itself be the password,
+    so ordinary line redaction cannot certify it. The whole-log render supplies the
+    producer block instead. Marked text is rendered from the mark to EOF, so when two
+    blocks expose the same password bytes the later block is the one the suffix can
+    belong to; selecting it also makes first-match output observable as a failure.
+    """
+    try:
+        raw = Path(serial_log).read_bytes()
+        rendered = render_serial(raw)
+    except (ImportError, OSError, TypeError, UnicodeError, ValueError):
+        return None
+
+    candidates: list[tuple[re.Match[str], int]] = []
+    for match in _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.finditer(rendered):
+        evidence = _password_evidence_length(match.group("password"), text)
+        if evidence:
+            candidates.append((match, evidence))
+    for match in _PARTIAL_FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.finditer(rendered):
+        if match.end() != len(rendered):
+            continue
+        evidence = _password_evidence_length(match.group("password"), text)
+        if evidence:
+            candidates.append((match, evidence))
+    if not candidates:
+        return None
+    match, _evidence = max(
+        candidates,
+        key=lambda candidate: (candidate[1], candidate[0].start()),
+    )
+    return rendered, match
+
+
 def _marked_window_needs_log_start(
     raw_window: bytes, read_start: int, cut: int, text: str
 ) -> bool:
@@ -469,7 +517,15 @@ def redact_marked_serial_text(
             return _cache_marked_result(cache, cache_key, redacted_text)
         log_start = _render_marked_window_from_log_start(serial_path, offset)
         if log_start is None:
-            return _cache_marked_result(cache, cache_key, redacted_text)
+            whole_log = _whole_log_marked_block(serial_path, text)
+            if whole_log is None:
+                return _cache_marked_result(cache, cache_key, redacted_text)
+            rendered, match = whole_log
+            result = (
+                FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+                + redact_first_boot_root_password(rendered[match.end() :])
+            )
+            return _cache_marked_result(cache, cache_key, result)
         marked_window, raw_window, read_start, read_end, size, cut = log_start
         used_log_start = True
 
@@ -481,16 +537,32 @@ def redact_marked_serial_text(
         ):
             widened = _read_marked_serial_window(serial_path, offset, to_eof=True)
             if widened is None:
-                return _cache_marked_result(cache, cache_key, redacted_text)
+                whole_log = _whole_log_marked_block(serial_path, text)
+                if whole_log is None:
+                    return _cache_marked_result(cache, cache_key, redacted_text)
+                rendered, match = whole_log
+                result = (
+                    FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+                    + redact_first_boot_root_password(rendered[match.end() :])
+                )
+                return _cache_marked_result(cache, cache_key, result)
             raw_window, read_start, read_end, size = widened
             try:
                 marked_window = _render_marked_window(
                     raw_window, read_start, start, cut, read_end
                 )
             except (ImportError, UnicodeError, ValueError):
-                return _cache_marked_result(cache, cache_key, redacted_text)
+                marked_window = None
             if marked_window is None:
-                return _cache_marked_result(cache, cache_key, redacted_text)
+                whole_log = _whole_log_marked_block(serial_path, text)
+                if whole_log is None:
+                    return _cache_marked_result(cache, cache_key, redacted_text)
+                rendered, match = whole_log
+                result = (
+                    FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+                    + redact_first_boot_root_password(rendered[match.end() :])
+                )
+                return _cache_marked_result(cache, cache_key, result)
             rendered, boundary, start = marked_window
             crossing = _marked_block_crossing(rendered, boundary)
 
@@ -501,7 +573,15 @@ def redact_marked_serial_text(
     ):
         log_start = _render_marked_window_from_log_start(serial_path, offset)
         if log_start is None:
-            return _cache_marked_result(cache, cache_key, redacted_text)
+            whole_log = _whole_log_marked_block(serial_path, text)
+            if whole_log is None:
+                return _cache_marked_result(cache, cache_key, redacted_text)
+            rendered, match = whole_log
+            result = (
+                FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+                + redact_first_boot_root_password(rendered[match.end() :])
+            )
+            return _cache_marked_result(cache, cache_key, result)
         marked_window, raw_window, read_start, read_end, size, cut = log_start
         used_log_start = True
         rendered, boundary, start = marked_window
@@ -527,7 +607,15 @@ def redact_marked_serial_text(
                 text=text,
             )
             if reprinted is None:
-                return _cache_marked_result(cache, cache_key, redacted_text)
+                whole_log = _whole_log_marked_block(serial_path, text)
+                if whole_log is None:
+                    return _cache_marked_result(cache, cache_key, redacted_text)
+                rendered, match = whole_log
+                result = (
+                    FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+                    + redact_first_boot_root_password(rendered[match.end() :])
+                )
+                return _cache_marked_result(cache, cache_key, result)
             _match, after_password_line = reprinted
             result = (
                 FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
