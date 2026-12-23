@@ -35,16 +35,19 @@ All notable changes to vm-lab are recorded here.
   The password line written by debian-rollback's first-boot generator is
   replaced with `[redacted: first-boot root password]` in serial screen text,
   guest serial matching, and `GuestError` tails; the fixed sentence remains.
-  A marked read renders one bounded 8,384-byte window across the mark with a
-  printable sentinel at the end of the prefix; the sentinel's index is the exact
-  rendered seam after rstrip, CR reprints and escape handling. If the sentinel
-  cannot represent the mark, the read retries from the log start and then
-  classifies on the whole-log render. An inconclusive bounded window widens once
-  to EOF before emitting text, and a live EOF exposing only a strict password
-  prefix is shielded until the line completes. The marked path preserves its
-  line-start anchor and loses no interior space, CR or escape at the seam. Repeated
-  guest errors on an unchanged log reuse the rendered serial tail instead of
-  re-rendering it in every retry. The raw
+  A marked read renders one bounded 8,384-byte window across the mark as one
+  evidence stream. A separately rendered prefix proves the seam only when it
+  ends with the appended `VBPUB-SEAM` sentinel and its text through the mark
+  prefixes the evidence render; guest-printable sentinel text cannot satisfy
+  that proof. An inconclusive bounded window widens once to EOF before emitting
+  text. If the sentinel proof or prefix agreement fails and the marked output
+  exposes a password-shaped line or fragment, vm-lab proves the cut once from the
+  true log start; without visible password-shaped text it returns a cached
+  bounded plain result. A live EOF exposing only a strict password prefix is
+  shielded until the line completes. Unchanged marked polls reuse the cached
+  redaction result, so an unfinished escape cannot force repeated fallback reads
+  and renders. Repeated guest errors on an unchanged log reuse
+  the rendered serial tail instead of re-rendering it in every retry. The raw
   `<state-dir>/serial.log` is never rewritten and remains credential-shaped;
   the README and guest-session design say to keep it like a password.
 - **Cockpit collector discovery uses its Docker label.** `start` classifies the

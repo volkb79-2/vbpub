@@ -56,13 +56,17 @@ every prompt until the first interactive root login. Every vm-lab EMIT path (`co
 reads: the password line after the fixed sentence is replaced with
 `[redacted: first-boot root password]`. An ordinary marked read reads at most 8,384 bytes across
 the mark (8,192 bytes of head context, 64 bytes for `_safe_render_start`'s look-behind, and 128
-bytes of seam slack). The prefix ends in a printable sentinel whose index in the prefix render is
-the exact seam after `rstrip`, CR reprints and complete escape handling; the marked suffix is
-rendered from the same byte window and joined there. Guest text never supplies the seam. If an
-unfinished escape, a CR boundary or a column-limited context means the sentinel cannot represent
-the mark, vm-lab retries from the log start and then classifies on the whole-log render. The
-bounded evidence is conclusive only at EOF or when at least one complete block's rendered width
-follows the seam; otherwise the read widens to EOF and renders that evidence once. A live EOF
+bytes of seam slack). The window is rendered once as evidence. A separately rendered prefix proves
+the mark only when that render ends with the appended `VBPUB-SEAM` sentinel and its text through
+the mark prefixes the evidence render; guest-printable sentinel text alone cannot satisfy that
+proof. The bounded evidence is conclusive only at EOF or when at least one complete block's
+rendered width follows the seam; otherwise the read widens once to EOF and renders that evidence
+before emitting text. If the sentinel proof or prefix agreement fails and the marked output
+exposes password-shaped text or a fragment, the read proves the cut once from the true log
+start; without visible
+password-shaped text it returns a cached bounded plain result. An unchanged marked poll reuses
+the redaction cache, so an unfinished escape cannot force repeated fallback reads and renders. A
+live EOF
 exposing only the sentence and a strict prefix of the password is shielded until the line
 completes. The ordinary line-anchored redactor then sees a complete sentence/password block split
 at the mark exactly as it sees an unmarked block. This is DEC-005's
@@ -208,11 +212,12 @@ Semantics:
 - **`serial_mark` / `wait_serial`**: `serial_mark()` is `make_mark(serial.log)` (offset, inode, head
   and tail hashes: truncate-and-regrow is caught); `wait_serial` polls `read_serial(serial.log,
   mark=since)`, rendered by `serialtext.render`; one bounded 8,384-byte window across the mark
-  carries a sentinel-terminated prefix seam and a same-window suffix render so the ordinary
-  redactor can replace a first-boot password block whose sentence crosses the mark. Sentinel
-  failure retries from the log start and then falls back to the whole-log render. A bounded
-  window that cannot prove the block does not continue past it widens to EOF instead of
-  returning unproved text. Each remaining
+  is rendered once as evidence, while a separately rendered prefix proves its seam only when the
+  render ends with the appended `VBPUB-SEAM` sentinel and its text through the mark prefixes that
+  evidence. A bounded window that cannot prove the block does not continue past it widens once
+  to EOF instead of returning unproved text. If the proof fails and the marked output
+  exposes password-shaped text or a fragment, the read proves the cut once from the true log
+  start; unchanged polls then reuse the redaction cache. Each remaining
   rendered line is searched with the caller's pattern
   unchanged (a match cannot cross lines). A stale mark becomes `GuestError`. No local ANSI handling.
 - **`serial_write`** raises `SerialInputUnavailable` unless `runner.json` has `serial_console: true`
