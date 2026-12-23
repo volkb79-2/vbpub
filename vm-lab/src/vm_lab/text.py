@@ -549,16 +549,17 @@ def redact_marked_serial_text(
 
     rendered, boundary, start = marked_window
     crossing = _marked_block_crossing(rendered, boundary)
-    conclusive_from = crossing[0].end() if crossing is not None else boundary
-    conclusive_chars = MARKED_SERIAL_BLOCK_RENDER_CHARS + (crossing is not None)
+    crossing_without_eof = crossing is not None and read_end < size
     if not used_log_start and (
-        crossing is None
-        or not _bounded_marked_window_is_conclusive(
-            rendered,
-            conclusive_from,
-            read_end=read_end,
-            size=size,
-            minimum_chars=conclusive_chars,
+        crossing_without_eof
+        or (
+            crossing is None
+            and not _bounded_marked_window_is_conclusive(
+                rendered,
+                boundary,
+                read_end=read_end,
+                size=size,
+            )
         )
     ):
         widened = _read_marked_serial_window(serial_path, offset, to_eof=True)
