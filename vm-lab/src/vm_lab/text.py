@@ -440,7 +440,12 @@ def _password_reprinted_at_boundary(
 
 
 def _bounded_marked_window_is_conclusive(
-    rendered: str, boundary: int, *, read_end: int, size: int
+    rendered: str,
+    boundary: int,
+    *,
+    read_end: int,
+    size: int,
+    minimum_chars: int = MARKED_SERIAL_BLOCK_RENDER_CHARS,
 ) -> bool:
     """Whether the bounded render proves no block can straddle the seam beyond its end.
 
@@ -450,7 +455,7 @@ def _bounded_marked_window_is_conclusive(
     """
     if read_end >= size:
         return True
-    return max(0, len(rendered) - boundary) >= MARKED_SERIAL_BLOCK_RENDER_CHARS
+    return max(0, len(rendered) - boundary) >= minimum_chars
 
 
 @dataclass
@@ -545,10 +550,15 @@ def redact_marked_serial_text(
     rendered, boundary, start = marked_window
     crossing = _marked_block_crossing(rendered, boundary)
     conclusive_from = crossing[0].end() if crossing is not None else boundary
+    conclusive_chars = MARKED_SERIAL_BLOCK_RENDER_CHARS + (crossing is not None)
     if not used_log_start and (
         crossing is None
         or not _bounded_marked_window_is_conclusive(
-            rendered, conclusive_from, read_end=read_end, size=size
+            rendered,
+            conclusive_from,
+            read_end=read_end,
+            size=size,
+            minimum_chars=conclusive_chars,
         )
     ):
         widened = _read_marked_serial_window(serial_path, offset, to_eof=True)
