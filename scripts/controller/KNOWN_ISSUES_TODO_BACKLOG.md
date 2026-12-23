@@ -4122,7 +4122,11 @@ slot.
 
 `implemented-in:` `c2bdf1d82` (ONE cap authority; the receipt now certifies against the EFFECTIVE cap `fit_caps` produces, not the declared one it read.)
 
-**State:** OPEN, MEASURED 2026-12-18 on the controller's own compaction receipt · **Severity:** high (the verb whose
+**State:** FIXED 2026-12-23 (state line corrected; the fix itself shipped in `c2bdf1d82`, verified an
+ancestor of origin/main, and its witness is present at `test-ctl-compact.py:613` asserting
+`within_cap is False and over_effective_cap is True`). It was left marked OPEN with an
+`implemented-in` line beside it -- a stale state line, which is its own trap for the controllers
+being resumed. · **Originally MEASURED 2026-12-18 on the controller's own compaction receipt · **Severity:** high (the verb whose
 one job is to tell a controller "your persistence is inside its cap" reports `true` about a file the successor is
 already reading cut) · **Owner:** controller · **Links:** `ctl-compact.py:183-197` (`read_caps`, three `RESUME_READ_CAP_*`
 keys and no knowledge of scaling), `ctl-compact.py:524-525` and `:550` (the `cap`/`within_cap` receipts),
@@ -4152,7 +4156,11 @@ cannot be "always print the smaller number".
 
 `implemented-in:` `c2bdf1d82` (the notifier calls the SAME authority (`ctl-hygiene.sh`'s `effective_cap` delegates to it), so it speaks the reader's vocabulary and reports the role's plan.yaml instead of zero times.)
 
-**State:** OPEN, MEASURED 2026-12-18 · **Severity:** high (the only notifier aimed at controller persistence is silent
+**State:** FIXED 2026-12-23 (state line corrected; fix shipped in `c2bdf1d82`, verified an ancestor of
+origin/main). Verified in the tool itself, not from the note: `ctl-hygiene.sh` now reports `plan.yaml`
+(`P1-P3` read-geometry rules), and the surviving `24576` literals are H2's DOCUMENTED
+manual-maintenance threshold (`:344-345`), explicitly not a read cap -- so it is not this defect.
+· **Originally MEASURED 2026-12-18 · **Severity:** high (the only notifier aimed at controller persistence is silent
 about the worst instance and reports a file no successor reads) · **Owner:** controller · **Links:**
 `ctl-hygiene.sh:156-158` (`handoff_rules` file list), `:170-171` (H2's `24576`), `:75-77` (D1's own rationale),
 `resume-read.sh:133-145` (`session_dir`), `:282-300` (`read_topic`)
