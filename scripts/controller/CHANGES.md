@@ -6,6 +6,31 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### `ctl compact` writes where the READER looks, so a compaction reaches its own successor (CTL-164, 2026-12-23)
+- **The verb wrote `<--state-dir>/…` while `resume-read.sh` prints the registered SESSION directory.**
+  `ctl persistence` and `ctl-hygiene.sh` have resolved a role's files through `role_base()` since
+  AGC-71/T4; `ctl compact` never did. For any role with a `sessions/index.tsv` row those are two
+  different files, so a compaction persisted a handover its own successor never opened — and read
+  `DECISIONS.md` as ABSENT, over-stating every remaining cap (rollback: session DECISIONS 20,838 B,
+  reported `has_decisions=False`, STATE cap 14,000 instead of the 12,250 the reader applies).
+- **The fix is a NAME, not a second rule:** `compact_write_base()` delegates to `role_base()`, and the
+  receipt now carries `write_base` / `write_base_source` / `caller_state_dir` so the resolution is
+  read off a field instead of inferred. `--state-dir` still names the STATE; a caller who passes the
+  session directory itself keeps that choice rather than having it re-derived.
+- **Scope that was wider than the ticket:** the same root-literal moved `HANDOFF.md`, `STATE.md`, the
+  rotation archive, the prompt, the guidance and the state-dir CLAIM, not only DECISIONS. Measured on
+  this estate: cmru's role-dir STATE is 144,558 B (2026-12-10, frozen) while its session holds
+  7,836 B (2026-12-22, live); rollback is 46,895 B vs 12,056 B. Witnesses drive the WHOLE verb (all
+  elements land in the session dir, the caller dir gains nothing), pin the INERT case for a role with
+  no index row, and pin the no-drift contract against `role_base`.
+
+### `run-suite.sh`'s shellcheck gate no longer blocks every test (2026-12-23)
+- The gate ran at line 117 and `exit $?`-ed before ANY test, so four shellcheck hits meant the
+  controller suite reported nothing at all — including the hits CTL-156 introduced and this kit's own
+  dead `local in_tree` (SC2034). Fixed the four (`ctl-doctor.sh`, `tests/test-resume-read.sh`, plus the
+  three info-level SC2016 prose literals the file's own convention already disables elsewhere).
+  Verified `shellcheck exit=0` on all 65 suite files.
+
 ### Filed CTL-163: a dead `main` controller still gets special persistence and overseer status (2026-12-23)
 - The `main` role has been dead since 2026-11-24 (both sessions titled `vbpub-main-controller` last
   wrote then), yet `plan_path()`/`resolve_handoff()` give it a different plan/HANDOFF location

@@ -170,6 +170,24 @@ def role_base(state_dir: Path, role: str) -> tuple[Path, str]:
     return state_dir, "state-dir"
 
 
+def compact_write_base(state_dir: Path, role: str) -> tuple[Path, str]:
+    """(directory, source): where `ctl compact` WRITES this role's persistence files.
+
+    THE WRITE IS THE READER'S (CTL-164). This verb wrote `<--state-dir>/HANDOFF.md` while
+    `resume-read.sh` prints the registered SESSION directory's file (`read_topic` and `read_main`
+    both prefer it), so for any role with a `sessions/index.tsv` row the compaction carried a
+    handover its own successor never opened. Measured 2026-12-23 on this estate: rollback's live
+    `DECISIONS.md` is 20,838 B in its session directory and `ctl compact` read the role directory's
+    absent one, so the receipt said `has_decisions=False` and over-stated every remaining cap
+    (STATE 14,000 instead of the 12,250 the reader actually applies).
+
+    It is a NAME for `role_base`, not a second rule: the read side and the write side resolve
+    through ONE function so they cannot drift again (CTL-164(c) pins it). The source string is
+    returned so the receipt can say WHICH rule decided, never leaving a caller to infer it.
+    """
+    return role_base(state_dir, role)
+
+
 def plan_file_for(state_dir: Path, role: str) -> Path:
     """The plan file a role's read prints: main's is `<root>/../plan.yaml`, a role's is
     `<root>/<role>/plan.yaml` (the derivation `hooks/ctx-hooks.py plan_path` owns, restated here as
@@ -1374,11 +1392,26 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
             raise Refusal(f"missing: {required}")
     if not os.access(state_dir, os.W_OK):
         raise Refusal(f"the state directory is not writable: {state_dir}")
+    # WHERE THE WRITE GOES IS THE READER'S ANSWER, NOT THE CALLER'S (CTL-164). `--state-dir`
+    # names the STATE, and a role's files are not always in the directory named after it: a
+    # registered session directory owns them (`resume-read.sh` prefers it, `ctl persistence`
+    # already resolved it through `role_base`). Writing to `--state-dir` directly is how a
+    # compaction persisted a handover its successor never read.
+    #
+    # A CALLER WHO NAMES THE SESSION DIRECTORY ITSELF KEEPS IT: `role_base`'s "state-dir" answer
+    # means the caller already resolved the read, so its choice stands rather than being re-derived
+    # (a re-derivation would have to guess which role that directory belongs to).
+    write_role, write_role_source = (args.role, "--role") if args.role else derive_role(state_dir)
+    write_base, write_base_source = compact_write_base(state_dir, write_role)
+    if write_base_source == "state-dir":
+        write_base = state_dir
+    if not os.access(write_base, os.W_OK):
+        raise Refusal(f"the directory holding this role's files is not writable: {write_base}")
     # Every target is resolved, checked and distinct BEFORE the pane preflight and before any
     # write: a redirected write is a caller-mistake refusal (exit 2), not a pane state (exit 3),
     # and it must not depend on a live tmux server to be caught.
     targets = resolve_write_targets(
-        state_dir,
+        write_base,
         {"handoff": args.handoff, "state": args.state, "archive": args.archive,
          "guidance": args.guidance, "prompt": args.prompt, "log": args.log},
     )
@@ -1495,11 +1528,17 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     # prints seven slices, a topic nine plus the decision file when it exists. `--role` wins;
     # otherwise `derive_role` names its source in the receipt, so a caller can see whether the
     # geometry it is reading describes the reader that will actually open these files.
-    role, role_source = (args.role, "--role") if args.role else derive_role(state_dir)
-    decisions_path = state_dir / "DECISIONS.md"
+    # ONE DERIVATION, ONE SPELLING (CTL-164): the role and its base were resolved together above,
+    # so this reuses them rather than re-deriving -- a second `derive_role` here is how the
+    # decisions file drifted from the files the same call wrote.
+    role, role_source = write_role, write_role_source
+    decisions_path = write_base / "DECISIONS.md"
     has_decisions = os.path.exists(decisions_path)
 
-    with claimed(state_dir):
+    # THE CLAIM IS TAKEN ON THE DIRECTORY BEING APPLIED, not on `--state-dir`: a session directory
+    # is a separate tree, so two compactions aimed at one session were serialized by nothing while
+    # each held a claim in a different directory. `ctl persistence` already claims `base`.
+    with claimed(write_base):
         handover = prepend_handover_block(handoff, block, write=False, role=role,
                                           has_decisions=has_decisions)
         state_result = append_state_section(state, section_text, archive, decisions_path,
@@ -1520,7 +1559,7 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
         # Every refusal above is already decided, so this report costs no refusal and cannot move the
         # point at which a caller is turned away; it reads only, and `write=False` semantics hold by
         # construction because `decision_dispositions` has no write path.
-        decision_report = decision_dispositions(state_dir, Path(args.defaults))
+        decision_report = decision_dispositions(write_base, Path(args.defaults))
 
         # Step 2b: APPLY. Re-planning (write=True) recomputes from the same inputs it just validated.
         handover = prepend_handover_block(handoff, block, role=role, has_decisions=has_decisions)
@@ -1631,6 +1670,13 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
         # must be able to tell that from the report rather than infer it from a missing field.
         "guidance_mode": guidance_mode,
         "elements": checks,
+        # WHERE THE WRITE LANDED, AND WHY THAT DIRECTORY (CTL-164). A caller that named one
+        # directory and had its files written to another used to be told nothing, so a successor
+        # re-primed from a handover nobody wrote. Naming both halves makes the resolution readable
+        # instead of inferable, exactly as `ctl persistence` already does with `base`/`base_source`.
+        "write_base": str(write_base),
+        "write_base_source": write_base_source,
+        "caller_state_dir": str(state_dir),
         "handover": handover,
         "state": state_result,
         # The decision file's dispositions (AGC-60): KEEP / FOLD-CANDIDATE / RETIRE per entry, with

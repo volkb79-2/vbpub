@@ -805,7 +805,7 @@ contains "$O" 'MARCHING-01' 'CTL-156 chronological: the omission notice must NAM
 # word appears in the omitted-heading list (measured: the mutant that stopped naming the end survived
 # a `served the NEWEST end` grep that the WARN line above also satisfied).
 grep -qF 'STATE -- served the NEWEST end (tail)' "$O" \
-  || fail 'CTL-156 chronological: the slice header must STATE which end it served: $(grep -m1 STATE\\ -- "$O")'
+  || fail "CTL-156 chronological: the slice header must STATE which end it served: $(grep -m1 'STATE\ --' "$O")"
 
 # fixture 2: HAND-CURATED, standing block at the TOP with a log below. A tail slice would cut the
 # standing block, which is the whole reason a direction cannot be hard-coded.

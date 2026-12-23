@@ -846,6 +846,7 @@ printf '## RESUME HERE #1\n' > "$ROOT/state-pc/agctl/HANDOFF.md"
 touch -d '2 minutes ago' "$ROOT/state-pc/agctl/HANDOFF.md"    # this role's file, fresh
 CTX_ROLE='agctl' PI_CTL_NAME='' run "$ROOT/pcn-role.out" pre-compact \
   '{"session_id":"sess-1","transcript_path":"'"$TRANSCRIPT"'","cwd":"'"$ROOT"'","trigger":"auto"}' --state-dir "$ROOT/state-pc" --extract "$BIN/fake-extract" --repo-root "$GREPO"
+# shellcheck disable=SC2016 # the backticked word is literal PROSE in the hook's note (a role NAME), the same case the rest of this file disables for
 matches "$ROOT/pcn-role.out" 'role is `agctl`' 'a project role is NAMED in the summariser note'
 matches "$ROOT/pcn-role.out" 'HANDOVER IT READ is .*state-pc/agctl/HANDOFF.md' 'the note cites the PROJECT ROLE handover path'
 matches "$ROOT/pcn-role.out" '\([0-9] min before this compaction\)' 'the age is measured from the role handover'
