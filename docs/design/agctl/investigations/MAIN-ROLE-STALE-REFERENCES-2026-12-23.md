@@ -74,3 +74,135 @@ the on-disk files (root `plan.yaml` → `<state>/main/plan.yaml`; root `HANDOFF.
 and decide the fate of `PROGRAM-*/` and `operator-decisions.md` (are they main's, or estate-wide?).
 
 Filed as **AGC-87** (agctl) and **CTL-163** (scripts/controller) with the witness requirements.
+
+---
+
+## Appendix — full VERIFIED code inventory (exhaustive search, 2026-12-23)
+
+The three instances above are the ones found first by hand. An exhaustive search of
+`scripts/controller/**` and `agctl/src/agctl/**` found the deviation is **pervasive across the verb
+family**, not limited to the hooks. Grouped:
+
+**A2′. The out-of-tree plan is implemented in SIX places, not one** (all must move together):
+`hooks/ctx-hooks.py:510` (`plan_path`); `ctl-compact.py:173-178` (`plan_file_for`);
+`ctl-hygiene.sh:135-139`; `ctl-persistence.py:412-414` and `:455-460` (archive lands beside root
+`plan.yaml` for main); `resume-read.sh:462` (`plan_slice main`). A single `main`→`<role>` move in
+ctx-hooks alone leaves the other five pointing at the old root plan.
+
+**B′. "Being the state ROOT is being main"** — `ctl-compact.py:131-132`
+(`if resolved == root.resolve(): return "main","state-root"`), `:160-164` (main base = root, topic
+base = `root/role`; main's session-dir predicate is `HANDOFF.md`, a topic's is `STATE.md` — two
+selection rules), `:528` (receipt `shape = "main" if role=="main" else "topic"`),
+`resume-read.sh:463-471` (main's handoff falls back to the STATE ROOT; a topic's to `$base/HANDOFF.md`).
+
+**C′. A main-only SLICE SET** — `ctl-compact.py:353-355,414-421`
+(`MAIN_SLICES` vs `TOPIC_SLICES`; `if role=="main" or has_decisions`),
+`ctl-persistence.py:389-393` and `ctl-compact.py:1572-1574` (`if role != "main" and has_decisions`),
+`resume-read.sh:461` (`PRIME-main-controller.md` hard-coded), `:472` (PROGRAM.md §8), `:473`
+(`operator-decisions.md`, read ONLY for main), `:441-446` (`git log -8 origin/main` + worktree count,
+main only).
+
+**D′. main admitted to the role set WITHOUT the `STATE.md` contract** —
+`ctl-hygiene.sh:107` excludes a `main/` dir from `controller_roles()`, `:129`
+(`for role in ["main"] + controller_roles()`), `:294-296` (P2 skips main), `:311-316` (main measured
+as ONE file, topics THREE); `resume-read.sh:661` (main dispatches before `project_role`, never
+validated by an on-disk `STATE.md`); `ctl-new.py:251-257` (`ctl new` REFUSES project `main` —
+"'main' is reserved… resume-read.sh main selects its own special slices").
+
+**E′. Hook identity/allow-list** — `ctx-hooks.py:1446-1473` (`own_main_handoff = state/"HANDOFF.md"`;
+fallback names root `operator-decisions.md`), `:1768-1775` (main's plan is READABLE by every role but
+writable only by main), and `:1359` `def handoff_note(..., role: str = "main")` — a default that names
+main when a caller omits the role (the same fallback class as `resolve_plan_role`, at signature level).
+
+**F′. agctl models main as "own", every role as a "peer"** — `agctl/src/agctl/sources.py:549-557`
+`read_own_handover` = `repo_state_dir/HANDOVER_FILE` (root); `estate.py:481-492` `_own_handover_field`
+(labelled *"own handover (pre-migration input: the repository's .controller-state)"*) vs
+`_peer_handover_field` `:495-509` (peers read `<state>/<peer>/`); `estate.py:758` the `HANDOVER own`
+header field; `sources.py:453-480` `scan_peers` cannot derive main (files at root, not a subdir), which
+is WHY the separate own-handover reader exists.
+
+**G′. main as default SENDER/RECIPIENT of peer messages** — `pi-ctl-send.sh:26,45` +
+`.env.controller:62` (`PI_CTL_SEND_FROM=main` — every shell-sent peer message defaults FROM main);
+`pi-ctl/core.mjs:833,1029,2006,2015` (`writePeerMessage("main", …)` — stall/compact alerts go TO
+main; `sendWindow(guard,"main")`); `core.mjs:493,513-518` + `bridge.mjs:133-151` — `to==="main"` is the
+only recipient with an acked/claimed bridge. A session that is not main is the default sender to a
+recipient that no longer exists.
+
+**H′. main's artifacts baked into housekeeping** — `ctl-state-backup.sh:69-74` backs up root `plan.yaml`
+(main's) plus `.controller-state`; `ctl-keepalive.sh:37` hard-codes `vbpub-main-controller` as the first
+keepalive name.
+
+**CONCRETE BUG (fix on its own, not just a main special-case):** `ctl-compact.py:1499` reads
+DECISIONS as `state_dir/"DECISIONS.md"` (root-literal) while `ctl-persistence.py:461` reads
+`base/"DECISIONS.md"`. For `main` both are the root file (correct); for a TOPIC invoked with a
+session dir, `ctl compact` silently targets the ROOT decision file while `ctl persistence` targets the
+topic's — the SAME receipt reports two different decision surfaces. This is the root-vs-role fault
+line leaking into a verb that otherwise resolves topics; it is a real correctness defect for any
+non-main role with a session dir. Filed separately as **CTL-164**.
+
+**Verbs that take NO role and assume a bare `<state_dir>/<file>`** (`ctl-handoff.py:117`,
+`ctl-decisions.py:492`, `ctl-state-prune.py:348`) — correct for main, silently wrong for a topic
+unless the caller passes `<state>/<role>`. Same fault line, opposite failure mode; folds into CTL-163.
+
+**Confirmed NON-deviations (do NOT touch):** `ctl-doctor.sh:324,326` "main" is a host-table MODE
+label; `pi-ctl-launch.sh:242` `MAIN_ROOT` is the git main checkout applied uniformly to every role;
+`git log -8 origin/main` / `refs/heads/main` are the git BRANCH; `agctl/estate.py:211` skipping
+`branch == "main"` is the integration branch, not the role. `hook.get("agent_id") or "main"`
+(`ctx-hooks.py:2058,2105`) means "the main agent, not a spawned subagent" — a different sense.
+
+**No main special-casing in:** `ctl-status.sh`, `ctl-session-dir.sh`, `ctl-state-prune.py`,
+`resume-lib.sh`, `pi-ctx.sh`, `build-readback.py`, `ctl-relaunch*`, `route-relaunch.sh`,
+`ctl-restart-check.sh`, `h-claude-compact.sh`, `h-claude-new.sh`, or any agctl module other than
+`estate.py`/`sources.py`.
+
+**Scale:** ~35 sites across 13 files. This is a retirement refactor with an enumeration witness,
+not a find-and-replace.
+
+---
+
+## Appendix B — on-disk findings (verified 2026-12-23)
+
+**`main`'s designated plan path is confirmed exactly:** the only per-role plan OUTSIDE
+`<state>/<role>/` is `/workspaces/vbpub/plan.yaml` (there is NO `.controller-state/plan.yaml`),
+85,032 B, mtime 2026-12-13, **untracked AND git-ignored (`.gitignore:389 /plan.yaml`)** — exactly
+`$state/../plan.yaml`, what `plan_path("main")` returns. Stale: no live writer since 2026-12-13.
+
+**A registered main SESSION dir exists and is what the reader would prefer.**
+`.controller-state/sessions/index.tsv` maps `main -> 01a264ab-bb99-7119-bd56-0d96e84c45c5`; that dir
+holds a `HANDOFF.md` (248,572 B, 2026-12-12, same size as the root = a COPY) and `PLAN.md` (15,032 B),
+`session.json` `topic: wpsalvage, handover: .controller-state/HANDOFF.md#95`. `resume-read.sh
+read_main()` reads `sessions/<main>/HANDOFF.md` when a main session is registered and only falls
+back to the root `HANDOFF.md` otherwise — so a "main read" today reads a **2026-12-12 session copy**,
+and the root file is labelled "frozen lineage from before the migration."
+
+**`PROGRAM-2026-11-24/` is wired in for EVERY role, not just main — stale content, LIVE wiring.**
+`.env.controller:384` sets `RESUME_READ_PROGRAM=PROGRAM-2026-11-24`; every role's `read_topic` and
+`read_main` read `$state/$PROGRAM/PRIME-<role>.md` and `$state/$PROGRAM/PROGRAM.md` (tail of §8).
+So this is NOT a main-only artifact to delete — it is the estate's current programme dir, whose
+CONTENT is stale (PROGRAM.md 197 KB, 2026-12-05). Do not remove it as "main debris"; re-point or
+refresh it.
+
+**No main successor exists** in `handovers/` (no `vbpub-main-controller-successor.md`), while role
+successors do (`vbpub-core-…` 750 KB, `vbpub-rollback-…` 447 KB, etc., all stale).
+
+**A misplaced NON-main handoff at the root:** `.controller-state/HANDOFF-a-truenas.md` (73,560 B,
+2026-12-22) is a `vbpub-truenas` controller's handoff sitting at the STATE ROOT (a second copy lives
+correctly at `truenas/HANDOFF-a-truenas.md`). It is not a main artifact — but its presence at the root
+is the SAME root-vs-role misplacement this ticket is about, for a different role. Fold the cleanup in.
+
+**`operator-decisions.md` has per-role equivalents that already exist:** `ciu/DECISIONS.md`,
+`agctl/DECISIONS.md`, `rustdesk/DECISIONS.md`, `sessions/<id>/DECISIONS.md`, etc. So the root
+`operator-decisions.md` (152 KB, 2026-12-18) is main's-central-decisions file by convention only;
+roles already keep theirs under `<role>/`.
+
+**The `-main` suffix on hook files is EVIDENCE of the default, not of a live main.**
+`.controller-state/hooks/estate-<sid>-main.json` / `pressure-<sid>-main.json` appear for ANY session
+without `CTX_ROLE` (`resolve_plan_role` → "main"). `bd4e7b45` (rollback's live session) has a `-main`
+file dated today — proof the suffix tags the FALLBACK. This is the same mechanism as CTL-161.
+
+**Legacy main debris at the root** (safe to archive, preserve before delete): `archive/HANDOFF-before-43-*.md`
+(411 KB) + `archive/HANDOFF-history-*.md` (305 KB) + `archive/plan-history-*.yaml` (28 KB) — frozen
+main lineage; `pi-implementer-rule-*.md`, `impl-run-and-selfcheck-block.md`, `compact-launch.log`,
+`gate-suite-*.log`, `venv-freeze-*.txt`, 60+ `readback-*.md`. `.controller-state` totals 6.0 GB.
+
+**Confirmed per-role plans exist for:** ciu, agctl, rustdesk, truenas, wp-aio (only); no `main/plan.yaml`.

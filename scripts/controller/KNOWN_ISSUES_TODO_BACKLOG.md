@@ -5773,3 +5773,47 @@ is read once the migration lands; the archived copies are named. (d) The `ROLE_R
 instructs a session to message "your main controller" when no `main/STATE.md` exists.
 
 **Cross-repo:** the agctl-facing half is **AGC-87**; this ticket owns `scripts/controller/**`.
+
+## CTL-164 — `ctl compact` and `ctl persistence` read DIFFERENT DECISIONS files for a topic invoked with a session dir (root-literal vs `base/`), so the same receipt reports two decision surfaces
+
+**State: OPEN.** Found 2026-12-23 during the `main`-role audit (CTL-163). This is a **correctness
+defect for any NON-main role**, not merely a main special-case — the "main lives at the root" fault
+line leaking into a verb that otherwise resolves topics.
+
+**Measured.**
+- `ctl-compact.py:1499` — `decisions_path = state_dir / "DECISIONS.md"` (a ROOT-LITERAL), and
+  `:841-859` `decision_dispositions(state_dir, ...)` likewise `state_dir / "DECISIONS.md"`.
+- `ctl-persistence.py:461` — reads `base / "DECISIONS.md"`, where `base` is the resolved role base
+  (`role_base`).
+For `main` both are the root file (correct — main IS the root). For a TOPIC invoked with a session
+dir, `is_competent` resolves `base = <state>/<role>` but `ctl compact` still reads the ROOT
+`DECISIONS.md`, while `ctl persistence` reads the topic's. **The same compact receipt then reports a
+decision surface it never touched, and can mis-budget or mis-dispose a topic's decisions.**
+
+**Fix shape.** One derivation, one spelling: both verbs must read `base / "DECISIONS.md"` (the resolved
+role base), exactly as `ctl-persistence.py:461` already does. Do not special-case `main` to keep the
+root literal — once CTL-163 puts main's files at `<state>/main/`, `base` IS `<state>/main`.
+
+**Witness a fix must satisfy.** (a) A fixture with a root `DECISIONS.md` and a `<topic>/DECISIONS.md`
+of different sizes: `ctl compact --state-dir <state>/<topic>` reports the TOPIC file's size, and
+`ctl persistence` on the same base agrees to the byte. (b) For `main` (base = root) both still read the
+root file. (c) A test asserts `ctl_compact` and `ctl_persistence` import ONE function for the path (so
+they cannot drift again). Positive control today: they disagree for a topic session dir.
+
+**Related:** CTL-163 (the `main`↔root equivalence this leaks from), CTL-137 (the cap a verb REPORTS vs
+a reader USES — same "two readings of one number" family), `ctl-compact.py` `fit_caps`/`effective_cap`
+(the arithmetic `resume-read.sh:53` mirrors).
+
+**ADDENDUM (2026-12-23, after the exhaustive inventory — read before acting).** Two measured facts a
+successor must not get wrong, both in the report's Appendix/A: (1) **`PROGRAM-2026-11-24/` is WIRED
+IN for EVERY role**, not a main-only artifact — `.env.controller:384` `RESUME_READ_PROGRAM`, read by
+`read_topic`/`read_main`; do NOT delete it as "main debris" (its content is stale, its WIRING is live).
+(2) **a main SESSION is registered** in `sessions/index.tsv` → `sessions/01a264ab…/HANDOFF.md` (2026-12-12
+copy), which `read_main()` prefers over the root — so "main's handoff" today is a stale session copy.
+The full site inventory is **~35 sites across 13 files** (report Appendices) including `ctl-compact.py`,
+`ctl-hygiene.sh`, `ctl-persistence.py`, `ctl-new.py`, `pi-ctl-send.sh`, `pi-ctl/core.mjs`,
+`agctl/{estate,sources}.py` — the `main`→`<role>` change touches many verbs, so **enumerate, do not
+find-and-replace**, and land it behind a witness that drives BOTH a project role and `main` through
+the same derivation. A concrete NON-main bug this fault line already produced is **CTL-164**
+(`ctl compact` vs `ctl persistence` DECISIONS path). Also fold in the misplaced root
+`HANDOFF-a-truenas.md` (a project controller's file at the state root).
