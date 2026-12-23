@@ -300,17 +300,19 @@ The generic controller-key policy defaults to local `retain`. The consumed
 customScript owns any remote key cleanup. If its JSON bundle declares a
 `completionMarker`, the Netcup monitor can wait for that marker before applying
 `--local-controller-key remove`; without one, the local key is kept. The marker
-must be written after the remote work it certifies has finished. For
-debian-install-v2 it is the fixed
-`/var/lib/vbpub/customscript-complete` path and does not follow `state_dir`.
-The bundle's `attemptToken` is a replacement anchor, not the attempt identity.
-Netcup
-materializes one fresh 32-hex token immediately before every wizard or
-file-driven submission, substitutes it into the generated launcher, and
-monitors with that token. A file with another attempt's token is refused. A
-round-7 saved bundle is accepted the same way: its old random token is replaced
-on the next submission. The marker proves only that this launch's outer
-customScript finished successfully, not that stage one or stage two completed.
+must be written after the remote work it certifies has finished. A currently
+generated debian-install-v2 bundle declares the fixed
+`/var/lib/vbpub/customscript-complete` path as `completionMarker`,
+independent of `state_dir`. The bundle's `attemptToken` is a replacement anchor,
+not the attempt identity. Netcup materializes one fresh 32-hex token
+immediately before every wizard or file-driven submission, substitutes it into
+the generated launcher, and monitors with that token. A file with another
+attempt's token is refused. A saved round-7 bundle uses the same token
+replacement path, but only its token is replaced: its `completionMarker` remains
+the legacy `<its-state_dir>/customscript_done` path, and monitoring follows that
+legacy path rather than the current fixed path. The marker proves only that this
+launch's outer customScript finished successfully, not that stage one or stage
+two completed.
 The separate in-guest `<state_dir>/stage1_done` is the stage-two unit's resume
 condition. If monitoring finishes without observing the declared marker, the
 command exits 1 and retains the local key for diagnosis. Ctrl-C during
