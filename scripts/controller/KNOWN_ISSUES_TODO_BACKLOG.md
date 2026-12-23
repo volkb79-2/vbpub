@@ -5817,3 +5817,17 @@ find-and-replace**, and land it behind a witness that drives BOTH a project role
 the same derivation. A concrete NON-main bug this fault line already produced is **CTL-164**
 (`ctl compact` vs `ctl persistence` DECISIONS path). Also fold in the misplaced root
 `HANDOFF-a-truenas.md` (a project controller's file at the state root).
+
+**ADDENDUM 2 (2026-12-23) — the DOCS/PROSE sweep, and the duty sites that are this ticket's.** Beyond
+the code, the special main is TAUGHT in prose (report Appendix C, ~40 sites). The ones in THIS
+ticket's tree that instruct sessions to obtain authority from a dead role:
+- `BRIEF-TEMPLATE.md:458-461` "a VM guest, which needs a lease from the main controller"; `:466-467,478-479`
+  "one final review before its hand-over to the main controller"; `:483-487` "tell main in one line …
+  at most 2 main-wide; ask main first; Opus still needs main's GO".
+- `dev:485,490,498` + `docs/DEV.md:38` "ask the main controller for a push grant"; `AGENTS.md:197,1214,1224,1230`.
+**Read this as DUTY ≠ PERSISTENCE** (operator: a `main` may exist "just having different TASKS"): these
+duties may remain main's TASKS, but must not be worded as authority a NON-existent session grants.
+Re-point to the operator, or to whichever controller currently holds merge coordination, or state them
+as duties of the role that holds them. The skill + primer half is AGC-87 (they are agctl-shipped).
+Also: `DESIGN-GUIDE.md:75-77`, `CONSUMERS.md:42,52-53`, `README.md:148-150` document main's plan
+location + the `ctl new main` refusal as the RULE — they change WITH the CTL-163 code, not before.
