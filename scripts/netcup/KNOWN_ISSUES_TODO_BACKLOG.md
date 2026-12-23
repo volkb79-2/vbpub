@@ -2492,3 +2492,59 @@ other lane that prints a trailer, so the collector is the defect.
 
 **Related:** RG-342 (a FAIL verdict names the count, not the failing tests — same family: the record
 is less informative than the log it summarises). Not NC-80/NC-81.
+
+## NC-87 — a debian-v2 bundle that advertises NO completion metadata submits with NO monitoring at all, so nothing certifies the attempt
+
+status: open (measured 2026-12-23; PRE-EXISTING on `origin/main`, NOT introduced by BL-31 r3)
+2026-12-23 (vbpub-rollback controller, probe against `install-host.py` at `252d62680` and main `45027071b`)
+
+**THE OBSERVED.** `_load_custom_script_file` and `_load_custom_script_json` call
+`_generated_attempt_contract(..., required=False)` (`install-host.py:1651` and `:1717`), and the
+second call's refusal is gated on the bundle TEXT:
+
+```python
+contract = _generated_attempt_contract(custom_script, source=path, required=False)
+if completion_marker or completion_attempt_token:      # <-- the whole guard
+    if contract is None:
+        raise CliFailure(... exit_code=2)
+```
+
+So a Debian-v2 command can be recognised as v2 by `_customscript_v2_config(...)` and still contribute
+NO contract, PROVIDED the bundle omits `completionMarker` and `attemptToken`. My probe, on a real
+`build_customscript_bundle` output with the `marker = ...` and `attempt_token = ...` assignments
+deleted and the two JSON fields omitted:
+
+```
+v2 config detected: True
+_generated_attempt_contract(required=False): None
+_generated_attempt_contract(required=True):  CliFailure ... has no complete marker/attempt_token contract
+```
+
+`required=True` is only ever passed when something advertised a marker
+(`_bind_completion_attempt`, `:1816`: `required=bool(direct_marker or advertised_marker or
+advertised_anchor)`), so the metadata-free path returns `(script, None, None)`, `generated` stays
+`False`, and the submission proceeds with **no attempt token, no materialization and no completion
+monitoring**.
+
+**WHY THIS MATTERS TO BL-31 SPECIFICALLY.** BL-31's whole claim is that the advertised completion
+marker means "the customScript finished" and cannot falsely certify an aborted or retried stage one.
+That claim rests on the attempt token binding the marker to THIS launch. A v2 bundle with no
+advertised metadata gets neither, so for that shape the guarantee is silently absent — an operator
+believes the install was monitored when nothing was.
+
+**IT PREDATES THIS SERIES — do not treat it as a BL-31 regression.** The identical `required=False`
+lines are at `origin/main` `45027071b:scripts/netcup/install-host.py:1651`, `:1717` and `:2685`. A
+peer controller hit it independently as a DEC-004 r3 review finding; I verified the probe above
+myself and then confirmed it is not on r3's diff. It is genuinely ambiguous whether it is a defect or
+a documented mode: `README.md:325-330` and `:840-841` describe `presence-only` semantics and tell
+producers whose marker is intentionally presence-only to omit `attemptToken`. **The ticket is that
+`presence-only` is documented for a marker that EXISTS, while this shape advertises NO marker at all
+— and those two are not distinguished anywhere.** Settle the question first: either (a) a Debian-v2
+command makes an attempt contract mandatory regardless of metadata (fail closed, since a v2 install
+is exactly the case that needs monitoring), or (b) a metadata-free v2 mode is explicitly carved out
+and documented as UNMONITORED. Do not fix (a) without checking every existing caller of the
+metadata-free path, and do not leave it undocumented either way.
+
+**MEASURE IT THE SAME WAY.** Build a v2 bundle, delete the `marker`/`attempt_token` assignments, omit
+the JSON fields, and inspect `_generated_attempt_contract(required=False)` and what
+`_bind_completion_attempt` returns `generated`.
