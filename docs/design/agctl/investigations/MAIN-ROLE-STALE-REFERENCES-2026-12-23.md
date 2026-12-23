@@ -206,3 +206,50 @@ main lineage; `pi-implementer-rule-*.md`, `impl-run-and-selfcheck-block.md`, `co
 `gate-suite-*.log`, `venv-freeze-*.txt`, 60+ `readback-*.md`. `.controller-state` totals 6.0 GB.
 
 **Confirmed per-role plans exist for:** ciu, agctl, rustdesk, truenas, wp-aio (only); no `main/plan.yaml`.
+
+---
+
+## Appendix C — docs & skills prose inventory (verified 2026-12-23)
+
+The code is the persistence; the PROSE is what tells a fresh controller to behave as if a main
+exists. The most operationally harmful hits (an instruction pointing at a dead role):
+
+**SPECIAL-DUTY that is actively misleading** (tells sessions to obtain authority from a non-existent main):
+- `scripts/controller/BRIEF-TEMPLATE.md:458-461` "a VM guest, which needs a **lease from the main
+  controller**"; `:466-467` "ONE final review before its hand-over to **the main controller**";
+  `:478-479` the main controller reads any delta; `:483-487` "tell main in one line when it starts …
+  at most **2 main-wide**; ask main first … **Opus still needs main's GO**". A reviewer/implementer
+  following this waits on nobody.
+- `scripts/controller/dev:485,490,498` + `docs/DEV.md:38` + `docs/design/agent-dev/DESIGN.md:43` —
+  "ask the main controller for a **push grant**" / image push "needs the main controller's grant".
+- `scripts/controller/AGENTS.md:197` (one final review before hand-over to the main controller),
+  `:1224,1230` "run in the main controller's monitor", `:1214` "use `to=main` to reach the Claude
+  main controller".
+- `agctl/docs/CONTROLLER-PRIMER.md:178-181` — "read your project's backlog and **tell MAIN** (one
+  line) the first unit …"; `:31-32` "`main` is the coordinator (the distinguished read)"; `:39-40`
+  "a bare `plan.yaml` is MAIN's".
+
+**SPECIAL-PERSISTENCE documented as the RULE** (must change with CTL-163):
+- `scripts/controller/docs/DESIGN-GUIDE.md:75-77` "**main's plan is `<state>/../plan.yaml`** … a
+  project role's is `<state>/<role>/plan.yaml`"; `:31-34` "`main` is reserved for the distinguished
+  coordinator … `ctl new main` refuses".
+- `scripts/controller/docs/CONSUMERS.md:42,52-53` — `ctl new` refuses "the distinguished `main` name";
+  the hook permits a role's plan "instead of main's".
+- `scripts/controller/README.md:148-150` "`main` selects the distinguished coordinator slices"; `:1392`.
+- **The `controller-handover` SKILL (packaged `agctl/src/agctl/skills/controller-handover/SKILL.md:12,
+  88`; installed `~/.claude/skills/controller-handover/SKILL.md:18,94`; `~/.agents/skills/…:18,94` — all
+  three byte-identical apart from the install banner): "for the main controller it is its OWN session
+  directory … the central `.controller-state/HANDOFF.md` is **frozen pre-migration lineage**" and
+  "`.controller-state/../plan.yaml` … for the main controller". A successor reads THIS skill and is
+  taught the special paths. It contradicts its own next line ("decides from the file, not from a list").
+
+**BENIGN (leave; or update only when the wording naturally changes):** `DESIGN-GUIDE.md:107-110`
+default-role fallback note; `CONSUMERS.md:656-658` default session-kind; `CONFIGURATION.md` has NO
+main-controller text (only the shared `RESUME_READ_PROGRAM` default); `CONTROLLER-PRIMER.md:26-28`
+shared program slices; historical measurements in `CONTEXT-ECONOMY.md`, `no-time-budgets/DESIGN.md`
+(attribution), `netcup/…BACKLOG:2111` (provenance). `CLAUDE.md` (both) name only the git BRANCH
+`main` / the "shared main checkout".
+
+**Note the asymmetry a fix must remove:** the packaged skill and its two INSTALLED copies are
+currently identical; a change to the packaged `SKILL.md` must be ROLLED OUT (`agctl skills install`
+then `skills check` → both paths `current`), or the installed copies keep teaching the old rule.

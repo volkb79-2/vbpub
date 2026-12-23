@@ -5663,3 +5663,26 @@ role; a fresh session whose role resolves to `main` gets the identical `resume-r
 (no PROGRAM-*/PRIME-main-controller.md-only path); the controller-handover skill contains no
 "message your main controller" line. Positive control today: the slice list differs and `ROLE_RULE`
 names a main overseer.
+
+**ADDENDUM (2026-12-23) — the PROSE half, and the one framing that must survive.** The exhaustive
+inventory (report Appendix C) shows the special `main` is taught in DOCS and SKILLS, not only coded:
+- **The `controller-handover` SKILL teaches main's special paths** (packaged
+  `agctl/src/agctl/skills/controller-handover/SKILL.md:12,88` and the two INSTALLED copies
+  `~/.claude/skills/…:18,94` and `~/.agents/skills/…`, byte-identical): "for the main controller it is
+  its OWN session dir … the central `.controller-state/HANDOFF.md` is frozen pre-migration lineage";
+  "`.controller-state/../plan.yaml` for the main controller". A successor reads THIS and is taught the
+  paths CTL-163 removes. A packaged-skill change MUST be rolled out (`agctl skills install` →
+  `skills check` on BOTH paths → `current`), or the installed copies keep the old rule.
+- `agctl/docs/CONTROLLER-PRIMER.md:31-32,39-40,178-181` — "main is the coordinator", "a bare
+  `plan.yaml` is MAIN's", and "tell MAIN the first unit you intend" (a report to a dead role).
+- `DESIGN-GUIDE.md:75-77`, `CONSUMERS.md:42,52-53`, `README.md:148-150` document main's plan location
+  and the `ctl new main` refusal as the RULE.
+- **Distinguish DUTY from PERSISTENCE (operator 2026-12-23):** a `main` may exist as "a controller like
+  every other, just having different TASKS". So merge coordination, push grants, the "2 main-wide"
+  review budget (in `BRIEF-TEMPLATE.md:458-487`, `dev:485-498`, `agent-dev/DESIGN.md:43`) may remain a
+  main TASK — but they must stop being worded as authority a dead session grants. Either they move to
+  an EXISTING owner (the operator, or whichever controller currently holds merge coordination) or they
+  are stated as duties of the role that HOLDS them, not "the main controller". The hidden reference set
+  to sweep is enumerated in the report Appendix C (~40 prose sites across
+  `BRIEF-TEMPLATE.md`, `README.md`, `dev`, `DESIGN-GUIDE.md`, `CONSUMERS.md`, `CONTROLLER-PRIMER.md`,
+  `AGENTS.md`, the skill, and several `docs/design/**/DESIGN.md`).
