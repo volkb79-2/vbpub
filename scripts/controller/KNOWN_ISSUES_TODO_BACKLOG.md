@@ -5774,9 +5774,10 @@ instructs a session to message "your main controller" when no `main/STATE.md` ex
 
 **Cross-repo:** the agctl-facing half is **AGC-87**; this ticket owns `scripts/controller/**`.
 
-## CTL-164 — `ctl compact` and `ctl persistence` read DIFFERENT DECISIONS files for a topic invoked with a session dir (root-literal vs `base/`), so the same receipt reports two decision surfaces
+## CTL-164 — `ctl compact` and `ctl persistence` read DIFFERENT DECISIONS files for a topic invoked with a session dir (root-literal vs `base/`), so the same receipt reports two decision surfaces (FIXED 2026-12-23)
 
-**State: OPEN.** Found 2026-12-23 during the `main`-role audit (CTL-163). This is a **correctness
+**State: FIXED 2026-12-23** (commit in this series; the measurement below is what the fix was
+written against). Found 2026-12-23 during the `main`-role audit (CTL-163). This is a **correctness
 defect for any NON-main role**, not merely a main special-case — the "main lives at the root" fault
 line leaking into a verb that otherwise resolves topics.
 
@@ -5831,3 +5832,68 @@ Re-point to the operator, or to whichever controller currently holds merge coord
 as duties of the role that holds them. The skill + primer half is AGC-87 (they are agctl-shipped).
 Also: `DESIGN-GUIDE.md:75-77`, `CONSUMERS.md:42,52-53`, `README.md:148-150` document main's plan
 location + the `ctl new main` refusal as the RULE — they change WITH the CTL-163 code, not before.
+
+**THE FIX (2026-12-23).** `ctl compact` now resolves its write base through **`role_base()`** — the
+same function `ctl persistence` and `ctl-hygiene.sh` already read — via a one-line name, `compact_write_base`,
+so the write side and the read side cannot drift again. The receipt gained `write_base`,
+`write_base_source` and `caller_state_dir` so a caller SEES the resolution instead of inferring it.
+
+**The defect was WIDER than the ticket's DECISIONS half, and that is the finding.** The same
+root-literal put EVERY element somewhere the successor never reads, not just the decision file:
+`resolve_write_targets(state_dir, …)` resolved `HANDOFF.md`/`STATE.md`/the prompt against
+`--state-dir` while `resume-read.sh` (`read_topic`/`read_main`) prints the registered SESSION
+directory's files. Measured on this estate 2026-12-23:
+
+| role | role-dir STATE | session STATE | who writes the live one |
+|---|---|---|---|
+| cmru | 144,558 B (2026-12-10) | 7,836 B (2026-12-22) | session |
+| rollback | 46,895 B (2026-12-10) | 12,056 B (2026-12-23 10:48) | session |
+| assay | 10,664 B | 11,155 B | session |
+
+So a `ctl compact --state-dir .controller-state/<role>` persisted a handover into a FROZEN legacy
+copy while the successor opened the session file — the exact "the summary must carry it" failure the
+pre-compact note exists to prevent. **`--state-dir` still names the STATE (the root); the role's FILES
+are the reader's** — and a caller who names the SESSION DIRECTORY itself keeps its choice
+(`role_base`'s `state-dir` answer is honoured rather than re-derived).
+
+**Witnesses (3, RED first, mutation-proven).** `test_the_write_base_is_the_readers_and_the_receipt_NAMES_it`
+drives the WHOLE verb through `--spec` and asserts every element landed in the session dir, the caller
+dir gained nothing, and the receipt names both halves; `test_a_role_dir_with_no_session_row_is_unchanged`
+pins the INERT case (agctl/ciu have no index row) so the migration cannot move every role's write
+targets; `test_compact_and_persistence_resolve_the_same_base_through_ONE_function` pins the
+no-drift contract. Reverting `resolve_write_targets`/`claimed` to `state_dir` turns the first RED.
+
+**Related:** CTL-163 (the `main`↔root equivalence this leaks from), CTL-137, AGC-71/T4 (the same
+"two tools name one role's files" family this closes for the WRITE side).
+
+## CTL-165 — `ctl compact`'s resume-prompt file check resolves every path against the CALLER's cwd, so a correct commit-relative path is refused from a subdirectory
+
+**State: OPEN.** Found 2026-12-23 while compacting this audit session (the refusal cost one wasted
+run). `ctl-compact.py:1155` builds `missing = [ref for ref in referenced if not Path(ref).exists()]`
+and `:1146` admits in its own comment that a relative path is "tested from whichever cwd the caller
+had". The helper (`ctl-compact.py:745`) already has a test that chdirs to make a relative path pass —
+i.e. the suite KNOWS the check is cwd-sensitive and pins the cwd rather than the fact.
+
+**Measured.** The same `--spec` payload was REFUSED when `ctl compact` was run from
+`scripts/controller/` — `the resume prompt names files that do not exist:
+docs/design/agctl/…, scripts/controller/…, agctl/…` — and ACCEPTED from the repository root, with
+every path identical and correct. The paths are commit-relative, which is the form every handover
+and every brief in this estate uses; running a verb from the subdirectory that owns it is normal.
+
+**Why it matters.** The verb fires at the LAST safety valve before a hard context limit, in the
+session least able to explore. A refusal that says "these files do not exist" while they DO exist
+sends the caller hunting for a missing file it must create — and the observed outcome is a
+hand-written handover with no `ctl compact` and no helper launched, which is the failure the note
+exists to prevent.
+
+**Fix shape.** Resolve each referenced path against a NAMED base, in this order: the path as given
+(absolute, `~/`), then the repository root (`git rev-parse --show-toplevel`, or the state dir's
+parent when the state is under a repo), and only then refuse — naming which bases were tried. The
+refusal must never claim a file "does not exist" without saying FROM WHERE it looked.
+
+**Witness.** Drive `check_texts` from two cwds with the same commit-relative prompt: the repo root
+and a subdirectory. Both must accept it; and a genuinely absent path must still refuse with the
+bases named. Positive control today: the subdirectory refuses a prompt whose files all exist.
+
+**Related:** CTL-164 (same call, same class: a path resolved from the wrong base), CTL-154 (the
+resume prompt delivered as one paste), AGC-46/AGC-37 (the `--spec` one-call form).

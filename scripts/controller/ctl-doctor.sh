@@ -101,9 +101,12 @@ agctl_check() {
   # `import agctl` resolves to. The default is the real interpreter importing the real package, so a
   # test may point it at a literal path without installing anything -- a synthetic answer would
   # certify a resolution no session actually has.
-  local resolved version in_tree worktree
+  # `in_tree` was declared and never assigned: a dead name that shellcheck (SC2034) flags, which
+  # made `run-suite.sh`'s gate exit 2 and stop every test in the file from running.
+  local resolved version worktree
   resolved=$(${AGCTL_RESOLVE_CMD:-python3 -c 'import agctl,pathlib; print(pathlib.Path(agctl.__file__).resolve().parent)'} 2>/dev/null)
   if [[ -z $resolved ]]; then
+    # shellcheck disable=SC2016 # the single-quoted `$CONTROLLER_REPO` is literal ADVICE for a human to read, never an expansion
     record WARN agctl 'python3 cannot import agctl: the estate collector degrades to ESTATE FAILED in the PostToolUse hook' \
       'install it into the estate venv: /opt/mdt/venv/bin/python -m pip install -e $CONTROLLER_REPO/agctl'
     return

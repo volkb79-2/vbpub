@@ -377,7 +377,13 @@ resume_out=$ROOT/resume-out
 env RESUME_READ_STATE="$S" RESUME_READ_REPO="$R" bash "$SCRIPT_DIR/../resume-read.sh" cmru \
   > "$resume_out" 2> "$ROOT/resume-err" \
   || fail 'resume-read.sh refused a role its own STATE.md registers'
-grep -qF "== $S/sessions/sess-cmru/STATE.md [STATE]" "$resume_out" \
+# THE FACT, NOT A FROZEN SPELLING. The header is `[STATE]` for a file within its cap and
+# `[STATE -- served the NEWEST end (head/tail), omitted ... B]` once it is over one (CTL-156 made
+# the header DIRECTIONAL). This fixture's session STATE is 20,000 B, so it is always the second
+# form; the assertion pinned the first and went stale the day CTL-156 shipped (it did not fail then,
+# because a small file still matched). What the test is FOR is that hygiene and the reader name ONE
+# file, so it asserts the PATH and any `[STATE...]` marker.
+grep -qE "^== $S/sessions/sess-cmru/STATE\.md \[STATE( -- [^]]*)?\]" "$resume_out" \
   || fail 'resume-read.sh did not print the session STATE (hygiene and the reader must name ONE file)'
 hyg_path=$(grep -E '^HYGIENE P2 ' "$ROOT/out" | head -1 | sed -E 's/^HYGIENE P2 ([^:]*): .*/\1/')
 [[ -n $hyg_path ]] || fail 'hygiene named no P2 path to compare against the reader'

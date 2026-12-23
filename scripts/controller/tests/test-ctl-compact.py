@@ -1938,3 +1938,181 @@ def test_the_bare_guidance_plan_probe_omitted_flag_does_not_crash_on_the_four_fi
     """
     assert compact.read_optional_element_text(None) == ""
     assert compact.read_optional_element_text(str(tmp_path / "absent.txt")) == ""   # absent == bare
+
+
+
+
+def _launch_shim(pid: int) -> object:
+    """A `subprocess` SHIM for `ctl-compact` only: a fake `Popen`, the real everything else.
+
+    Patching `subprocess.Popen` globally is what the existing suite does, but `subprocess.run` --
+    which `ctl-decisions`' tracked-path check reaches INSIDE the same call -- builds its own
+    `Popen`, so a bare `.pid` object broke an unrelated code path. Handing the verb a module-shaped
+    object keeps the fake confined to the launch it is meant to intercept.
+    """
+    import types
+
+    calls: list[tuple] = []
+
+    class _FakePopen:
+        # Class bodies do not see the enclosing function's names, so the pid is bound as a
+        # default argument at class-creation time.
+        def __init__(self, *args, pid: int = pid, **kwargs):
+            calls.append(args)
+            self.pid = pid
+
+    shim = types.SimpleNamespace(
+        Popen=lambda *args, **kwargs: _FakePopen(*args, **kwargs),
+        DEVNULL=subprocess.DEVNULL,
+        run=subprocess.run,
+        TimeoutExpired=subprocess.TimeoutExpired,
+        CalledProcessError=subprocess.CalledProcessError,
+    )
+    shim.calls = calls
+    return shim
+
+
+# ── CTL-164: `ctl compact` writes where the READER looks, not where the caller pointed ─────────
+# `ctl persistence` has resolved a role's files through `role_base()` since AGC-71/T4. `ctl compact`
+# did not: it wrote `<--state-dir>/HANDOFF.md` while `resume-read.sh` prints the registered
+# SESSION directory's HANDOFF (`read_topic`/`read_main` both prefer it). For a role with a
+# `sessions/index.tsv` row those are two DIFFERENT files, so a compaction persisted a handover its
+# own successor never reads, and `DECISIONS.md` read as absent (measured 2026-12-23: rollback's
+# session DECISIONS.md is 20,838 B and `ctl compact` reported `has_decisions=False`, which
+# over-stated every other cap).
+
+def _ctl_state_with_session(tmp_path: Path, role: str = "rollback") -> Path:
+    """A `.controller-state` whose `<role>` directory is NOT where the reader looks.
+
+    The role directory keeps a FROZEN STATE.md (legacy history) and the session directory holds
+    the LIVE one, which is the on-disk shape measured 2026-12-23: cmru's role STATE.md is 144,558 B
+    from 2026-12-10 while its session holds a 7,836 B STATE from 2026-12-22.
+    """
+    root = tmp_path / ".controller-state"
+    session = root / "sessions" / "sess-1"
+    session.mkdir(parents=True)
+    stale = root / role
+    stale.mkdir()
+    (stale / "STATE.md").write_text("# frozen history\n\n## old\n\nSTALE\n", encoding="utf-8")
+    (session / "STATE.md").write_text("# live\n\n## first\n\n" + "L" * 400 + "\n", encoding="utf-8")
+    (session / "HANDOFF.md").write_text(
+        "# handoff\n\norientation.\n\n## RESUME HERE #7\n\nThe block a successor READS.\n",
+        encoding="utf-8")
+    (session / "DECISIONS.md").write_text(
+        "## DEC-005 — a binding decision\n\n**State: BINDING. Date: 2026-12-20.**\n", encoding="utf-8")
+    (root / "sessions" / "index.tsv").write_text(f"{role}\tsess-1\n", encoding="utf-8")
+    return root / role
+
+
+def test_the_write_base_is_the_readers_and_the_receipt_NAMES_it(compact, monkeypatch, tmp_path):
+    """RED FIRST for CTL-164: `compact()` wrote the caller's dir while the reader opened another.
+
+    Drives the WHOLE verb, not a helper, so the defect is measured where it fires. Every element is
+    asserted on the file the reader would open, and the receipt names both halves so a caller can
+    see the resolution instead of inferring it.
+    """
+    state_dir = _ctl_state_with_session(tmp_path)
+    session = state_dir.parent / "sessions" / "sess-1"
+    prompt_file = tmp_path / "in-prompt.txt"
+    prompt_file.write_text(f"FIRST ACTION: read {COMPACT}\n", encoding="utf-8")
+    spec_file = tmp_path / "spec.txt"
+    spec_file.write_text(
+        "=== HANDOVER ===\n## RESUME HERE #8\n\nThe SECOND block.\n"
+        "=== GUIDANCE ===\n\n"
+        "=== PROMPT ===\n" + prompt_file.read_text(encoding="utf-8") + "\n"
+        "=== STATE ===\n## newest\n\nrecorded\n", encoding="utf-8")
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    monkeypatch.setattr(compact, "subprocess", _launch_shim(4242))
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "g.txt", "--prompt", "p.txt", "--log", "l.txt",
+        "--spec", str(spec_file), "--defaults", str(DEFAULTS),
+    ])
+    receipt = compact.compact(args)
+
+    # (a) THE ELEMENTS LAND WHERE THE READER LOOKS.
+    live = (session / "HANDOFF.md").read_text(encoding="utf-8")
+    # The block sits AFTER the file's preamble by design (prepend is to the newest block, not
+    # byte 0), so the assertion is on the block's presence and the superseded one's persistence.
+    assert "## RESUME HERE #8" in live, "the new block went somewhere the successor never reads"
+    assert "The SECOND block" in live
+    # THE NEGATIVE ARM: the caller's directory must not GAIN the block. This role never had a
+    # role-dir HANDOFF, so absence is the assertion -- and an absent file is NAMED as absent
+    # rather than read as an empty one (absence is not emptiness).
+    caller_handoff = state_dir / "HANDOFF.md"
+    assert not caller_handoff.exists(), \
+        "the caller's directory gained a block the reader will never print"
+    assert "recorded" in (session / "STATE.md").read_text(encoding="utf-8")
+    # BARE MODE writes no guidance file at all (AGC-39: an empty section selects a bare /compact),
+    # so `g.txt` is absent BY DESIGN and only the prompt must land -- which the receipt must name.
+    assert not (session / "g.txt").exists(), "a bare run wrote a guidance file"
+    assert (session / "p.txt").exists(), "the resume prompt did not land in the read base"
+    # The STRING path must name the real file, or a resumed session cannot find its prompt.
+    assert receipt["elements"]["resume_prompt"]["path"] == str((session / "p.txt").resolve()), \
+        receipt["elements"]["resume_prompt"]
+
+    # (b) THE RECEIPT NAMES BOTH HALVES AND WHICH RULE DECIDED.
+    assert receipt["write_base"] == str(session), receipt["write_base"]
+    assert receipt["write_base_source"] == "session-index", receipt["write_base_source"]
+    assert receipt["caller_state_dir"] == str(state_dir), receipt["caller_state_dir"]
+
+    # (c) THE DECISIONS READ IS THE READER'S FILE -- CTL-164's own measured half.
+    dispositions = receipt["decision_dispositions"]
+    assert dispositions["decisions_path"] == str(session / "DECISIONS.md"), \
+        dispositions["decisions_path"]
+    assert dispositions["present"] is True, "the session DECISIONS.md was read as absent"
+    assert dispositions["bytes"] > 0
+    geometry = receipt["read_geometry"]
+    assert "decisions" in geometry["files"], \
+        "the decision slice the successor reads was left out of the read geometry"
+
+
+def test_a_role_dir_with_no_session_row_is_unchanged(compact, monkeypatch, tmp_path):
+    """The migration must be INERT for a role the index does not name.
+
+    agctl/ciu own their state directly (no `sessions/index.tsv` row). A fix that re-rooted every
+    write would move write targets for every role on the estate; this pins the untouched case.
+    """
+    # A REAL role directory UNDER a `.controller-state` root: the shape agctl/ciu have on disk.
+    # A bare directory with no such ancestor is its OWN root, so it resolves as main's base and
+    # would prove the untouched case for main rather than for a project role.
+    (tmp_path / ".controller-state").mkdir()
+    state_dir = tmp_path / ".controller-state" / "agctl"
+    state_dir.mkdir()
+    (state_dir / "HANDOFF.md").write_text("## RESUME HERE #1\n\nold\n", encoding="utf-8")
+    (state_dir / "STATE.md").write_text("# s\n\n## a\n\nbody\n", encoding="utf-8")
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    prompt_file = tmp_path / "in-prompt.txt"
+    prompt_file.write_text(f"FIRST ACTION: read {COMPACT}\n", encoding="utf-8")
+    spec_file = tmp_path / "spec.txt"
+    spec_file.write_text(
+        "=== HANDOVER ===\n## RESUME HERE #2\n\nnew\n=== GUIDANCE ===\n\n=== PROMPT ===\n"
+        + prompt_file.read_text(encoding="utf-8") + "\n=== STATE ===\n## b\n\nbody\n", encoding="utf-8")
+    monkeypatch.setattr(compact, "subprocess", _launch_shim(1))
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir), "--guidance", "g.txt",
+        "--prompt", "p.txt", "--log", "l.txt", "--spec", str(spec_file), "--defaults", str(DEFAULTS),
+    ])
+    receipt = compact.compact(args)
+    assert receipt["write_base"] == str(state_dir.resolve()), receipt["write_base"]
+    assert receipt["write_base_source"] == "role-directory", receipt["write_base_source"]
+    assert "#2" in (state_dir / "HANDOFF.md").read_text(encoding="utf-8")
+
+
+def test_compact_and_persistence_resolve_the_same_base_through_ONE_function(compact, tmp_path):
+    """CTL-164(c): the two verbs must not be able to drift again.
+
+    `ctl persistence` reads `role_base()`'s answer; this asserts `ctl compact`'s own resolver
+    returns the SAME directory for the same inputs. A future edit that re-introduces a root literal
+    in one verb fails here rather than in production.
+    """
+    # ONE seeded tree per call: `_ctl_state_with_session` writes a fixed `sess-1`, so a second
+    # call against the same `tmp_path` is a duplicate create, not a second shape under test.
+    for state in (_ctl_state_with_session(tmp_path / "a"),
+                  _ctl_state_with_session(tmp_path / "b", "cmru")):
+        assert state.is_dir(), state
+        role, _ = compact.derive_role(state)
+        write_base, write_source = compact.compact_write_base(state, role)
+        read_base, read_source = compact.role_base(state, role)
+        assert write_base == read_base, (state, write_base, read_base)
+        assert write_source == read_source, (state, write_source, read_source)
