@@ -769,9 +769,15 @@ contains "$O" "$STATE/brand-new/PROMPT.md" 'the PROMPT.md pointer is the ROLE pa
 rr_prime platform
 contains "$O" 'PRESENT  platform/STATE.md' 'an existing role STATE.md is reported PRESENT'
 not_contains "$O" 'MISSING  platform/STATE.md' 'an existing role STATE.md is not called missing'
-# Refusals: main is not a prime case, and a name that is not a plain role is rejected BEFORE any path.
+# CTL-163 item 2: `main` IS a prime case — it is a controller like every other (operator
+# 2026-12-23), so a `main` with no STATE.md must be able to HEAR that it has none. This used to
+# require exit 2 ("main already has a handover"). Inverted deliberately; `read_prime` never prints
+# a PRIME or a handover's CONTENT, so naming the role cannot substitute another's material.
 rr_prime main
-[[ $RC == 2 ]] || fail "--prime main exited $RC, expected 2"
+[[ $RC == 0 ]] || fail "--prime main exited $RC, expected 0: $(head -3 "$O")"
+contains "$O" 'MISSING  main/STATE.md' '--prime main reports the missing STATE.md it would create'
+not_contains "$O" 'HOSTILE-PRIME-MAIN-ACTION' '--prime main substitutes no other role material'
+# A name that is not a plain role is still rejected BEFORE any path is resolved.
 rr_prime '../etc'
 [[ $RC == 2 ]] || fail '--prime accepted a traversal-shaped role name'
 

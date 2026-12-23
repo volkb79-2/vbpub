@@ -248,13 +248,17 @@ def run(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
-    if args.project == "main":
-        print(
-            "ctl new: 'main' is reserved for the distinguished coordinator function; "
-            "it is not a project role and resume-read.sh main selects its own special slices",
-            file=sys.stderr,
-        )
-        return 2
+    # CTL-163 item 2: `main` is NOT refused. It used to be, with the reason "reserved for the
+    # distinguished coordinator function ... resume-read.sh main selects its own special slices".
+    # The operator's rule (2026-12-23) is the opposite: a `main` "could exist, but it would be a
+    # controller like every other, just having different tasks" -- no special persistence. The
+    # different TASKS are its PRIME and its plan; nothing about CREATING a role differs, and the
+    # skeleton this verb publishes is the same one every role gets. Refusing here would make
+    # `main` the one role that cannot be created the ordinary way, which is the special case this
+    # ticket removes.
+    #
+    # A `main` created this way is an ordinary topic for every READER: `resume-read.sh main` still
+    # takes main's own shape (`read_main`), which is a PRINTING contract and not a persistence one.
     try:
         repository = repo_root(args.repo_root)
         root = state_root(args.state_dir, repository)
