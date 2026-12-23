@@ -99,6 +99,8 @@ files=(
   "$SCRIPT_DIR/test-ctl.sh"
   "$SCRIPT_DIR/test-ctl-pane.sh"
   "$SCRIPT_DIR/test-ctl-session-dir.sh"
+  "$SCRIPT_DIR/test-ctl-prime.sh"
+  "$SCRIPT_DIR/test-ctl-session.sh"
   "$SCRIPT_DIR/../ctl"
   "$SCRIPT_DIR/../claude-window.sh"
   "$SCRIPT_DIR/../build-deploy-tree.sh"
@@ -202,6 +204,14 @@ bash "$SCRIPT_DIR/test-codex-steer.sh" || exit $?
 # AGC-76 third instance, found by the SET witness below rather than by the review: this test passes
 # and has no exclusion reason, and was also run by nothing.
 bash "$SCRIPT_DIR/test-ctl-new.sh" || exit $?
+# CTL-167: `ctl prime` shipped WITH its witness in the same commit and the set witness below still
+# caught it unregistered on the NEXT run -- a test on disk that no lane executes is a test nobody
+# has run, and its PASS line is a line nobody executed. Wiring it here is the fix the guard asks for.
+bash "$SCRIPT_DIR/test-ctl-prime.sh" || exit $?
+# CTL-168: and I made the SAME omission twice in one session -- added the file to the shellcheck
+# list above but not to EXECUTION, so the set witness failed this suite the way it failed the last
+# one. A file the lane LISTS is not a file the lane RUNS. Both lists, every time.
+bash "$SCRIPT_DIR/test-ctl-session.sh" || exit $?
 # And the SET witness, LAST of this group: it asserts every test file above is executed by this
 # suite or carries a documented exclusion, so the class cannot recur silently.
 bash "$SCRIPT_DIR/test-suite-coverage.sh" || exit $?
