@@ -1237,7 +1237,8 @@ mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-agent-soft.py",
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-role-env.py",
        'role = (os.environ.get("CTX_HOOK_ROLE") or "").strip().lower()', 'role = ""')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-read-order-newest.py",
-       'block = text[heads[-1].start():] if heads else ""', 'block = text[heads[0].start():] if heads else ""')
+       'chosen = max(numbered)[1] if numbered else (heads[-1] if heads else None)',
+       'chosen = heads[0] if heads else None')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-merges-window.py",
        'f"--since={minutes + 1} minutes ago"', 'f"--since={minutes + 10000} minutes ago"')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-state-walkup.py",

@@ -50,8 +50,8 @@ re-attributed sections from the intelligent second pass.
 |---|---|---|---|---|
 | `agctl.md` + | 21 | `agctl` | `.controller-state/agctl/DECISIONS.md` | `agctl/KNOWN_ISSUES_TODO_BACKLOG.md` / `docs/design/agctl/` |
 | `platform.md` + | 36 | `platform` | `.controller-state/platform/DECISIONS.md` | `docs/design/platform/DECISION-*.md` (none yet) |
-| `rollback.md` + | 20 | `rollback` | `.controller-state/rollback/DECISIONS.md` (session dir — it is LIVE) | `docs/design/debian-rollback/` |
-| `assay.md` + | 15 | `assay` | `.controller-state/assay/DECISIONS.md` | `assay/nyxloom-trove/decisions.md` |
+| `rollback.md` + | 20 | `rollback` | `.controller-state/sessions/bd4e7b45-…/DECISIONS.md` (its SESSION dir is what the reader serves; LIVE) | `docs/design/debian-rollback/` |
+| `assay.md` + | 15 | `assay` | `.controller-state/sessions/vbpub-assay-20261209T204625Z-573920/DECISIONS.md` (its SESSION dir) | `assay/nyxloom-trove/decisions.md` |
 | `core.md` + | 10 | `core` | `.controller-state/core/DECISIONS.md` | `docs/design/ciu/` |
 | `ciu.md` + | 7 | `ciu` | `.controller-state/ciu/DECISIONS.md` | `ciu/KNOWN_ISSUES_TODO_BACKLOG.md`, `ciu/docs/` |
 | `hostobs.md` | 6 | `hostobs` | session-dir `DECISIONS.md` (registered role) | `docs/design/hostobs/DECISIONS-2026-11-07.md` |

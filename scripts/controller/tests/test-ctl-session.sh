@@ -21,10 +21,13 @@ root() {
 }
 
 # ctl_session <root> [args...] -- run the verb against a fake root, capture stdout+stderr.
+# HERMETIC (CTL-170): every call SCRUBS the ambient carriers. A test that inherits `CTX_ROLE` from
+# the live pane it is running in passes or fails depending on whose terminal ran it -- measured: a
+# pane with `CTX_ROLE` set turned case 1 from UNCONFIGURED into `role: <that role>`.
 ctl_session() {
   local dir=$1
   shift
-  python3 "$UNDER_TEST" --state-dir "$dir" "$@" 2>&1
+  env -u CTX_ROLE -u PI_CTL_NAME -u CTX_MAIN_CONTROLLER python3 "$UNDER_TEST" --state-dir "$dir" "$@" 2>&1
 }
 
 # --- 1. UNCONFIGURED: no carrier at all names the candidates and NEVER picks a role ---------
@@ -55,7 +58,7 @@ printf 'role dir state\n' > "$R/alpha/STATE.md"
 printf 'session state\n' > "$R/sessions/s-1/STATE.md"
 printf 'alpha\ts-1\n' > "$R/sessions/index.tsv"
 out=$(ctl_session "$R" --role alpha --session s-1)
-if contains "$out" "$R/sessions/s-1" && contains "$out" "session directory s-1"; then
+if contains "$out" "$R/sessions/s-1" && contains "$out" "session-index"; then
   ok "a registered session directory with STATE.md is the state base (the reader's rule)"
 else
   no "the registered session directory did not become the state base: $out"
@@ -66,7 +69,7 @@ mkdir -p "$R/alpha" "$R/sessions/s-1"
 printf 'role dir state\n' > "$R/alpha/STATE.md"
 printf 'session state\n' > "$R/sessions/s-1/STATE.md"
 out=$(ctl_session "$R" --role alpha --session s-1)
-if contains "$out" "$R/alpha" && contains "$out" "role directory alpha"; then
+if contains "$out" "$R/alpha" && contains "$out" "role-directory"; then
   ok "without an index row the ROLE directory is the state base (control case)"
 else
   no "without a row the role directory was not used: $out"
@@ -99,7 +102,7 @@ else
 fi
 printf '# own prime\n' > "$R/alpha/PRIME.md"
 out=$(ctl_session "$R" --role alpha)
-if contains "$out" "wins over any shared prime"; then
+if contains "$out" "this role's own PRIME"; then
   ok "a role's own PRIME is reported as winning (CTL-167)"
 else
   no "the own prime did not win in the report: $out"
@@ -121,7 +124,7 @@ else
   no "the role record is wrong: $(cat "$R/sessions/$SID/role" 2>&1)"
 fi
 out=$(ctl_session "$R" --role gamma --session "$SID" --owns 'gamma/**' --apply)
-if contains "$out" "STATE kept" && contains "$out" "PRIME kept" && contains "$out" "role record kept"; then
+if contains "$out" "STATE kept" && contains "$out" "PRIME kept" && contains "$out" "role recorded"; then
   ok "a second --apply keeps everything (idempotent, never overwrites)"
 else
   no "the second --apply rewrote something: $out"
@@ -187,6 +190,46 @@ else
   no "CTX_ROLE did not beat the record: $out"
 fi
 
+# --- 11. A REFUSED --apply WRITES NOTHING (the earlier version created the role FIRST) --------
+R=$(root)
+SID2=44444444-4444-4444-4444-444444444444
+mkdir -p "$R/sessions/$SID2"
+printf 'delta\n' > "$R/sessions/$SID2/role"
+before=$(find "$R" | sort)
+ctl_session "$R" --role epsilon --session "$SID2" --apply >/dev/null 2>&1
+after=$(find "$R" | sort)
+if [[ $before == "$after" ]]; then
+  ok "a refused --apply leaves the tree EXACTLY as it was (validated before any write)"
+else
+  no "a refused --apply wrote something: $(diff <(printf '%s' "$before") <(printf '%s' "$after") | head -3)"
+fi
+
+# --- 12. ESTATE DIRECTORIES ARE NOT ROLES (project_roles excludes them, so --apply must too) --
+for reserved in sessions handovers PROGRAM-2026-11-24; do
+  R=$(root)
+  out=$(ctl_session "$R" --role "$reserved" --session 55555555-5555-5555-5555-555555555555 --apply)
+  if contains "$out" "not a controller role"; then
+    ok "refuses to create a role inside the estate directory '$reserved'"
+  else
+    no "accepted '$reserved' as a role: $out"
+  fi
+done
+
+[[ $fail -eq 0 ]] || exit 1
+
+# --- 13. CTL_SESSION_DIR IS HONOURED (pi panes have no index row; the reader honours it) -------
+R=$(root)
+mkdir -p "$R/alpha" "$R/sessions/pi-dir"
+printf 'a\n' > "$R/alpha/STATE.md"
+printf 'pi state\n' > "$R/sessions/pi-dir/STATE.md"
+out=$(CTL_SESSION_DIR="$R/sessions/pi-dir" env -u CTX_ROLE -u PI_CTL_NAME \
+  python3 "$UNDER_TEST" --state-dir "$R" --role alpha 2>&1)
+if contains "$out" "$R/sessions/pi-dir" && contains "$out" "CTL_SESSION_DIR"; then
+  ok "CTL_SESSION_DIR is the base (the reader honours it before the index)"
+else
+  no "CTL_SESSION_DIR was not honoured: $out"
+fi
 rm -rf -- "$R" 2>/dev/null
+
 printf 'ctl-session: %d PASS, %d FAIL\n' "$pass" "$fail"
 [[ $fail -eq 0 ]]
