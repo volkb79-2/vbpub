@@ -440,9 +440,10 @@ class Guest:
             raise _guest_error(f"pinned host-key file {self.ssh.known_hosts} is empty; refusing first contact")
 
     def _tail(self) -> str:
-        # Include enough text before the returned tail to recognise a password block whose fixed
-        # sentence ends just before a 4096-byte or 4096-character slice boundary.
-        read_bytes = SERIAL_TAIL_BYTES + len(FIRST_BOOT_ROOT_PASSWORD_SENTENCE.encode("utf-8")) + 2
+        # The 4096-character returned tail can start inside the password block, so the raw read
+        # must contain the whole block: the 80-byte sentence, one newline, and the 12-byte
+        # password, for 93 bytes total. That needs a 13-byte margin beyond the sentence.
+        read_bytes = SERIAL_TAIL_BYTES + len(FIRST_BOOT_ROOT_PASSWORD_SENTENCE.encode("utf-8")) + 13
         try:
             with self.serial_log.open("rb") as source:
                 source.seek(0, os.SEEK_END)
