@@ -55,10 +55,15 @@ other role>/`; any other project's tree.
 
 | File | What it holds |
 |---|---|
-| `.controller-state/{{PROJECT}}/STATE.md` | living state; rotates into `STATE-archive.md` |
+| `{{PERSIST_BASE}}/STATE.md` | living state; rotates into `STATE-archive.md` |
 | `.controller-state/{{PROJECT}}/plan.yaml` | the anchor; re-read it at every boundary |
-| `.controller-state/{{PROJECT}}/HANDOFF.md` | handover blocks, newest first (`## RESUME HERE #N`) |
+| `{{PERSIST_BASE}}/HANDOFF.md` | handover blocks, newest first (`## RESUME HERE #N`) |
 | `.controller-state/{{PROJECT}}/PRIME.md` | this file |
-| `.controller-state/{{PROJECT}}/DECISIONS.md` | binding rules; they outlive STATE |
+| `{{PERSIST_BASE}}/DECISIONS.md` | binding rules; they outlive STATE |
+
+`{{PERSIST_BASE}}` is where the READER serves this role's persistence — the registered session
+directory when this role has one, this role's own directory otherwise. Do not assume the role
+directory: a role with a session at `.controller-state/sessions/<id>/` keeps STATE, HANDOFF and
+DECISIONS THERE, and its role directory is frozen history.
 
 A rule that stops binding is retired by a `status:` line naming its artefact — never by age.

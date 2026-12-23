@@ -182,4 +182,26 @@ block=$(sed -n '/^## Where you act/,/^Out of scope/p' <<<"$out")
 grep -qxF -- '- `.controller-state/guess/` <!-- your own state; git-ignored -->' <<<"$block" \
   || fail "the state line is not on its own line after the owned paths; block is: $block"
 
+# CTL-176: THE PERSISTENCE TABLE MUST NAME THE BASE THE READER SERVES. A registered session dir
+# owns STATE/HANDOFF/DECISIONS, and the role directory is frozen history -- so a prime hard-coding
+# `.controller-state/<role>/STATE.md` names a file the reader never opens. Reported by the hostobs
+# migration agent, whose session dir holds all three.
+mkdir -p "$STATE/sessions/abc" && printf 'hostobs\tabc\n' > "$STATE/sessions/index.tsv"
+printf '## 2026-12-23\n' > "$STATE/sessions/abc/STATE.md"
+out=$(prime hostobs --dry-run) || fail "the persistence-table render failed: $out"
+# The base renders ABSOLUTE when the state root sits outside the checkout (the test's own case) and
+# relative inside it, so the assertion binds to the SUFFIX, which is the fact: the reader serves
+# `sessions/<dir>/`, never `<role>/`.
+[[ $out == *'sessions/abc/STATE.md'* ]] \
+  || fail "the persistence table did NOT name the registered session dir the reader serves: $out"
+# Narrowed to the TABLE ROW. The template also carries an UNCONDITIONAL fallback sentence ("read
+# `.controller-state/<role>/STATE.md` by hand") that is correct as a fallback and is not the table.
+row=$(grep '^| `' <<<"$out" | grep 'STATE.md' || true)
+[[ $row != *state/hostobs/STATE.md* ]] \
+  || fail "the persistence table still names the ROLE directory, which the reader never serves: $row"
+# control: a role with NO session row still gets its own directory
+out=$(prime guess --dry-run) || fail "the no-session control render failed: $out"
+[[ $out == *state/guess/STATE.md* ]] \
+  || fail 'a role with no session row lost its own-directory persistence table'
+
 echo 'PASS ctl-prime: generic contract, no stale prose, no overwrite, placeholder reported, substitution verified, bad name refused, dry-run writes nothing, own prime beats the shared one, no invented path'

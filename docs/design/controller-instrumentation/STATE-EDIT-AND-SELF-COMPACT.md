@@ -80,17 +80,25 @@ Every refusal prune makes stays, because the mechanism is the same:
 
 ### Staleness: verified on disk, cheap in practice (the operator's exclusivity point, reconciled)
 
-The controller IS the exclusive writer of its own role's STATE within a turn — so the plan does
-NOT need to ship a diff back for approval. It ships a **hash and a per-op status**, and
-`--apply <plan-id>` re-reads and refuses if anything moved since `--plan`. That costs one read
-and one hash, catches:
+**The target topology is ONE controller per role, each owning its project paths exclusively, with
+its state files per role.** That is the design norm, and under it the controller IS the exclusive
+writer — so the plan does NOT need to ship a diff back for approval. It ships a **hash and a
+per-op status**, and `--apply <plan-id>` re-reads and refuses if anything moved since `--plan`.
 
-- a `--plan` at 10:00 and an `--apply` at 10:05 with a write between them;
-- a second writer for the same role (`rollback` is LIVE beside its peer session; a dispatched
-  agent writes via `ctl handoff` while its controller edits);
-- a peer push that landed a tracked doc the edit was reasoning about.
+The hash is cheap insurance, not a substitute for that norm. It catches the cases that are not the
+norm but do occur:
 
-It does NOT require the controller to reproduce the file in its output — the whole point.
+- a `--plan` at 10:00 and an `--apply` at 10:05 with the controller's OWN tool writing between them
+  (a dispatched agent calling `ctl handoff`, or a compaction it authorised);
+- a peer session that shares a checkout and touches the same role's state before the norm is
+  enforced (the current estate is mid-migration and this DOES happen — `rollback` runs beside a
+  peer session today);
+- a peer push landing a TRACKED doc the edit was reasoning about, which changes what "correct"
+  means even though no state file moved.
+
+It does NOT require the controller to reproduce the file in its output — the whole point. The
+refusal exists so a stale plan FAILS LOUDLY rather than silently writing a fact resolved against
+bytes that have since changed.
 
 ## Rotation (`ctl state rotate`)
 
@@ -119,15 +127,25 @@ Trigger: the controller has finished a unit of work and is going idle. Sequence:
 1. `ctl state edit` / `ctl state rotate` to fold the state (the controller decides what moves,
    what is superseded, what is archived — never a mechanical rule).
 2. Write the receipt into STATE so a successor sees what happened and when.
-3. **Do NOT arm a cache-warmth keepalive.** This is the correction that matters: the keepalive
-   exists to keep a LARGE context warm, and its own requests grow context, so arming it after a
-   deliberate downsize defeats the downsize. Let the prompt cache lapse; resume cheap.
 
-**The session survives going idle — it is a live window, a file on disk, and the operator types
-into it at whatever context it holds.** What expires is the 1 h prompt cache, so the next turn
-pays ONE cold cache-miss read. Compacting to ~40k before parking is exactly what makes that one
-cold read small instead of enormous. (An earlier draft of this doc said the session "resumes
-cold"; that conflated a lapsed cache with a dead session, and the operator was right to query it.)
+**The session survives going idle** — it is a live window and a file on disk, and the operator
+types into it at whatever context it holds. What expires is the **1 h prompt cache**, so the next
+turn pays one cold cache-miss read of whatever context the session is carrying.
+
+**Keepalive and idle-compaction are NOT alternatives — they are a SEQUENCE, and that ordering is
+the mechanism** (operator correction 2026-12-23; an earlier draft of this doc wrongly called them
+mutually exclusive). The mechanical part cannot know whether a session is *finished* or only
+*stopped* — the operator may well want to continue it later. So:
+
+1. Keep the cache warm for a bounded window (e.g. ~5 keepalive ticks), which is cheap relative to a
+   cold re-read and preserves the option to continue at full context.
+2. When the window expires with no work, idle-compact — but ONLY if context is large enough to be
+   worth it (e.g. > 100k). A 40k session has nothing to gain; the fold+rotate would be churn.
+3. After compacting, STOP arming keepalives: the context is now small, so a lapsed cache costs
+   little, and further keepalive requests would regrow what was just trimmed.
+
+The distinction that matters: the keepalive keeps a LARGE context usable; compaction makes it
+CHEAP. Do the cheap one only once the expensive one has been given up on.
 
 ### With a pane — build last, it is the heaviest
 
