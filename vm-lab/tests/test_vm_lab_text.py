@@ -1050,6 +1050,23 @@ def test_marked_serial_password_shield_sweeps_open_osc_lfs_without_a_leak(tmp_pa
     assert spurious == []
 
 
+def test_marked_serial_password_shield_sweeps_password_inside_unterminated_osc(
+    tmp_path,
+):
+    raw = (
+        SENTENCE.encode("utf-8")
+        + b"\n"
+        + b"\x1b]0;"
+        + PASSWORD.encode("utf-8")
+        + b"\n"
+    )
+    # An unterminated OSC makes the whole-log render show nothing after the sentence, so the
+    # shield's empty result IS the parity answer, not deleted text (measured: whole == prefix).
+    leaks, _spurious, _checked = _sweep_marked_redaction(tmp_path, raw)
+
+    assert leaks == []
+
+
 def test_marked_serial_password_shield_sweeps_cr_reprint_over_junk_without_a_leak(tmp_path):
     raw = (
         b"p" * 49
