@@ -571,17 +571,19 @@ def resolve_handoff(args: argparse.Namespace, state: Path | None, role: str | No
     """The handover file THIS session is entitled to read (AGC-41).
 
     Explicit wins. Otherwise the path is DERIVED FROM THE ROLE, by the same rule
-    `plan_path` uses for the plan: a project role reads `<state>/<role>/HANDOFF.md`,
-    main reads `<state>/HANDOFF.md`. Before this, the hook returned MAIN's path for
-    EVERY session, so a fresh project controller was handed the main controller's
-    FIRST ACTION -- another project's gate work. Measured 2026-12-16 on a new
-    `wp-aio` controller whose first instruction was "isolate the AGC-33 gate
-    failure". That is active misdirection, not a documentation gap.
+    `plan_path` uses: EVERY role -- `main` included -- reads `<state>/<role>/HANDOFF.md`.
+    Before the `role == "main"` branch was removed, main's handover was the state ROOT
+    `<state>/HANDOFF.md`; that was the OLD layout the per-role migration superseded, and
+    CTL-163 removes it so a `main` is a controller like any other. Before THIS function
+    existed at all, the hook returned MAIN's path for EVERY session, so a fresh project
+    controller was handed the main controller's FIRST ACTION -- another project's gate
+    work. Measured 2026-12-16 on a new `wp-aio` controller whose first instruction was
+    "isolate the AGC-33 gate failure". That is active misdirection, not a doc gap.
 
-    A project role's path is returned whether or not the file exists: `read_order`
-    then reports "no handover yet", which is the truth, instead of substituting
-    another project's material. The main fallback is reachable only when the role
-    IS main, or when the role is unresolvable (and then `read_order` says so).
+    A role's path is returned whether or not the file exists: `read_order` then reports
+    "no handover yet", which is the truth, instead of substituting another project's
+    material. With the root branch gone there is no role-specific fallback to reach: an
+    unconfigured session resolves through `resolve_plan_role()` like any other.
     """
     explicit = args.handoff_file or os.environ.get("CTX_HANDOFF_FILE")
     if explicit:
@@ -589,7 +591,7 @@ def resolve_handoff(args: argparse.Namespace, state: Path | None, role: str | No
     if state is None:
         return None
     role = role or resolve_plan_role()[0]
-    return state / "HANDOFF.md" if role == "main" else state / role / "HANDOFF.md"
+    return state / role / "HANDOFF.md"
 
 
 def resolve_extract(args: argparse.Namespace) -> list[str]:
@@ -1465,7 +1467,7 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None) -> s
     # different file, main's first action must never appear here: that is how a fresh project
     # controller was told to run another project's gate work.
     role = resolve_plan_role()[0]
-    own_main_handoff = state / "HANDOFF.md"
+    own_main_handoff = state / "main" / "HANDOFF.md"
     if handoff is not None and role != "main" and Path(handoff) != own_main_handoff:
         out.append(f"HANDOVER FOR YOUR ROLE ({role}) -- main's list is NOT yours:")
         if Path(handoff).is_file() and block:
@@ -1490,8 +1492,8 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None) -> s
     else:
         out.append(
             f"FALLBACK (no READ FIRST list found in {handoff}): read the newest 'RESUME HERE #N' block "
-            f"of {state / 'HANDOFF.md'} (the last one) first, then {plan_path(state, resolve_plan_role()[0])} and "
-            f"{state / 'operator-decisions.md'}."
+            f"of {state / 'main' / 'HANDOFF.md'} (the last one) first, then {plan_path(state, resolve_plan_role()[0])} "
+            f"and {state / 'operator-decisions.md'}."
         )
     return "\n".join(out + [REALITY_CHECK])
 

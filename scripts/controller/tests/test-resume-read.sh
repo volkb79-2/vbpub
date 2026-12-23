@@ -39,7 +39,8 @@ mkdir -p "$PROG" "$STATE/platform" "$STATE/core" "$STATE/handovers" "$ROOT/repo"
 printf 'PRIME-MAIN-MARKER\nrules of the main controller\n' > "$PROG/PRIME-main-controller.md"
 printf 'PRIME-PLATFORM-MARKER\n' > "$PROG/PRIME-platform.md"
 printf 'PRIME-CORE-MARKER\n' > "$PROG/PRIME-core.md"
-cat > "$STATE/HANDOFF.md" <<'MD'
+mkdir -p "$STATE/main"
+cat > "$STATE/main/HANDOFF.md" <<'MD'
 # Handoff
 ## RESUME HERE #1 (old)
 OLD-BLOCK-MARKER
@@ -100,7 +101,7 @@ rr main
 O=$ROOT/out
 contains "$O" "== $PROG/PRIME-main-controller.md [PRIME] (" 'the PRIME slice has its header'
 contains "$O" 'PRIME-MAIN-MARKER' 'the PRIME file is printed'
-contains "$O" "== $STATE/HANDOFF.md [newest RESUME HERE #2 block, lines 6-9] (" 'the newest block header names the number and lines'
+contains "$O" "== $STATE/main/HANDOFF.md [newest RESUME HERE #2 block, lines 6-9] (" 'the newest block header names the number and lines'
 contains "$O" 'NEW-BLOCK-FIRST-ACTION' 'the newest block is printed'
 contains "$O" 'BODY-LINE-TWO' 'the whole newest block is printed'
 contains "$O" 'UPDATE-INSIDE-BLOCK' 'an update line inside the block stays in the block'
@@ -427,7 +428,7 @@ for slice in 'PRIME' 'newest RESUME HERE block' 'section 8 tail' "last 3 section
 done
 contains "$O" 'commit-subject-10' 'main: the git slice is still printed when the state files are missing'
 # a handover file without any RESUME block is MISSING, not an error
-printf 'no block here\n' > "$EMPTY/HANDOFF.md"
+mkdir -p "$EMPTY/main"; printf 'no block here\n' > "$EMPTY/main/HANDOFF.md"
 env RESUME_READ_STATE="$EMPTY" RESUME_READ_REPO="$ROOT/repo" bash "$SCRIPT" main > "$O" 2> "$ROOT/err"
 contains "$O" "no '## RESUME HERE #N' heading)] MISSING ==" 'a HANDOFF.md without a RESUME block says so'
 

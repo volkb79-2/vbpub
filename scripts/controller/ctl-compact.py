@@ -157,11 +157,11 @@ def role_base(state_dir: Path, role: str) -> tuple[Path, str]:
     would open. The source is named so a report can say WHICH rule decided it.
     """
     root = state_root(state_dir)
-    if role == "main":
-        directory = session_dirs(state_dir).get("main")
-        if directory is not None and (directory / "HANDOFF.md").exists():
-            return directory, "session-index"
-        return root, "state-root"
+    # CTL-163: `main` is a role like every other, so it uses the SAME selection predicate. Before
+    # this it had its own rule -- a registered session dir only when it held a `HANDOFF.md`, else
+    # the STATE ROOT -- which made "being the root" mean "being main" (B′ in the inventory). Now a
+    # role with a registered session dir holding `STATE.md` resolves there, and every other role
+    # (including `main`) resolves to `<root>/<role>`.
     if role:
         directory = session_dirs(state_dir).get(role)
         if directory is not None and (directory / "STATE.md").exists():

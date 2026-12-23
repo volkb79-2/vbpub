@@ -55,7 +55,8 @@ PY
 # --- a quiet tree and a missing tree are both silent
 new_tree quiet
 { n_lines 3; printf -- '- [x](x.md) fine, 2026-11-24 TEMPORARY\n'; } > "$M/MEMORY.md"; : > "$M/x.md"
-printf '## RESUME HERE #1\n## RESUME HERE #2\n' > "$S/HANDOFF.md"
+mkdir -p "$S/main"; printf 'x\n' > "$S/main/STATE.md"
+printf '## RESUME HERE #1\n## RESUME HERE #2\n' > "$S/main/HANDOFF.md"
 hyg; silent 'a tree inside every threshold'
 new_tree missing; rmdir "$M" "$S/handovers"
 hyg; silent 'absent files are skipped'
@@ -103,9 +104,10 @@ lacks 'M3 .*here.md' 'an existing target is fine'
 # --- H1 blocks: 2 is fine, 3 is not; UPDATE blocks (edge) count and their (#N ...) lines do not; every file in the list
 new_tree h1
 blocks() { local i; for (( i = 1; i <= $1; i++ )); do printf '## RESUME HERE #%s (2026-11-24)\nbody (#%s later)\n' "$i" "$i"; done; }
-blocks 2 > "$S/HANDOFF.md"; hyg; lacks 'H1' 'two blocks are at the threshold'
-blocks 3 > "$S/HANDOFF.md"; hyg
-has "H1 state/HANDOFF.md: 3 blocks \\(threshold 2; archive the older ones to state/archive/main-$TODAY/\\)" 'three blocks in the root handoff'
+mkdir -p "$S/main"; printf 'x\n' > "$S/main/STATE.md"
+blocks 2 > "$S/main/HANDOFF.md"; hyg; lacks 'H1' 'two blocks are at the threshold'
+blocks 3 > "$S/main/HANDOFF.md"; hyg
+has "H1 state/main/HANDOFF.md: 3 blocks \\(threshold 2; archive the older ones to state/archive/main-$TODAY/\\)" 'three blocks in main handoff (CTL-163: it lives beside its STATE.md)'
 mkdir -p "$S/platform" "$S/edge" "$S/assay" "$S/core" "$S/hostobs" "$S/rollback" "$S/freshrole"
 blocks 2 > "$S/platform/HANDOFF.md"; printf '## UPDATE 2026-11-24 a\n(#1 x)\n## UPDATE 2026-11-24 b\n(#2 x)\n## UPDATE 2026-11-24 c\n' > "$S/edge/HANDOVER.md"
 blocks 5 > "$S/assay/HANDOFF.md"
@@ -120,9 +122,10 @@ for f in hostobs/STATE.md platform/STATE.md rollback/STATE.md edge/STATE.md assa
 
 # --- H2 size
 new_tree h2
-n_bytes 24576 > "$S/HANDOFF.md"; hyg; lacks 'H2' '24576 B is at the threshold'
-n_bytes 24577 > "$S/HANDOFF.md"; hyg; has 'H2 state/HANDOFF.md: 24577 B \(threshold 24576 B under manual maintenance, not a read cap\)' '24577 B is one above'
-n_bytes 24577 > "$S/stray.md"; rm "$S/HANDOFF.md"; hyg; silent 'only the listed files are measured'
+mkdir -p "$S/main"; printf 'x\n' > "$S/main/STATE.md"
+n_bytes 24576 > "$S/main/HANDOFF.md"; hyg; lacks 'H2' '24576 B is at the threshold'
+n_bytes 24577 > "$S/main/HANDOFF.md"; hyg; has 'H2 state/main/HANDOFF.md: 24577 B \(threshold 24576 B under manual maintenance, not a read cap\)' '24577 B is one above'
+n_bytes 24577 > "$S/stray.md"; rm "$S/main/HANDOFF.md"; hyg; silent 'only the listed files are measured'
 
 # --- S1 stale successor
 new_tree s1
@@ -213,7 +216,7 @@ new_tree b1-norepo; rm -rf "$R"; n_lines 71 > "$M/MEMORY.md"
 hyg; has 'M1' 'M1 still runs without a repository'; lacks 'B1' 'B1 needs a repository'
 
 # --- F5: a failing rule group becomes an `error` finding and the later groups still run; a bad date does not stop anything
-new_tree rule-errors; n_lines 71 > "$M/MEMORY.md"; blocks 3 > "$S/HANDOFF.md"
+new_tree rule-errors; n_lines 71 > "$M/MEMORY.md"; mkdir -p "$S/main"; printf 'x\n' > "$S/main/STATE.md"; blocks 3 > "$S/main/HANDOFF.md"
 TODAY=not-a-date hyg
 has 'error HYGIENE_TODAY: ValueError' 'a bad HYGIENE_TODAY is reported'; has 'M1 ' 'the rules still run after a bad date'; has 'H1 ' 'every rule group still runs'
 if [[ $(id -u) != 0 ]]; then   # root reads a mode-000 directory anyway
@@ -226,10 +229,11 @@ fi
 new_tree defaults
 git -C "$R" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m x || fail 'git commit'
 git -C "$R" worktree add -q --detach "$T/wt" || fail 'git worktree add'
-mkdir -p "$R/.controller-state" "$T/home/.claude/projects/-workspaces-vbpub/memory"
-blocks 3 > "$R/.controller-state/HANDOFF.md"; n_lines 71 > "$T/home/.claude/projects/-workspaces-vbpub/memory/MEMORY.md"
+mkdir -p "$R/.controller-state" "$R/.controller-state/main" "$T/home/.claude/projects/-workspaces-vbpub/memory"
+printf 'x\n' > "$R/.controller-state/main/STATE.md"
+blocks 3 > "$R/.controller-state/main/HANDOFF.md"; n_lines 71 > "$T/home/.claude/projects/-workspaces-vbpub/memory/MEMORY.md"
 env -i HOME="$T/home" PATH="$PATH" HYGIENE_REPO="$T/wt" HYGIENE_TODAY="$TODAY" bash "$HYG" > "$ROOT/out" 2> "$ROOT/err"
-has 'H1 .controller-state/HANDOFF.md: 3 blocks' 'run from a linked worktree it reads the main checkout state'
+has 'H1 .controller-state/main/HANDOFF.md: 3 blocks' 'run from a linked worktree it reads the main checkout state'
 has "M1 $T/home/.claude/projects/-workspaces-vbpub/memory/MEMORY.md: 71 lines" 'the memory directory defaults to the one under HOME'
 
 # --- D1, D2, D3: decisions outlive state (DECISION-decisions-vs-state-20261214.md)
@@ -308,8 +312,8 @@ rm -f "$S/agctl/DECISIONS.md"; printf '## 2026-12-14 events only\n' > "$S/agctl/
 hyg; lacks 'D1 ' 'no decision file, nothing to report'; lacks 'D2 ' 'no decision file, nothing to report'
 
 # --- the script changes nothing it reads
-new_tree readonly; mkdir -p "$S/platform"
-n_lines 80 > "$M/MEMORY.md"; blocks 5 > "$S/HANDOFF.md"; blocks 3 > "$S/platform/STATE.md"; : > "$S/handovers/x.md"
+new_tree readonly; mkdir -p "$S/platform" "$S/main"; printf 'x\n' > "$S/main/STATE.md"
+n_lines 80 > "$M/MEMORY.md"; blocks 5 > "$S/main/HANDOFF.md"; blocks 3 > "$S/platform/STATE.md"; : > "$S/handovers/x.md"
 before=$(find "$M" "$S" -printf '%p %T@ %s\n' | sort)
 hyg
 [[ -s $ROOT/out ]] || fail 'the read-only fixture must produce findings'

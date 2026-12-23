@@ -460,14 +460,16 @@ read_main() {
   CAP_DECISIONS=${caps[5]} CAP_GIT=${caps[6]}
   whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"
   plan_slice main "$state"
-  # main reads its OWN handoff when a session directory is registered; the
-  # central HANDOFF.md is frozen lineage from before the migration.
+  # main reads its OWN handoff when a session directory is registered; CTL-163 moved the fallback
+  # out of the state ROOT: a `main` is a role like every other, so its handover is
+  # `<state>/main/HANDOFF.md`. The old root `<state>/HANDOFF.md` is the frozen pre-migration lineage
+  # and is MIGRATED (preserve-first), never read as a live role's handover.
   local main_dir
   main_dir=$(session_dir main "$state")
   if [[ -n $main_dir && -e $main_dir/HANDOFF.md ]]; then
     resume_block "$main_dir/HANDOFF.md"
   else
-    resume_block "$state/HANDOFF.md"
+    resume_block "$state/main/HANDOFF.md"
   fi
   section8_tail "$state/$PROGRAM/PROGRAM.md"
   last_sections "$state/operator-decisions.md" 3
