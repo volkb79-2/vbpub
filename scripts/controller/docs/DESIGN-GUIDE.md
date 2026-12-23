@@ -72,9 +72,12 @@ A controller's plan is the anchor AGENTS.md names ("its anchor is its plan file"
 must agree on WHICH file it is, or the plan a session is shown and the plan it may save
 become two different files. The rule, in one sentence:
 
-> **main's plan is `<state>/../plan.yaml` (the checkout's `plan.yaml`, where it has
-> always lived and which predates role directories); a project role's plan is
-> `<state>/<role>/plan.yaml`, beside its own `STATE.md`.**
+> **EVERY role's plan is `<state>/<role>/plan.yaml`, beside its own `STATE.md` --
+> `main` included.** There is no checkout-root `plan.yaml` target any more:
+> `main`'s plan used to be `<state>/../plan.yaml`, and CTL-163 (operator 2026-12-23:
+> "a `main` could exist, but it would be a controller like every other, just having
+> different tasks. no special deviating persistence") moved it beside its own STATE.md.
+> The old root file is frozen pre-migration lineage, migrated preserve-first.
 
 `hooks/ctx-hooks.py plan_path(state, role)` is the ONE place that sentence is
 implemented. The reader asks it (`hooks/ctx-hooks.py plan-path <role>` prints the path) and

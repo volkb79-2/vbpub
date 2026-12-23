@@ -2088,10 +2088,12 @@ inputs and outputs must be session-scoped, never generic paths:
 * `compact-prompt.txt` / `compact-guidance.txt` / `<topic>-resume-detail.md` and the compaction
   logs belong in `.controller-state/sessions/<PI_SESSION_ID>/` (the id is exported by pi as
   `PI_SESSION_ID`; `session.json` in that directory records pane, topic and handover pointer).
-* `.controller-state/HANDOFF.md` stays the single, append-only handover LINEAGE because
-  `resume-read.sh <role>` reads it by that fixed path. Each session appends its OWN block
-  header (`(#<n> ...)`) and never rewrites another session's block; a session that needs
-  private working notes writes them in its own `sessions/<id>/` directory instead.
+* Each role's handover is `<state>/<role>/HANDOFF.md` (or the registered session directory's),
+  and `resume-read.sh <role>` reads THAT path -- there is no single shared `.controller-state/
+  HANDOFF.md` any more. CTL-163 moved a role's handover beside its own STATE.md, `main` included;
+  the old root file is frozen pre-migration lineage. Each session appends its OWN block header
+  (`(#<n> ...)`) to ITS OWN role's handover and never rewrites another role's block; a session
+  that needs private working notes writes them in its own `sessions/<id>/` directory instead.
 * Pass the session directory's files explicitly to `pi-compact-resume.sh` and
   `pi-new-resume.sh` (they take paths as arguments and have no default that could collide).
 
