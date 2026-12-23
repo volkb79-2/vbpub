@@ -117,7 +117,19 @@ def test_config_parse_failure_still_leaves_0600_files(tmp_path, monkeypatch):
 
 
 def test_launcher_chmods_before_a_download_failure(tmp_path, monkeypatch):
-    bundle = build_customscript_bundle(Config())
+    marker = tmp_path / "var-lib-vbpub" / "customscript-complete"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("stale completion evidence\n", encoding="utf-8")
+    monkeypatch.setattr(
+        customscript,
+        "CUSTOMSCRIPT_COMPLETE_MARKER_PATH",
+        str(marker),
+    )
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    bundle = build_customscript_bundle(
+        Config(state_dir=str(state_dir), credential_mode="systemd")
+    )
     custom_script, _marker, _token = customscript.materialize_customscript_attempt(
         bundle["customScript"], attempt_token="a" * 32
     )
@@ -136,6 +148,7 @@ def test_launcher_chmods_before_a_download_failure(tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         exec(compile(launcher, "<launcher>", "exec"), {"__name__": "__main__"})
     assert [_mode(path) for path in files] == [0o600, 0o600, 0o600]
+    assert not marker.exists()
 
 
 def test_install_with_the_lt05_config_failing_early_leaves_0600_files(tmp_path, monkeypatch):

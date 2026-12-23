@@ -525,6 +525,10 @@ CLOUD_INIT_USER_DATA_CACHE_FILES = (
 # Fixed outside cloud-init's cache and independent of the profile-selected
 # state_dir. A retained NoCloud ISO can run runcmd again after `cloud-init clean`.
 INSTALL_COMPLETE_MARKER = "/var/lib/vbpub/install-v2-complete"
+# Provider-facing customScript completion evidence. This is deliberately a
+# fixed sibling of INSTALL_COMPLETE_MARKER, outside the profile-selected
+# state_dir, so a rollback cannot move or resurrect it.
+CUSTOMSCRIPT_COMPLETE_MARKER_PATH = "/var/lib/vbpub/customscript-complete"
 ROLLBACK_STATE_COMMAND = "/usr/local/sbin/dr-state"
 
 # LT-F-r1002-01: stage2's apt-get exited 100 because unattended-upgrade (started

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from debian_install_v2 import customscript
 from debian_install_v2.bootstrap import main
 from debian_install_v2.config import Config, load_config
 from debian_install_v2.customscript import (
@@ -22,6 +23,19 @@ from debian_install_v2.customscript import (
     resolve_bootstrap_url,
 )
 from debian_install_v2.state import StateError, StateStore
+
+
+@pytest.fixture
+def fixed_completion_marker(monkeypatch, tmp_path):
+    marker = tmp_path / "root-var-lib-vbpub" / "customscript-complete"
+    marker.parent.mkdir(parents=True)
+    monkeypatch.setattr(
+        customscript,
+        "CUSTOMSCRIPT_COMPLETE_MARKER_PATH",
+        str(marker),
+        raising=False,
+    )
+    return marker
 
 
 def _launcher_from_command(command):
@@ -47,6 +61,29 @@ def _materialized_launcher(bundle, *, attempt_token=None):
     return (*_launcher_from_command(script), token)
 
 
+def _round7_command(state_dir, attempt_token):
+    """Reconstruct the pre-DEC-004 launcher contract over a test state dir."""
+    marker = Path(state_dir) / "customscript_done"
+    launcher = (
+        "import glob, json, os, sys\n"
+        f"marker = {str(marker)!r}\n"
+        f"attempt_token = {attempt_token!r}\n"
+        "stage1_marker = os.path.join(os.path.dirname(marker), 'stage1_done')\n"
+        "state_path = os.path.join(os.path.dirname(marker), 'state.json')\n"
+        "stage2_done = os.path.join(os.path.dirname(marker), 'stage2_done')\n"
+        "sentinel = os.path.join("
+        "os.path.dirname(marker), 'stage2_installer_complete')\n"
+    )
+    return (
+        "VBPUB_CONFIG_EXTRA_JSON={} python3 -c " + shlex.quote(launcher),
+        marker,
+    )
+
+
+def _isolate_provider_glob(launcher, tmp_path):
+    return launcher.replace("/root/custom_script*", str(tmp_path / "custom_script*"))
+
+
 def test_bundle_uses_valid_config_and_resolves_the_configured_bootstrap_source():
     config = load_config(
         raw_json=json.dumps({
@@ -59,7 +96,14 @@ def test_bundle_uses_valid_config_and_resolves_the_configured_bootstrap_source()
 
     assert set(bundle) == {"config", "customScript", "completionMarker", "attemptToken"}
     assert bundle["config"]["run_docker_install"] is False
-    assert bundle["completionMarker"] == "/srv/vbpub/state/customscript_done"
+    assert (
+        customscript.CUSTOMSCRIPT_COMPLETE_MARKER_PATH
+        == "/var/lib/vbpub/customscript-complete"
+    )
+    assert bundle["completionMarker"] == customscript.CUSTOMSCRIPT_COMPLETE_MARKER_PATH
+    assert not Path(bundle["completionMarker"]).is_relative_to(
+        Path(bundle["config"]["state_dir"])
+    )
     assert bundle["attemptToken"] == ATTEMPT_TOKEN_PLACEHOLDER
     assert not bundle["completionMarker"].endswith("stage1_done")
     assert not bundle["completionMarker"].endswith("stage2_done")
@@ -76,7 +120,82 @@ def test_bundle_uses_valid_config_and_resolves_the_configured_bootstrap_source()
     assert customscript_attempt_contract(command) == (
         bundle["completionMarker"],
         ATTEMPT_TOKEN_PLACEHOLDER,
+        str(config.state_dir),
     )
+
+
+def test_rendered_launcher_keeps_marker_outside_explicit_state_dir():
+    config = Config(state_dir="/srv/vbpub/state", credential_mode="systemd")
+    bundle = build_customscript_bundle(config)
+    _environment, launcher = _launcher_from_command(bundle["customScript"])
+    tree = ast.parse(launcher)
+    literal_assignments = {
+        node.targets[0].id: ast.literal_eval(node.value)
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id in {"marker", "state_dir", "attempt_token"}
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+    }
+
+    assert set(literal_assignments) == {"marker", "state_dir", "attempt_token"}
+    assert literal_assignments["marker"] == bundle["completionMarker"]
+    assert literal_assignments["state_dir"] == bundle["config"]["state_dir"]
+    assert not Path(literal_assignments["marker"]).is_relative_to(
+        Path(literal_assignments["state_dir"])
+    )
+
+    expected = {
+        "stage1_marker": customscript.STAGE1_COMPLETE_MARKER,
+        "state_path": "state.json",
+        "stage2_done": "stage2_done",
+        "sentinel": customscript.STAGE2_INSTALLER_COMPLETE_SENTINEL,
+    }
+    for target, leaf in expected.items():
+        assignment = next(
+            node for node in tree.body
+            if isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id == target
+        )
+        assert isinstance(assignment.value, ast.Call)
+        assert isinstance(assignment.value.func, ast.Attribute)
+        assert assignment.value.func.attr == "join"
+        assert isinstance(assignment.value.args[0], ast.Name)
+        assert assignment.value.args[0].id == "state_dir"
+        assert ast.literal_eval(assignment.value.args[1]) == leaf
+
+
+def test_current_launcher_requires_its_explicit_state_dir_assignment():
+    config = Config(state_dir="/srv/vbpub/state", credential_mode="systemd")
+    bundle = build_customscript_bundle(config)
+    _environment, launcher = _launcher_from_command(bundle["customScript"])
+    state_dir_assignment = "state_dir = '/srv/vbpub/state'\n"
+    launcher_without_state_dir = launcher.replace(state_dir_assignment, "", 1)
+    custom_script_without_state_dir = bundle["customScript"].replace(
+        shlex.quote(launcher),
+        shlex.quote(launcher_without_state_dir),
+        1,
+    )
+
+    assert customscript_attempt_contract(bundle["customScript"]) == (
+        bundle["completionMarker"],
+        bundle["attemptToken"],
+        config.state_dir,
+    )
+    with pytest.raises(ValueError, match="references state_dir"):
+        customscript_attempt_contract(custom_script_without_state_dir)
+
+
+def test_attempt_contract_refuses_a_source_without_marker_and_token():
+    launcher = "state_dir = '/srv/vbpub/state'\n"
+    custom_script = "VBPUB_CONFIG_EXTRA_JSON={} python3 -c " + shlex.quote(launcher)
+
+    with pytest.raises(ValueError, match="marker/attempt_token"):
+        customscript_attempt_contract(custom_script)
 
 
 def test_materialization_replaces_the_bundle_anchor_with_a_fresh_attempt_token():
@@ -98,20 +217,35 @@ def test_materialization_replaces_the_bundle_anchor_with_a_fresh_attempt_token()
     assert customscript_attempt_contract(second)[1] == second_token
 
 
-def test_round7_anchor_is_replaced_rather_than_reused():
-    bundle = build_customscript_bundle(Config(), attempt_token="c" * 32)
+def test_round7_legacy_contract_is_replaced_and_derives_its_state_dir(tmp_path):
+    state_dir = tmp_path / "round7-state"
+    state_dir.mkdir()
+    custom_script, marker = _round7_command(state_dir, "c" * 32)
+
+    assert customscript_attempt_contract(custom_script) == (
+        str(marker),
+        "c" * 32,
+        str(state_dir),
+    )
     first, _marker, first_token = materialize_customscript_attempt(
-        bundle["customScript"], attempt_token="d" * 32
+        custom_script, attempt_token="d" * 32
     )
     second, _marker, second_token = materialize_customscript_attempt(
-        bundle["customScript"], attempt_token="e" * 32
+        custom_script, attempt_token="e" * 32
     )
 
-    assert bundle["attemptToken"] == "c" * 32
     assert (first_token, second_token) == ("d" * 32, "e" * 32)
     assert first != second
-    assert customscript_attempt_contract(first)[1] == "d" * 32
-    assert customscript_attempt_contract(second)[1] == "e" * 32
+    assert customscript_attempt_contract(first) == (
+        str(marker),
+        "d" * 32,
+        str(state_dir),
+    )
+    assert customscript_attempt_contract(second) == (
+        str(marker),
+        "e" * 32,
+        str(state_dir),
+    )
 
 
 def test_materialization_replaces_the_ast_assignment_despite_a_matching_comment():
@@ -198,9 +332,14 @@ def test_ast_offsets_follow_compile_on_a_lone_cr_line_break():
     assert source.encode("utf-8")[start:end].decode("utf-8") == expected
 
 
-def test_generated_launcher_refuses_an_unmaterialized_bundle_anchor(monkeypatch):
-    bundle = build_customscript_bundle(Config())
+def test_generated_launcher_refuses_an_unmaterialized_bundle_anchor(
+    monkeypatch, tmp_path, fixed_completion_marker,
+):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    bundle = build_customscript_bundle(_marker_config(state_dir))
     _environment, launcher = _launcher_from_command(bundle["customScript"])
+    launcher = _isolate_provider_glob(launcher, tmp_path)
 
     def forbidden(*_args, **_kwargs):
         raise AssertionError("an unmaterialized template must not start the bootstrap")
@@ -252,9 +391,14 @@ def test_explicit_bootstrap_url_still_wins_but_commit_is_exported():
     assert url in launcher
 
 
-def test_python_launcher_reports_download_failure_and_returns_nonzero(monkeypatch):
-    bundle = build_customscript_bundle(Config())
+def test_python_launcher_reports_download_failure_and_returns_nonzero(
+    monkeypatch, tmp_path, fixed_completion_marker,
+):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    bundle = build_customscript_bundle(_marker_config(state_dir))
     _environment, launcher, _token = _materialized_launcher(bundle)
+    launcher = _isolate_provider_glob(launcher, tmp_path)
 
     def fail_download(*args, **kwargs):
         raise OSError("network unavailable")
@@ -272,9 +416,14 @@ def test_python_launcher_reports_download_failure_and_returns_nonzero(monkeypatc
     assert "Traceback" not in stderr.getvalue()
 
 
-def test_python_launcher_rejects_an_empty_download(monkeypatch):
-    bundle = build_customscript_bundle(Config())
+def test_python_launcher_rejects_an_empty_download(
+    monkeypatch, tmp_path, fixed_completion_marker,
+):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    bundle = build_customscript_bundle(_marker_config(state_dir))
     _environment, launcher, _token = _materialized_launcher(bundle)
+    launcher = _isolate_provider_glob(launcher, tmp_path)
 
     class EmptyResponse:
         def __enter__(self):
@@ -300,12 +449,13 @@ def test_python_launcher_rejects_an_empty_download(monkeypatch):
 
 
 def test_python_launcher_executes_downloaded_bootstrap_and_marks_success(
-    monkeypatch, capsys, tmp_path,
+    monkeypatch, capsys, tmp_path, fixed_completion_marker,
 ):
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     bundle = build_customscript_bundle(_marker_config(state_dir))
     _environment, launcher, attempt_token = _materialized_launcher(bundle)
+    launcher = _isolate_provider_glob(launcher, tmp_path)
 
     class Response:
         def __enter__(self):
@@ -331,17 +481,117 @@ def test_python_launcher_executes_downloaded_bootstrap_and_marks_success(
     assert not (state_dir / "stage1_done").exists()
 
 
-def test_python_launcher_clears_stale_markers_before_download_failure(
+def test_python_launcher_creates_the_fixed_marker_parent(
     monkeypatch, tmp_path,
+):
+    fixed_marker = tmp_path / "missing" / "root-var-lib-vbpub" / "customscript-complete"
+    monkeypatch.setattr(
+        customscript,
+        "CUSTOMSCRIPT_COMPLETE_MARKER_PATH",
+        str(fixed_marker),
+    )
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    bundle = build_customscript_bundle(_marker_config(state_dir))
+    _environment, launcher, attempt_token = _materialized_launcher(bundle)
+    launcher = _isolate_provider_glob(launcher, tmp_path)
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        @staticmethod
+        def read():
+            return b"pass\n"
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *args, **kwargs: Response())
+    with pytest.raises(SystemExit) as error:
+        exec(compile(launcher, "<generated-bootstrap-launcher>", "exec"), {
+            "__name__": "__main__",
+            "__file__": "<generated-bootstrap-launcher>",
+        })
+
+    assert error.value.code == 0
+    assert fixed_marker.read_text(encoding="utf-8") == attempt_token + "\n"
+
+
+def test_state_directory_replacement_does_not_change_the_completion_marker(
+    monkeypatch, tmp_path, fixed_completion_marker,
+):
+    state_dir = tmp_path / "os-state"
+    state_dir.mkdir()
+    (state_dir / "state.json").write_text(
+        json.dumps({"schema_version": 1, "config": {}, "phase": "done", "status": "success"}),
+        encoding="utf-8",
+    )
+    (state_dir / "stage1_done").touch()
+    bundle = build_customscript_bundle(_marker_config(state_dir))
+    _environment, launcher, attempt_token = _materialized_launcher(
+        bundle,
+        attempt_token="a" * 32,
+    )
+    launcher = _isolate_provider_glob(launcher, tmp_path)
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        @staticmethod
+        def read():
+            return b"pass\n"
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *args, **kwargs: Response())
+    with pytest.raises(SystemExit) as error:
+        exec(compile(launcher, "<generated-bootstrap-launcher>", "exec"), {
+            "__name__": "__main__",
+            "__file__": "<generated-bootstrap-launcher>",
+        })
+    assert error.value.code == 0
+
+    marker = Path(bundle["completionMarker"])
+    assert marker == fixed_completion_marker
+    assert not marker.is_relative_to(state_dir)
+    marker_before = marker.read_bytes()
+    path_before = str(marker)
+
+    rolled_forward_state = tmp_path / "os-state-rolled-forward"
+    state_dir.rename(rolled_forward_state)
+    state_dir.mkdir()
+    (state_dir / "state.json").write_text(
+        json.dumps({"schema_version": 1, "config": {}, "phase": "stage1", "status": "running"}),
+        encoding="utf-8",
+    )
+    (state_dir / "stage1_done").touch()
+
+    assert marker.exists()
+    assert str(marker) == path_before
+    assert marker.read_bytes() == marker_before
+    assert marker.read_text(encoding="utf-8").strip() == attempt_token
+    assert customscript_attempt_contract(bundle["customScript"])[0] == str(marker)
+    assert (rolled_forward_state / "state.json").exists()
+    assert (state_dir / "state.json").exists()
+
+
+def test_python_launcher_clears_stale_markers_before_download_failure(
+    monkeypatch, tmp_path, fixed_completion_marker,
 ):
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     bundle = build_customscript_bundle(_marker_config(state_dir))
     marker = Path(bundle["completionMarker"])
     marker.touch()
+    decoy_stage1_marker = fixed_completion_marker.parent / "stage1_done"
+    decoy_stage1_marker.touch()
     stage1_marker = state_dir / "stage1_done"
     stage1_marker.touch()
     _environment, launcher, _token = _materialized_launcher(bundle)
+    launcher = _isolate_provider_glob(launcher, tmp_path)
 
     def fail_download(*args, **kwargs):
         raise OSError("network unavailable")
@@ -356,10 +606,11 @@ def test_python_launcher_clears_stale_markers_before_download_failure(
     assert error.value.code == 1
     assert not marker.exists()
     assert not stage1_marker.exists()
+    assert decoy_stage1_marker.exists()
 
 
 def test_python_launcher_preserves_stage1_marker_for_completed_install(
-    monkeypatch, tmp_path,
+    monkeypatch, tmp_path, fixed_completion_marker,
 ):
     state_dir = tmp_path / "state"
     state_dir.mkdir()
@@ -370,6 +621,7 @@ def test_python_launcher_preserves_stage1_marker_for_completed_install(
     stage1_marker.touch()
     bundle = build_customscript_bundle(_marker_config(state_dir))
     _environment, launcher, _token = _materialized_launcher(bundle)
+    launcher = _isolate_provider_glob(launcher, tmp_path)
 
     def fail_download(*args, **kwargs):
         raise OSError("network unavailable")
@@ -412,7 +664,7 @@ def test_python_launcher_preserves_stage1_marker_for_completed_install(
     ],
 )
 def test_launcher_preserves_stage1_exactly_when_the_installer_refuses_state(
-    monkeypatch, tmp_path, state_bytes, installer_refuses,
+    monkeypatch, tmp_path, state_bytes, installer_refuses, fixed_completion_marker,
 ):
     state_dir = tmp_path / "state"
     state_dir.mkdir()
@@ -429,6 +681,7 @@ def test_launcher_preserves_stage1_exactly_when_the_installer_refuses_state(
 
     bundle = build_customscript_bundle(_marker_config(state_dir))
     _environment, launcher, _token = _materialized_launcher(bundle)
+    launcher = _isolate_provider_glob(launcher, tmp_path)
 
     def fail_download(*args, **kwargs):
         raise OSError("network unavailable")
@@ -445,11 +698,12 @@ def test_launcher_preserves_stage1_exactly_when_the_installer_refuses_state(
     assert stage1_marker.exists() is installer_refuses
 
 
-def test_readme_does_not_claim_customscript_done_proves_stage_one():
+def test_readme_does_not_claim_the_completion_marker_proves_stage_one():
     readme = Path(__file__).resolve().parents[2] / "README.md"
     text = " ".join(readme.read_text(encoding="utf-8").split())
     assert (
-        "`customscript_done` certifies only that the generated outer customScript "
+        "`/var/lib/vbpub/customscript-complete` certifies only that the generated "
+        "outer customScript "
         "returned successfully; it does not prove stage one completed."
     ) in text
     assert (
@@ -467,6 +721,7 @@ def test_readme_does_not_claim_customscript_done_proves_stage_one():
 )
 def test_python_launcher_never_marks_a_failed_bootstrap(
     monkeypatch, tmp_path, exit_expression, exception_type, expected_code,
+    fixed_completion_marker,
 ):
     state_dir = tmp_path / "state"
     state_dir.mkdir()
@@ -475,6 +730,7 @@ def test_python_launcher_never_marks_a_failed_bootstrap(
     marker = Path(bundle["completionMarker"])
     marker.touch()
     _environment, launcher, _token = _materialized_launcher(bundle)
+    launcher = _isolate_provider_glob(launcher, tmp_path)
     source = (
         "from pathlib import Path\n"
         f"Path({str(stage1_marker)!r}).touch()\n"

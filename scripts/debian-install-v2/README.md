@@ -10,15 +10,18 @@ finishes the rest. Full success confirmed live end-to-end 2026-09-09 against
 both starting-disk shapes (see "Case A vs. Case B" below).
 
 Generated customScript bundles carry a 32-hex `attemptToken` replacement anchor
-and advertise `<state_dir>/customscript_done` as their completion marker. The
-bundle is a template, not an attempt: immediately before submission a consumer
-must call `materialize_customscript_attempt`, which replaces the anchor with one
-fresh token. The generated command's outermost launcher refuses the all-zero
-template anchor, clears the marker before the bootstrap download, and writes the
+and advertise the fixed `/var/lib/vbpub/customscript-complete` path as their
+completion marker. The marker is outside the configured `state_dir`; the
+generated launcher receives `state_dir` separately for its stage-one, manifest,
+stage-two, and installer-sentinel evidence. The bundle is a template, not an
+attempt: immediately before submission a consumer must call
+`materialize_customscript_attempt`, which replaces the anchor with one fresh
+token. The generated command's outermost launcher refuses the all-zero template
+anchor, clears the marker before the bootstrap download, and writes the
 materialized attempt token there only after the bootstrap exits successfully.
 A consumer must compare that content; the file's presence alone can belong to
-another attempt. Netcup does this materialization for every wizard or
-file-driven submission.
+another attempt. Netcup does this materialization for every wizard or file-driven
+submission.
 
 A round-7 bundle saved before this change has a random frozen token. The round-8
 consumer accepts either form as an anchor and replaces it with a fresh token for
@@ -26,8 +29,8 @@ each submission, so re-running the saved file is attempt-safe through that
 consumer. Executing such a legacy file directly outside a materializing consumer
 still runs its old frozen token; re-materialize it (or regenerate the bundle)
 instead. New zero-anchor bundles cannot be launched accidentally.
-`customscript_done` certifies only that the generated outer customScript
-returned successfully; it does not prove stage one completed.
+`/var/lib/vbpub/customscript-complete` certifies only that the generated outer
+customScript returned successfully; it does not prove stage one completed.
 `<state_dir>/stage1_done` remains the separate in-guest condition used to resume
 stage two. The installer leaves it after stage-two unit setup and configured
 reboot handling succeed. Neither marker proves stage-two completion.
@@ -666,12 +669,15 @@ rendered unit; the two bundle paths are literal and no glob or symlink
 following is used. v2's existing install guard is unchanged and still refuses
 replay when the marker or a done/success state exists.
 
-That guard cannot protect a rollback to the pre-v2 initial state: its marker
-and done/success state live under `/var/lib` inside the OS state and roll back
-with it. The `stage1_done` marker's lifetime is the current installation
-lifecycle; it is not rollback-stable. C4's deletion of `/root/.vbpub/firstboot.json` and
-`/root/.vbpub/firstboot.started`, which live in `@root` outside every state,
-is what prevents v2's install from replaying on that rollback.
+The caller-facing customScript completion marker is the fixed
+`/var/lib/vbpub/customscript-complete` path, a sibling of
+`install-v2-complete`, and is not derived from the configured `state_dir`.
+A btrfs rollback that replaces an `@os-*` state therefore cannot erase,
+resurrect, or reinterpret that marker. The launcher still receives `state_dir`
+explicitly, so `stage1_done`, `state.json`, `stage2_done`, and
+`stage2_installer_complete` remain state-relative and may legitimately change
+with the selected state. C4's deletion of `/root/.vbpub/firstboot.json` and
+`/root/.vbpub/firstboot.started` remains the separate rollback-replay guard.
 
 Not implemented yet: benchmarking a btrfs root
 (`iobench_raw_unavailable_on_btrfs`), and the installed-host re-benchmark that

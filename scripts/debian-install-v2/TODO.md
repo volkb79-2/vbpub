@@ -187,57 +187,27 @@ by completed state or the fixed installer-only disk-work marker. The third-party
 because it observes only `stage2_done`; it can report success when stage two failed. Moving that poller to the
 installer-only evidence needs its own change and witness.
 
-## OPEN (DIV2-BL-32, 2026-12-22): the advertised completion marker lives under `state_dir`, so a rollback changes its meaning
+## IMPLEMENTED PROJECT-SIDE; CONSUMER DEFAULT PENDING (DIV2-BL-32 / DEC-004, 2026-12-22)
 
-The operator ruled (2026-12-22) that this is an immediate follow-up behind DIV2-BL-31, not part of it: BL-31 is
-being merged for a different reason, and folding a path change into an already-refused commit would widen it and
-move `_refuse_completed_install`'s gross behaviour in the same change that renames the marker.
+**Implemented.** `build_customscript_bundle` now advertises the fixed
+`/var/lib/vbpub/customscript-complete` path, not a child of `state_dir`. The
+generated launcher carries `marker`, `state_dir`, and `attempt_token` as its
+exact AST contract and derives `stage1_done`, `state.json`, `stage2_done`, and
+`stage2_installer_complete` from the explicit `state_dir`. The marker write
+stays after the bootstrap exits; `stage2_done`, the installer sentinel,
+`ExecStartPost`, and `_refuse_completed_install` are unchanged.
 
-**Problem.** BL-31 makes `build_customscript_bundle` advertise `f"{config.state_dir}/customscript_done"`. On a btrfs
-root that path is inside the running `@os-*` state, and this repo says so itself (`README.md:641`): markers
-"live under `/var/lib` inside the OS state and **roll back with it**". A rollback therefore erases or resurrects
-the guard while **nothing errors** — the silent-degrade shape the project forbids. Coupling the external
-poller's lifecycle predicate to rolling data makes it lie at both edges, and no consumer can detect that it has.
+**Witness.** `test_customscript.py` checks the rendered launcher AST and
+models a rollback by renaming the state directory. It proves the fixed marker
+and its token survive while the state-relative files move with the replaced
+state. Both witnesses were observed red against the pre-change head.
 
-**Wanted.** Move the advertised `completionMarker` to a path that genuinely survives a rollback. Write it at the
-same point in the sequence BL-31 round 3 establishes, keep the same cleanup on step/reboot failure, and leave
-`stage2_done`, the installer sentinel, `ExecStartPost` cleanup and `_refuse_completed_install` keyed exactly as
-they are. Replace the `README.md:641` sentence with the new contract and add a witness that a btrfs rollback
-does not change the marker's meaning. Do not widen this into the rollback-side marker story.
-
-**THIS ENTRY AS FIRST WRITTEN CONTRADICTED ITSELF — measured 2026-12-22, resolve before implementing.** It
-cited `INSTALL_COMPLETE_MARKER = "/var/lib/vbpub/install-v2-complete"` (`installer.py:526`) as a
-rollback-surviving precedent on the grounds that `@root` sits outside every state. **`@root` is mounted at
-`/root`, not at `/root/.vbpub`** (`installer.py:6995`, `_BOOTSTRAP_DIR = Path("/root")`), and the marker is
-under **`/var/lib`**, which is in no excluded mount list (`BTRFS_ISO_EXCLUDED_MOUNTS`, `layout_policy.py:145-149`,
-and `_RESERVED_MOUNT_TREES` names only `/var/lib/dpkg`, `/var/lib/apt`, `/var/lib/systemd`, `/var/lib/cloud`)
-and no `@os-*` subvolume. So that marker is inside the OS state and rolls back with it — it is **not** a
-precedent, it is a second instance of the same defect.
-
-**The only paths this repo itself documents as surviving are the two in `@root`:** `README.md:639-647` and
-`docs/DESIGN-GUIDE.md:639-645` both say that C4's deletion of `/root/.vbpub/firstboot.json` and
-`/root/.vbpub/firstboot.started` "live in `@root` outside every state" and are "what prevents v2's install from
-replaying on that rollback". **Caveat to design against, not to assume away:** `@root` is the root user's
-**home** directory, and the marker is written by a process running inside the `@os-*` state during stage one —
-so a marker placed there may not appear where the writer believes, or may not appear at all, depending on which
-subvolume is mounted at `/root` at that moment. **Measure the mount before choosing the path**; do not adopt
-`/root/.vbpub/<marker>` on the strength of the sentence alone. The reader is a `test -f` over ssh as the
-configured user (default `root`, `install-host.py:1226`), so a `0700` `@root` home is readable there; any non-root
-poller would need an explicit grant.
-
-**A correction to an earlier draft of this paragraph, measured after I first wrote it.** I had written that the
-advertised marker "is announced but never consumed by `pre-reinstall.py`, which reads `INSTALL_COMPLETE_MARKER`".
-Both clauses are false: `INSTALL_COMPLETE_MARKER` is a different marker (the installer's own sentinel), and
-`scripts/netcup/pre-reinstall.py` **does** consume the advertised one, twice — it derives the default from it
-(`completion_marker: str = f"{_Config().state_dir}/{CUSTOMSCRIPT_COMPLETE_MARKER}"`) and it pins the rendered
-bundle's marker against a regenerated one (`if bundle["completionMarker"] != regenerated["completionMarker"]`).
-**Consequence for this entry:** the move is not "the provider poller only" — it has a SECOND in-repo consumer
-whose derived default moves with it, and that derivation must take the new path from ONE source. On today's
-`origin/main` (`d039b639f`) that consumer instead hard-codes the literal, so whoever implements DIV2-BL-32 lands
-on top of BL-31's change and must read the merged shape, not either side.
-
-**Also decide, in this entry:** state the new path, its permissions, who writes it, who reads it, and what a
-rollback does to each. A path assertion alone is not a witness; the witness must exercise a rollback.
+**Remaining cross-project seam.** `scripts/netcup/pre-reinstall.py` still
+constructs its `_wizard_argv` default as
+`f"{Config().state_dir}/{CUSTOMSCRIPT_COMPLETE_MARKER}"`. Its actual submission
+paths pass the checked bundle marker, but its producer-equality test must be
+updated to source the fixed path in a separate Netcup-scoped change. That path
+is outside this project-only package's edit scope.
 
 ## IMPLEMENTED, REMOTE GATE PASSED (DIV2-BL-30, 2026-12-14): the ext-only shrink-safety probe DID run on a btrfs root before the fix
 
