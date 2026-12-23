@@ -115,6 +115,14 @@ def test_first_boot_password_redaction_changes_only_the_password_line():
     assert vm_lab_text.redact_first_boot_root_password(source) == expected
 
 
+def test_first_boot_password_redaction_preserves_residue_on_the_sentence_line():
+    raw = ("L" * 4090 + "\r" + SENTENCE + "\n" + PASSWORD + "\n").encode("utf-8")
+    rendered = vm_lab_text.render_serial(raw)
+    expected = rendered.replace(PASSWORD, MARKER, 1)
+    assert vm_lab_text.redact_first_boot_root_password(rendered) == expected
+    assert PASSWORD not in expected
+
+
 def test_first_boot_password_at_the_start_and_end_of_rendered_text_is_redacted():
     source = (
         f"{vm_lab_text.FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n{DUMMY_FIRST_BOOT_PASSWORD}"

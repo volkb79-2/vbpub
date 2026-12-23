@@ -69,7 +69,8 @@ FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER = "[redacted: first-boot root password
 MIN_REPRINTED_PASSWORD_EVIDENCE = 2
 _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE = re.compile(
     rf"(?:(?<=\n)|(?<=\r)|\A){re.escape(FIRST_BOOT_ROOT_PASSWORD_SENTENCE)}"
-    rf"(?P<newline>\r\n|\r|\n)(?P<password>{FIRST_BOOT_ROOT_PASSWORD_SHAPE})(?=\r\n|\r|\n|\Z)"
+    rf"(?P<residue>[^\r\n]*)(?P<newline>\r\n|\r|\n)"
+    rf"(?P<password>{FIRST_BOOT_ROOT_PASSWORD_SHAPE})(?=\r\n|\r|\n|\Z)"
 )
 _FIRST_BOOT_ROOT_PASSWORD_BLOCK_BYTES_RE = re.compile(
     rb"(?:(?<=\n)|(?<=\r)|\A)"
@@ -147,14 +148,16 @@ def render_serial(raw: bytes) -> str:
 def redact_first_boot_root_password(text: str) -> str:
     """Replace the generated first-boot root-password line while preserving every other byte.
 
-    The fixed sentence is anchored at a line start and must be followed immediately by the
-    producer's 12-character ``A-Z0-9`` password line. Bare lines of that shape and the sentence
-    alone are left untouched. ``re.sub`` handles agetty reprinting the block, and the marker
-    makes a second pass idempotent.
+    The fixed sentence is anchored at a line start and must be followed by the producer's
+    12-character ``A-Z0-9`` password line. Serial renderers can leave residue from the overwritten
+    line after the sentence, so that residue is retained rather than treated as text. Bare lines
+    of that shape and the sentence alone are left untouched. ``re.sub`` handles agetty reprinting
+    the block, and the marker makes a second pass idempotent.
     """
     return _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.sub(
         lambda match: (
             FIRST_BOOT_ROOT_PASSWORD_SENTENCE
+            + match.group("residue")
             + match.group("newline")
             + FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
         ),
