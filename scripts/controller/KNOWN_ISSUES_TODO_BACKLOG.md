@@ -6033,8 +6033,16 @@ So "export CTX_ROLE on every launch path" cannot fix this: there IS no launch pa
 
 ## CTL-166 — the `r1-vm-real-commit` remote lane FAILS on `main` for commits that never touch `debian-install-v2`, so a green CTL-163 series shows 20+ FAILs beside it
 
-**State: OPEN (environmental / DIV2-domain). Filed 2026-12-23 by the harness-audit controller
-(CTL-163) so the observation stops living only in an untracked STATE.md.**
+**State: MOVED to the owning project 2026-12-23 as `debian-rollback/DR-197`**, on operator
+instruction ("sounds like a lane that belongs to another project? if so, move it to the owning
+project's backlog"). The lane is declared in `scripts/debian-install-v2/run-gate.toml`
+`[lanes.r1-vm-real-commit]`, i.e. this project's tree, so its regressions belong there — not in the
+controller-instrumentation backlog, where 20 red records read as red against a controller series
+that could not have caused them. This entry is KEPT as the MEASUREMENT of record (the zero-diff
+check is controller-side evidence a DIV2 reader would not otherwise see); the live ticket, with
+the "what is NOT known" and the first-diagnostic step, is DR-197. Original filing note follows.
+**Filed 2026-12-23 by the harness-audit controller (CTL-163) so the observation stopped living only
+in an untracked STATE.md.**
 
 **What is measured.** Between 2026-12-23T12:24Z and 14:00Z the `r1-vm-real-commit` remote lane on
 v1001 recorded **20 FAILs and 8 CANCELLED** against a long list of `main` heads, including

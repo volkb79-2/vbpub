@@ -23,6 +23,13 @@
 # launchers resolve it through `agent_role`, so `-r reviewer` means the same
 # thing on pi, codex and claude. `review` defaults to reviewer and `job` to
 # implementer, so the flag is only needed for `series-reviewer`.
+#   prime                          render a role's PRIME.md from the GENERIC template (CTL-167).
+#                                  A fresh role gets the shared invariants -- no controller above
+#                                  you, the persistence contract, how work is done -- and supplies
+#                                  only its OWN paths via --owns. It NEVER carries an old prime
+#                                  forward: stale programme-era prose is the starting misdirection
+#                                  CTL-163 exists to end. Refuses to overwrite an existing prime
+#                                  without --force.
 #   compact                        ONE call for the whole self-compaction path (claude pane)
 #   state                          persistence-file operations (currently prune STATE.md)
 #   state prune                    plan or atomically apply caller-selected STATE.md sections
@@ -152,6 +159,9 @@ run() { # $1 = script name in this directory; remaining = its argv
 
 case $verb in
   new) run ctl-new.py "$@" ;;
+  # CTL-167: a fresh role gets a GENERIC prime rendered from the shipped template, never an
+  # inherited programme-era PRIME that names a dead main controller.
+  prime) run ctl-prime.py "$@" ;;
   start)
     case $harness in
       pi) run pi-ctl-launch.sh "$@" ;;
