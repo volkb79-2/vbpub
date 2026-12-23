@@ -776,7 +776,9 @@ entries.
 | CIU-254 | A VENDORED ciu cannot find its own project root: `resolve_env_root` only tries `--root-folder` or a walk ABOVE the caller, and a vendored instance's root is BELOW it — so a consumer bundle invoked as documented (`<root>/bin/wp-aio init`, no `cd`) refuses `[no-ciu-root]` | High for any project that VENDORS ciu in its own root (blocks the documented install command) | FIXED IN THIS BRANCH (2026-12-18); S1.1b's vendored anchor (`<venv>/.ciu-root`, or the install root's unique marker child) sits between the flag and the walk at BOTH resolver sites, stale/inert by rule; READER only — no in-tree installer writes the opt-in marker |
 | CIU-256 | CIU-249 carve (c-ii)'s mode-transition sweep is handed `merged.get("services")`, the CIU **configuration** model, which has no top-level `services` key (services are phase entries: `[deploy.phases.phase_1] services = [{path,name,enabled}]`). It is therefore always empty, so no container passes the `service in selected` filter and the sweep removes **every container of the project — including the ones `docker compose up` created and waited healthy seconds earlier**. A mode run's one-shot job is killed before it writes its receipt, so the caller waits out its full timeout | **High — RELEASED DEFECT**: shipped in ciu 7.30.0 (`e3e4e75db`, contained in tag `ciu-v7.30.0`). Blocks EVERY `--mode` run; `wp-aio` is the only estate project with modes, so no wp-aio instance can complete `init`/`configure` on 7.30.0 | **FIXED-gating** (2026-12-18, `685eb85b0`; filed by the `wp-aio` project controller, measured on a published `wp-aio-v0.1.1` root) |
 | CIU-257 | `_detect_physical_repo_root`'s contract-2 fallback (`docker ps --format '{{.Label "devcontainer.local_folder"}}'`) returns a **same-value-for-every-repo_root** answer, so a NATIVE install at a non-mount path silently adopts ANOTHER project's physical root and identity: `get.py install` at `/srv/wp-aio-instance` (host, uid 0, none of this estate's devcontainers involved) generated `PHYSICAL_REPO_ROOT=/home/vb/volkb79-2/vbpub`, `INSTANCE_ID=cmqemn`, `DOCKER_NETWORK_INTERNAL=vbpub-cmqemn-network` — the vbpub COCKPIT's. The stack's hook bind `/wp-aio:ro` would have pointed at the wrong tree and its network would have collided with a RUNNING stack | **High for any native/standalone install**; silent, and it corrupts identity rather than failing | **FIXED-gating** (2026-12-18, `0bd1b13e6`; filed by the `wp-aio` project controller, measured on the HOST while deploying a prod instance) |
-
+| CIU-258 | A `--shard K/N` with N above the candidate inventory produces EMPTY shards that report `status: ok`, so a STRICT `--merge-shards N` campaign can never merge — the failure reads as a crashed run, not a refusal | High for any sharded campaign | OPEN (2026-12-22); `select_mutation_shard` (`assay/src/assay/mutation_store.py:2975-2993`) validates `count` against `MAX_SHARD_COUNT` but NEVER against `len(candidates)`; filed in assay as **B655**. Also a plan-layer half: an empty plan on a `base_source = "request"` lane should WARN naming the resolved base (CIU-258 addendum) |
+| CIU-260 | An empty-stderr decode `or ""` has no EFFECTIVE test, so the failing-command message can silently drop its `stderr:` context | Low behaviourally (the only survivor of the 2026-12-22 R2 campaign) | OPEN (2026-12-23); the covering test `test_error_message_contains_stderr` (`test_ciu_paths_procutil.py:265`) is a FALSE ORACLE — its marker is also inside `cmd_str`, which the message renders unconditionally, so it passes on BOTH mutation arms. Probe `"\nstderr:\n" in msg` distinguishes them (verified) |
+| CIU-261 | `ciu worktree rm --json` on the LEFTOVER-ADOPTION path leaks the cleanup child's raw stdout into the JSON document; the flag that prevents it is only ever exercised on the branch where both mutation arms agree | Moderate (corrupts the single-document JSON contract a consumer parses; also drops the child timeout) | OPEN (2026-12-23); `worktree.py:8975` `**({"json_output": True} if _json_output else {})`; `_run_cleanup_child:2242-2243` takes an UNCAPTURED, untimed `subprocess.run` when false. `_clean_returns` DOES record the kwarg and arm 2 asserts `json_output: False` — the gap is that no leftover test passes `True`, where alone the arms diverge |
 
 The approved milestone decisions and serial package order are in
 [`nyxloom-trove/decisions.md`](nyxloom-trove/decisions.md) and
@@ -9901,3 +9903,112 @@ Recommended: keep `test_error_message_contains_stderr` (it still pins something 
 marker runtime-generated so it is a real oracle, and add the `"\nstderr:\n"` shape assertion.
 **A green that would also pass on the mutant is not a fix — verify by reverting `or ""` to `and ""`
 and watching the new test go RED.**
+
+## CIU-261 — `ciu worktree rm --json` on the leftover-adoption path leaks the cleanup child's raw stdout; no test ever takes the branch that prevents it
+
+**Status:** OPEN (filed 2026-12-23 by the `ciu` project controller from a **SURVIVING R2 MUTANT**, not
+from reading code). Severity: **moderate** — it corrupts the single-document JSON contract on a verb
+whose `--json` output a consumer parses, and it also drops the child timeout. It is the SECOND
+survivor of the 11-candidate R2 campaign (CIU-260 is the first).
+
+**My first draft of this entry was WRONG twice and both corrections are kept below:** I claimed
+"no test observes the kwarg" (they do — `_clean_returns` records it and arm 2 asserts on it), and
+then "the test stubs the seam" (it does not; it drives the real call and observes it correctly). The
+truth is narrower and more useful: **the suite exercises only the branch where both mutation arms
+compute the same value.**
+
+### Measured
+
+R2 lane `ciu`, sha `4af6a7322`, base **`ciu-v7.31.1`**, `--jobs 1`, 2026-12-23T01:59Z.
+Candidate index 9: `ciu/src/ciu/worktree.py`, **lineno 8975**, operator `python:bool-const-flip`,
+`description "True->False"`, `elapsed_seconds 1323.906`, `outcome_bucket: **survived**`,
+`first_failing_test: null`, `tests_completed 7319`, `execution_mode: full`.
+
+Lineno 8975 is the kwarg expansion in the leftover-adoption clean call:
+
+```python
+8970-            rc = _clean_with_primary_identity(
+8971-                Path(clean_plan["primary_ciu_root"]),
+8972-                clean_plan["instance_id"],
+8973-                expected_checkout=Path(clean_plan["expected_checkout"]),
+8974-                yes=yes,
+8975-                **({"json_output": True} if _json_output else {}),
+8976-            )
+```
+
+The `True->False` flip makes the mapping `{"json_output": False}`, so **`--json` is silently dropped
+on this path only** (the dry-run path `_clean_in` is a DIFFERENT function and is unaffected).
+
+### What the mutant actually does — traced, not inferred
+
+`_clean_with_primary_identity` (`worktree.py:7535-7560`) forwards `json_output` to
+`_run_cleanup_child` (`:2238`), whose whole purpose is stated in its first line: *"Run a cleanup child
+while preserving the single-document JSON stdout contract."* Its body:
+
+```python
+2242-    if not json_output:
+2243-        return subprocess.run(argv, cwd=str(cwd), env=env, check=False).returncode
+```
+
+With `json_output=False` the child runs **inheriting the parent's stdout**, so the cleanup child's raw
+output goes straight to the caller's stdout — mixed into the JSON document `worktree rm --json` is
+printing. With the real value (`True`) the child's stdout is CAPTURED and redirected to **stderr**
+(`:2256-2259`), which is exactly what keeps the document parseable.
+
+**Second consequence, same flip:** the JSON arm wraps the child in a timeout
+(`_CLEANUP_CHILD_TIMEOUT_SECONDS`, `:2246`) and synthesises a result on `TimeoutExpired`
+(`:2248-2255`). The `if not json_output` arm has **no timeout at all**, so the mutant also makes this
+path unbounded.
+
+### Why it survived — the suite DOES track this kwarg; it just never exercises the `True` branch
+
+**The seam is recorded faithfully**, which is why this is a coverage gap and not a false oracle. The
+shared test helper `_clean_returns` (`test_ciu_worktree.py:9417`) stands in for
+`ciu clean --identity` and **appends the kwargs it receives**, `json_output` included:
+
+```python
+def clean(primary_ciu_root, instance_id, *, expected_checkout, yes, json_output=False):
+    calls.append({..., "yes": yes, "json_output": json_output})
+```
+
+PKG-19's own arm-2 test, `test_leftover_adoption_cleans_by_identity_then_releases_the_lease`
+(`:9713`), drives the real `remove_document` through the leftover path and **asserts on exactly that
+record** (`:9739-9745`), including `"json_output": False` at `:9744`.
+
+**That assertion is sound, and it is also the reason the mutant lives.** `remove_document` is called at
+`:9734` WITHOUT `json_output`, so the production arm and the mutant arm compute the SAME value
+(`{}` for the `_json_output=False` case, because the ternary returns the empty mapping on both). Measured:
+
+| `_json_output` | production | mutant | differ? |
+|---|---|---|---|
+| `False` | `{}` | `{}` | **no** |
+| `True` | `{"json_output": True}` | `{"json_output": False}` | **yes** |
+
+So the mutant diverges **only** when `_json_output` is truthy — and no leftover-adoption test ever
+passes `json_output=True`. The two calls in the whole suite that do pass it are
+`test_ciu_191_worktree_rm_foreign_identity.py:599` (the DRY-RUN path, `_clean_in`, a different
+function) and `test_ciu_worktree.py:6834` (a failure path that stubs `_clean_in` at `:6800`). Neither
+reaches line 8975 with a truthy flag.
+
+**The lesson is narrower than "the test stubs the seam": the test observes the kwarg correctly and
+still cannot see the bug, because it only ever exercises the one branch where both arms agree.**
+A mutation at a ternary's TRUE arm needs a test that takes the true arm.
+
+### Fix direction
+
+The simplest sufficient fix is a near-copy of the arm-2 test that DOES pass the flag: drive
+`remove_document(..., yes=True, json_output=True, discard_changes=...)` through the leftover path and
+assert `_clean_returns`'s recorded call carries `"json_output": True`. That kills the mutant outright
+(the false arm records `False`, the assertion fails).
+
+**Slightly better, and it pins the behaviour rather than the wiring:** assert the OBSERVABLE contract
+— capture stdout around that same call and assert it parses as exactly ONE JSON document, with the
+cleanup child's chatter on stderr. That covers the stderr redirect at `_run_cleanup_child:2256-2259`,
+which is what the docstring actually promises, and would also catch a future regression that keeps the
+kwarg right but loses the redirect.
+
+Note the timeout half: the `if not json_output` arm (`:2242-2243`) has NO timeout, so a test that
+drives the true branch also pins that the child stays bounded (`_CLEANUP_CHILD_TIMEOUT_SECONDS`).
+
+**Verify RED:** change 8975's `if _json_output` to a literal `False` and watch the new test fail.
+Do NOT verify by deleting the kwarg — that changes two things at once.
