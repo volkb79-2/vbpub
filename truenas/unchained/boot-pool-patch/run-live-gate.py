@@ -945,7 +945,7 @@ def verify_tester_container(
 
 def inspect_tester_container(container_ref: str = TESTER_NAME) -> dict[str, Any] | None:
     inspected = docker_run(
-        ["docker", "inspect", container_ref, "--format", "{{json .}}"],
+        ["docker", "inspect", "--type", "container", container_ref, "--format", "{{json .}}"],
         check=False,
         timeout=TESTER_DOCKER_INSPECT_TIMEOUT_SECONDS,
     )

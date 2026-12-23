@@ -25,6 +25,10 @@
   repeated here.
 
 ### Changed
+- The networked live-gate tester's fixed-name presence and ownership inspection
+  is scoped with `docker inspect --type container`. A same-named image or other
+  Docker object can no longer make cleanup treat an absent tester container as
+  present with foreign ownership.
 - The project lives at `truenas/unchained`; the pre-move `scripts/truenas` path
   is gone, and the docs that describe the current tree, the gates and the
   consumers address the new location. Dated records (`docs/evidence/`, the frozen
