@@ -565,12 +565,16 @@ than one complete block's rendered width follows the seam, vm-lab widens once
 to EOF before emitting text. If the sentinel proof or prefix agreement fails and
 the marked output exposes a password-shaped line or fragment, vm-lab proves the
 cut once from the true log start; without visible password-shaped text it returns
-and caches a bounded plain result. The bounded window is sufficient when the mark
-is at EOF or when the proof exposes enough following text to rule out a straddling
-block. An unchanged marked poll reuses a cached redaction result, so an unfinished
-escape cannot cause repeated fallback reads and renders. A live EOF that exposes
-only the sentence and a strict prefix of the password is shielded until the line
-completes.
+and caches a bounded plain result. Whole-log fallback output contains only marked
+text and its marker, never text that existed solely before the mark; if no producer
+block crosses the mark, the result is plain redaction of the marked text. The
+bounded window is sufficient when the mark is at EOF or when the proof exposes
+enough following text to rule out a straddling block. A marked poll whose log
+identity, mark, and rendered marked text are unchanged reuses the cached redaction
+result, so invisible bytes appended inside an unfinished escape cannot cause
+repeated fallback reads and renders. A live EOF that exposes only the sentence and
+a strict prefix of the password is shielded until the line completes; a prefix
+reprinted after a marked CR is shielded from two characters upward.
 The producer's line-start anchor is preserved, so an indented lookalike is not
 redacted. The
 raw `<state-dir>/serial.log` is not rewritten: it still contains the password,

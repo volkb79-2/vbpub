@@ -1055,14 +1055,13 @@ def test_marked_serial_password_shield_caches_an_unchanged_unfinished_osc(
 def test_marked_serial_password_shield_cache_ignores_invisible_log_growth(
     monkeypatch, tmp_path
 ):
-    raw = (
-        b"old boot output\n" * 30_000
-        + b"\x1b]0;"
-        + b"unfinished-osc" * 20
-    )
+    visible = b"old boot output\n" * 30_000
+    invisible_tail = b"\x1b]0;" + b"unfinished-osc" * 20
     serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
-    serial_log.write_bytes(raw)
+    serial_log.write_bytes(visible)
     mark = make_mark(str(serial_log))
+    with serial_log.open("ab") as output:
+        output.write(invisible_tail)
     cache = vm_lab_text.MarkedSerialRedactionCache()
 
     renders: list[int] = []
