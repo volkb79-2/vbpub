@@ -173,9 +173,9 @@ def test_append_and_insert_before_place_a_new_section(tmp_path):
     # content that is not a section is refused: the verb never invents structure
     bad = content_file(tmp_path, "bad.md", "just a line with no heading\n")
     with __import__("pytest").raises(module.Refusal, match="start with a '## ' heading"):
-        module.plan_state_edit(state, {"insert-before": [("heading-ts:2026-12-16T04:20Z", str(bad))],
+        module.plan_state_edit(state, {"insert-before": [("heading-ts:2026-12-16T04:20Z", str(bad)),],
                                        "remove": [], "pointer": [], "replace": [], "update": [],
-                                       "append": []}, read_cap())
+                                       "update-preamble": [], "append": []}, read_cap())
 
 
 def test_replace_whole_section_keeps_its_heading_out_of_the_callers_file(tmp_path):
@@ -189,3 +189,75 @@ def test_replace_whole_section_keeps_its_heading_out_of_the_callers_file(tmp_pat
     assert "Main is a peer." in plan["after_text"]
     assert "sub-controller of main" not in plan["after_text"]
     assert "uds:/tmp/sock" in plan["archive_text"]
+
+
+def test_update_preamble_repoints_the_role_line_and_archives_it(tmp_path):
+    """THE MEASURED CASE. Every contaminated authority line sits BEFORE the first `## ` section --
+    edge STATE:3 is the whole role statement -- and no section selector can reach it. Without
+    `--update-preamble` the verb could not fix the very line that motivated it."""
+    module = load_module("t9")
+    state = write_state(
+        tmp_path,
+        "# vbpub-edge STATE\n\n"
+        "Updated: 2026-11-26. Role: sub-controller of vbpub-main-controller for tls-edge.\n"
+        "Plan: ../PROGRAM-2026-11-24/PLAN-edge.md (section 0 first). Keep this sentence.\n\n"
+        "## Binding rules\n\n- a rule\n",
+    )
+    new = content_file(
+        tmp_path, "preamble.txt",
+        "Updated: 2026-11-26. Role: tls-edge controller; no controller is above me.\n",
+    )
+    ops = {key: [] for key in module.OPS_KEYS}
+    ops["update-preamble"] = [("Role: sub-controller of vbpub-main-controller", str(new))]
+    plan = module.plan_state_edit(state, ops, read_cap())
+    after = plan["after_text"]
+    assert "no controller is above me" in after
+    assert "sub-controller of vbpub-main-controller" not in after, "the stale role line survived"
+    assert "Keep this sentence." in after, "an adjacent preamble line was lost"
+    assert "- a rule" in after, "a section below the preamble was altered"
+    assert plan["receipt"].count("preamble") >= 1, plan["receipt"]
+    assert "sub-controller of vbpub-main-controller" in plan["archive_text"], \
+        "the superseded preamble was NOT archived"
+    # and the ambiguity rule holds here too
+    dup = write_state(tmp_path / "dup", "Role: one\nRole: one again\n\n## s\n\nx\n")
+    with __import__("pytest").raises(module.Refusal, match="must match EXACTLY ONE"):
+        module.plan_state_edit(dup, {"remove": [], "pointer": [], "replace": [], "update": [],
+                                     "update-preamble": [("Role: one", str(new))],
+                                     "append": [], "insert-before": []}, read_cap())
+
+
+def test_role_resolves_the_base_the_READER_serves(tmp_path):
+    """THE OPERATOR'S EXCLUSIVITY RULE made mechanical: a role applies its own edit from its own
+    seat, without knowing whether its STATE lives in its role directory or a registered session
+    directory. `--role` asks `ctl-compact.compact_write_base`, THE authority -- it does not restate
+    the rule (CTL-170's lesson), so it cannot drift from the reader."""
+    module = load_module("t10")
+    root = tmp_path / "state"
+    (root / "sessions" / "sid1").mkdir(parents=True)
+    (root / "sessions" / "hostobs").mkdir(parents=True)         # deliberately WRONG role dir
+    (root / "sessions" / "index.tsv").write_text("hostobs\tsid1\n", encoding="utf-8")
+    (root / "sessions" / "sid1" / "STATE.md").write_text(
+        "## 2026-12-16T04:20Z a\n\nmain is dead\n", encoding="utf-8")
+    (root / "role-dir-lure").mkdir()
+    base, source = module.prune.ctl_compact.compact_write_base(root, "hostobs")
+    assert base == root / "sessions" / "sid1", (base, source)
+    assert source == "session-index"
+    # and a role with NO session row resolves to its own directory, the control case
+    (root / "plainrole").mkdir()
+    (root / "plainrole" / "STATE.md").write_text("## 2026-12-16T04:20Z a\n\nx\n", encoding="utf-8")
+    base2, source2 = module.prune.ctl_compact.compact_write_base(root, "plainrole")
+    assert base2 == root / "plainrole" and source2 == "role-directory", (base2, source2)
+    # the verb reaches the session dir, not the lure
+    new = content_file(tmp_path, "n.txt", "main is a peer\n")
+    # Capture what the verb actually PLANNED: the receipt names the archive path, which is the base
+    # it resolved. Asserting only `code == 0` would pass even if it had reached the wrong directory.
+    import contextlib
+    import io
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        code = module.main(["--state-dir", str(root), "--role", "hostobs", "--plan",
+                            "--update", "heading-ts:2026-12-16T04:20Z", "main is dead", str(new)])
+    out = buffer.getvalue()
+    assert code == 0, out
+    assert "sessions/sid1/STATE-archive.md" in out, f"the verb did not reach the session dir: {out}"
+    assert "role-dir-lure" not in out

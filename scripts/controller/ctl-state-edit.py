@@ -46,6 +46,11 @@ from typing import Any
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 
+def DEFAULT_STATE_ROOT() -> Path:
+    """`<repo>/.controller-state`, the same default ctl-prime resolves (one convention, not two)."""
+    return SCRIPT_DIR.parent.parent / ".controller-state"
+
+
 def _load_prune_machinery() -> Any:
     """Load `ctl-state-prune.py` by path for its selectors, span finder and atomic writer.
 
@@ -69,7 +74,7 @@ def _load_prune_machinery() -> Any:
 
 prune = _load_prune_machinery()
 # The operation keys, so a caller (and a test) builds the dict in one shape instead of guessing it.
-OPS_KEYS = ("remove", "pointer", "replace", "update", "append", "insert-before")
+OPS_KEYS = ("remove", "pointer", "replace", "update", "update-preamble", "append", "insert-before")
 Refusal = prune.Refusal
 section_spans = prune.section_spans
 pointer_spans = prune._pointer_spans
@@ -194,6 +199,33 @@ def plan_state_edit(state_file: Path, ops: dict[str, list[tuple[str, ...]],], ca
         receipts.append(f"update    {selector}  line {file_line}  "
                         f"{len(new.encode()) - len(span['text'].encode()):+d} B")
 
+    # THE PREAMBLE: the bytes BEFORE the first `## ` section. Every contaminated authority line the
+    # migration measured sits here -- edge STATE:3 "Role: sub-controller of vbpub-main-controller …
+    # Plan: ../PROGRAM-2026-11-24/PLAN-edge.md" is the whole role statement -- and NO section selector
+    # can reach it, so without this operation the verb could not fix the very line that motivated it.
+    for match, content_path in ops["update-preamble"]:
+        first = sections[0]["start"] if sections else len(current)
+        head = current[:first]
+        replacement = _content(content_path, "replacement line").rstrip("\r\n")
+        if "\n" in replacement or "\r" in replacement:
+            raise Refusal(f"an --update-preamble replacement must be ONE line; {content_path} has "
+                          "several (use --replace for a whole section)")
+        lines = head.splitlines(keepends=True)
+        nl = _newline_of(head)
+        hits = [index for index, line in enumerate(lines) if match in line]
+        if len(hits) != 1:
+            raise Refusal(f"--update-preamble --match {match!r} matched {len(hits)} line(s) in the "
+                          "preamble; it must match EXACTLY ONE (an ambiguous edit is refused)")
+        index = hits[0]
+        old_line = lines[index]
+        lines[index] = replacement + (nl if old_line.endswith(("\n", "\r\n")) else "")
+        new_head = "".join(lines)
+        span = {"start": 0, "end": first, "text": head}
+        edits.append({"span": span, "new": new_head, "kind": "update-preamble", "selector": "preamble"})
+        archived.append(head)
+        receipts.append(f"update    preamble  line {index + 1}  "
+                        f"{len(new_head.encode()) - len(head.encode()):+d} B")
+
     for anchor, content_path in ops["append"]:
         body = _content(content_path, "inserted section")
         if not body.lstrip().startswith("## "):
@@ -314,8 +346,17 @@ def build_parser() -> argparse.ArgumentParser:
                      "replace them, update one line inside one, append or insert new ones. It never "
                      "chooses an edit, never invents content and never runs a mechanical pass."),
     )
-    parser.add_argument("--state-dir", required=True, metavar="DIR",
-                        help="controller state directory containing STATE.md")
+    parser.add_argument("--state-dir", metavar="DIR",
+                        help="controller state directory containing STATE.md (the ROLE directory)")
+    # A ROLE APPLIES ITS OWN EDIT FROM ITS OWN SEAT (the operator's exclusivity rule). `--role` asks
+    # the reader's own authority (`ctl-compact.role_base`) for the base it SERVES, so a controller
+    # never has to know, or guess, whether its STATE lives in its role directory or a session
+    # directory -- and a peer editing another role's STATE has to say so explicitly instead of
+    # defaulting into it.
+    parser.add_argument("--role", metavar="ROLE",
+                        help=("resolve the state directory from the reader's rule for this role "
+                              "(session dir when registered, else the role directory); preferred "
+                              "over --state-dir when the role is running its own edit"))
     parser.add_argument("--defaults", default=str(SCRIPT_DIR / ".env.controller"), metavar="PATH",
                         help="committed controller defaults that supply the advisory STATE cap")
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -333,6 +374,10 @@ def build_parser() -> argparse.ArgumentParser:
                         metavar=("SELECTOR", "MATCH", "FILE"),
                         help=("replace the ONE line inside SELECTOR's section that contains MATCH "
                               "with the one line in FILE -- the repointing operation; repeatable"))
+    parser.add_argument("--update-preamble", action="append", nargs=2, default=[],
+                        metavar=("MATCH", "FILE"),
+                        help=("replace the ONE line in the PREAMBLE (before the first '## ') that "
+                              "contains MATCH -- the role/authority line lives there; repeatable"))
     parser.add_argument("--append", action="append", nargs=2, default=[],
                         metavar=("AFTER", "FILE"),
                         help=("insert a new section (FILE must start with a '## ' heading) after the "
@@ -346,12 +391,23 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    state_file = Path(args.state_dir).expanduser() / "STATE.md"
+    if not args.state_dir and not args.role:
+        print("ctl state edit: one of --state-dir (a role directory) or --role is required",
+              file=sys.stderr)
+        return 2
+    if args.role:
+        base, _source = prune.ctl_compact.compact_write_base(
+            Path(args.state_dir).expanduser() if args.state_dir else DEFAULT_STATE_ROOT(),
+            args.role)
+        state_file = base / "STATE.md"
+    else:
+        state_file = Path(args.state_dir).expanduser() / "STATE.md"
     ops: dict[str, list[tuple[str, ...]]] = {
         "remove": [(selector,) for selector in args.remove],
         "pointer": [(selector, text) for selector, text in args.pointer],
         "replace": [(selector, path) for selector, path in args.replace],
         "update": [(selector, match, path) for selector, match, path in args.update],
+        "update-preamble": [(match, path) for match, path in args.update_preamble],
         "append": [(anchor, path) for anchor, path in args.append],
         "insert-before": [(selector, path) for selector, path in args.insert_before],
     }
