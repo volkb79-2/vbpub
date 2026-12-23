@@ -296,11 +296,8 @@ def _marked_text_exposes_password(text: str) -> bool:
 def _password_prefix_evidence_length(text: str, password: str) -> int:
     """Return the longest producer-password prefix exposed at the start of a marked line."""
     for line in text.splitlines():
-        if not line:
-            continue
-        for width in range(min(len(line), len(password)), 1, -1):
-            if line.startswith(password[:width]):
-                return width
+        if len(line) >= MIN_WHOLE_LOG_PASSWORD_EVIDENCE and password.startswith(line):
+            return len(line)
     return 0
 
 
@@ -433,8 +430,6 @@ def _password_reprinted_at_boundary(
     A strict prefix of any length from two through the full password is evidence, so a
     deliberately truncated reprint cannot slip through merely because it missed a threshold.
     """
-    if not (raw_prefix.endswith(b"\r") or raw_suffix.startswith(b"\r")):
-        return None
     first_line, separator, rest = text.partition("\n")
     if not separator or len(first_line) < MIN_WHOLE_LOG_PASSWORD_EVIDENCE:
         return None
@@ -442,9 +437,26 @@ def _password_reprinted_at_boundary(
     for match in _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.finditer(rendered):
         if match.start() >= boundary:
             continue
-        evidence = _password_prefix_evidence_length(first_line, match.group("password"))
-        if evidence:
-            candidates.append((evidence, match))
+        password = match.group("password")
+        if raw_prefix.endswith(b"\r") or raw_suffix.startswith(b"\r"):
+            password_offset = 0
+        else:
+            carriage_return = raw_prefix.rfind(b"\r")
+            if carriage_return < 0:
+                continue
+            overwritten = raw_prefix[carriage_return + 1 :]
+            if not overwritten:
+                continue
+            try:
+                overwritten_text = overwritten.decode("ascii")
+            except UnicodeDecodeError:
+                continue
+            if not password.startswith(overwritten_text):
+                continue
+            password_offset = len(overwritten_text)
+        remaining = password[password_offset:]
+        if len(first_line) >= MIN_WHOLE_LOG_PASSWORD_EVIDENCE and remaining.startswith(first_line):
+            candidates.append((len(first_line), match))
     if not candidates:
         return None
     _evidence, match = max(candidates, key=lambda candidate: (candidate[0], candidate[1].start()))
