@@ -5954,6 +5954,40 @@ So "export CTX_ROLE on every launch path" cannot fix this: there IS no launch pa
 
 **Not this ticket's fix:** widening `resolve_plan_role`'s env fallbacks. There is no third env var to read; the value was never set.
 
+## CTL-166 — the `r1-vm-real-commit` remote lane FAILS on `main` for commits that never touch `debian-install-v2`, so a green CTL-163 series shows 20+ FAILs beside it
+
+**State: OPEN (environmental / DIV2-domain). Filed 2026-12-23 by the harness-audit controller
+(CTL-163) so the observation stops living only in an untracked STATE.md.**
+
+**What is measured.** Between 2026-12-23T12:24Z and 14:00Z the `r1-vm-real-commit` remote lane on
+v1001 recorded **20 FAILs and 8 CANCELLED** against a long list of `main` heads, including
+`5a939c59a` and `1a2b37f2f` — the first of which is CTL-163 step 2, a controller-only commit. Every
+FAIL is in the same place:
+
+`debian_install_v2/tests/test_data_area_vm.py::test_real_*_data_area_on_loop_disk`
+
+failing at `systemctl enable --now vbpub-swap-activate.service` inside `_configure_swap_activation`.
+
+**Why it is filed here rather than attributed to those commits.** `git show --name-only` on the
+failing heads shows **ZERO** `debian-install-v2` lines changed (counted for `5a939c59a` and for
+`1a2b37f2f`). The lane judges `scripts/debian-install-v2/`, i.e. the rollback/DIV2 domain, so its
+verdict says nothing about a diff that never enters that tree. Reading it as "the commit broke the
+lane" is the mistake this ticket exists to prevent: the failure is present on commits this session
+did not author, and on heads far apart.
+
+**What is NOT known.** Whether the failure is a genuine regression in the swap-activation path, a
+stale host state on v1001 (the service from an earlier install), or a fixture problem — this session
+did not investigate it, and must not claim otherwise. Note `debian-install-v2-swap-boot-activation-fix`
+records a BOOT PROOF PASSED 2026-12-15 (all 4 swaps ACTIVE, installer-produced), so the last known
+good state is proven, not assumed.
+
+**Owner:** the rollback/DIV2 controller, not this audit. This session's contribution is the
+MEASUREMENT and the zero-diff check, so the next reader can tell lane noise from a real break.
+
+**Related:** CTL-163 (the series whose heads show the FAILs), the memory entry on a lane judging the
+project dir it names rather than the tree a diff touched.
+
+
 **WHY (1) IS CTL-163's, NOT THIS TICKET'S.** A `<session>/role` declaration has to be READ by
 `resolve_plan_role()`, i.e. inside the hook's role derivation — and CTL-163 replaces the `main`
 fallback in exactly that function (an unconfigured pane must stop silently BE main, and `main`'s

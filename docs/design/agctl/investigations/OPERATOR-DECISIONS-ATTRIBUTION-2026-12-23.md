@@ -41,6 +41,24 @@ those are marked, because the log kept both.
 `estate` is not a resident role. A decision marked `estate` binds every role and belongs in the
 `PROGRAM-*/` template and the controller docs, not in any one project's DECISIONS.
 
+## Durable home for THIS SESSION's binding rules (moved out of the untracked STATE.md 2026-12-23)
+
+`ctl state prune` refused to remove these sections because they held the only live copy of a
+binding rule, which is the correct behaviour. The rules belong here, in a tracked file, not in a
+git-ignored STATE that a `git clean` or a lost volume removes:
+
+1. **This audit session does NOT own `agctl/**` code.** A live `vbpub-agctl` session owns
+   `.controller-state/agctl/` — do not edit it or write its live state.
+2. **Every cap is a TARGET, never a shave.** Move content out with a verb (`ctl compact`'s rotation,
+   `ctl state prune`), or file the gap. Hand-editing bytes to fit a cap is forbidden (operator
+   correction 2026-12-18).
+3. **Enumerate; do not find-and-replace.** The main-role retirement is ~35 code sites and ~40 prose
+   sites, and `plan_path`/`resolve_handoff` are the ONE derivation shared by the reader and the
+   forced-yield allow-list, so read and write move TOGETHER (AGC-43/AGC-71).
+4. **"pushed" is never a status word.** Quote `git ls-remote origin refs/heads/main` plus
+   `git merge-base --is-ancestor <sha> origin/main`. A push that reports "everything up-to-date" or
+   that lands on a moved remote is not evidence that the commit is on `main`.
+
 ## The attribution
 
 A file the mechanical pass wrote as `run-gate.md` was merged into `run_gate.md`: a HYPHENATED
