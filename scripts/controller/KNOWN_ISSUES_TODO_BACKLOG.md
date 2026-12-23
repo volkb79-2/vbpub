@@ -3990,9 +3990,19 @@ agents remembering.
 provider/model, so a keepalive cannot know how long warmth lasts) and CTL-62's remaining per-HOME
 admission clauses. Three separate defects in the same "the mechanical owner is missing" family.
 
-## CTL-133 — `ctl state prune` DELETES the sections it removes and never archives them, while `ctl compact` does: one verb preserves by default, the other destroys by default
+## CTL-133 — `ctl state prune` DELETES the sections it removes and never archives them, while `ctl compact` does: one verb preserves by default, the other destroys by default (FIXED 2026-12-23)
 
-**State:** open, MEASURED 2026-12-18 on my own state file · **Severity:** medium (a verb whose name
+**State:** **FIXED 2026-12-23** (`95b8b9a13`) — the removed WHOLE SECTION TEXT is appended to
+`STATE-archive.md` in the same apply, ARCHIVE FIRST so a failed archive write can never leave the
+text deleted AND unarchived; the archive text is part of the plan id, so `--apply` cannot archive
+one thing and delete another; the `--plan` receipt names the archive path and the section count.
+Witness `test-ctl.sh` asserts both halves (marker ABSENT from STATE.md, PRESENT in
+STATE-archive.md) and is proven to fail without the fix. The operator's rule of 2026-12-23 that
+prompted the fix: *"prune must use explicit override, otherwise forbidden. the controller need to
+actively decide which content to prune/update/archive/... we must not use mechanical stupid actions
+on high level information!"* — the skill now forbids running it mechanically, plan-first, section
+decisions made by the controller.
+**Originally:** open, MEASURED 2026-12-18 on my own state file · **Severity:** medium (a verb whose name
 says "prune" reads as housekeeping, and a caller who trusts it loses the exact text with no recovery
 short of an unpruned copy) · **Owner:** controller · **Links:** `ctl-state-prune.py:1-8` (the docstring
 names removal, atomicity, selectors — and never mentions an archive), `ctl-compact.py` (whose rotation
