@@ -54,10 +54,12 @@ every prompt until the first interactive root login. Every vm-lab EMIT path (`co
 `console wait-for-text`, serial matches searched by `wait_serial`/`press_until`, and
 `GuestError.serial_tail`) redacts a first-boot password block that is visible in the window it
 reads: the password line after the fixed sentence is replaced with
-`[redacted: first-boot root password]`. A marked read reads at most 8,256 bytes before the mark
-(the 8,192-byte context plus 64 bytes for `_safe_render_start`'s look-behind), renders that window,
-and joins it to the already-rendered marked text as one stream. The ordinary line-anchored redactor
-then sees a complete sentence/password block split at the mark exactly as it sees an unmarked block.
+`[redacted: first-boot root password]`. A marked read reads at most 8,384 bytes across the mark
+(8,192 bytes of head context, 64 bytes for `_safe_render_start`'s look-behind, and 128 bytes of
+seam slack), and renders that window exactly once. The ordinary line-anchored redactor then sees
+a complete sentence/password block split at the mark exactly as it sees an unmarked block;
+separately rendered pre-mark and marked strings are never glued, so a seam at a space, CR or
+escape cannot erase the sentence or password boundary.
 Leading spaces remain significant, matching the producer and the redactor's line-start anchor.
 It does not rewrite `<state-dir>/serial.log`, which remains raw evidence and must be kept like a
 password.
@@ -197,9 +199,9 @@ Semantics:
   `send_sequence` on a short-lived `QmpClient`.
 - **`serial_mark` / `wait_serial`**: `serial_mark()` is `make_mark(serial.log)` (offset, inode, head
   and tail hashes: truncate-and-regrow is caught); `wait_serial` polls `read_serial(serial.log,
-  mark=since)`, rendered by `serialtext.render`; a bounded pre-mark window is rendered and joined
-  to that marked text so the ordinary redactor can replace a first-boot password block whose
-  sentence crosses the mark. Each remaining rendered line is searched with the caller's pattern
+  mark=since)`, rendered by `serialtext.render`; one bounded 8,384-byte window across the mark
+  lets the ordinary redactor replace a first-boot password block whose sentence crosses the mark.
+  Each remaining rendered line is searched with the caller's pattern
   unchanged (a match cannot cross lines). A stale mark becomes `GuestError`. No local ANSI handling.
 - **`serial_write`** raises `SerialInputUnavailable` unless `runner.json` has `serial_console: true`
   (only then does `serial.sock` exist), then connects via `unix_socket_client_path`, writes, closes.
