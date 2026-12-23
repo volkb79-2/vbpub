@@ -1404,6 +1404,7 @@ def test_cleanup_failed_start_attempts_force_cleanup_when_initial_inspect_is_mal
         json.dumps({"State": []}),
         json.dumps({"State": {"Running": "yes"}}),
         json.dumps([]),
+        _state_json(True),  # r11 regression payload: the initial full inspect returned State only.
     ],
 )
 def test_cleanup_failed_start_attempts_force_cleanup_when_initial_inspect_wrong_shape(
@@ -1413,7 +1414,7 @@ def test_cleanup_failed_start_attempts_force_cleanup_when_initial_inspect_wrong_
         monkeypatch, tmp_path, _FakeInspect(0, payload)
     )
     assert "indeterminate" in result
-    assert "State.Running" in result
+    assert "wrong shape at State.Running" in result
 
 
 def test_cleanup_failed_start_reports_an_initial_stopped_container_removal_error(
