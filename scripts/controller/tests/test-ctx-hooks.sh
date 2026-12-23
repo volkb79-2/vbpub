@@ -789,6 +789,33 @@ run "$ROOT/no-derived-role.out" session-start "$MAIN_JSON" --state-dir "$NO_DERI
 not_contains 'brand-new (vbpub-brand-new)' 'a role without STATE.md is not called a controller' "$ROOT/no-derived-role.out"
 not_contains 'DERIVED PROJECT CONTROLLER roles' 'no derived controller line is emitted without a qualifying STATE.md' \
   "$ROOT/no-derived-role.out"
+# CTL-169: A NEWEST-FIRST (PREPENDED) HANDOVER. Every fixture above APPENDS (#1 then #2), so none of
+# them could tell "highest numbered" from "last in the file" -- which is exactly how the hook and the
+# reader came to answer DIFFERENTLY for a real prepended handover (measured on
+# `.controller-state/harness-audit/HANDOFF.md`: #10 newest-first, the hook announced #2).
+mkdir -p "$ROOT/state-ro3/main"
+cat > "$ROOT/state-ro3/main/HANDOFF.md" <<'MD'
+## RESUME HERE #9 (newest, prepended)
+FIRST ACTION: none
+READ FIRST: (1) docs/PREPEND-NEWEST-MARKER.md
+## RESUME HERE #1 (oldest, at the bottom of the file)
+FIRST ACTION: none
+READ FIRST: (1) docs/PREPEND-OLDEST-MARKER.md
+MD
+CTX_ROLE='main' PI_CTL_NAME='' run "$ROOT/ro-pre.out" session-start "$MAIN_JSON" --state-dir "$ROOT/state-ro3" --extract "$BIN/fake-extract"
+contains "$ROOT/ro-pre.out" 'PREPEND-NEWEST-MARKER' 'the HIGHEST-numbered block is used, not the last one in the file'
+contains "$ROOT/ro-pre.out" 'RESUME HERE #9' 'the output names the newest block it was taken from'
+not_contains 'PREPEND-OLDEST-MARKER' 'the oldest block is never used in a newest-first handover' "$ROOT/ro-pre.out"
+# ... and the READER agrees with the HOOK on the same file. The two must not answer differently:
+# that disagreement is the whole defect. `resume-read.sh`'s own selection is the reference.
+REAL_READER=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/resume-read.sh
+[[ -x $REAL_READER ]] || fail "CTL-169: the real reader is missing at $REAL_READER (the check would be vacuous)"
+reader_out=$(RESUME_READ_STATE="$ROOT/state-ro3" RESUME_READ_REPO="$ROOT/repo" bash "$REAL_READER" main 2>&1)
+if [[ $reader_out == *PREPEND-NEWEST-MARKER* && $reader_out != *PREPEND-OLDEST-MARKER* ]]; then
+  pass "CTL-169: the reader serves the newest block too (hook and reader agree)"
+else
+  fail "CTL-169: the reader did not serve ONLY the newest block of a prepended handover"
+fi
 mkdir -p "$ROOT/state-ro2/main"
 printf '## RESUME HERE #3 (no list here)\nFIRST ACTION: none\n' > "$ROOT/state-ro2/main/HANDOFF.md"
 # Same reason as the `state-ro` fixture above: this handover is MAIN's, so the session states its

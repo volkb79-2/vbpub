@@ -304,6 +304,9 @@ MANUAL = (
 )
 
 RESUME_RE = re.compile(r"^## RESUME HERE #\d+", re.MULTILINE)
+# CTL-169: the NUMBER of a block heading, so the selection above can take the highest rather than
+# the last. Narrow on purpose: only the digits are captured, the rest of the heading is untouched.
+RESUME_BLOCK_RE = re.compile(r"^## RESUME HERE #(\d+)")
 # A line that starts a new labelled section of a handover block ("AFTER A RESTART ...:").
 SECTION_RE = re.compile(r"^(?:[A-Z][A-Z0-9 ()/,'-]{2,}:|\(#\d+|## )")
 # The readback marker the extract cuts the next build at. TWO shapes, because nyxloom writes
@@ -1511,7 +1514,22 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None,
                 handle.seek(max(0, size - HANDOFF_TAIL_BYTES))
                 text = handle.read().decode("utf-8", "replace")
             heads = list(RESUME_RE.finditer(text))
-            block = text[heads[-1].start():] if heads else ""
+            # THE HIGHEST-NUMBERED BLOCK, NOT THE LAST ONE IN THE FILE (CTL-169). `heads[-1]` is the
+            # newest block only in a handover that APPENDS. This estate PREPENDS (newest first): the
+            # reader `resume-read.sh:resume_block` selects the highest `#N` and says so in its own
+            # comment ("a handover that lists newest-first is as legitimate as one that appends"),
+            # so the two readers answered DIFFERENTLY for the same file. MEASURED on this session
+            # 2026-12-23: `.controller-state/harness-audit/HANDOFF.md` holds #10 newest-first, and
+            # this line handed the pane "## RESUME HERE #2" -- a block from that morning -- while
+            # `resume-read.sh harness-audit` served #10. A successor following the hook's own
+            # read order starts from the OLDEST handover it has.
+            numbered: list[tuple[int, re.Match[str]]] = []
+            for head in heads:
+                number = RESUME_BLOCK_RE.match(head.group(0))
+                if number is not None:
+                    numbered.append((int(number.group(1)), head))
+            chosen = max(numbered)[1] if numbered else (heads[-1] if heads else None)
+            block = text[chosen.start():] if chosen is not None else ""
     except Exception:
         block = ""
     lines = block.splitlines()
