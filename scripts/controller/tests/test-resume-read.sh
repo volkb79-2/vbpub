@@ -62,7 +62,7 @@ MD
   for n in $(seq 1 60); do printf 'S8-LINE-%d\n' "$n"; done
   printf '## 9. After\nNINE-MARKER\n'
 } > "$PROG/PROGRAM.md"
-printf '## A first\nA-BODY\n## B second\nB-BODY\n## C third\nC-BODY\n## D fourth\nD-BODY\n' > "$STATE/operator-decisions.md"
+printf '## A first\nA-BODY\n## B second\nB-BODY\n## C third\nC-BODY\n## D fourth\nD-BODY\n' > "$STATE/main/DECISIONS-FROZEN-ARCHIVE.md"
 printf 'STATE-PLATFORM-MARKER\n' > "$STATE/platform/STATE.md"
 printf 'STATE-CORE-MARKER\n' > "$STATE/core/STATE.md"
 cat > "$STATE/platform/HANDOFF.md" <<'MD'

@@ -352,24 +352,26 @@ ENTRY_DATE = re.compile(r"\b(20[0-9]{2}-[01][0-9]-[0-3][0-9])\b")
 
 
 def decision_roots():
-    """(role, base) for the main controller and every derived role: the same path the reader
-    prints, resolved by `role_roots`.
+    """(role, base) for every role whose READ prints `<base>/DECISIONS.md` -- the file the D-rules
+    may threshold, because measuring anything else is the CTL-164/AGC-71 defect.
 
-    ONE NAMED EXCEPTION (CTL-163): `main`'s decision surface is still the state root's
-    `operator-decisions.md`, because `resume-read.sh read_main` still prints that file
-    (`:475`) and whether it moves to `<state>/main/DECISIONS.md` -- or stays an ESTATE-WIDE
-    reference -- is an OPEN OPERATOR DECISION (CTL-163 item 3). Reporting a threshold on
-    `<state>/main/DECISIONS.md` while the reader prints the root file would measure something
-    nobody reads, the exact fault CTL-164/AGC-71/T4 exist to prevent. So main's base is pinned
-    to what the READER prints until that decision is made, NOT to `role_base`'s new answer.
+    CTL-163 (operator decision 2026-12-23): the state ROOT's `operator-decisions.md` was an
+    ESTATE-WIDE log from the main-controller era (measured: 123 sections, ~14 projects), so it is
+    FROZEN at `<state>/main/DECISIONS-FROZEN-ARCHIVE.md` and a NEW main writes its own
+    `<state>/main/DECISIONS.md`. That file is not thresholded YET, and the reason is a FACT rather
+    than an exception written here: main's read still takes the old slice lineup, which carries no
+    `decision_file` slice (see `slice_lineup` in `ctl-compact.py`), so no effective cap exists to
+    compare against. The membership test asks the ONE authority instead of naming `main`, so when
+    CTL-163's read-shape slice gives main the topic lineup, D1 starts measuring it here with no
+    further edit. The FROZEN archive is a different file name and is never a D1 subject.
     """
     roots = []
-    for role, base, source in role_roots():
-        if role == "main":
-            roots.append((role, state_dir))
-        else:
+    for role, base, _source in role_roots():
+        if not os.path.isdir(base):
+            continue
+        if authority is None or "decision_file" in authority.slice_lineup(role, True):
             roots.append((role, base))
-    return [(role, base) for role, base in roots if os.path.isdir(base)]
+    return roots
 
 
 def decision_budget(topic):
@@ -377,12 +379,12 @@ def decision_budget(topic):
 
     A topic's read prints DECISIONS.md and spends `RESUME_READ_CAP_DECISION_FILE` of the budget, so
     the EFFECTIVE (scaled) cap is the threshold - measured 2026-12-18: 3,500 of a declared 4,000 on
-    a role that HAS the file. MAIN's read prints `operator-decisions.md` instead, so no effective
-    cap exists for main's file; the DECLARED value is then named AS DECLARED rather than dressed up
-    as a read cap.
+    a role that HAS the file.
+
+    CTL-163 removed the `main` special case: main's OWN decisions are now `<state>/main/DECISIONS.md`,
+    a topic file like any other, so NO role uses the "declared cap" return any more. The branch that
+    produced it went with the root file (now `DECISIONS-FROZEN-ARCHIVE.md`, frozen and NOT measured).
     """
-    if topic == "main":
-        return DECISION_BUDGET_BYTES, "declared cap (main's read slices operator-decisions.md)"
     return effective_cap("decision_file", topic, True), "effective (scaled) cap for this role"
 
 
@@ -419,6 +421,9 @@ def decision_entries(data):
 
 @section("D1-D3")
 def decision_rules():
+    # A topic's decision file is `<base>/DECISIONS.md`. `main` resolves through `role_base` too, so
+    # its live file is `<state>/main/DECISIONS.md`; its FROZEN archive (`DECISIONS-FROZEN-ARCHIVE.md`)
+    # is deliberately NOT measured -- it is history, and a cap finding on history is noise.
     for topic, root in decision_roots():
         decisions = os.path.join(root, DECISION_FILE)
         data = read(decisions)

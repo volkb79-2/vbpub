@@ -472,7 +472,13 @@ read_main() {
     resume_block "$state/main/HANDOFF.md"
   fi
   section8_tail "$state/$PROGRAM/PROGRAM.md"
-  last_sections "$state/operator-decisions.md" 3
+  # CTL-163 (operator decision 2026-12-23): main's decisions are its OWN, beside its STATE.md. The
+  # 152 KB root `operator-decisions.md` was an ESTATE-WIDE operator log from the main-controller era
+  # (measured: 123 sections spanning ~14 projects), so a NEW main writes `<state>/main/DECISIONS.md`
+  # and never inherits that contamination. The old file is frozen history at
+  # `<state>/main/DECISIONS-FROZEN-ARCHIVE.md`; it is still printed because there is no live main
+  # today and the frozen records are the only decision surface that exists for it.
+  last_sections "$state/main/DECISIONS-FROZEN-ARCHIVE.md" 3
   git_slices
 }
 

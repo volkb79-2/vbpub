@@ -356,14 +356,18 @@ hyg; has 'P3 state/agctl/HANDOFF\.md: .*newest RESUME HERE #1 block.*> effective
   'the newest HANDOFF block (effective), never the whole file (declared), is measured'
 { printf '## RESUME HERE #1\n'; n_bytes 3300; } > "$S/agctl/HANDOFF.md"
 hyg; lacks 'P3' 'a HANDOFF block inside its cap is silent'
-# MAIN's D1 threshold is the DECLARED decision cap, named AS DECLARED (its read slices
-# operator-decisions.md, not DECISIONS.md). It must NOT be reported as "unknown": `read_caps` carries
-# only the required keys, so the value comes from the geometry config.
-n_bytes 5000 > "$S/DECISIONS.md"
-hyg; has 'D1 state/DECISIONS\.md: .*threshold 4000 B, declared cap' \
-  'main D1 uses the declared cap and says so'
-n_bytes 3900 > "$S/DECISIONS.md"
-hyg; lacks 'D1' 'a main decision file inside the declared cap is silent'
+# CTL-163 (operator decision 2026-12-23): main's decisions are its OWN, at `<state>/main/DECISIONS.md`;
+# the estate-wide root `operator-decisions.md` is frozen (`DECISIONS-FROZEN-ARCHIVE.md`), not live.
+# D1 does NOT threshold either yet, and the reason is a FACT: main's read still takes the OLD slice
+# lineup (no `decision_file` slice), so no effective cap exists to compare against. The checker asks
+# the authority for that (`authority.slice_lineup`), so the day main's read shape becomes a topic's
+# D1 measures this file with no edit here. This assertion pins the CURRENT truth, with the frozen
+# archive and the old root file both silent, so the pair cannot pass by measuring a file nobody reads.
+mkdir -p "$S/main"; printf 'x\n' > "$S/main/STATE.md"
+n_bytes 9000 > "$S/main/DECISIONS.md"
+n_bytes 9000 > "$S/DECISIONS-FROZEN-ARCHIVE.md"
+hyg; lacks 'D1 state/main/DECISIONS\.md' 'main own decisions: no cap while main keeps the old read shape'
+lacks 'D1 state/DECISIONS-FROZEN-ARCHIVE\.md' 'the frozen archive is NEVER thresholded'
 
 # --- T4: hygiene resolves the SAME file the reader prints (AGC-71/D4) ------------------------------
 # The measured defect: hygiene reported `.controller-state/cmru/STATE.md` at 144,558 B while
