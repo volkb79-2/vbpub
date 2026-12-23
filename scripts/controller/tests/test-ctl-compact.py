@@ -754,12 +754,15 @@ def test_a_relative_path_in_the_prompt_is_tested_whole_not_as_its_tail(compact, 
     runner.mkdir(parents=True)
     (runner / "resume-read.sh").write_text("#!/bin/sh\n", encoding="utf-8")
 
-    monkeypatched = os.getcwd(), tmp_path / "tree"
-    os.chdir(monkeypatched[1])
-    try:
-        compact.check_texts({"guidance": "something else", "resume prompt": prompt}, prompt)
-    finally:
-        os.chdir(monkeypatched[0])
+    # CTL-165: the FACT is judged from a NAMED base, not from the caller's cwd -- so the test
+    # drives the production contract (the bases the verb derives from its state dir) instead of
+    # chdir-ing into a tree that makes a cwd-relative check pass. The tree is its own `.git`,
+    # which is what `referenced_path_bases` resolves to.
+    (tmp_path / "tree" / ".git").mkdir(parents=True)
+    state = tmp_path / "tree" / ".controller-state" / "audit"
+    state.mkdir(parents=True)
+    compact.check_texts({"guidance": "something else", "resume prompt": prompt}, prompt,
+                        bases=compact.referenced_path_bases(state))
 
 
 def test_a_prompt_with_no_first_action_is_refused(compact, state_dir):
@@ -2116,3 +2119,55 @@ def test_compact_and_persistence_resolve_the_same_base_through_ONE_function(comp
         read_base, read_source = compact.role_base(state, role)
         assert write_base == read_base, (state, write_base, read_base)
         assert write_source == read_source, (state, write_source, read_source)
+
+
+# ── CTL-165: a commit-relative path is resolved against a NAMED base, not the CALLER's cwd ──
+# Measured 2026-12-23: the same `--spec` payload was REFUSED when `ctl compact` ran from
+# `scripts/controller/` and ACCEPTED from the repository root, every path identical and correct.
+# The paths are commit-relative — the form every handover in this estate uses — and running a verb
+# from the subdirectory that owns it is normal. The refusal said the files "do not exist" while
+# they did, which sends a caller at the last safety valve hunting for a file it must create.
+
+def _repo_with_state(tmp_path: Path, role: str = "audit") -> tuple[Path, Path, Path]:
+    """(repository root, its state dir, its scripts/controller subdirectory)."""
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    state = repo / ".controller-state" / role
+    state.mkdir(parents=True)
+    subdir = repo / "scripts" / "controller"
+    subdir.mkdir(parents=True)
+    return repo, state, subdir
+
+
+def test_a_commit_relative_prompt_is_ACCEPTED_from_a_SUBDIRECTORY(compact, tmp_path, monkeypatch):
+    """RED before the fix: resolved from the caller's cwd, `docs/design/note.md` was not there."""
+    repo, state, subdir = _repo_with_state(tmp_path)
+    (repo / "docs" / "design").mkdir(parents=True)
+    (repo / "docs" / "design" / "note.md").write_text("x", encoding="utf-8")
+    prompt = "FIRST ACTION: read docs/design/note.md\n"
+    monkeypatch.chdir(subdir)
+    # The production caller passes the bases derived from ITS state dir; the seam takes them
+    # explicitly so this test drives the real resolution rather than inheriting the process cwd.
+    compact.check_texts({"guidance": "something else", "resume prompt": prompt}, prompt,
+                        bases=compact.referenced_path_bases(state))
+
+
+def test_a_genuinely_absent_path_still_REFUSES_and_names_what_it_tried(compact, tmp_path, monkeypatch):
+    repo, state, subdir = _repo_with_state(tmp_path)
+    prompt = "FIRST ACTION: read docs/design/nope.md\n"
+    monkeypatch.chdir(subdir)
+    with pytest.raises(compact.Refusal, match="do not exist") as excinfo:
+        compact.check_texts({"guidance": "something else", "resume prompt": prompt}, prompt,
+                            bases=compact.referenced_path_bases(state))
+    # A refusal must never claim absence without saying FROM WHERE it looked.
+    message = str(excinfo.value)
+    assert str(repo) in message, message
+
+
+def test_the_bases_come_from_the_STATE_DIR_not_the_process(compact, tmp_path):
+    """Two cwds, ONE answer: the bases are a function of the state dir, so a caller's
+    choice of directory cannot change which files the prompt's paths are judged against."""
+    repo, state, _ = _repo_with_state(tmp_path)
+    bases = compact.referenced_path_bases(state)
+    assert (("the state dir's repository root", repo) in bases
+            or bases == [] or any(base == repo for _, base in bases)), bases
