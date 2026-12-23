@@ -1398,15 +1398,28 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     # already resolved it through `role_base`). Writing to `--state-dir` directly is how a
     # compaction persisted a handover its successor never read.
     #
-    # A CALLER WHO NAMES THE SESSION DIRECTORY ITSELF KEEPS IT: `role_base`'s "state-dir" answer
-    # means the caller already resolved the read, so its choice stands rather than being re-derived
-    # (a re-derivation would have to guess which role that directory belongs to).
+    # NO FALLBACK IS NEEDED for a caller who already names the session directory: `role_base` maps
+    # a session directory back to its role through `sessions/index.tsv` and returns THAT directory
+    # ("session-index"), so the caller's choice is the answer by construction. A `write_base_source
+    # == "state-dir"` answer only exists for an EMPTY role, where `role_base` already returns
+    # `state_dir` verbatim -- which is why an explicit fallback here was dead code.
     write_role, write_role_source = (args.role, "--role") if args.role else derive_role(state_dir)
     write_base, write_base_source = compact_write_base(state_dir, write_role)
-    if write_base_source == "state-dir":
-        write_base = state_dir
     if not os.access(write_base, os.W_OK):
         raise Refusal(f"the directory holding this role's files is not writable: {write_base}")
+    # A CALLER THAT RELIED ON THE OLD PLACEMENT IS TOLD, not migrated silently (CTL-164). Before
+    # the fix these files landed in `--state-dir`; now they land where the reader opens them. For a
+    # role with no index row the two are the same directory and nothing changes. For one WITH a row
+    # they differ, and a caller going by the old receipt would go on looking in the frozen copy --
+    # so the fact is stated here, on stderr, before anything is written.
+    if write_base.resolve() != state_dir.resolve():
+        print(
+            f"ctl compact: this role's files are the READER's, so they land in {write_base} "
+            f"({write_base_source}), NOT in --state-dir {state_dir} -- the reader "
+            f"(resume-read.sh) opens the {write_base_source} copy, and writing the other one would "
+            "leave a successor reading a handover nobody wrote (CTL-164)",
+            file=sys.stderr,
+        )
     # Every target is resolved, checked and distinct BEFORE the pane preflight and before any
     # write: a redirected write is a caller-mistake refusal (exit 2), not a pane state (exit 3),
     # and it must not depend on a live tmux server to be caught.
