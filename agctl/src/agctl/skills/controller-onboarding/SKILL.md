@@ -66,14 +66,30 @@ Then fill in the new `STATE.md`: what this role is for, what it owns and what it
 first coherent result plus the evidence that will show it is done. A primer with no stated scope is
 generic on purpose, not complete.
 
-## 2b. Recover what the state files compressed away — the last session's own prose
+## 2b. Recover what the state files compressed away — AND RECONCILE IT
 
-`STATE.md` and the handover block are the AUTHORITY, but they are lossy on purpose: they compress a
-whole session into a few kilobyte. What they drop is exactly what a successor flounders on — what
-was mid-flight when the session stopped, why a decision was made, and what was tried and abandoned.
-`nyxloom-harness extract` recovers a few KB of that prose. Read it AFTER the state files, as a
-supplement: **the state files win wherever they disagree**, because they were written deliberately
-and the prose was not.
+`STATE.md` and the handover block are lossy on purpose: they compress a whole session into a few
+kilobyte. What they drop is exactly what a successor flounders on — what was mid-flight when the
+session stopped, why a decision was made, and what was tried and abandoned. `nyxloom-harness extract`
+recovers a few KB of that prose.
+
+**WHY IT IS READ: to DETECT INCONSISTENCIES.** Do not treat the prose as commentary on state you
+already trust. Treat it as a SECOND INDEPENDENT ACCOUNT of the same session, and your job is to
+compare them. **There is no "the state files win".** Where the two disagree, one of them is WRONG,
+and finding out which is the point of reading both:
+
+- prose says X is done and state says X is in flight (or the reverse);
+- prose says a decision was made that state never recorded;
+- state carries a rule the prose shows was superseded, or a path the prose shows was moved;
+- prose names a committed sha, a gate verdict or a lane the state omits entirely.
+
+Such a disagreement is a **controller/persistence defect, not an editorial style** — the state files
+are the thing a successor acts on, so a wrong one misdirects it. **Triage it, do not paper over it:**
+resolve it from the evidence the prose cites (a commit, a gate verdict, a run receipt), then write
+the RESOLVED fact into the state with the verb that owns it, and say which of the two was wrong.
+Never "merge" the two accounts by picking the more recent-sounding sentence.
+
+Extract a bounded slice:
 
 Find the last session's transcript, then extract a bounded slice:
 
@@ -97,16 +113,17 @@ Two limits worth knowing before you blame the transcript: `--successor-brief` an
 `--preset readback` **refuse codex** ("does not support 'codex' yet"), while the plain prose form
 above reads codex fine — so a codex session is recoverable, just not by the presets.
 
-**Fold what still matters into ONE handover block** with `ctl handoff --block-file` — never paste
-the extract wholesale, and never let it overwrite a state file. Its job is to tell you why the
-persisted state reads as it does, not to become new state.
+**Fold what you CONCLUDED into ONE handover block** with `ctl handoff --block-file` — never paste
+the extract wholesale, and never let it overwrite a state file. The block carries (1) the
+RECONCILIATION: which facts you checked, which of the two accounts was wrong, and what you resolved
+it to; and (2) what still matters from the prose. It must not restate the extract.
 
 ## 3. Say what you concluded, then proceed
 
 Open with two lines — the role, and whether you resumed or created it — then start work. That
 statement is what lets the operator correct you immediately, and it is cheap. Never open by
-restating a plan you inferred; a prime and a STATE that disagree are usually a stale prime, and the
-estate's own files are the authority.
+restating a plan you inferred; a prime and a STATE that disagree are a DEFECT to reconcile (§2b),
+not two opinions to arbitrate.
 
 ## Rules that bind regardless of role
 
@@ -115,9 +132,17 @@ estate's own files are the authority.
 - **The reader decides where the files are, and `ctl session` prints that decision.** Do not invent
   a path: if you are about to write `STATE.md`, `HANDOFF.md`, `DECISIONS.md` or `plan.yaml`, write
   where the verb said, because that is where `resume-read.sh` and `ctl compact` will read and write.
+- **A disagreement between any two persistence files is a DEFECT, never a "winner".** State vs
+  handover, prime vs STATE, plan vs STATE, or state vs the extract — reconcile it from evidence and
+  fix the wrong one. Choosing the newer-sounding side is the defect this estate keeps re-shipping.
 - **Never hand-edit persistence files.** `ctl compact` writes handover + state + prompt in one call;
   `ctl handoff --block-file` prepends one block; `ctl decisions archive <ID>` rotates one entry.
   A hand rewrite (`>{ }`, `tail -n +2`) has already chopped blocks and half-written handovers.
+- **`ctl state prune` is DESTRUCTIVE and must never be run mechanically.** It DELETES the sections it
+  removes and **archives nothing** (CTL-133: `ctl compact` preserves, `prune` destroys). Use it ONLY
+  as an explicit, deliberate override after YOU have decided section by section which content to
+  prune, archive, relocate or keep — and read the `--plan` receipt before applying it. High-level
+  information is not housekeeping: no automatic or bulk "get under the cap" pass is acceptable.
 - **Caps are advisory.** Move content out with a verb, never shave bytes by hand.
 - **"Pushed" is never a status word.** Quote `git ls-remote origin refs/heads/main` and `git
   merge-base --is-ancestor <sha> origin/main`.
