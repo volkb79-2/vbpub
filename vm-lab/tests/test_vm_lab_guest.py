@@ -526,6 +526,29 @@ def test_guest_error_serial_tail_redacts_the_password_without_rewriting_the_log(
     assert lab.machine.serial_log.read_bytes() == before
 
 
+def test_guest_error_serial_tail_keeps_the_whole_password_block_before_its_slice(lab: Lab):
+    PASSWORD = "ABCDEFGHIJKL"
+    # The password line ends 4085 bytes before EOF, in the band where the old raw-read margin
+    # starts one byte inside the fixed sentence. CR overwrites keep the rendered suffix short.
+    serial_bytes = (
+        f"filler\n{FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\n{PASSWORD}\n".encode("utf-8")
+        + b"\rx" * 2042
+        + b"\r"
+    )
+    lab.machine.serial_log.write_bytes(serial_bytes)
+    before = lab.machine.serial_log.read_bytes()
+    lab.guest.close()
+
+    with pytest.raises(vm_guest.GuestError, match="guest session is closed") as raised:
+        lab.guest.run("true")
+
+    message = str(raised.value)
+    for length in range(len(PASSWORD), 1, -1):
+        assert PASSWORD[-length:] not in message
+    assert FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER in message
+    assert lab.machine.serial_log.read_bytes() == before
+
+
 def test_guest_serial_matching_uses_the_redacted_block_not_the_password(lab: Lab):
     password = "ABCDEFGHIJKL"
     mark = lab.guest.serial_mark()
