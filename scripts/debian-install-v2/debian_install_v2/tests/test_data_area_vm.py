@@ -428,7 +428,11 @@ def test_real_stage2_unit_negation_skips_only_on_installer_sentinel(tmp_path):
     worker = run_dir / "stage2-unit-worker.py"
     worker.write_text(_STAGE2_UNIT_WORKER, encoding="utf-8")
     env_file = run_dir / "witness.env"
-    env_file.write_text(f"VBPUB_STAGE2_WITNESS_RUN_DIR={run_dir}\n", encoding="utf-8")
+    env_file.write_text(
+        f"PYTHONPATH={project_root}\n"
+        f"VBPUB_STAGE2_WITNESS_RUN_DIR={run_dir}\n",
+        encoding="utf-8",
+    )
     output = run_dir / "unit.log"
     unit_path = Path("/etc/systemd/system/vbpub-bootstrap-stage2.service")
     unit = STAGE2_SERVICE.format(
