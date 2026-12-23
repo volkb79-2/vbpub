@@ -40,8 +40,10 @@
 #                                  --apply creates the new STATE, renders the prime and records the
 #                                  role for this session id, and is idempotent.
 #   compact                        ONE call for the whole self-compaction path (claude pane)
-#   state                          persistence-file operations (currently prune STATE.md)
-#   state prune                    plan or atomically apply caller-selected STATE.md sections
+#   state                          persistence-file operations on STATE.md
+#   state prune                    plan or atomically apply caller-selected whole-section REMOVALS
+#   state edit                     plan or atomically apply caller-stated rewrites (remove, replace,
+#                                  update a line, append, insert) -- the repointing verb
 #   decisions                      the decision file's lifecycle (AGC-60): print the disposition
 #                                  report for one state directory — KEEP / FOLD-CANDIDATE / RETIRE per
 #                                  entry, from the entry's own lines, never from age — and write
@@ -253,7 +255,8 @@ case $verb in
     subverb=${1:-}; shift || true
     case $subverb in
       prune) run ctl-state-prune.py "$@" ;;
-      *) refuse "unknown state operation: ${subverb:-<missing>}" 'use: ctl state prune --help' ;;
+      edit) run ctl-state-edit.py "$@" ;;
+      *) refuse "unknown state operation: ${subverb:-<missing>}" 'use: ctl state prune --help | ctl state edit --help' ;;
     esac ;;
   decisions) run ctl-decisions.py "$@" ;;
   persistence) run ctl-persistence.py "$@" ;;

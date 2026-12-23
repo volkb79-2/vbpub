@@ -35,10 +35,14 @@ is_excluded() {
 # A test is INVOKED when run-suite.sh names its file. Matching the basename is deliberate: the
 # suite may reach it by any path form, and a commented-out line does NOT count, so lines whose
 # first non-space character is `#` are stripped before matching.
-mapfile -t invoked < <(sed -e '/^\s*#/d' "$SUITE" | grep -oE 'test-[a-z0-9-]+\.sh' | sort -u)
+# BOTH EXTENSIONS. The witness was written for `.sh` only, so a pytest file (`test-ctl-compact.py`,
+# `test-ctl-state-edit.py`, ...) could sit on disk with NO lane running it and this check would say
+# "0 unwired" -- a green witness over the wrong population. Measured 2026-12-23: I added
+# `test-ctl-state-edit.py` to the suite and this still reported 48 files.
+mapfile -t invoked < <(sed -e '/^\s*#/d' "$SUITE" | grep -oE 'test-[a-z0-9-]+\.(sh|py)' | sort -u)
 
 unwired=0 excluded_count=0 checked=0
-for path in "$SCRIPT_DIR"/test-*.sh; do
+for path in "$SCRIPT_DIR"/test-*.sh "$SCRIPT_DIR"/test-*.py; do
   name=${path##*/}
   [[ $name == test-suite-coverage.sh ]] && continue   # this witness does not run itself
   checked=$((checked + 1))
