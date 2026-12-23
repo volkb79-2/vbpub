@@ -1881,12 +1881,18 @@ def test_foreign_attempt_marker_does_not_complete_an_earlier_failed_attempt(
     install_host_mod, tmp_path, monkeypatch
 ):
     monkeypatch.syspath_prepend(str(DEBIAN_PACKAGE_ROOT))
+    from debian_install_v2 import customscript
     from debian_install_v2.config import Config
-    from debian_install_v2.customscript import build_customscript_bundle
 
     state_dir = tmp_path / "bootstrap"
     state_dir.mkdir()
-    bundle = build_customscript_bundle(
+    # The launcher writes an absolute system marker, so executing it must be relocated into tmp_path.
+    monkeypatch.setattr(
+        customscript,
+        "CUSTOMSCRIPT_COMPLETE_MARKER_PATH",
+        str(tmp_path / "var-lib-vbpub" / "customscript-complete"),
+    )
+    bundle = customscript.build_customscript_bundle(
         Config(state_dir=str(state_dir), credential_mode="systemd")
     )
     bundle_path = tmp_path / "saved-bundle.json"
