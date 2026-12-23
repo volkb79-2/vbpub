@@ -584,7 +584,7 @@ def test_wizard_argv_default_completion_marker_matches_customscript_producer_bun
     assert default_marker == build_customscript_bundle(Config())["completionMarker"]
 
 
-def test_run_reinstall_passes_the_bundle_nondefault_completion_marker(tmp_path):
+def test_run_reinstall_keeps_the_fixed_completion_marker_under_a_nondefault_state_dir(tmp_path):
     preflight, config_path, _bundle_path = _build_valid_inputs(tmp_path)
     config_data = json.loads(Path(config_path).read_text(encoding="utf-8"))
     config_data["state_dir"] = "/var/lib/custom-state"
@@ -596,6 +596,7 @@ def test_run_reinstall_passes_the_bundle_nondefault_completion_marker(tmp_path):
     try:
         from debian_install_v2.config import load_config
         from debian_install_v2.customscript import build_customscript_bundle
+        from debian_install_v2.installer import CUSTOMSCRIPT_COMPLETE_MARKER_PATH
     finally:
         sys.path.remove(str(package_root))
     config = load_config(str(custom_config_path))
@@ -628,7 +629,7 @@ def test_run_reinstall_passes_the_bundle_nondefault_completion_marker(tmp_path):
 
     assert result == 0
     assert len(wizard_calls) == 2
-    assert bundle_marker == "/var/lib/custom-state/customscript_done"
+    assert bundle_marker == CUSTOMSCRIPT_COMPLETE_MARKER_PATH
     for argv in wizard_calls:
         assert argv[argv.index("--completion-marker") + 1] == bundle_marker
 
