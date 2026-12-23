@@ -594,7 +594,8 @@ def test_marked_serial_password_shield_sweeps_suffix_cr_password_reprints(tmp_pa
 
 def test_marked_serial_password_shield_sweeps_every_truncated_cr_reprint(tmp_path):
     """The producer block is wholly before the mark; only a CR-overwritten prefix follows."""
-    failures: list[tuple[int, str, list[str], list[str]]] = []
+    leaks: list[tuple[int, int, list[str], str]] = []
+    invented: list[tuple[int, int, list[str], str]] = []
     for truncated_length in range(2, len(PASSWORD) + 1):
         prefix = PASSWORD[:truncated_length]
         reprint = b"\r" + prefix.encode("ascii")
@@ -607,14 +608,8 @@ def test_marked_serial_password_shield_sweeps_every_truncated_cr_reprint(tmp_pat
             + reprint
             + b"\nplain text\n"
         )
-        oracle = vm_lab_text.redact_first_boot_root_password(
-            vm_lab_text.render_serial(raw)
-        )
-        cr_offset = raw.index(reprint)
-        for variant, mark_offset in (
-            ("cr-at-first-suffix-byte", cr_offset),
-            ("cr-before-first-suffix-byte", cr_offset + 1),
-        ):
+        oracle = vm_lab_text.redact_first_boot_root_password(vm_lab_text.render_serial(raw))
+        for mark_offset in range(len(raw) + 1):
             serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
             serial_log.write_bytes(raw[:mark_offset])
             mark = make_mark(str(serial_log))
@@ -625,12 +620,74 @@ def test_marked_serial_password_shield_sweeps_every_truncated_cr_reprint(tmp_pat
             redacted = vm_lab_text.redact_marked_serial_text(
                 text, serial_log=serial_log, mark=mark
             )
-            leaks = _password_runs_outside_oracle(redacted, oracle, PASSWORD)
-            invented = _unexplained_marked_text(redacted, text)
-            if leaks or invented:
-                failures.append(
-                    (truncated_length, variant, leaks, invented)
-                )
+            leaked_runs = _password_runs_outside_oracle(redacted, oracle, PASSWORD)
+            invented_text = _unexplained_marked_text(redacted, text)
+            if leaked_runs:
+                leaks.append((truncated_length, mark_offset, leaked_runs, redacted))
+            if invented_text:
+                invented.append((truncated_length, mark_offset, invented_text, redacted))
+
+    assert leaks == []
+    assert invented == []
+
+
+@pytest.mark.parametrize("overwritten_length", range(2, len(PASSWORD) + 1))
+def test_marked_serial_password_shield_sweeps_truncated_cr_overwrites_without_a_d1_leak(
+    tmp_path, overwritten_length
+):
+    """A CR that rewrites fewer than all password bytes must not expose the survivors."""
+    raw = (
+        b"boot ok\n"
+        + SENTENCE.encode("utf-8")
+        + b"\n"
+        + PASSWORD.encode("ascii")
+        + b"\r"
+        + (b"Z" * overwritten_length)
+        + b"\ntail\n"
+    )
+    oracle = vm_lab_text.redact_first_boot_root_password(vm_lab_text.render_serial(raw))
+    leaks: list[tuple[int, list[str], str]] = []
+    for mark_offset in range(len(raw) + 1):
+        serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+        serial_log.write_bytes(raw[:mark_offset])
+        mark = make_mark(str(serial_log))
+        with serial_log.open("ab") as output:
+            output.write(raw[mark_offset:])
+
+        text = read_serial(str(serial_log), mark=mark).text
+        redacted = vm_lab_text.redact_marked_serial_text(
+            text, serial_log=serial_log, mark=mark
+        )
+        leaked_runs = _password_runs_outside_oracle(redacted, oracle, PASSWORD)
+        if leaked_runs:
+            leaks.append((mark_offset, leaked_runs, redacted))
+
+    assert leaks == []
+
+
+def test_marked_serial_password_shield_prefix_coincidence_has_no_d2_marker(
+    tmp_path,
+):
+    """A marked prefix coincidence must leave plain restrained text and invent no marker."""
+    pre = (SENTENCE + "\n" + PASSWORD + "\noccupied\r").encode("utf-8")
+    appended = b"AB"
+    password_end = len(f"{SENTENCE}\n{PASSWORD}".encode("utf-8"))
+    failures: list[tuple[int, str, str, list[str]]] = []
+    for mark_offset in range(password_end, len(pre + appended) + 1):
+        serial_log = tmp_path / vm_lab_text.SERIAL_LOG_FILENAME
+        serial_log.write_bytes((pre + appended)[:mark_offset])
+        mark = make_mark(str(serial_log))
+        with serial_log.open("ab") as output:
+            output.write((pre + appended)[mark_offset:])
+
+        text = read_serial(str(serial_log), mark=mark).text
+        plain = vm_lab_text.redact_first_boot_root_password(text)
+        redacted = vm_lab_text.redact_marked_serial_text(
+            text, serial_log=serial_log, mark=mark
+        )
+        invented = _unexplained_marked_text(redacted, text)
+        if redacted != plain or MARKER in redacted or invented:
+            failures.append((mark_offset, plain, redacted, invented))
 
     assert failures == []
 

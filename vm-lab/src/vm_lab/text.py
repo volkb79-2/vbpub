@@ -66,10 +66,17 @@ FIRST_BOOT_ROOT_PASSWORD_SENTENCE = (
 FIRST_BOOT_ROOT_PASSWORD_CHARACTERS = 12
 FIRST_BOOT_ROOT_PASSWORD_SHAPE = rf"[A-Z0-9]{{{FIRST_BOOT_ROOT_PASSWORD_CHARACTERS}}}"
 FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER = "[redacted: first-boot root password]"
-MIN_WHOLE_LOG_PASSWORD_EVIDENCE = 2
+MIN_REPRINTED_PASSWORD_EVIDENCE = 2
 _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE = re.compile(
     rf"(?:(?<=\n)|(?<=\r)|\A){re.escape(FIRST_BOOT_ROOT_PASSWORD_SENTENCE)}"
     rf"(?P<newline>\r\n|\r|\n)(?P<password>{FIRST_BOOT_ROOT_PASSWORD_SHAPE})(?=\r\n|\r|\n|\Z)"
+)
+_FIRST_BOOT_ROOT_PASSWORD_BLOCK_BYTES_RE = re.compile(
+    rb"(?:(?<=\n)|(?<=\r)|\A)"
+    + re.escape(FIRST_BOOT_ROOT_PASSWORD_SENTENCE.encode("utf-8"))
+    + rb"(?P<newline>\r\n|\r|\n)(?P<password>[A-Z0-9]{"
+    + str(FIRST_BOOT_ROOT_PASSWORD_CHARACTERS).encode("ascii")
+    + rb"})(?=\r\n|\r|\n|\Z)"
 )
 MARKED_SERIAL_HEAD_CONTEXT_BYTES = 8192
 # _safe_render_start examines 64 bytes either side of a candidate start. Read those bytes before
@@ -293,67 +300,6 @@ def _marked_text_exposes_password(text: str) -> bool:
     )
 
 
-def _password_prefix_evidence_length(text: str, password: str) -> int:
-    """Return the longest producer-password prefix exposed at the start of a marked line."""
-    for line in text.splitlines():
-        if len(line) >= MIN_WHOLE_LOG_PASSWORD_EVIDENCE and password.startswith(line):
-            return len(line)
-    return 0
-
-
-def _whole_log_marked_block(
-    serial_log: Path, text: str
-) -> tuple[str, re.Match[str]] | None:
-    """Return the last whole-log password block whose bytes the marked text exposes.
-
-    A failed seam proof is a known-unknown: the marked text may itself be the password,
-    so ordinary line redaction cannot certify it. The whole-log render supplies the
-    producer block instead. Marked text is rendered from the mark to EOF, so when two
-    blocks expose the same password bytes the later block is the one the suffix can
-    belong to; selecting it also makes first-match output observable as a failure.
-    """
-    try:
-        raw = Path(serial_log).read_bytes()
-        rendered = render_serial(raw)
-    except (ImportError, OSError, TypeError, UnicodeError, ValueError):
-        return None
-
-    candidates: list[tuple[re.Match[str], int]] = []
-    for match in _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.finditer(rendered):
-        evidence = _password_prefix_evidence_length(text, match.group("password"))
-        if evidence >= MIN_WHOLE_LOG_PASSWORD_EVIDENCE:
-            candidates.append((match, evidence))
-    for match in _PARTIAL_FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.finditer(rendered):
-        if match.end() != len(rendered):
-            continue
-        evidence = _password_prefix_evidence_length(text, match.group("password"))
-        if evidence >= MIN_WHOLE_LOG_PASSWORD_EVIDENCE:
-            candidates.append((match, evidence))
-    if not candidates:
-        return None
-    match, _evidence = max(
-        candidates,
-        key=lambda candidate: (candidate[1], candidate[0].start()),
-    )
-    return rendered, match
-
-
-def _whole_log_redaction_result(serial_log: Path, text: str) -> str | None:
-    """Build marked-only output from the whole-log block selected by prefix evidence."""
-    whole_log = _whole_log_marked_block(serial_log, text)
-    if whole_log is None:
-        return None
-    _rendered, match = whole_log
-    first_line, separator, rest = text.partition("\n")
-    if (
-        separator
-        and len(first_line) >= MIN_WHOLE_LOG_PASSWORD_EVIDENCE
-        and match.group("password").startswith(first_line)
-    ):
-        return FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER + separator + rest
-    return FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
-
-
 def _plain_redaction_is_safe(text: str) -> bool:
     """Whether ordinary line redaction left no password-shaped text to shield."""
     return not _marked_text_exposes_password(text)
@@ -415,56 +361,122 @@ def _partial_block_at_eof(
     return None
 
 
-def _password_reprinted_at_boundary(
-    rendered: str,
-    boundary: int,
-    *,
-    raw_prefix: bytes,
-    raw_suffix: bytes,
-    text: str,
-) -> tuple[re.Match[str], str] | None:
-    """Return a producer block whose password prefix was reprinted across a marked CR.
+def _marker_after_marked_lines(text: str, line_count: int) -> str:
+    """Replace the first marked lines with the marker and retain their final line ending."""
+    lines = text.splitlines(keepends=True)
+    if len(lines) <= line_count:
+        return FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+    last_secret_line = lines[line_count - 1]
+    ending = last_secret_line[len(last_secret_line.rstrip("\r\n")) :]
+    if not ending:
+        return FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+    tail = "".join(lines[line_count:])
+    return (
+        FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+        + ending
+        + redact_first_boot_root_password(tail)
+    )
 
-    The producer block can be wholly before the mark; the CR is the evidence that the prefix
-    starting the marked text is a same-line reprint, not an unrelated password-shaped line.
-    A strict prefix of any length from two through the full password is evidence, so a
-    deliberately truncated reprint cannot slip through merely because it missed a threshold.
+
+def _password_block_crossing_raw_mark(
+    raw_window: bytes, cut: int
+) -> tuple[re.Match[str], int] | None:
+    """Return a producer block spanning the raw byte mark and its marked line count."""
+    for match in _FIRST_BOOT_ROOT_PASSWORD_BLOCK_BYTES_RE.finditer(raw_window):
+        if match.start() < cut < match.end():
+            return match, 1 + raw_window[cut : match.end()].count(b"\n")
+    return None
+
+
+def _password_reprint_at_marked_line(
+    raw_window: bytes,
+    read_start: int,
+    cut: int,
+    text: str,
+) -> bool:
+    """Whether a complete line at the mark is an exact producer-password CR reprint.
+
+    Comparing the whole rendered line is the restraint check: ``AB`` cannot borrow a producer
+    block's ``AB...`` prefix while the line still visibly ends in ``cupied``. Once the line is
+    provably only the producer password bytes, the marked line is dropped whether the CR landed
+    before or after the mark and whether the writer reprinted two bytes or the full password.
     """
-    first_line, separator, rest = text.partition("\n")
-    if len(first_line) < MIN_WHOLE_LOG_PASSWORD_EVIDENCE:
-        return None
-    if not separator and not (b"\n" in raw_suffix or b"\r" in raw_suffix):
-        # A bare prefix at EOF after an older CR is indistinguishable from ordinary text.
-        # The producer's truncated reprint carries a following line delimiter.
-        return None
-    candidates: list[tuple[int, re.Match[str]]] = []
-    for match in _FIRST_BOOT_ROOT_PASSWORD_BLOCK_RE.finditer(rendered):
-        if match.start() >= boundary:
+    first_line = text.partition("\n")[0]
+    if len(first_line) < MIN_REPRINTED_PASSWORD_EVIDENCE:
+        return False
+    raw_prefix = raw_window[:cut]
+    raw_suffix = raw_window[cut:]
+    if not text.partition("\n")[1] and not (b"\n" in raw_suffix or b"\r" in raw_suffix):
+        return False
+    if read_start and b"\n" not in raw_prefix:
+        return False
+    prefix_line = raw_prefix.rsplit(b"\n", 1)[-1]
+    current = prefix_line + raw_suffix.split(b"\n", 1)[0]
+    if b"\r" not in current:
+        return False
+    try:
+        current_line = render_serial(current).partition("\n")[0]
+    except (ImportError, UnicodeError, ValueError):
+        return False
+    if len(current_line) < MIN_REPRINTED_PASSWORD_EVIDENCE:
+        return False
+
+    marker_column = len(prefix_line)
+    last_cr = current.rfind(b"\r")
+    if last_cr < marker_column:
+        try:
+            overwritten = current[last_cr + 1 : marker_column].decode("ascii")
+        except UnicodeDecodeError:
+            return False
+    else:
+        overwritten = ""
+
+    for match in _FIRST_BOOT_ROOT_PASSWORD_BLOCK_BYTES_RE.finditer(raw_window):
+        if match.end() > cut:
             continue
-        password = match.group("password")
-        if raw_prefix.endswith(b"\r") or raw_suffix.startswith(b"\r"):
-            password_offset = 0
-        else:
-            carriage_return = raw_prefix.rfind(b"\r")
-            if carriage_return < 0:
-                continue
-            overwritten = raw_prefix[carriage_return + 1 :]
-            if not overwritten:
-                continue
-            try:
-                overwritten_text = overwritten.decode("ascii")
-            except UnicodeDecodeError:
-                continue
-            if not password.startswith(overwritten_text):
-                continue
-            password_offset = len(overwritten_text)
-        remaining = password[password_offset:]
-        if len(first_line) >= MIN_WHOLE_LOG_PASSWORD_EVIDENCE and remaining.startswith(first_line):
-            candidates.append((len(first_line), match))
-    if not candidates:
-        return None
-    _evidence, match = max(candidates, key=lambda candidate: (candidate[0], candidate[1].start()))
-    return match, separator + rest
+        password = match.group("password").decode("ascii")
+        if not password.startswith(current_line):
+            continue
+        if overwritten and not password.startswith(overwritten):
+            continue
+        remaining = password[len(overwritten) :]
+        if remaining.startswith(first_line):
+            return True
+    return False
+
+
+def _password_mark_result(
+    rendered: str,
+    boundary: int | None,
+    *,
+    raw_window: bytes,
+    read_start: int,
+    cut: int,
+    text: str,
+    allow_block_at_boundary: bool = False,
+) -> str | None:
+    """Return the one shield outcome when a producer password reaches the marked render."""
+    crossing = _password_block_crossing_raw_mark(raw_window, cut)
+    if crossing is not None:
+        _match, line_count = crossing
+        return _marker_after_marked_lines(text, line_count)
+
+    if boundary is not None:
+        rendered_crossing = _marked_block_crossing(rendered, boundary)
+        if rendered_crossing is None and allow_block_at_boundary:
+            rendered_crossing = _block_at_boundary_after_an_unfinished_escape(
+                rendered, boundary
+            )
+        if rendered_crossing is not None:
+            match, _mark_before_password = rendered_crossing
+            line_count = 1 + rendered[boundary : match.end()].count("\n")
+            return _marker_after_marked_lines(text, line_count)
+        if _partial_block_at_eof(rendered, boundary) is not None:
+            return FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
+
+    if _password_reprint_at_marked_line(raw_window, read_start, cut, text):
+        return _marker_after_marked_lines(text, 1)
+    return None
 
 
 def _bounded_marked_window_is_conclusive(
@@ -484,6 +496,27 @@ def _bounded_marked_window_is_conclusive(
     if read_end >= size:
         return True
     return max(0, len(rendered) - boundary) >= minimum_chars
+
+
+def _whole_log_password_mark_result(
+    serial_log: Path, offset: int, text: str
+) -> str | None:
+    """Run the same shield predicate against the whole log when the bounded proof fails."""
+    try:
+        raw = Path(serial_log).read_bytes()
+        rendered = render_serial(raw)
+        rendered_prefix = render_serial(raw[:offset])
+    except (ImportError, OSError, TypeError, UnicodeError, ValueError):
+        return None
+    boundary = len(rendered_prefix) if rendered.startswith(rendered_prefix) else None
+    return _password_mark_result(
+        rendered,
+        boundary,
+        raw_window=raw,
+        read_start=0,
+        cut=offset,
+        text=text,
+    )
 
 
 @dataclass
@@ -529,8 +562,9 @@ def redact_marked_serial_text(
     evidence render supplies the full stream; an independently rendered prefix ending in a
     sentinel proves where the mark landed in that same render. A live EOF with only a strict
     password-prefix shields that prefix too. When the bounded window cannot prove a block does
-    not continue past it, widen to EOF once. When the bounded proof fails and the marked output
-    exposes password-shaped text or a fragment, prove the cut once from the true log start.
+    not continue past it, widen to EOF once. The same shield predicate then decides whether a
+    producer password reaches the mark: a crossing or exact CR reprint emits the marker and the
+    marked tail, while every other case is plain redaction of the marked text without a marker.
     Missing context, an unavailable vmscreen import and a
     proof failure with no visible password fall back to plain redaction: secrecy handling never
     turns a readable marked log into a failed call. The optional cache reuses the result only while
@@ -570,7 +604,7 @@ def redact_marked_serial_text(
             return _cache_marked_result(cache, cache_key, redacted_text)
         log_start = _render_marked_window_from_log_start(serial_path, offset)
         if log_start is None:
-            result = _whole_log_redaction_result(serial_path, text)
+            result = _whole_log_password_mark_result(serial_path, offset, text)
             if result is None:
                 return _cache_marked_result(cache, cache_key, redacted_text)
             return _cache_marked_result(cache, cache_key, result)
@@ -594,7 +628,7 @@ def redact_marked_serial_text(
     ):
         widened = _read_marked_serial_window(serial_path, offset, to_eof=True)
         if widened is None:
-            result = _whole_log_redaction_result(serial_path, text)
+            result = _whole_log_password_mark_result(serial_path, offset, text)
             if result is None:
                 return _cache_marked_result(cache, cache_key, redacted_text)
             return _cache_marked_result(cache, cache_key, result)
@@ -606,7 +640,7 @@ def redact_marked_serial_text(
         except (ImportError, UnicodeError, ValueError):
             marked_window = None
         if marked_window is None:
-            result = _whole_log_redaction_result(serial_path, text)
+            result = _whole_log_password_mark_result(serial_path, offset, text)
             if result is None:
                 return _cache_marked_result(cache, cache_key, redacted_text)
             return _cache_marked_result(cache, cache_key, result)
@@ -620,7 +654,7 @@ def redact_marked_serial_text(
     ):
         log_start = _render_marked_window_from_log_start(serial_path, offset)
         if log_start is None:
-            result = _whole_log_redaction_result(serial_path, text)
+            result = _whole_log_password_mark_result(serial_path, offset, text)
             if result is None:
                 return _cache_marked_result(cache, cache_key, redacted_text)
             return _cache_marked_result(cache, cache_key, result)
@@ -629,39 +663,19 @@ def redact_marked_serial_text(
         rendered, boundary, start = marked_window
         crossing = _marked_block_crossing(rendered, boundary)
 
-    if (
-        crossing is None
-        and used_log_start
-        and _prefix_ends_inside_escape(raw_window[: cut - read_start])
-    ):
-        crossing = _block_at_boundary_after_an_unfinished_escape(rendered, boundary)
-
-    if crossing is None:
-        partial = _partial_block_at_eof(rendered, boundary)
-        if partial is not None:
-            crossing = partial
-        else:
-            reprinted = _password_reprinted_at_boundary(
-                rendered,
-                boundary,
-                raw_prefix=raw_window[: cut - read_start],
-                raw_suffix=raw_window[cut - read_start :],
-                text=text,
-            )
-            if reprinted is None:
-                return _cache_marked_result(cache, cache_key, redacted_text)
-            _match, after_password_line = reprinted
-            result = (
-                FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
-                + redact_first_boot_root_password(after_password_line)
-            )
-            return _cache_marked_result(cache, cache_key, result)
-
-    match, _mark_before_password = crossing
-    result = (
-        FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER
-        + redact_first_boot_root_password(rendered[match.end() :])
+    result = _password_mark_result(
+        rendered,
+        boundary,
+        raw_window=raw_window,
+        read_start=read_start,
+        cut=cut,
+        text=text,
+        allow_block_at_boundary=(
+            used_log_start and _prefix_ends_inside_escape(raw_window[: cut - read_start])
+        ),
     )
+    if result is None:
+        return _cache_marked_result(cache, cache_key, redacted_text)
     return _cache_marked_result(cache, cache_key, result)
 
 
