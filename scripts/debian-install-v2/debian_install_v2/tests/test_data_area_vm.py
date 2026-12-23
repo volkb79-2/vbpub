@@ -497,6 +497,7 @@ def test_real_stage2_unit_negation_skips_only_on_installer_sentinel(tmp_path):
         # these checks and the ConditionResult=yes above go red.
         assert templates_text.count("installer_complete_sentinel") >= 1, built_template
         assert "ConditionPathExists=!{state_dir}/stage2_done" not in templates_text, built_template
+        assert "ConditionPathExists=!{state_dir}/{stage2_done_marker}" not in templates_text, built_template
         assert negated_sentinel in unit
         assert f"ConditionPathExists=!{state_dir}/stage2_done" not in unit
 
