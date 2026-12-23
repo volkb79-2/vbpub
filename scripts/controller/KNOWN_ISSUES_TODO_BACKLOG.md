@@ -5870,11 +5870,25 @@ no-drift contract. Reverting `resolve_write_targets`/`claimed` to `state_dir` tu
 
 ## CTL-165 — `ctl compact`'s resume-prompt file check resolves every path against the CALLER's cwd, so a correct commit-relative path is refused from a subdirectory
 
-**State: OPEN.** Found 2026-12-23 while compacting this audit session (the refusal cost one wasted
-run). `ctl-compact.py:1155` builds `missing = [ref for ref in referenced if not Path(ref).exists()]`
-and `:1146` admits in its own comment that a relative path is "tested from whichever cwd the caller
-had". The helper (`ctl-compact.py:745`) already has a test that chdirs to make a relative path pass —
+**State: FIXED 2026-12-23.** Found 2026-12-23 while compacting this audit session (the refusal cost
+one wasted run). `ctl-compact.py:1155` built
+`missing = [ref for ref in referenced if not Path(ref).exists()]`
+and `:1146` admitted in its own comment that a relative path is "tested from whichever cwd the caller
+had". The helper (`ctl-compact.py:745`) already had a test that chdirs to make a relative path pass —
 i.e. the suite KNOWS the check is cwd-sensitive and pins the cwd rather than the fact.
+
+**THE FIX (2026-12-23, `447346b07`).** `referenced_path_bases(state_dir)` returns `(label, dir)`
+pairs derived from the STATE DIR, never from `os.getcwd()`: the path as given (absolute/`~/`) first,
+then the repository root owning the state root (nearest ancestor with `.git`), then the state root's
+parent when the state is not in a repo. `check_texts` tries each reference against those bases and a
+refusal now NAMES every base it tried. The production call site derives the bases from the
+`state_dir` the caller named, so two cwds give one answer.
+
+Witnesses: on the real tree, from `scripts/controller/`, the two-path prompt is ACCEPTED with bases
+and REFUSED without (naming both real paths); three new tests plus the converted `chdir` test are
+mutant-proven (removing the base lookup or the refusal turns them RED); 96/96 in
+`test-ctl-compact.py`. The `chdir` test was rewritten to drive the production contract instead of
+pinning the cwd.
 
 **Measured.** The same `--spec` payload was REFUSED when `ctl compact` was run from
 `scripts/controller/` — `the resume prompt names files that do not exist:
