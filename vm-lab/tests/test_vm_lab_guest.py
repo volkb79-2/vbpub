@@ -552,6 +552,47 @@ def test_guest_error_serial_tail_redacts_a_collapsed_block_before_the_rendered_c
     assert lab.machine.serial_log.read_bytes() == before
 
 
+def test_guest_error_serial_tail_renders_once_for_repeated_errors_on_an_unchanged_log(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch
+):
+    lab.machine.serial_log.write_bytes(b"z" * 4_200_000)
+    renders: list[int] = []
+    real_render = vm_guest.render_serial
+
+    def counted_render(raw: bytes) -> str:
+        renders.append(len(raw))
+        return real_render(raw)
+
+    monkeypatch.setattr(vm_guest, "render_serial", counted_render)
+    for attempt in range(10):
+        error = lab.guest._guest_error(vm_guest.GuestTimeout, f"retry {attempt}")
+        assert isinstance(error, vm_guest.GuestTimeout)
+
+    assert len(renders) == 1, f"rendered {len(renders)} times for one unchanged log"
+    assert renders == [4_200_000]
+
+
+def test_guest_error_serial_tail_cache_moves_when_the_log_changes(lab: Lab, monkeypatch: pytest.MonkeyPatch):
+    lab.machine.serial_log.write_bytes(b"first\n")
+    renders: list[bytes] = []
+    real_render = vm_guest.render_serial
+
+    def counted_render(raw: bytes) -> str:
+        renders.append(raw)
+        return real_render(raw)
+
+    monkeypatch.setattr(vm_guest, "render_serial", counted_render)
+    lab.guest._guest_error(vm_guest.GuestTimeout, "first")
+    lab.machine.serial_log.write_bytes(
+        f"{FIRST_BOOT_ROOT_PASSWORD_SENTENCE}\nABCDEFGHIJKL\nsecond\n".encode("utf-8")
+    )
+    error = lab.guest._guest_error(vm_guest.GuestTimeout, "second")
+
+    assert len(renders) == 2
+    assert FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER in str(error)
+    assert "ABCDEFGHIJKL" not in str(error)
+
+
 def test_guest_serial_matching_uses_the_redacted_block_not_the_password(lab: Lab):
     password = "ABCDEFGHIJKL"
     mark = lab.guest.serial_mark()
@@ -603,14 +644,21 @@ def test_a_marked_serial_wait_does_not_match_a_password_suffix_split_at_the_mark
     assert FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER in message
 
 
-def test_a_marked_serial_read_returns_when_head_context_does_not_align(lab: Lab):
+def test_a_marked_serial_read_redacts_a_sentence_immediately_before_the_mark(lab: Lab):
     password = "ABCDEFGHIJKL"
     lab.machine.append_serial(FIRST_BOOT_ROOT_PASSWORD_SENTENCE)
     mark = lab.guest.serial_mark()
     lab.machine.append_serial(f"\n{password}\n")
 
-    with pytest.raises(vm_guest.GuestTimeout):
-        lab.guest.wait_serial(re.compile("never"), 0.1, since=mark)
+    with pytest.raises(vm_guest.GuestTimeout) as raised:
+        lab.guest.wait_serial(re.compile(password), 0.1, since=mark)
+
+    message = str(raised.value)
+    assert FIRST_BOOT_ROOT_PASSWORD_REDACTION_MARKER in message
+    for length in range(2, len(password) + 1):
+        for start in range(len(password) - length + 1):
+            fragment = password[start : start + length]
+            assert fragment not in message, f"password fragment {fragment!r} leaked"
 
 
 def test_a_malformed_serial_mark_becomes_a_guest_error(lab: Lab):
