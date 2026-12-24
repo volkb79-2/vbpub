@@ -1,7 +1,7 @@
 # STATE editing, rotation and self-compaction — the mechanism (design, 2026-12-23)
 
-Status: **PARTS 1-2 AND THE WARMING HALF OF 3 BUILT** (2026-12-23/24). Build order agreed with the
-operator 2026-12-23:
+Status: **PARTS 1-2, THE WARMING HALF OF 3 AND ITEM 4 BUILT** (2026-12-23/24). Build order agreed
+with the operator 2026-12-23:
 
 | # | piece | state |
 |---|---|---|
@@ -9,7 +9,7 @@ operator 2026-12-23:
 | 2 | `ctl state rotate` — fresh STATE + archive + backup | **SHIPPED** `08a8fc8ec` |
 | 3a | `ctl hop-off` — STOP warming a session whose context is cheap | **SHIPPED** `d0761ff4e` (CTL-179) |
 | 3b | self-compact **on idle** — fold via edit/rotate, record the receipt, then stop warming | **OPEN** — 3a is its last mechanical piece |
-| 4 | self-compact **with pane** — the pane handshake, `/compact`, resume prompt | **OPEN** |
+| 4 | self-compact **with pane** — the pane handshake, `/compact`, resume prompt | **SHIPPED** `ctl compact --self` (CTL-181). The pane-less refusal is its own exit 3, AFTER the fold, naming what landed |
 
 Both SHIPPED verbs were proven in PRODUCTION before this doc was updated: the `core`, `edge` and
 `platform` controllers repointed their own STATE with `ctl state edit --role`, and their corrections
@@ -179,27 +179,40 @@ Its **size trigger** already exists in the watcher: past `KEEPALIVE_CTX_MAX` it 
 logs `context <n> >= <max>: compact instead`. Measured on the live estate: the `rollback` session's
 last pressure reading was `at: 100842`, right at the operator's ~100k line.
 
-### With a pane — build last, it is the heaviest
+### With a pane — BUILT (`ctl compact --self`)
 
 ```
-ctl compact --self --pane "$TMUX_PANE" --role <role> ...
+ctl compact --self --keep <selector> [--first <selector>] --pane "$TMUX_PANE" ... (the rest unchanged)
 ```
 
-Sequence, each step gated on the previous succeeding:
+One verb, one failure vocabulary. Sequence, each step gated on the previous succeeding:
 
-1. `ctl state rotate` (atomic across STATE/archive/backup) — if this fails, STOP, nothing typed.
-2. Preflight the pane (idle, a Claude Code pane, clear input line — the existing `preflight`).
-3. Type `/compact` at the pane, wait/monitor for completion (the existing helper + its receipt).
-4. On confirmation, write a MINIMAL resume prompt pointing at the state files + the bounded
-   `nyxloom-harness extract` of the last few KB of prose, and hand it to the
-   `controller-handover` / resume skill rather than inlining it.
+1. **FOLD** — `ctl state rotate` (atomic: backup → archive → STATE), through the verb's own
+   PLAN/APPLY pair, keeping only `--keep` and archiving the rest. `--pane` is read from
+   `TMUX_PANE` when the caller does not name one. **This runs FIRST and needs no pane** — it is the
+   half a pane-less session can still have, and that session is exactly the one whose successor has
+   no pane to lean on.
+2. **The pane gate** — no pane ⇒ **exit 3**, AFTER the fold, with a message that names what LANDED
+   and what was NOT written. It is deliberately not `preflight`'s shape check ("`''` is not a tmux
+   pane id" is true and useless) and not argparse's "the following arguments are required"; the
+   pane is now a verb-established precondition, so the refusal is the product.
+3. Preflight (idle, a Claude Code pane, clear input line), persist the block/section/guidance/prompt,
+   launch the detached helper, which types `/compact` and then the resume prompt.
 
-**No pane ⇒ refuse, and SAY SO.** With no `TMUX_PANE` (or a non-tmux harness) the tool must exit
-with a clear message — "persistence compaction is complete; the harness-side `/compact` needs a
-tmux pane and this session has none; the successor path is `resume-read.sh <role>` + extract" —
-rather than doing half and reporting success. A hook can TELL the session this is unavailable; it
-cannot type for it. That is a documented limit of the tool set, and the tool's job is to make it
-audible, not silent.
+**Where the fold sits, and what that costs — stated, not hidden.** The fold runs before the
+caller-content refusals, because those need the `--spec` parse, which needs the write targets the
+append will use. So a BAD PAYLOAD WITH `--self` **folds first and then refuses (exit 2)**, with the
+fold's three paths named in the refusal. That is acceptable only because a rotation is
+copy-before-delete: the backup holds the prior file's exact bytes and the archive holds the removed
+sections' exact bytes, so no version of that failure loses text. The witnesses pin the other half of
+this: on the no-pane path **no handover block-number is spent, no resume prompt is written, and the
+helper is never launched** — a refusal that spends a block number makes the caller's retry fail.
+
+**`--archive` is threaded through the fold** (`ctl state rotate --archive`, added for this). Without
+it the rotation would use its sibling default `STATE-archive.md` while the append used the caller's
+`--archive` target, so one run would split its history across two files and the pointer line in the
+live file would name the archive holding only half of it. That is the disagreement class this whole
+design exists to remove, and it had exactly one seam left.
 
 ## What this closes
 
@@ -207,7 +220,7 @@ audible, not silent.
 |---|---|
 | REPOINTING — no verb rewrites STATE in place | `ctl state edit --subsection` |
 | "not every compaction yields a fresh STATE" | `rotate` is separate from `edit`; edit never rotates |
-| no self-compaction without a pane | `rotate` needs no pane; `--self` refuses audibly when it does |
+| no self-compaction without a pane | `rotate` needs no pane; `--self` folds first, then refuses audibly (exit 3) naming what landed |
 | compaction only from a live pane, mid-turn impossible | `--self` with a pane, plus the on-idle form for between turns |
 | a mechanical rule over high-level info | the controller supplies every op; the verb never chooses |
 
@@ -225,11 +238,12 @@ audible, not silent.
 
 ## Still open
 
-- **Self-compact WITH a pane (item 4).** The heavy path: `ctl state rotate` → preflight → `/compact`
-  → minimal resume prompt, refusing AUDIBLY when `TMUX_PANE` is unset. The refusal wording is
-  designed above and the pieces all exist; what is missing is the verb that gates them in order.
+- **Self-compact ON IDLE (item 3b).** Its mechanical pieces are all shipped (`ctl state edit`,
+  `rotate`, `hop-off`) and `--self` covers the pane path; what is deliberately NOT automated is the
+  DECISION — which content to fold. A hook can REMIND a controller to fold and then hop off (it
+  cannot decide what leaves), and nothing yet reminds.
 - **Who calls `ctl hop-off` automatically.** Today a controller calls it at the end of a unit of
-  work. A hook could REMIND (it cannot decide what to fold), but nothing yet reminds.
+  work.
 
 ## Non-goals
 

@@ -1440,6 +1440,74 @@ def claimed(state_dir: Path):
             pass
 
 
+ROTATE_MODULE_NAME = "ctl_compact_rotate_source"
+
+
+def rotate_module() -> Any:
+    """`ctl-state-rotate.py` by PATH, loaded LAZILY and only on the `--self` path.
+
+    LAZY AND BY-PATH IS LOAD-BEARING. `ctl-state-rotate.py` -> `ctl-state-edit.py` ->
+    `ctl-state-prune.py` -> `ctl-compact.py`; a top-level import here would close that loop and
+    load a SECOND `ctl-compact` module object while the first is still executing, which is exactly
+    how two `Refusal` classes with two `read_caps_cache` dicts appear in one process (a refusal then
+    escapes an `except Refusal`, and a cap read from one cache is judged against another). Measured
+    before this was written: loading rotate from inside a function after compact has finished
+    importing resolves all three link names onto the ALREADY-LOADED compact module, so there is one
+    object of each. Non-self callers never pay for the load at all.
+
+    `importlib.util` is imported HERE rather than at module scope for the same reason the load is
+    lazy: the four introducing verbs load `ctl-compact` itself, and a module-scope import would be
+    paid for, and pinned, in every one of them. (`importlib.util` itself IS module-scope, because
+    this file already needed it for `decisions_module`.)
+    """
+    if ROTATE_MODULE_NAME in sys.modules:
+        return sys.modules[ROTATE_MODULE_NAME]
+    spec = importlib.util.spec_from_file_location(ROTATE_MODULE_NAME,
+                                                  SCRIPT_DIR / "ctl-state-rotate.py")
+    if spec is None or spec.loader is None:
+        raise Refusal("cannot load ctl-state-rotate.py (the rotation authority); nothing was written")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[ROTATE_MODULE_NAME] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(ROTATE_MODULE_NAME, None)   # a failed load is not a module
+        raise
+    return module
+
+
+def no_pane_message(fold: dict[str, Any] | None) -> str:
+    """THE REFUSAL IS THE PRODUCT HERE (operator, 2026-12-23): it must name what LANDED and what
+    DID NOT, from the fold that actually ran -- never a promise about writes this call never made.
+
+    Both lists are built from the fold object rather than from the caller's request: on the
+    no-pane path the `--self` fold HAS run (rotation is the pane-free half, and it is atomic and
+    copy-before-delete), while the handover block, the STATE section, the guidance and the resume
+    prompt have NOT been written and nothing was typed anywhere. Saying "compaction complete" for
+    the whole path would be the exact lie `ctl hop-off` shipped with (CTL-180): a receipt that
+    reports an outcome it did not cause.
+    """
+    if fold is None:
+        landed = "nothing was written and nothing was typed"
+    else:
+        landed = (
+            f"THE FOLD LANDED (the half that needs no pane): {fold['before']['bytes']} B / "
+            f"{fold['before']['sections']} sections rotated to {fold['after']['bytes']} B / "
+            f"{fold['after']['sections']}, the rest archived, prior file backed up at "
+            f"{fold['backup']}. NOT WRITTEN: the new handover block, the new STATE section, the "
+            "guidance and the resume prompt"
+        )
+    return (
+        f"the harness-side `/compact` needs a live tmux pane and this call has none (TMUX_PANE is "
+        f"unset and no --pane was given), so NEITHER the `/compact` nor the resume prompt was typed. "
+        f"{landed}. The successor path needs no pane and covers what is missing: "
+        "`scripts/controller/resume-read.sh <role>` reads the state files, "
+        "`nyxloom-harness extract --preset readback` supplies the last session's prose, and a later "
+        "run WITH a pane can finish the persistence half. A hook can REMIND a session of this; it "
+        "cannot type `/compact` for it."
+    )
+
+
 def compact(args: argparse.Namespace) -> dict[str, Any]:
     state_dir = Path(args.state_dir).expanduser()
     handover_block = Path(args.handover_block) if args.handover_block else None
@@ -1490,6 +1558,86 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     guidance = targets["guidance"]
     prompt_path = targets["prompt"]
     log_path = targets["log"]
+
+    # ── CTL-175 item 4, STEP 1: THE FOLD ─────────────────────────────────────────────────────────
+    #
+    # WHY ROTATION IS STEP ONE. The design's order is rotate -> preflight -> `/compact` -> resume
+    # prompt, and rotation is the half that needs NO PANE. Putting it after the preflight would mean
+    # the one step a pane-less session CAN have is the step its missing pane cancels -- and that
+    # session is exactly the one whose successor has no pane to lean on either. So the fold runs
+    # first, and the pane is established immediately afterwards; `no_pane_message` is that refusal.
+    #
+    # A PANE-LESS `--self` CALL THEREFORE ASKS FOR SOMETHING UNREACHABLE, and the two facts are kept
+    # apart on purpose: the fold HAPPENED (it is the half the design says must complete), and the
+    # harness compaction DID NOT (it is the half that cannot). Reporting one word for both is how a
+    # successor is told "it failed" about work that is on disk.
+    #
+    # WHERE IT SITS, HONESTLY: before the caller-content refusals below, because those need the
+    # `--spec` parse, which needs the write targets the append will use. So a BAD PAYLOAD WITH
+    # `--self` FOLDS FIRST and then refuses (exit 2) with the fold's three paths named in the
+    # refusal. That is acceptable only because a rotation is a COPY-before-DELETE sequence: the
+    # backup is the prior file's exact text, the archive receives the removed sections' exact text,
+    # and the live file keeps everything `--keep`ed -- no version of this failure loses bytes. It is
+    # called out here rather than left for a caller to discover.
+    # --pane IS READ FROM THE ENVIRONMENT, ON BOTH FORMS, AND ONLY WHEN THE CALLER GAVE NONE.
+    # argparse cannot see TMUX_PANE, so an unset `--pane` used to be a hard usage error; now that
+    # the pane is established by this verb (the gate below), the environment is the natural
+    # default it always was in practice, and an explicit `--pane` still wins so a test or a hook
+    # can name a pane without a live session. It is read ONCE, before the fold, so the fold and
+    # the gate cannot disagree about whether a pane exists.
+    if not args.pane:
+        args.pane = os.environ.get("TMUX_PANE", "")
+    fold: dict[str, Any] | None = None
+    if getattr(args, "self_mode", False):
+        if not args.keep:
+            # THE FOLD'S OWN PRECONDITION, decided before it touches anything: rotating with no
+            # --keep is this verb choosing to drop everything, which the operator forbade.
+            raise Refusal(
+                "--self needs at least one --keep selector: the fold keeps exactly what the "
+                "controller names and archives the rest. This verb never chooses what leaves "
+                "(ctl state rotate refuses an empty --keep for the same reason)"
+            )
+        rotate = rotate_module()
+        try:
+            # PLAN, THEN APPLY THE PLAN -- and the second call is not ceremony. `rotate_state`
+            # writes ONLY when it is given an `apply_id`; the first version of this bridge called it
+            # without one, so the fold was planned against the real bytes, reported in the receipt
+            # as LANDED, and silently written nowhere (caught by the witnesses below, not by
+            # reading the code: the plan object it returns is fully populated either way). Going
+            # through the verb's own plan/apply pair keeps `ctl compact --self` on the same
+            # staleness check `ctl state rotate --apply` performs, so a STATE that moved between
+            # the two calls refuses rather than rotating bytes the controller never saw.
+            preview = rotate.plan_state_rotate(state, list(args.keep), list(args.first),
+                                               read_caps_cache["state"], archive)
+            plan = rotate.rotate_state(state, list(args.keep), list(args.first),
+                                       read_caps_cache["state"], preview["plan_id"],
+                                       archive_path=archive)
+        # BOTH REFUSAL CLASSES, BECAUSE THE LOAD MAKES TWO -- MEASURED, not defensive. In production
+        # this file runs as `__main__`, so the chain rotate -> edit -> prune loads ctl-compact.py
+        # AGAIN under the name `ctl_compact_state_prune_source`, and that copy defines its OWN
+        # `Refusal` class. A `--keep` selector the rotation rejects then raised out of `except
+        # Refusal` and reached the caller as a TRACEBACK instead of a refusal message (found by a
+        # smoke test against a real STATE, not by any test above: the tests load this module under
+        # the name `ctl_compact`, which the chain then REUSES). Catching the loaded module's class
+        # alongside ours is what keeps a refusal a refusal. The alternative -- making the chain reuse
+        # one object -- is a change to three files' loaders, and this call is the only place the
+        # second class can arrive.
+        except (Refusal, rotate.Refusal) as error:
+            # A REFUSAL FROM THE FOLD IS A STANDALONE MESSAGE ('--self: ...') or the caller reads
+            # like the ROTATION VERB (refusals crossing a verb boundary without a name is how one
+            # verb's refusal was read as another's). The exception type is the SHARED one, so the
+            # wrapping is honest: whichever module raised it, the caller learns which verb refused.
+            raise Refusal(f"--self fold refused: {error}") from error
+        fold = {
+            "planned_sections": plan["kept"],
+            "rotated_sections": plan["rotated"],
+            "before": plan["before"],
+            "after": plan["after"],
+            "over": plan["over"],
+            "archive_bytes": len(plan["archive_text"].encode()),
+            "backup": str(plan["backup_path"]),
+            "pointer": "the live file now carries the rotation pointer line naming the archive",
+        }
 
     # The ONE-CALL payload (AGC-37) is parsed BEFORE the pane preflight: it is caller input, so
     # every refusal it can raise (an unknown, duplicated or missing section) is decidable without a
@@ -1552,6 +1700,16 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     # The pane is preflighted AFTER the bundle above, and that order is load-bearing: every refusal
     # above is about CALLER CONTENT, so it must not depend on a live tmux server. A busy pane used
     # to mask an empty section, and the caller was told to wait on tmux when the payload was wrong.
+    #
+    # THE ABSENT PANE IS ITS OWN REFUSAL, and it is HERE for a shape reason: argparse cannot tell
+    # "no pane in this environment" from "the caller typed `--pane ''`", and `preflight`'s first act
+    # is `pane.startswith("%")` on a str -- an empty pane reaches a `''.startswith` true-or-refuse
+    # judgement whose message ('not a tmux pane id') is TRUE but useless to the session that has no
+    # pane at all. The refusal built above names the successor path. This gate therefore applies to
+    # BOTH forms: `--self` is only where the pane is read from the environment and where a fold may
+    # already have landed, never where the precondition is dropped. (CTL-175 item 4.)
+    if not args.pane:
+        raise Refusal(no_pane_message(fold), exit_code=3)
     facts = preflight(args.pane)
 
     # Step 1aa: THE HELPER IS A DECIDABLE PRECONDITION, SO IT IS DECIDED BEFORE THE FIRST WRITE
@@ -1751,6 +1909,11 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
         "caller_state_dir": str(state_dir),
         "handover": handover,
         "state": state_result,
+        # THE FOLD, WHEN THE CALLER ASKED FOR ONE (CTL-175 item 4). `None` for a plain compaction,
+        # which is a different call and must stay readable as one; on the `--self` path it carries
+        # the rotation's before/after, what it kept and what it archived, and the backup path -- so
+        # a successor sees the FOLD and the APPEND as the two separate writes they are.
+        "fold": fold,
         # The decision file's dispositions (AGC-60): KEEP / FOLD-CANDIDATE / RETIRE per entry, with
         # the advisory cap as a measurement beside them. A successor's DECISIONS read is HEAD
         # truncated, so what leaves the file has to be chosen at the moment the session still knows
@@ -1776,8 +1939,17 @@ def build_parser() -> argparse.ArgumentParser:
                     "handover + state + guidance + resume prompt, check them, and launch the "
                     "detached helper. Report every fact in one JSON object.",
     )
-    parser.add_argument("--pane", required=True, metavar="%N",
-                        help="the Claude Code pane this session runs in (TMUX_PANE)")
+    # --pane is NOT required at the argparse level any more, and that is the whole point of the
+    # --self gate (CTL-175 item 4). A required argument makes argparse refuse FIRST, with argparse's
+    # own terse "the following arguments are required" -- so a session with no TMUX_PANE would learn
+    # nothing about what to do next. The verb establishes the same precondition itself, AFTER every
+    # caller-content refusal and BEFORE the first write, with a message that names the successor
+    # path. The four UI markers that carried meaning with an empty pane are closed in compact().
+    parser.add_argument("--pane", default="", metavar="%N",
+                        help=("the Claude Code pane this session runs in (TMUX_PANE, or --self to "
+                              "read it from the environment). REQUIRED in practice: with no pane "
+                              "this verb refuses (exit 3) and points at ctl state rotate + "
+                              "resume-read.sh, which need no pane"))
     parser.add_argument("--state-dir", required=True, metavar="DIR",
                         help="the controller state directory holding the files below")
     parser.add_argument("--handoff", default="HANDOFF.md", metavar="NAME",
@@ -1827,6 +1999,20 @@ def build_parser() -> argparse.ArgumentParser:
                         help="expected compaction receipt session id (default: CLAUDE_CODE_SESSION_ID)")
     parser.add_argument("--defaults", default=str(SCRIPT_DIR / ".env.controller"), metavar="PATH",
                         help="the committed controller defaults the read caps come from")
+    # ── CTL-175 item 4: the self-compaction GATE ──────────────────────────────────────────────
+    # `--self` is not a second verb: it is this one, told that the caller is the session being
+    # compacted and that the FOLD comes first. Without `--self` nothing below changes.
+    parser.add_argument("--self", action="store_true", dest="self_mode",
+                        help=("self-compaction: ROTATE the state first, keeping only --keep, then "
+                              "persist the new section and compact. Reads --pane from TMUX_PANE. "
+                              "With no pane it REFUSES AUDIBLY (exit 3) after the rotation, naming "
+                              "the successor path -- it never does half and reports success"))
+    parser.add_argument("--keep", action="append", default=[], metavar="SELECTOR",
+                        help=("(--self only) a STATE section that SURVIVES the rotation verbatim; "
+                              "repeatable, at least one required. Everything else is archived. The "
+                              "verb never chooses what stays"))
+    parser.add_argument("--first", action="append", default=[], metavar="SELECTOR",
+                        help="(--self only) hoist a kept section to the top of the rotated STATE")
     return parser
 
 
