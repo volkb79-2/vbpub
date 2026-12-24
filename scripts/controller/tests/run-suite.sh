@@ -96,6 +96,7 @@ files=(
   "$SCRIPT_DIR/test-pi-resume-helpers.sh"
   "$SCRIPT_DIR/test-resume-read.sh"
   "$SCRIPT_DIR/test-ctl-keepalive.sh"
+  "$SCRIPT_DIR/../ctl-resume-prose.py"
   "$SCRIPT_DIR/test-ctl.sh"
   "$SCRIPT_DIR/test-ctl-pane.sh"
   "$SCRIPT_DIR/test-ctl-session-dir.sh"
@@ -201,6 +202,11 @@ bash "$SCRIPT_DIR/test-compact-resume.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-resume-helpers.sh" || exit $?
 bash "$SCRIPT_DIR/test-resume-read.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-keepalive.sh" || exit $?
+# CTL-193's verb shipped on main with NO test and no list entry: its header raised on the common
+# successor case (a generous budget over a short session) and a namespaced pi id never resolved.
+# Both were found by the 2026-12-24 migration agents, not by a lane. Registered here for CTL-192's
+# reason: a test the lane never runs is a test that can regress silently.
+python3 -I "$SCRIPT_DIR/test-ctl-resume-prose.py" || exit $?
 # AGC-19's pane contract and AGC-30's session-directory containment. BOTH were
 # written and never registered here until 2026-12-15: `test-ctl-pane.sh` shipped in
 # 96d9cd1e2 and ran in NO lane (its only PASS line before this came from running it

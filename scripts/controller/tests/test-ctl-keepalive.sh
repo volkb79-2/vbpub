@@ -298,7 +298,14 @@ scenario young 3000 "I" "ROK"; run; [[ ! -e $D/calls.log ]] || fail "anchor 50 m
 scenario old 3600 "I" "ROK"; run; [[ ! -e $D/calls.log ]] || fail "anchor 60 min old: the cache is gone, nothing sent"
 scenario bigctx 3400 "I" "ROK"; a_rec $((T0 - 3400)) 300000; run
 [[ ! -e $D/calls.log ]] || fail "context >= KEEPALIVE_CTX_MAX must not be kept warm"
-logged 'skip context 300005 >= 300000' || fail "context skip logged"
+logged 'skip context 300005 >= 150000' || fail "context skip logged"
+# the threshold is the compact trigger, NOT the forced-yield line (CTL-191): 200k is over compact_at_tokens
+# (150k) but far under force_tokens (300k). Borrowing force_tokens made the gate unreachable on a warmed controller.
+scenario bigctx200k 3400 "I" "ROK"; a_rec $((T0 - 3400)) 200000; run
+[[ ! -e $D/calls.log ]] || fail "CTL-191: 200k must not be warmed (compact_at_tokens is 150k); a 300k-only gate can never fire in time"
+logged 'skip context 200005 >= 150000' || fail "CTL-191: the compact-at gate must fire at 200k"
+scenario underctx 3400 "I" "ROK"; a_rec $((T0 - 3400)) 100000; run
+called 'send-keys %1 Enter' || fail "CTL-191: 100k is under the compact trigger and must still be warmed"
 # a request that is only in flight (api-request, no reply yet) is not the anchor: it is the assistant record that counts
 scenario apireq 3400 "I" "ROK"; x_rec $((T0 - 60)); run; called 'send-keys %1 Enter' || fail "R2-5: the anchor is the newest assistant record, not an api-request"
 # N from the JSONL: ping text never changes, the log carries N/MAX
@@ -311,6 +318,23 @@ scenario cap 3400 "I" "ROK"
 for d in 7000 5000 3500; do u_rec $((T0 - d)) '[keepalive] x'; a_rec $((T0 - d + 10)); done
 a_rec $((T0 - 3400)); run; [[ ! -e $D/calls.log ]] || fail "KEEPALIVE_MAX (default 3) reached: no ping, restarting changes nothing"
 logged 'skip cap 3/3' || { klog >&2; fail "cap logged"; }
+# CTL-191: THE WINDOW IS CAPACITY, NOT POLICY. On a real transcript (`bd4e7b45`) each ping cycle grew the
+# file ~144 KB, so the old fixed 400 KB tail held exactly TWO pings, `n` pinned at 2 and the cap never fired:
+# measured 19 consecutive `ping 3/3` lines. This arm pads each record past 400 KB total so three pings sit
+# beyond the old window; a fixed-window analyze() reads n=2 and pings when it must cap.
+scenario widecap 3400 "I" "ROK"
+: >"$J"; u_rec $((T0 - 9000)) 'real'; a_rec $((T0 - 8900))
+pad=$(printf 'p%.0s' {1..250000})   # ~250 KB per record, ~750 KB across three cycles: decisively past a 400 KB tail
+for d in 7000 5000 3500; do u_rec $((T0 - d)) "[keepalive] x $pad"; a_rec $((T0 - d + 10)); done
+# n is asserted DIRECTLY through analyze(): a scenario-level `no calls` assertion goes vacuous the moment the
+# anchor falls outside the window, which is how a fixed-window regression could pass this file silently.
+wide_n=$(KEEPALIVE_SOURCE_ONLY=1 KEEPALIVE_HOME="$D/home" bash -c 'source "$1" >/dev/null 2>&1; analyze "$2"' _ "$KA" "$J") \
+  || fail "CTL-191: analyze failed on the padded transcript"
+read -r _ wide_count _ <<<"$wide_n"
+[[ ${wide_count:-0} -eq 3 ]] || fail "CTL-191: three pings past a 400 KB tail must count as 3, got '${wide_count:-none}' (a fixed 400 KB window reads 1)"
+a_rec $((T0 - 3400)); run
+[[ ! -e $D/calls.log ]] || fail "CTL-191: three pings beyond a 400 KB tail must still reach the cap, not ping forever"
+logged 'skip cap 3/3' || { klog >&2; fail "CTL-191: the cap must be read past a fixed window"; }
 scenario reset 3400 "I" "ROK"
 : >"$J"; for d in 9000 8000 7000; do u_rec $((T0 - d)) '[keepalive] x'; a_rec $((T0 - d + 5)); done
 u_rec $((T0 - 4000)) '<task-notification>done</task-notification>'; a_rec $((T0 - 3400)); run
@@ -320,8 +344,8 @@ scenario synth 3400 "I" "ROK"; u_rec $((T0 - 3390)) '[keepalive] x'; s_rec $((T0
 [[ ! -e $D/calls.log ]] || fail "M2: a synthetic error record must not move the anchor (one ping per anchor)"
 logged 'skip one-ping-per-anchor' || fail "M2: one-ping-per-anchor logged"
 scenario synthctx 3400 "I" "ROK"; a_rec $((T0 - 3399)) 300000; s_rec $((T0 - 3300)); run
-[[ ! -e $D/calls.log ]] || fail "M2: a synthetic error record must not reset ctx to 0 (the 300k guard holds)"
-logged 'skip context 300005' || fail "M2: context skip logged"
+[[ ! -e $D/calls.log ]] || fail "M2: a synthetic error record must not reset ctx to 0 (the ctx guard holds)"
+logged 'skip context 300005 >= 150000' || fail "M2: context skip logged"
 # L2: policy constants are not environment-overridable
 scenario envmax 3400 "I" "ROK"
 : >"$J"; u_rec $((T0 - 8000)) 'real'; a_rec $((T0 - 7900)); u_rec $((T0 - 7000)) '[keepalive] x'; a_rec $((T0 - 6990))

@@ -91,19 +91,34 @@ def role_dir(role: str) -> Path:
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 
 
+def _newest(hits: list[Path]) -> Path | None:
+    """The NEWEST match, by mtime. Never `sorted(...)[0]`: a store filename starts with an
+    ISO-UTC stamp, so lexicographic order is CHRONOLOGICAL OLDEST-FIRST, and a role whose
+    work spans two sessions was served the stale one (measured on assay: the 2026-12-09
+    transcript, 801 B of monitor chatter, instead of the 2026-12-12 one with the substance)."""
+    return max(hits, key=lambda path: path.stat().st_mtime) if hits else None
+
+
 def claude_transcript(session_id: str) -> Path | None:
-    hits = sorted(CLAUDE_STORE.glob(f"*/*{session_id}*.jsonl"))
-    return hits[0] if hits else None
+    return _newest(sorted(CLAUDE_STORE.glob(f"*/*{session_id}*.jsonl")))
 
 
 def pi_transcript(session_id: str) -> Path | None:
-    """A pi session id is namespaced; the store's filename carries the bare uuid."""
+    """A pi session id is namespaced; the store's filename carries the bare uuid.
+
+    THREE shapes are recorded in `sessions/index.tsv` and all three must resolve: a real uuid
+    (the CTL-193 production shape), a trailing `-<digits>` pi suffix, and a plain namespaced
+    name such as `vbpub-assay-20261209T204625Z-573920`, whose tail matched NEITHER old pattern
+    (no uuid, and `([0-9a-f]{17,})$` cannot match a suffix containing `T` and `-`) -- so the
+    verb refused while two matching transcripts sat in the store. The name itself is the
+    filename's suffix on every recorded shape, so it is the LAST fallback, not an error."""
     uuid_match = UUID_RE.search(session_id) or re.search(r"([0-9a-f]{17,})$", session_id)
-    if not uuid_match:
+    uuid = uuid_match.group(0).lower() if uuid_match else session_id.strip()
+    if not uuid:
         return None
-    uuid = uuid_match.group(0).lower()
-    hits = sorted(PI_STORE.glob(f"*/*{uuid}*.jsonl")) + sorted(PI_STORE.glob(f"*{uuid}*.jsonl"))
-    return hits[0] if hits else None
+    return _newest(
+        sorted(PI_STORE.glob(f"*/*{uuid}*.jsonl")) + sorted(PI_STORE.glob(f"*{uuid}*.jsonl"))
+    )
 
 
 def resolve(role: str) -> tuple[str, Path]:
@@ -149,6 +164,11 @@ def serve(role: str, words: int, fmt: str | None, transcript: Path | None,
     # ~3.1 KB render fitted the same budget. Records are emitted WHOLE, so no step of this search
     # can serve prose cut in the middle of a sentence.
     used = words
+    # ALWAYS BOUND: this is reported in the header below, so it must exist on EVERY path -- when the
+    # already-fitted render never enters the refit block it is None, and leaving it undefined made the
+    # header itself raise UnboundLocalError (measured: --words 400 --budget 9000 on a small session,
+    # which is exactly a successor's COMMON case: a generous budget over a short transcript).
+    overshoot = None
     if budget is not None and result.returncode == 0 and len(result.stdout.encode()) > budget:
         low, high, best = MIN_WORDS, words, None
         smallest = run(low)
