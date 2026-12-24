@@ -960,6 +960,14 @@ test("session-start PRIME context captures the first prompt once and survives re
 		assert.ok(firstResult?.message, "the first prompt produces PRIME context");
 		assert.equal(firstResult.message.customType, "pi-ctl-prime-goal");
 		assert.match(firstResult.message.content, /Role rules marker: preserve the T4 queue/);
+		// HARNESS PARITY: a CLAUDE controller's SessionStart hook names ONE first command,
+		// `resume-read.sh <role>`. Before this assertion the pi block named it only at COMPACTION,
+		// so a pi controller started with its prime and goal and NO instruction to read its own
+		// STATE/plan/DECISIONS/HANDOFF. Asserted at START, which is where it matters most.
+		assert.match(firstResult.message.content, /resume-read\.sh/, "the pi start context must name the ONE first command, like claude's hook does");
+		assert.match(firstResult.message.content, new RegExp(`resume-read\\.sh\\s+${f.env.PI_CTL_NAME}`),
+			"the first command must name THIS session's role");
+		assert.match(firstResult.message.content, /ctl resume-prose/, "the prose step must be named too, so both harnesses get last-session prose");
 		assert.match(firstResult.message.content, new RegExp(firstPrompt.messageType === "user" ? "typed startup goal" : firstPrompt.message.content));
 		f.sessionEntries.push({ type: "custom_message", customType: firstResult.message.customType, content: firstResult.message.content });
 		assert.equal(f.sessionEntries.filter((entry) => entry.type === "custom_message" && entry.customType === "pi-ctl-prime-goal").length, 1);
