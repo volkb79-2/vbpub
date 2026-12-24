@@ -102,8 +102,31 @@ def _backup_name(stamp: str) -> str:
     return f"STATE-backup-{stamp.replace(':', '')}-before-rotate.md"
 
 
+def _free_backup_path(state_file: Path, stamp: str) -> Path:
+    """A backup name that does NOT already exist, so two rotations in one minute cannot collide.
+
+    `now_utc()` is MINUTE resolution and `write_atomic` REPLACES, so two rotations within the same
+    minute wrote the SAME `STATE-backup-…-before-rotate.md`: the second destroyed the first's
+    recovery copy (CTL-182, F5 -- the very clock-dependence CTL-178 removed from the PLAN ID, still
+    present in the FILENAME, where its damage is worse because that file is the only remaining copy of
+    anything the archive missed). A refusal would be wrong here: a second rotation is a legitimate
+    act, so the name gains a counter until it is free. Bounded, so a pathological directory cannot
+    spin forever.
+    """
+    base = _backup_name(stamp)
+    candidate = state_file.with_name(base)
+    for index in range(2, 100):
+        if not candidate.exists():
+            return candidate
+        candidate = state_file.with_name(base.replace("-before-rotate.md",
+                                                      f"-{index}-before-rotate.md"))
+    raise Refusal(f"cannot find a free backup name for {state_file} near {base}; "
+                  "refusing rather than overwriting a recovery copy")
+
+
 def plan_state_rotate(state_file: Path, keep: list[str], first: list[str], cap: int,
-                      archive_path: Path | None = None) -> dict[str, Any]:
+                      archive_path: Path | None = None,
+                      drop_preamble: bool = False) -> dict[str, Any]:
     """Resolve what stays and what leaves, against ONE read, and return the complete proposal.
 
     `archive_path` is the ARCHIVE THE CALLER'S OTHER VERB WILL USE. `ctl compact --self` rotates
@@ -159,9 +182,15 @@ def plan_state_rotate(state_file: Path, keep: list[str], first: list[str], cap: 
     # the one thing the flag exists to do.
     ordered = kept_spans
     dropped = [part for part in sections if not any(part["start"] == kept["start"] for kept in ordered)]
+    nothing_to_rotate = False
+    # "NOTHING TO ROTATE" IS THE SAME PRE-SATISFIED PRECONDITION AS `no_op` (CTL-182, F3), and it was
+    # the SECOND refusal blocking the retry: measured through the real plan/apply pair, the fold
+    # succeeded and the identical re-run still raised HERE, before the no-op check could name the
+    # fact. Both now fall through to ONE `no_op` report, which `ctl compact --self` honours and
+    # `rotate_state --apply` still refuses. An empty file is still refused below, and so is a
+    # keep-set that names nothing.
     if not dropped:
-        raise Refusal("every section is in --keep, so there is nothing to rotate; use `ctl state "
-                      "edit` to change one instead")
+        nothing_to_rotate = True
 
     # A dropped section that holds the ONLY live copy of a binding decision needs the controller to
     # name where it went -- the same rule prune and edit apply.
@@ -175,7 +204,25 @@ def plan_state_rotate(state_file: Path, keep: list[str], first: list[str], cap: 
             )
 
     nl = edit._newline_of(current)
-    # The pointer line goes FIRST and names the archive, exactly as `ctl compact` and prune expect.
+    # THE PREAMBLE IS NOT A SECTION, AND IT MUST NOT BE SILENTLY DROPPED (CTL-182).
+    #
+    # `section_spans` starts at the first `## `, so everything above it -- the file title and, on
+    # every real role STATE in this estate, the `Updated:` / `Role:` / `Plan:` / prime / handover
+    # AUTHORITY paragraph -- is in neither `kept_text` nor `removed`. The first version of this verb
+    # wrote `pointer + kept_text` as the live file and `archive + header + removed` as the archive,
+    # so on a real STATE the highest-value bytes in the file were written to NEITHER: they survived
+    # only in the timestamped backup, while the live file's pointer line claimed "the exact text, in
+    # order" was in the archive (measured 2026-12-24 on edge's real 582 B preamble; `--self` folds
+    # through this same verb, so it inherited the defect).
+    #
+    # The design doc's own premise is that this preamble matters and no section selector can reach it
+    # (that is why `ctl state edit` has `--update-preamble`). So the preamble is now carried
+    # VERBATIM into the new live file, above the pointer line, by DEFAULT -- dropping it is a
+    # deliberate act (`--drop-preamble`), and then it is ARCHIVED, never merely discarded. There is
+    # no third option: a rotation writes what it keeps or archives what it does not.
+    preamble = current[:sections[0]["start"]]
+    if preamble and not preamble.endswith("\n"):
+        preamble += nl
     kept_text = "".join(part["text"] for part in ordered)
     if kept_text and not kept_text.endswith(("\n", "\r\n")):
         kept_text += nl
@@ -185,16 +232,23 @@ def plan_state_rotate(state_file: Path, keep: list[str], first: list[str], cap: 
     # TWO RENDERINGS, ONE CONSTRUCTOR (PLAN_STAMP). `*_plan` is what the id binds; `*_write` is what
     # the apply lands. Built by the same three functions so they cannot drift apart.
     def _render(stamp: str) -> dict[str, Any]:
+        live_preamble = "" if drop_preamble else preamble
         return {
-            "after_text": _pointer_line(archive.name, stamp, nl) + kept_text,
-            "archive_text": archive_current + _archive_header(state_file.name, stamp) + removed,
-            "backup_path": state_file.with_name(_backup_name(stamp)),
+            "after_text": _pointer_line(archive.name, stamp, nl) + live_preamble + kept_text,
+            "archive_text": archive_current + _archive_header(state_file.name, stamp)
+                            + (preamble if drop_preamble else "") + removed,
+            "backup_path": _free_backup_path(state_file, stamp),
         }
 
     plan_form, write_form = _render(PLAN_STAMP), _render(now_utc())
     after_text = write_form["after_text"]
-    if after_text == current:
-        raise Refusal("nothing would change: the requested keep-set already is the whole file")
+    # A NO-OP IS A FACT, NOT A FAILURE (CTL-182, F3). This used to be a refusal, which made the
+    # retry this verb's own caller recommends impossible (see `ctl compact --self`'s fold bridge: run
+    # 1 folds and refuses at the pane gate; run 2, identical argv plus a pane, was refused HERE and
+    # never reached the gate). The plan therefore CARRIES the fact -- `no_op` with the reason -- and
+    # each caller decides: `--self` records it and continues (its precondition is satisfied), while the
+    # standalone verb still refuses a caller who asked for an `--apply` that would do nothing.
+    no_op = nothing_to_rotate or after_text == current
     archive_new = write_form["archive_text"]
     backup = write_form["backup_path"]
 
@@ -225,9 +279,12 @@ def plan_state_rotate(state_file: Path, keep: list[str], first: list[str], cap: 
         f"backup:  {backup} ({len(current.encode())} B of the prior file, written first)",
         (f"over: {over} B (advisory; the controller named what stays)" if over
          else "over: 0 B (within cap)"),
+        *(["no-op: the requested keep-set already is the whole file (nothing to write)"] if no_op else []),
         f"plan: {plan_id}",
     ])
     return {"state_file": state_file, "after_text": after_text, "receipt": receipt,
+            "no_op": no_op, "no_op_reason": ("the requested keep-set already is the whole file"
+                                            if no_op else None),
             "archive_path": archive, "archive_text": archive_new,
             "backup_path": backup, "backup_text": current,
             "plan_id": plan_id, "before": before, "after": after, "over": over,
@@ -243,8 +300,11 @@ def selector_heading(part: dict[str, Any]) -> str:
 
 def rotate_state(state_file: Path, keep: list[str], first: list[str], cap: int,
                  apply_id: str | None = None,
-                 archive_path: Path | None = None) -> dict[str, Any]:
-    plan = plan_state_rotate(state_file, keep, first, cap, archive_path)
+                 archive_path: Path | None = None,
+                 drop_preamble: bool = False) -> dict[str, Any]:
+    plan = plan_state_rotate(state_file, keep, first, cap, archive_path, drop_preamble)
+    if apply_id is not None and plan["no_op"]:
+        raise Refusal("nothing would change: the requested keep-set already is the whole file")
     if apply_id is not None:
         if not edit.prune.PLAN_ID_RE.fullmatch(apply_id):
             raise Refusal("--apply needs the sha256 plan id printed by a matching --plan call")
@@ -284,6 +344,12 @@ def build_parser() -> argparse.ArgumentParser:
                              "and at least one is required")
     parser.add_argument("--first", action="append", default=[], metavar="SELECTOR",
                         help="hoist a kept section to the top (the forward-relevant one); repeatable")
+    parser.add_argument("--drop-preamble", action="store_true",
+                        help=("ARCHIVE the text above the first section (the title and the Role:/Plan: "
+                              "authority paragraph) instead of carrying it into the new live file. "
+                              "By default that text SURVIVES verbatim: no section selector can name "
+                              "it, so discarding it silently would lose the highest-value bytes "
+                              "(CTL-182)"))
     parser.add_argument("--archive", default="", metavar="NAME",
                         help=("the archive FILE NAME beside STATE (default STATE-archive.md); "
                               "`ctl compact --self` passes its own --archive so the rotation text "
@@ -311,7 +377,8 @@ def main(argv: list[str] | None = None) -> int:
         # are: an archive outside this state directory is a second history a successor will never
         # read with the pointer line that names it.
         archive_path = state_file.with_name(args.archive) if args.archive else None
-        plan = rotate_state(state_file, args.keep, args.first, cap, args.apply, archive_path)
+        plan = rotate_state(state_file, args.keep, args.first, cap, args.apply, archive_path,
+                            args.drop_preamble)
     except Refusal as error:
         print(f"ctl state rotate: {error}", file=sys.stderr)
         return 2
