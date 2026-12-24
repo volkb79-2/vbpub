@@ -169,8 +169,18 @@ not two opinions to arbitrate.
 - **`ctl state rotate` (SHIPPED) is the OTHER, rare verb**, not a default: it writes a FRESH STATE
   holding only the sections you NAME (`--keep`, `--first` to hoist), archives the rest and writes a
   timestamped backup first. Use it when the file's SHAPE is wrong for the work ahead, not to fix a
-  sentence. The two remaining pieces of CTL-175 — self-compaction on idle and with a pane — are
-  designed in `docs/design/controller-instrumentation/STATE-EDIT-AND-SELF-COMPACT.md`.
+  sentence.
+- **`ctl compact --self` (SHIPPED) is the gated self-compaction you were hand-assembling.** It adds a
+  FOLD as step one — `ctl state rotate` keeping only `--keep` — and only then does the pane handshake
+  (preflight → `/compact` → resume prompt) exactly as before. `--pane` is read from `TMUX_PANE`.
+  **With no pane it REFUSES (exit 3) AFTER the fold**, and the message is the point: it names what is
+  ON DISK (the rotated STATE, the archive, the backup) and what was NOT written (the new block, the
+  section, the guidance, the resume prompt), then the successor path that needs no pane
+  (`resume-read.sh <role>` + `nyxloom-harness extract --preset readback`). Read it as "the pane-free
+  half is done", never as "compaction failed". Two facts worth knowing: the fold runs before the
+  caller-content refusals (so a BAD payload still folds and then refuses, losslessly — rotation is
+  copy-before-delete); and it threads your `--archive` into the rotation, so one run writes ONE
+  history. On that no-pane path no block-number is spent, so your retry is clean.
 - **`ctl hop-off` stops the cache-warmth watcher warming YOUR session**, which is the third step
   after a compaction: warm a bounded window while you may still continue at full context, compact,
   then stop warming — a small context made warming a cost with nothing left to buy. It is

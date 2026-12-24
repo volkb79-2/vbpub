@@ -102,8 +102,16 @@ def _backup_name(stamp: str) -> str:
     return f"STATE-backup-{stamp.replace(':', '')}-before-rotate.md"
 
 
-def plan_state_rotate(state_file: Path, keep: list[str], first: list[str], cap: int) -> dict[str, Any]:
-    """Resolve what stays and what leaves, against ONE read, and return the complete proposal."""
+def plan_state_rotate(state_file: Path, keep: list[str], first: list[str], cap: int,
+                      archive_path: Path | None = None) -> dict[str, Any]:
+    """Resolve what stays and what leaves, against ONE read, and return the complete proposal.
+
+    `archive_path` is the ARCHIVE THE CALLER'S OTHER VERB WILL USE. `ctl compact --self` rotates
+    and then appends a section through the SAME `--archive` target, so hard-coding the sibling
+    `STATE-archive.md` here would send one run's text to two archives -- the exact disagreement
+    this estate keeps re-shipping (a successor reads one file and the history is in the other).
+    Absent, the sibling name is used, which is what every pane-less caller already gets.
+    """
     if not keep:
         raise Refusal("at least one --keep selector is required; this verb never chooses what to "
                       "drop, and it never empties a STATE file (a role with no STATE is not a state)")
@@ -113,6 +121,10 @@ def plan_state_rotate(state_file: Path, keep: list[str], first: list[str], cap: 
         raise Refusal(f"refusing STATE.md symlink: {state_file}")
     if not state_file.is_file():
         raise Refusal(f"STATE.md is not a regular file: {state_file}")
+    archive = archive_path if archive_path is not None else state_file.with_name("STATE-archive.md")
+    if archive.resolve() == state_file.resolve():
+        raise Refusal(f"the archive IS the state file ({archive}); rotating into itself would append "
+                      "the live text to the live text")
     current = read_utf8(state_file, "STATE file")
     if not current:
         raise Refusal(f"STATE file is empty: {state_file}")
@@ -164,7 +176,6 @@ def plan_state_rotate(state_file: Path, keep: list[str], first: list[str], cap: 
 
     nl = edit._newline_of(current)
     # The pointer line goes FIRST and names the archive, exactly as `ctl compact` and prune expect.
-    archive = state_file.with_name("STATE-archive.md")
     kept_text = "".join(part["text"] for part in ordered)
     if kept_text and not kept_text.endswith(("\n", "\r\n")):
         kept_text += nl
@@ -231,8 +242,9 @@ def selector_heading(part: dict[str, Any]) -> str:
 
 
 def rotate_state(state_file: Path, keep: list[str], first: list[str], cap: int,
-                 apply_id: str | None = None) -> dict[str, Any]:
-    plan = plan_state_rotate(state_file, keep, first, cap)
+                 apply_id: str | None = None,
+                 archive_path: Path | None = None) -> dict[str, Any]:
+    plan = plan_state_rotate(state_file, keep, first, cap, archive_path)
     if apply_id is not None:
         if not edit.prune.PLAN_ID_RE.fullmatch(apply_id):
             raise Refusal("--apply needs the sha256 plan id printed by a matching --plan call")
@@ -272,6 +284,10 @@ def build_parser() -> argparse.ArgumentParser:
                              "and at least one is required")
     parser.add_argument("--first", action="append", default=[], metavar="SELECTOR",
                         help="hoist a kept section to the top (the forward-relevant one); repeatable")
+    parser.add_argument("--archive", default="", metavar="NAME",
+                        help=("the archive FILE NAME beside STATE (default STATE-archive.md); "
+                              "`ctl compact --self` passes its own --archive so the rotation text "
+                              "and the appended section land in ONE history, not two"))
     return parser
 
 
@@ -291,7 +307,11 @@ def main(argv: list[str] | None = None) -> int:
         state_file = Path(args.state_dir).expanduser() / "STATE.md"
     try:
         cap = edit.prune.ctl_compact.read_caps(Path(args.defaults))["state"]
-        plan = rotate_state(state_file, args.keep, args.first, cap, args.apply)
+        # --archive is a BARE NAME beside STATE, for the same reason `ctl compact`'s write targets
+        # are: an archive outside this state directory is a second history a successor will never
+        # read with the pointer line that names it.
+        archive_path = state_file.with_name(args.archive) if args.archive else None
+        plan = rotate_state(state_file, args.keep, args.first, cap, args.apply, archive_path)
     except Refusal as error:
         print(f"ctl state rotate: {error}", file=sys.stderr)
         return 2
