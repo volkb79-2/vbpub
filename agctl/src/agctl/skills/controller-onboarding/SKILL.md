@@ -89,8 +89,6 @@ resolve it from the evidence the prose cites (a commit, a gate verdict, a run re
 the RESOLVED fact into the state with the verb that owns it, and say which of the two was wrong.
 Never "merge" the two accounts by picking the more recent-sounding sentence.
 
-Extract a bounded slice:
-
 Find the last session's transcript, then extract a bounded slice:
 
 | harness | transcript | format |
@@ -106,7 +104,8 @@ nyxloom-harness extract --format claude-code --prose-only --max-words 600 --max-
 
 Measured 2026-12-23 on the live binary: that form yields **~4–8 KB** for all three formats and is
 the only bounded one. Do NOT reach for the unbounded variants — `--successor-brief` emitted **1.8 MB**
-and `--preset readback` **87 KB** on the same transcripts. `--budget-tokens` belongs to
+and `--preset readback` **87 KB**; re-measured 2026-12-24 on a 29 MB session, a BARE
+`--preset readback` emitted **196 KB** (46 KB even with `--budget-tokens 6000`). `--budget-tokens` belongs to
 `--preset readback` and will be refused with any other form.
 
 Limit worth knowing before you blame the transcript (measured 2026-12-23, and CORRECTED once after
@@ -176,7 +175,7 @@ not two opinions to arbitrate.
   **With no pane it REFUSES (exit 3) AFTER the fold**, and the message is the point: it names what is
   ON DISK (the rotated STATE, the archive, the backup) and what was NOT written (the new block, the
   section, the guidance, the resume prompt), then the successor path that needs no pane
-  (`resume-read.sh <role>` + `nyxloom-harness extract --preset readback`). Read it as "the pane-free
+  (`resume-read.sh <role>` + the BOUNDED prose extract, `--format <h> --prose-only --max-words 600`).
   half is done", never as "compaction failed". Two facts worth knowing: the fold runs before the
   caller-content refusals (so a BAD payload still folds and then refuses, losslessly — rotation is
   copy-before-delete); and it threads your `--archive` into the rotation, so one run writes ONE
