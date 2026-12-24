@@ -780,6 +780,14 @@ not_contains 'for platform and assay also' 'the static role rule carries no plat
 # POSITIVE half, and the one that makes the negative mean something: the SAME run must still carry
 # the derived line and the fresh role. Without this, emptying ROLE_RULE entirely would pass.
 contains "$ROOT/derived-role.out" 'brand-new (vbpub-brand-new)' 'the derived line is the one that names roles'
+# HA-09 / the operator's bar: "the user should not need to know how to call scripts, all in the skill".
+# The greeting must POINT AT THE SKILL, and say the reader's own headers outrank any list -- including
+# this greeting. Asserted positively because a rule that names only the raw command is what a
+# successor follows INSTEAD of the skill (measured: the per-slice path enumeration did exactly that,
+# and CTL-167 then made half of it wrong).
+# shellcheck disable=SC2016 # the backticks are the GREETING's marks, not a substitution
+contains "$ROOT/derived-role.out" '`controller-onboarding` SKILL' 'the greeting points at the skill, not only at the command'
+contains "$ROOT/derived-role.out" 'Read the headers the reader' 'the greeting says the reader headers outrank any list'
 # The handover clause must now be stated as the FILE's rule, not a platform/assay list, or the
 # negative above would be satisfied by deleting the guidance instead of correcting it.
 contains "$ROOT/derived-role.out" 'the file decides' 'the static rule states the file-decides rule for HANDOFF slices'
