@@ -350,17 +350,35 @@ MAIN_CONTROLLER_DEFAULT = "vbpub-main-controller"
 # that follows. The ONE first command is resume-read.sh <role>; the files it prints
 # are named too (they are what the older hand-edited live text listed), in case the
 # script is missing in the checkout.
+#
+# THE PATHS ARE NOT ENUMERATED HERE ANY MORE (HA-09 / the operator's bar: "the agctl /
+# controller scripts skill should be used to do anything needed / derived dynamically. the
+# user should not need to know how to call scripts, all in the skill"). This paragraph used
+# to list every slice by path, and every one of those paths became a lie the moment the
+# reader changed: CTL-167 made a role's OWN `PRIME.md` win over `PROGRAM-*/PRIME-<topic>.md`,
+# and the enumeration kept telling every role to read the shared programme file as "the
+# rules" -- the same drift class as CTL-171. The reader already prints each slice under a
+# header with its size and cap, so the SKILL is told to run it and READ THE HEADERS; a
+# restated list is the thing that goes stale. `resume-read.sh <role>` stays named as the
+# fallback for a harness with no skill installed, which is why the command is still spelled
+# out rather than only described.
 ROLE_RULE = (
     "Find your role from your session name (/rename, --name) or from your own last messages. Your FIRST COMMAND is ONE "
     "tool call, which prints exactly your slices (each under a header with its size and cap):\n"
-    " MAIN CONTROLLER ({main}): `{rr} main` = PROGRAM-*/PRIME-main-controller.md; the newest 'RESUME HERE #N' block "
-    "of {state}/main/HANDOFF.md + its (#N) update lines; PROGRAM.md section 8 (last 40 lines); the last 3 sections of "
-    "{state}/main/DECISIONS-FROZEN-ARCHIVE.md (frozen); git log -8 origin/main; the worktree count.\n"
-    " SUB-CONTROLLER vbpub-<topic>: `{rr} <topic>` = (1) "
-    "{state}/<topic>/STATE.md (your living state), plus {state}/<topic>/HANDOFF.md's newest RESUME block when that "
-    "file HAS one -- the file decides, so there is no list of which topics keep a handover; (2) "
-    "{state}/handovers/vbpub-<topic>-successor.md if newer than STATE.md; (3) "
-    "{state}/PROGRAM-*/PRIME-<topic>.md (rules); (4) PROGRAM.md section 1-3 headings and the last 40 lines of section 8. "
+    " MAIN CONTROLLER ({main}): `{rr} main` -- PRIME-main-controller.md (your rules), your plan, the newest "
+    "'RESUME HERE #N' block of {state}/main/HANDOFF.md + its (#N) update lines, PROGRAM.md section 1-3 headings and "
+    "the section 8 tail, the last 3 sections of {state}/main/DECISIONS-FROZEN-ARCHIVE.md (frozen), git log -8 "
+    "origin/main and the worktree count.\n"
+    " SUB-CONTROLLER vbpub-<topic>: `{rr} <topic>` -- (1) {state}/<topic>/STATE.md (your living state), plus "
+    "{state}/<topic>/HANDOFF.md's newest RESUME block when that file HAS one -- the file decides, so there is no "
+    "list of which topics keep a handover; (2) your plan; (3) your PRIME.md when you have one (A ROLE'S OWN "
+    "PRIME.md WINS and {state}/PROGRAM-*/PRIME-<topic>.md is only the fallback); (4) {state}/handovers/"
+    "vbpub-<topic>-successor.md if newer than STATE.md; (5) PROGRAM.md section 1-3 headings and the last 40 lines "
+    "of section 8.\n"
+    " INVOKE THE `controller-onboarding` SKILL and let IT drive: it derives your role and reads these slices in one "
+    "call, and the skill is kept correct when the reader changes while this greeting is not. The command above is "
+    "the FALLBACK, named so a harness without the skill still has a first read. **Read the headers the reader "
+    "prints** -- they name the slice, its size and its cap; trust them over any list, including this one.\n"
     # CTL-163 item 2 (the overseer fiction): this used to say "Your main controller is {main}
     # (SendMessage)" to EVERY session, stating a chain of command to a role that has been DEAD
     # since 2026-11-24 (measured: the only two sessions ever titled vbpub-main-controller last
@@ -374,7 +392,7 @@ ROLE_RULE = (
     " coordination) -- message it as a peer if you need something from it, not as a boss.\n"
     " ANY OTHER SESSION (implementer/reviewer): your brief and your own run records; do not act as a controller and do "
     "not run it.\n"
-    "If the command fails, read the files named above by hand."
+    "If the command fails, read the files named by ITS OWN ERROR TEXT (they name what is missing) and run it again."
 )
 
 # The sentence every pressure note for a role carries (AGENTS.md "Context pressure ladder").
