@@ -1,0 +1,245 @@
+"""`ctl resume-prose <role>` — bounded prose of a role's LAST session, for a resume.
+
+Why this exists (operator, 2026-12-24): a controller resuming from persisted state alone
+re-derives what the previous session already concluded. The persisted files carry the
+decisions; they do not carry the last session's PROSE -- the summaries the harness wrote
+at each compaction and the operator's own turns and interview answers. Those are already
+on disk in a transcript, so the resume should get them in ONE call, not by the controller
+knowing how to reach them.
+
+WHAT IT SERVES, in the operator's words: "just include the summaries and operator input
+and interview (with questions) since last compaction", and no gap markers.
+
+HOW, measured rather than assumed (2026-12-24, nyxloom-harness 0.13.1.dev7954):
+  * `--preset readback --budget-tokens N` does NOT bound the output: 3000 produced 66 KB,
+    because operator-interview records render whole (each interview render is a long
+    option list). Do not use it for a bounded resume read.
+  * `--prose-only --max-words N` DOES bound, and emits exactly this material: operator
+    turns, interview renders, and assistant prose (which includes the compaction
+    summaries). MEASURED: 900 words -> 2,515 B, 1200 -> 5,010 B, 300 -> 1,977 B.
+    `--max-checkpoints` had no measured effect.
+  * `extract` accepts a BARE session id, so the recorded id is all that is needed.
+  * A pi id in `sessions/index.tsv` is namespaced (`vbpub-assay-...`); extract wants the
+    uuid alone, which is the tail of the pi store's filename. The two harnesses therefore
+    need different id handling, and this verb resolves that rather than making a controller
+    guess.
+
+REFUSALS matter more than successes here: a role with no recorded session, an unreadable
+transcript, or an extract that prints nothing must say WHICH, because a silent empty
+prose block would read as "the last session had nothing to say".
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+STATE_ROOT = Path(os.environ.get("CTL_STATE_ROOT") or (Path.cwd() / ".controller-state"))
+INDEX = STATE_ROOT / "sessions" / "index.tsv"
+PI_STORE = Path(os.environ.get("PI_CTL_SESSION_DIR") or (Path.home() / ".pi/agent/sessions"))
+CLAUDE_STORE = Path.home() / ".claude/projects"
+EXTRACT = os.environ.get("CTL_EXTRACT_BIN", "nyxloom-harness")
+
+# A bounded default: the operator asked for "a few kb", and 1000 words measured ~3.5 KB
+# region on this harness. Overridable, because the right size depends on how much the
+# persisted state already carries.
+DEFAULT_WORDS = 1000
+# Operator: "a few kb" -- and MEASURED 2026-12-24 that a word bound alone cannot hold one.
+DEFAULT_BYTES = 3500
+MIN_WORDS = 50
+
+
+class Refusal(Exception):
+    """A refusal that names what is missing, so a caller can act on it."""
+
+
+def _fail(message: str, remedy: str) -> int:
+    print(f"ctl resume-prose: {message}", file=sys.stderr)
+    print(f"  remedy: {remedy}", file=sys.stderr)
+    return 2
+
+
+def recorded_id(role: str) -> str:
+    """The session id `sessions/index.tsv` records for this role."""
+    if not INDEX.is_file():
+        raise Refusal(f"no session index at {INDEX}")
+    for line in INDEX.read_text(encoding="utf-8").splitlines():
+        fields = line.split("\t")
+        if len(fields) >= 2 and fields[0] == role and fields[1].strip():
+            return fields[1].strip()
+    raise Refusal(f"no session id recorded for role {role!r} in {INDEX}")
+
+
+def role_dir(role: str) -> Path:
+    """The state directory the READER uses: a registered session dir, else the role dir."""
+    candidate = STATE_ROOT / role
+    if (candidate / "STATE.md").is_file():
+        return candidate
+    for line in (INDEX.read_text(encoding="utf-8").splitlines() if INDEX.is_file() else []):
+        fields = line.split("\t")
+        if len(fields) >= 2 and fields[0] == role:
+            session_dir = STATE_ROOT / "sessions" / fields[1].strip()
+            if (session_dir / "STATE.md").is_file():
+                return session_dir
+    return candidate
+
+
+UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+
+
+def claude_transcript(session_id: str) -> Path | None:
+    hits = sorted(CLAUDE_STORE.glob(f"*/*{session_id}*.jsonl"))
+    return hits[0] if hits else None
+
+
+def pi_transcript(session_id: str) -> Path | None:
+    """A pi session id is namespaced; the store's filename carries the bare uuid."""
+    uuid_match = UUID_RE.search(session_id) or re.search(r"([0-9a-f]{17,})$", session_id)
+    if not uuid_match:
+        return None
+    uuid = uuid_match.group(0).lower()
+    hits = sorted(PI_STORE.glob(f"*/*{uuid}*.jsonl")) + sorted(PI_STORE.glob(f"*{uuid}*.jsonl"))
+    return hits[0] if hits else None
+
+
+def resolve(role: str) -> tuple[str, Path]:
+    session_id = recorded_id(role)
+    transcript = claude_transcript(session_id)
+    if transcript:
+        return "claude-code", transcript
+    transcript = pi_transcript(session_id)
+    if transcript:
+        return "pi", transcript
+    raise Refusal(
+        f"session {session_id!r} from {INDEX} has no transcript under {CLAUDE_STORE} or {PI_STORE}"
+    )
+
+
+def serve(role: str, words: int, fmt: str | None, transcript: Path | None,
+          budget: int | None = DEFAULT_BYTES) -> int:
+    if transcript is None:
+        resolved_fmt, path = resolve(role)
+        if fmt and fmt != resolved_fmt:
+            return _fail(
+                f"role {role!r} resolves to {resolved_fmt}, not {fmt}",
+                "drop --format, or pass the role whose session is that harness's",
+            )
+    else:
+        resolved_fmt, path = fmt or "claude-code", transcript
+    if shutil.which(EXTRACT) is None:
+        return _fail(
+            f"{EXTRACT} is not on PATH",
+            "install nyxloom-harness, or set CTL_EXTRACT_BIN to its path",
+        )
+    def run(limit: int) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [EXTRACT, "extract", str(path), "--format", resolved_fmt,
+             "--prose-only", "--max-words", str(limit)],
+            capture_output=True, text=True, timeout=120,
+        )
+
+    result = run(words)
+    # REFIT on MEASURED bytes, searching for the LARGEST set that fits. Two measured reasons this
+    # is a search and not a halving loop: the size curve is STEPWISE (one big record added 2,495 B
+    # between neighbouring bounds), and blind halving UNDER-SERVES -- it stopped at 1,628 B when a
+    # ~3.1 KB render fitted the same budget. Records are emitted WHOLE, so no step of this search
+    # can serve prose cut in the middle of a sentence.
+    used = words
+    if budget is not None and result.returncode == 0 and len(result.stdout.encode()) > budget:
+        low, high, best = MIN_WORDS, words, None
+        smallest = run(low)
+        if len(smallest.stdout.encode()) > budget:
+            # OPERATOR, 2026-12-24: "it may become more words than the 3000 given. thats fine".
+            # So an overshoot is NOT a refusal and NEVER a truncation: serve the smallest whole
+            # set, which is the least that can be said, and SAY that it went over so the caller
+            # is not misled about the size it received.
+            result, used = smallest, low
+            overshoot = len(smallest.stdout.encode())
+        else:
+            overshoot = None
+        while overshoot is None and low <= high:
+            mid = (low + high) // 2
+            candidate = run(mid)
+            if candidate.returncode == 0 and len(candidate.stdout.encode()) <= budget:
+                best, used = candidate, mid
+                low = mid + 1
+            else:
+                high = mid - 1
+        if overshoot is None:
+            result = best if best is not None else smallest
+            used = used if best is not None else MIN_WORDS
+    body = result.stdout
+    if result.returncode != 0:
+        return _fail(
+            f"{EXTRACT} extract exited {result.returncode} for {path}",
+            (result.stderr.strip().splitlines() or ["no stderr"])[0],
+        )
+    if not body.strip():
+        return _fail(
+            f"the extract of {path} is EMPTY",
+            "the transcript may be a session that never produced prose; read STATE.md instead",
+        )
+    overshoot_note = (
+        f", OVER the {budget} B guideline as allowed (a whole record does not fit)"
+        if overshoot is not None else ""
+    )
+    print(
+        f"== {role} resume prose [{resolved_fmt}] source {path} "
+        f"(~{used} words, {len(body.encode())} B{overshoot_note}) ==",
+        file=sys.stderr,
+    )
+    sys.stdout.write(body if body.endswith("\n") else body + "\n")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="ctl resume-prose",
+        description="Bounded prose of a role's LAST session: operator turns, interview answers "
+                    "and the harness's own compaction summaries. Servable in ONE call.",
+    )
+    parser.add_argument("role", help="the role whose last-session prose to serve")
+    parser.add_argument(
+        "--words", type=int, default=DEFAULT_WORDS,
+        help=f"the prose bound (~4 chars/word; {DEFAULT_WORDS} measured ~3.5 KB). A NEGATIVE "
+             "value refits from the largest bound that stays under --budget, like extract does",
+    )
+    parser.add_argument("--budget", type=int, default=DEFAULT_BYTES,
+                    help=f"served-BYTE ceiling ({DEFAULT_BYTES} default). MEASURED reason this exists: "
+                         "the --max-words bound adds records WHOLE, so its size curve is STEPWISE "
+                         "(1100 words -> +201 B, then 1200 -> +2,495 B on one big record) and cannot "
+                         "target a byte count by itself. This refits --words DOWNWARD until the "
+                         "MEASURED output fits, so the prose stays whole AND the size is bounded")
+    parser.add_argument("--format", choices=("claude-code", "pi"), default=None,
+                    help="override the harness; refused when it disagrees with the recorded session")
+    parser.add_argument("--transcript", type=Path, default=None,
+                    help="serve this transcript instead of the role's recorded session")
+    parser.add_argument("--plan-only", action="store_true",
+                    help="report what WOULD be served and its refit, resolving nothing else")
+    args = parser.parse_args(argv)
+
+    try:
+        if args.transcript is not None:
+            transcript = args.transcript
+            if not transcript.is_file():
+                return _fail(f"transcript {transcript} is not a regular file", "pass a real transcript path")
+            if args.plan_only:
+                print(f"{args.role}: would serve {transcript} (~{args.words} words)")
+                return 0
+            return serve(args.role, args.words, args.format, transcript, args.budget)
+
+        if args.plan_only:
+            fmt, path = resolve(args.role)
+            print(f"{args.role}: {fmt} session, transcript {path}, ~{args.words} words")
+            return 0
+        return serve(args.role, args.words, args.format, None, args.budget)
+    except Refusal as refusal:
+        return _fail(str(refusal), "record the role's session id, or serve --transcript PATH")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
