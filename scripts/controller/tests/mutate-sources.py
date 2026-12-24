@@ -1203,6 +1203,29 @@ mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-grace-left.py",
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-limits-order.py",
        '    urge = max(inform, positive("CTX_URGE_AT", URGE_AT))',
        '    urge = positive("CTX_URGE_AT", URGE_AT)')
+# CTL-190: the PROGRAM slices are RETIRED from every role's read, and the two mutants put each one
+# back exactly as it was. They are per-half because one mutant can only prove one slice: restoring
+# the `## 1-3.` headings leaves the section 8 tail absent, and restoring the tail leaves the headings
+# absent. Both witnesses are `not_contains` arms against a fixture that still CONTAINS a real section
+# 8 and a real section 1-3 (the test's PROGRAM.md is unchanged), so an arm cannot pass on a file that
+# has nothing to print. MEASURED 2026-12-24 against the pre-CTL-190 reader
+# (`5287ed20b:scripts/controller/resume-read.sh`, staged with its own lib.sh and .env.controller):
+# main died on the section-8 arm and a topic read returned 4 matching slice lines where the fixed
+# reader returns 0.
+mutant("scripts/controller/resume-read.sh", "resume-read-program-headings.sh",
+       '''  # CTL-190: the `## 1-3.` headings and the section 8 tail of `$state/$PROGRAM/PROGRAM.md` are NO''',
+       '''  local program=$state/$PROGRAM/PROGRAM.md
+  if [[ -r $program ]]; then
+    grep -E '^## [123]\\.' -- "$program" > "$TMP"
+    emit "$program" "section 1-3 headings" 300
+  else missing "$program" "section 1-3 headings"; fi
+  # CTL-190: the `## 1-3.` headings and the section 8 tail of `$state/$PROGRAM/PROGRAM.md` are NO''')
+mutant("scripts/controller/resume-read.sh", "resume-read-program-section8.sh",
+       '''  # CTL-190: NO `PROGRAM.md` slice is served.''',
+       '''  awk '/^## 8[. ]/ { p = 1 } p && /^## / && !/^## 8[. ]/ { exit } p { print }' \\
+    "$state/$PROGRAM/PROGRAM.md" 2>/dev/null | tail -n 40 > "$TMP"
+  if [[ -s $TMP ]]; then emit "$state/$PROGRAM/PROGRAM.md" "section 8, last 40 lines" 2500 tail; fi
+  # CTL-190: NO `PROGRAM.md` slice is served.''')
 mutant("scripts/controller/resume-read.sh", "resume-read-no-budget.sh",
        'TOTAL=${RESUME_READ_TOTAL:?RESUME_READ_TOTAL is not set: it comes from scripts/controller/.env.controller (bytes, 28000 in the shipped default)}', 'TOTAL=0')
 # CTL-105: a project role is DERIVED, so the derivation is what gets mutated -- both

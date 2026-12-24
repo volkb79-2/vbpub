@@ -52,8 +52,8 @@ def tree_bytes(*paths: Path) -> dict[str, bytes | None]:
     return {str(path): path.read_bytes() if path.exists() else None for path in paths}
 
 
-def effective_state_cap() -> int:
-    """The EFFECTIVE state cap the reader applies, read from the defaults the verb reads.
+def effective_cap_of(slice_name: str) -> int:
+    """The EFFECTIVE cap the reader applies to `<slice_name>` for a role WITH a DECISIONS.md.
 
     Imported rather than restated: `ctl-compact.py` owns the arithmetic (`fit_caps`/`effective_cap`
     is mirrored ONCE, in one place) and a test that re-derives it is a second copy that drifts.
@@ -61,9 +61,14 @@ def effective_state_cap() -> int:
     compact = load_compact()
     compact.read_caps_cache = compact.read_caps(DEFAULTS)
     compact.read_geometry_cache = compact.read_geometry_config(DEFAULTS)
-    cap = compact.effective_cap("state", "topic", True)   # a role with a DECISIONS.md, as make_role
-    assert cap is not None, "the defaults file declares no effective state cap"
+    cap = compact.effective_cap(slice_name, "topic", True)   # a role with a DECISIONS.md, as make_role
+    assert cap is not None, f"the defaults file declares no effective {slice_name} cap"
     return cap
+
+
+def effective_state_cap() -> int:
+    """The effective STATE cap (the fixture's own slice); kept as a name so its callers read plainly."""
+    return effective_cap_of("state")
 
 
 def load_compact():
@@ -156,7 +161,11 @@ def test_one_call_moves_a_named_plan_block_and_state_section_whole(tmp_path, cap
     assert code == 0, (code, err)
     assert len(body["moves"]) == 2, body["moves"]
     # The geometry the controller reads BEFORE the move names the files that are over.
-    assert body["read_geometry"]["files"]["plan"]["effective_cap"] == 1312, body["read_geometry"]
+    # DERIVED, not restated: CTL-190 retired two PROGRAM slices and the plan's effective cap rose
+    # 1,312 -> 1,438. A literal here would fail for a reason that is not this defect, which is why
+    # the number comes from the same authority the verb used (`ctl-compact.py`, one arithmetic).
+    assert body["read_geometry"]["files"]["plan"]["effective_cap"] == effective_cap_of("plan"), \
+        body["read_geometry"]
     assert body["read_geometry"]["files"]["state"]["effective_cap"] == effective_state_cap(), \
         body["read_geometry"]
     assert body["over_effective_cap"] == ["plan", "state"], body
@@ -175,7 +184,8 @@ def test_one_call_moves_a_named_plan_block_and_state_section_whole(tmp_path, cap
     # CONSEQUENCE, not precondition: each live file is now inside the cap the reader applies.
     assert body["after_files"]["plan"]["within_cap"] is True, body["after_files"]
     assert body["after_files"]["state"]["within_cap"] is True, body["after_files"]
-    assert len(after_plan.encode()) <= 1312 and len(after_state.encode()) <= effective_state_cap()
+    assert len(after_plan.encode()) <= effective_cap_of("plan") \
+        and len(after_state.encode()) <= effective_state_cap()
     # And the moved text is GONE from the live files (a pointer is a pointer, not a copy).
     assert "PLAN-LATER-BODY" not in after_plan
     assert "s" * (effective_state_cap() + 500) not in after_state

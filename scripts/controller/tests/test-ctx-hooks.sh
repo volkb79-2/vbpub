@@ -730,7 +730,11 @@ contains "$ROOT/ro.out" "$ROOT/scripts/controller/resume-read.sh main" 'the main
 contains "$ROOT/ro.out" 'scripts/controller/resume-read.sh <topic>' 'a sub-controller is pointed at resume-read.sh <topic>'
 contains "$ROOT/ro.out" 'FIRST COMMAND is ONE tool call' 'resume-read.sh is the single first command'
 contains "$ROOT/ro.out" 'PRIME-main-controller.md' 'the live pointer to the main controller PRIME file is carried'
-contains "$ROOT/ro.out" 'PROGRAM.md section 1-3 headings' 'the live pointer to PROGRAM.md section 1-3 is carried'
+# CTL-190: the reader serves no PROGRAM slice any more, so the role rule must not promise one.
+# A greeting that still names it sends a successor to read a slice it will never receive.
+not_contains 'PROGRAM.md section 1-3 headings' 'CTL-190: the retired PROGRAM slice is no longer promised' "$ROOT/ro.out"
+not_contains 'section 8' 'CTL-190: the retired section 8 tail is no longer promised' "$ROOT/ro.out"
+contains "$ROOT/ro.out" 'the worktree count' 'the main-controller shape is still described (the slice list did not collapse)'
 contains "$ROOT/ro.out" 'ListAgents' 'the live reality-check wording is carried'
 contains "$ROOT/ro.out" 'write your state file at the next boundary' 'the live closing line is carried'
 not_contains 'OLD-LIST-MARKER' 'an older block is never used' "$ROOT/ro.out"
