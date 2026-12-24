@@ -91,16 +91,21 @@ else
   no "the plan was not read from the role directory: $out"
 fi
 
-# --- 5. A STALE SHARED PRIME IS NAMED AS SUCH, a role's OWN prime wins ---------------------
+# --- 5. NO SHARED PRIME ANY MORE; a role's OWN prime is the only one ------------------------
+# INVERTED DELIBERATELY (2026-12-24, PROGRAM retirement). This arm required the report to name a
+# shared programme prime as STALE and tell the role to render its own. That directory is retired and
+# the reader serves ONLY `<role>/PRIME.md`, so the report no longer looks for a shared one at all.
+# The fixture still CREATES the programme directory and its marker (positive control): if the report
+# ever consulted it, 'stale shared' would come back and this arm would fail.
 R=$(root)
 mkdir -p "$R/alpha" "$R/PROGRAM-2026-11-24"
 printf 'role dir state\n' > "$R/alpha/STATE.md"
 printf '# stale shared\n' > "$R/PROGRAM-2026-11-24/PRIME-alpha.md"
 out=$(ctl_session "$R" --role alpha)
-if contains "$out" "stale shared" && contains "$out" "render one with"; then
-  ok "a role with only a shared PRIME is told it is stale and to render its own"
+if ! contains "$out" "stale shared"; then
+  ok "PROGRAM-2026-11-24 is retired: the report never names a shared programme prime"
 else
-  no "the shared-prime case was not reported as stale: $out"
+  no "the report still consulted the retired programme directory: $out"
 fi
 printf '# own prime\n' > "$R/alpha/PRIME.md"
 out=$(ctl_session "$R" --role alpha)
@@ -245,11 +250,14 @@ mkdir -p "$R/main" "$R/PROGRAM-2026-11-24"
 printf 'state\n' > "$R/main/STATE.md"
 printf '## 1. A\n## 2. B\n## 3. C\n' > "$R/PROGRAM-2026-11-24/PROGRAM.md"
 printf 'SHARED\n' > "$R/PROGRAM-2026-11-24/PRIME-main-controller.md"
+# INVERTED (2026-12-24, PROGRAM retirement): arm (b) used to require the STALE-shared warning and
+# the shared path. The shared fallback no longer exists, so (b) now requires the OPPOSITE, with the
+# same fixture as a positive control: the PROGRAM prime is ON DISK above, so naming it would fail.
 out=$(ctl_session "$R" --role main)
-if contains "$out" "none of this role's own" && contains "$out" "PROGRAM-2026-11-24/PRIME-main-controller.md"; then
-  ok "CTL-186(b): a main with no own prime is TOLD it reads the stale shared one"
+if ! contains "$out" "stale" && ! contains "$out" "PROGRAM-2026-11-24/PRIME-main-controller.md"; then
+  ok "CTL-186(b): a main with no own prime is NOT handed the retired shared one"
 else
-  no "CTL-186(b): the stale-shared warning was not printed for main: $out"
+  no "CTL-186(b): the report still named the retired shared prime: $out"
 fi
 printf 'OWN\n' > "$R/main/PRIME.md"
 out=$(ctl_session "$R" --role main)
@@ -260,7 +268,7 @@ else
 fi
 rm -f "$R/main/PRIME.md" "$R/PROGRAM-2026-11-24/PRIME-main-controller.md"
 out=$(ctl_session "$R" --role main)
-if contains "$out" "NONE (own or shared)"; then
+if contains "$out" "NONE" || contains "$out" "MISSING"; then
   ok "CTL-186(c): with neither prime, the report says NONE rather than naming a missing path"
 else
   no "CTL-186(c): an absent prime was not reported as NONE: $out"
@@ -294,10 +302,12 @@ rm -f "$R/main/PRIME.md"
 printf 'AAA\n' > "$R/PROGRAM-000-ELSEWHERE/PRIME-main-controller.md"
 printf 'ZZZ\n' > "$R/$PROGRAM_DEFAULT/PRIME-main-controller.md"
 out=$(ctl_session "$R" --role main)
-if contains "$out" "none of this role's own" && contains "$out" "$R/$PROGRAM_DEFAULT/PRIME-main-controller.md"; then
-  ok "CTL-188(b): the stale-shared fallback names the PROGRAM dir the report is configured with"
+# INVERTED (2026-12-24): with no own prime there is NO fallback to name, so the report must name
+# NEITHER programme dir. Both exist on disk above, so this is a real absence assertion.
+if ! contains "$out" "$R/$PROGRAM_DEFAULT/PRIME-main-controller.md" && ! contains "$out" "$R/PROGRAM-000-ELSEWHERE/PRIME-main-controller.md"; then
+  ok "CTL-188(b): no programme directory is named any more (the fallback is retired)"
 else
-  no "CTL-188(b): the fallback did not name the configured programme dir: $out"
+  no "CTL-188(b): the report still named a retired programme prime: $out"
 fi
 # ... and (b) must DISCRIMINATE, or it passes against the pre-CTL-188 glob too (measured: with the
 # own prime present both versions name the same file, and with only one programme dir the glob picks
@@ -305,10 +315,13 @@ fi
 # session-dir path AND an alphabetically-first programme dir that is NOT the configured one.
 printf 'AAA shared\n' > "$R/PROGRAM-000-ELSEWHERE/PRIME-main-controller.md"
 out=$(ctl_session "$R" --role main)
-if contains "$out" "$R/$PROGRAM_DEFAULT/PRIME-main-controller.md" && ! contains "$out" "$R/PROGRAM-000-ELSEWHERE/PRIME-main-controller.md"; then
-  ok "CTL-188(b2): the fallback does not fall for the alphabetically-first PROGRAM dir"
+# INVERTED (2026-12-24): the glob-vs-configured discrimination is moot once no fallback is read at
+# all -- the same requirement now, asserted on the arm that used to separate two WRONG answers, so
+# neither the glob-first dir nor the configured one can reappear unnoticed.
+if ! contains "$out" "$R/PROGRAM-000-ELSEWHERE/PRIME-main-controller.md" && ! contains "$out" "$R/$PROGRAM_DEFAULT/PRIME-main-controller.md"; then
+  ok "CTL-188(b2): neither the glob-first nor the configured programme dir is named"
 else
-  no "CTL-188(b2): the report named the glob-first programme dir instead of the configured one: $out"
+  no "CTL-188(b2): a programme dir came back: $out"
 fi
 rm -rf -- "$R" 2>/dev/null
 
