@@ -458,7 +458,24 @@ read_main() {
   mapfile -t caps < <(fit_caps "$CAP_PRIME" "$CAP_PLAN" "$CAP_BLOCK" "$CAP_UPDATES" "$CAP_SECTION8" "$CAP_DECISIONS" "$CAP_GIT")
   CAP_PRIME=${caps[0]} CAP_PLAN=${caps[1]} CAP_BLOCK=${caps[2]} CAP_UPDATES=${caps[3]} CAP_SECTION8=${caps[4]}
   CAP_DECISIONS=${caps[5]} CAP_GIT=${caps[6]}
-  whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"
+  # A `main` READS ITS OWN PRIME TOO (CTL-186). CTL-167 gave every PROJECT role "a role's own
+  # PRIME.md WINS"; `read_main` never got that branch and went straight at the programme directory,
+  # so a corrected `main/PRIME.md` was IGNORED forever (measured: both files present -> the shared
+  # one served, the own one served 0 times). That mattered beyond main: retiring PROGRAM-2026-11-24
+  # begins by rendering main's prime, and that render could not take effect until this branch
+  # existed. The base is resolved the way the handoff below resolves it (a registered session
+  # directory owns the role's files), and the SHARED file stays the FALLBACK for a `main` that has
+  # not been primed yet -- printing its path when neither exists, so a role with no prime is still
+  # told WHERE one would live.
+  local prime_base=$state/main
+  local main_sdir
+  main_sdir=$(session_dir main "$state")
+  if [[ -n $main_sdir && -e $main_sdir/PRIME.md ]]; then prime_base=$main_sdir; fi
+  if [[ -r $prime_base/PRIME.md ]]; then
+    whole_file "$prime_base/PRIME.md" "PRIME" "$CAP_PRIME"
+  else
+    whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"
+  fi
   plan_slice main "$state"
   # main reads its OWN handoff when a session directory is registered; CTL-163 moved the fallback
   # out of the state ROOT: a `main` is a role like every other, so its handover is

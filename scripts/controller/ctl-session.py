@@ -195,15 +195,29 @@ def geometry(root: Path, role: str, session: str) -> dict[str, object]:
         if directory is not None and (directory / "HANDOFF.md").exists():
             handoff_base = directory
     plan = plan_path(root, role)
+    # A `main` HAS AN OWN PRIME LIKE EVERY OTHER ROLE (CTL-186), and reporting it as the shared one
+    # was how the reader's defect stayed invisible: this report called `PROGRAM-*/` the role's own
+    # prime, said so out loud ("the shared PRIME-main-controller.md"), and therefore never told a
+    # `main` that the file it would actually read was the stale shared one. The reader now prefers
+    # main's own PRIME.md (session dir first, then `<root>/main`), so the report resolves the SAME
+    # way; the programme file is the FALLBACK and is named as such below.
     if role == "main":
-        own_prime = sorted(root.glob(f"PROGRAM-*/{MAIN_PRIME}"))
-        own_prime_text = f"the shared {MAIN_PRIME}" if own_prime else ""
+        prime_dir = base
+        if isinstance(prime_dir, Path) and (prime_dir / "PRIME.md").is_file():
+            own_prime: list[Path] = [prime_dir / "PRIME.md"]
+        elif (root / role / "PRIME.md").is_file():
+            own_prime = [root / role / "PRIME.md"]
+        else:
+            own_prime = []
+        own_prime_text = "this role's own PRIME"
     else:
         own_prime = [root / role / "PRIME.md"] if (root / role / "PRIME.md").is_file() else []
         own_prime_text = "this role's own PRIME"
-    shared_prime = []
-    if role != "main":
-        shared_prime = sorted(root.glob(f"PROGRAM-*/PRIME-{role}.md"))
+    # The shared programme file is a FALLBACK for EVERY role, `main` included. The old
+    # `if role != "main"` skipped main entirely, so main could not be told it was reading a stale
+    # shared prime -- the one warning this report exists to give.
+    shared_name = MAIN_PRIME if role == "main" else f"PRIME-{role}.md"
+    shared_prime = sorted(root.glob(f"PROGRAM-*/{shared_name}"))
     successor = base / "HANDOVER.md"
     if not successor.exists():
         successor = root / "handovers" / f"vbpub-{role}-successor.md"

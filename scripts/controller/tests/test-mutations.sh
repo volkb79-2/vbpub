@@ -687,6 +687,17 @@ expect_killed resume-read-project-role-nopidns \
   env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-project-role-nopidns.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
 expect_killed resume-read-block-last-line \
   env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-block-last-line.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
+# CTL-186: `main` reads its OWN prime, and the programme file is only the FALLBACK. Two mutants
+# because the defect has two halves, and each half has its OWN witness: dropping the PREFERENCE
+# leaves main unable to read its own prime (the bug as measured), while dropping the FALLBACK
+# un-primes every `main` that has not rendered one yet. A single mutant would leave one arm green
+# against a wrong implementation -- the CTL-183 lesson.
+expect_killed resume-read-main-prime-shared-only \
+  env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-main-prime-shared-only.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
+expect_killed resume-read-main-prime-no-fallback \
+  env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-main-prime-no-fallback.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
+expect_killed ctl-session-main-prime-shared-glob \
+  env CTL_SESSION_SCRIPT="$ROOT/mutants/scripts/controller/ctl-session-main-prime-shared-glob/ctl-session.py" bash "$SCRIPT_DIR/test-ctl-session.sh"
 expect_killed pi-extra-args-not-restored \
   env PI_TEST_FOCUS=extra-args-empty PI_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/pi-extra-args-not-restored.sh" bash "$SCRIPT_DIR/test-pi-impl.sh"
 # A mistyped PI_CTL_PIDNS must refuse the launch; accepting it would move the
