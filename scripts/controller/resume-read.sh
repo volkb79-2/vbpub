@@ -165,20 +165,6 @@ session_dir() {
   case $dir in /*) printf '%s\n' "$dir" ;; *) printf '%s/sessions/%s\n' "$state" "$dir" ;; esac
 }
 
-# indexed_session_dir <role> <state>: the role's session directory ONLY from `sessions/index.tsv`.
-# CTL-187: `session_dir` honours CTL_SESSION_DIR/RESUME_SESSION_DIR before the index, which is right
-# for a pane reading its OWN role -- but the export names whichever pane launched it, so using it to
-# decide what MAIN reads hands main another role's rules. A directory belongs to a role only when the
-# INDEX says so, and that is the question this function answers.
-indexed_session_dir() {
-  local role=$1 state=$2 dir
-  local index=$state/sessions/index.tsv
-  [[ -r $index ]] || return 0
-  dir=$(awk -F '\t' -v r="$role" '$1 == r { print $2; exit }' "$index")
-  [[ -n $dir ]] || return 0
-  case $dir in /*) printf '%s\n' "$dir" ;; *) printf '%s/sessions/%s\n' "$state" "$dir" ;; esac
-}
-
 state_dir() {
   if [[ -n ${RESUME_READ_STATE:-} ]]; then printf '%s\n' "$RESUME_READ_STATE"; return; fi
   local dir=$PWD
@@ -481,18 +467,18 @@ read_main() {
   # directory owns the role's files), and the SHARED file stays the FALLBACK for a `main` that has
   # not been primed yet -- printing its path when neither exists, so a role with no prime is still
   # told WHERE one would live.
-  # CTL-187: a session directory may only supply main's PRIME when it is REGISTERED FOR MAIN.
-  # `session_dir main` returns CTL_SESSION_DIR UNCONDITIONALLY (before the index), and the pi
-  # launchers export it on EVERY pane -- so taking it on trust here made a `rollback` (or any other)
-  # pane serve ITS OWN PRIME.md as main's rules (REPRODUCED). That is the "substitute another role's
-  # material" direction the reader refuses elsewhere (AGC-41). The index row is the only thing that
-  # says a directory belongs to main, so it is consulted directly rather than through the override.
-  local prime_base=$state/main
-  local main_sdir
-  main_sdir=$(indexed_session_dir main "$state")
-  if [[ -n $main_sdir && -e $main_sdir/PRIME.md ]]; then prime_base=$main_sdir; fi
-  if [[ -r $prime_base/PRIME.md ]]; then
-    whole_file "$prime_base/PRIME.md" "PRIME" "$CAP_PRIME"
+  # MAIN'S PRIME FOLLOWS THE SAME RULE AS EVERY OTHER ROLE (CTL-188): the role's OWN directory, then
+  # the CONFIGURED programme file. NO SESSION DIRECTORY. That is not an oversight to restore -- it is
+  # what `read_topic` already does for twelve roles (`$state/<topic>/PRIME.md` then
+  # `$state/$PROGRAM/PRIME-<topic>.md`), and taking a session dir here was MY embellishment in
+  # CTL-186, which produced BOTH of the defects that followed:
+  #   CTL-187 -- `session_dir` honours CTL_SESSION_DIR before the index and the pi launchers export
+  #   it on EVERY pane, so main read ANOTHER role's PRIME as its own rules (reproduced);
+  #   CTL-188 -- the reporter never agreed about which file that was, so it could print the INVERSE
+  #   of its own warning, and the remedy it printed was a file the reader ignored.
+  # One rule, the same predicate on both sides, and no ambient carrier decides what MAIN reads.
+  if [[ -r $state/main/PRIME.md ]]; then
+    whole_file "$state/main/PRIME.md" "PRIME" "$CAP_PRIME"
   else
     whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"
   fi

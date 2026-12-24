@@ -267,5 +267,50 @@ else
 fi
 rm -rf -- "$R" 2>/dev/null
 
+# --- 15. CTL-188: the reporter resolves a main's PRIME exactly as the reader does -----------------
+# The reader serves `<state>/<role>/PRIME.md` then `$state/$PROGRAM/PRIME-<role>.md`, and NEVER a
+# session directory's PRIME.md. The report used to resolve main through the session base, so with a
+# session dir holding a prime but no STATE.md the reader served the session file while the report
+# named main's -- the INVERSE of the warning the report exists to give. Two arms here: (a) the report
+# names `<root>/main/PRIME.md` when the session dir has one that the reader will NOT serve; (b) the
+# stale-shared fallback names the CONFIGURED programme dir, not the alphabetically-first glob.
+R=$(root)
+# `ctl_session` SCRUBS ambient carriers (CTL-170), so the CONFIGURED programme dir here is the
+# SHIPPED default (`.env.controller`'s `RESUME_READ_PROGRAM`), not an env var this test exports --
+# the fixture must therefore hold that dir plus one the glob would pick FIRST alphabetically.
+PROGRAM_DEFAULT=$(awk -F= '$1 == "RESUME_READ_PROGRAM" { print $2; exit }' "$SCRIPT_DIR/../.env.controller")
+mkdir -p "$R/main" "$R/sessions/s1" "$R/PROGRAM-000-ELSEWHERE" "$R/$PROGRAM_DEFAULT"
+printf 'state\n' > "$R/main/STATE.md"
+printf 'main prime\n' > "$R/main/PRIME.md"
+printf 'session prime the reader DOES NOT serve\n' > "$R/sessions/s1/PRIME.md"
+printf 'main\tfake\n' > "$R/sessions/index.tsv"
+out=$(ctl_session "$R" --role main)
+if contains "$out" "$R/main/PRIME.md"; then
+  ok "CTL-188(a): the report names the file the READER serves, not a session dir's prime"
+else
+  no "CTL-188(a): the report did not name main's own prime: $out"
+fi
+rm -f "$R/main/PRIME.md"
+printf 'AAA\n' > "$R/PROGRAM-000-ELSEWHERE/PRIME-main-controller.md"
+printf 'ZZZ\n' > "$R/$PROGRAM_DEFAULT/PRIME-main-controller.md"
+out=$(ctl_session "$R" --role main)
+if contains "$out" "none of this role's own" && contains "$out" "$R/$PROGRAM_DEFAULT/PRIME-main-controller.md"; then
+  ok "CTL-188(b): the stale-shared fallback names the PROGRAM dir the report is configured with"
+else
+  no "CTL-188(b): the fallback did not name the configured programme dir: $out"
+fi
+# ... and (b) must DISCRIMINATE, or it passes against the pre-CTL-188 glob too (measured: with the
+# own prime present both versions name the same file, and with only one programme dir the glob picks
+# the right one by luck). So the missing-half arm is the one that separates them: no own prime on the
+# session-dir path AND an alphabetically-first programme dir that is NOT the configured one.
+printf 'AAA shared\n' > "$R/PROGRAM-000-ELSEWHERE/PRIME-main-controller.md"
+out=$(ctl_session "$R" --role main)
+if contains "$out" "$R/$PROGRAM_DEFAULT/PRIME-main-controller.md" && ! contains "$out" "$R/PROGRAM-000-ELSEWHERE/PRIME-main-controller.md"; then
+  ok "CTL-188(b2): the fallback does not fall for the alphabetically-first PROGRAM dir"
+else
+  no "CTL-188(b2): the report named the glob-first programme dir instead of the configured one: $out"
+fi
+rm -rf -- "$R" 2>/dev/null
+
 printf 'ctl-session: %d PASS, %d FAIL\n' "$pass" "$fail"
 [[ $fail -eq 0 ]]
