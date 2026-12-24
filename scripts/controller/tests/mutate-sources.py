@@ -1223,9 +1223,12 @@ mutant("scripts/controller/resume-read.sh", "resume-read-block-last-line.sh",
 # because the defect has two halves and one mutant can only prove one of them: dropping the PREFERENCE
 # leaves main unable to ever read its own prime (the bug as measured), and dropping the FALLBACK
 # silently un-primes every `main` that has not rendered one yet.
+# CTL-186: main reads its own PRIME and the programme file is only the FALLBACK. Two mutants, one
+# per half -- a field that prefers the own file WITHOUT keeping the fallback would un-prime every
+# `main` that has not rendered one, and a mutant for the fallback alone passes the preference arm.
 mutant("scripts/controller/resume-read.sh", "resume-read-main-prime-shared-only.sh",
-       '''  if [[ -r $prime_base/PRIME.md ]]; then
-    whole_file "$prime_base/PRIME.md" "PRIME" "$CAP_PRIME"
+       '''  if [[ -r $state/main/PRIME.md ]]; then
+    whole_file "$state/main/PRIME.md" "PRIME" "$CAP_PRIME"
   else
     whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"
   fi''',
@@ -1235,15 +1238,38 @@ mutant("scripts/controller/resume-read.sh", "resume-read-main-prime-shared-only.
 # main a foreign pane's PRIME.md (REPRODUCED with a rollback-shaped dir). This mutant restores exactly
 # that, and the CTL-187 witness is what fails.
 mutant("scripts/controller/resume-read.sh", "resume-read-main-prime-exported-dir.sh",
-       '  main_sdir=$(indexed_session_dir main "$state")',
-       '  main_sdir=$(session_dir main "$state")')
-mutant("scripts/controller/resume-read.sh", "resume-read-main-prime-no-fallback.sh",
-       '''  if [[ -r $prime_base/PRIME.md ]]; then
-    whole_file "$prime_base/PRIME.md" "PRIME" "$CAP_PRIME"
+       '  if [[ -r $state/main/PRIME.md ]]; then',
+       '''  if [[ -n ${CTL_SESSION_DIR:-} && -e $CTL_SESSION_DIR/PRIME.md ]]; then
+    whole_file "${CTL_SESSION_DIR}/PRIME.md" "PRIME" "$CAP_PRIME"
+  elif [[ -r $state/main/PRIME.md ]]; then''')
+# CTL-188: a session directory must not supply main's PRIME AT ALL -- not merely when the export
+# names a foreign role. `read_topic` has never served a session dir's prime for any of the twelve
+# project roles, and main matching it is the fix, not the regression. This mutant restores the
+# session-dir branch wholesale, and the CTL-188 PARITY witness is what fails (verified as the SOLE
+# guard by neutralizing the CTL-187 arm's export first -- a mutant that dies on an earlier assertion
+# proves nothing about a later one).
+mutant("scripts/controller/resume-read.sh", "resume-read-main-prime-sessiondir.sh",
+       '''  if [[ -r $state/main/PRIME.md ]]; then
+    whole_file "$state/main/PRIME.md" "PRIME" "$CAP_PRIME"
   else
     whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"
   fi''',
-       '  whole_file "$prime_base/PRIME.md" "PRIME" "$CAP_PRIME"')
+       '''  local nd
+  nd=$(session_dir main "$state")
+  if [[ -n $nd && -e $nd/PRIME.md ]]; then
+    whole_file "$nd/PRIME.md" "PRIME" "$CAP_PRIME"
+  elif [[ -r $state/main/PRIME.md ]]; then
+    whole_file "$state/main/PRIME.md" "PRIME" "$CAP_PRIME"
+  else
+    whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"
+  fi''')
+mutant("scripts/controller/resume-read.sh", "resume-read-main-prime-no-fallback.sh",
+       '''  if [[ -r $state/main/PRIME.md ]]; then
+    whole_file "$state/main/PRIME.md" "PRIME" "$CAP_PRIME"
+  else
+    whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"
+  fi''',
+       '  whole_file "$state/main/PRIME.md" "PRIME" "$CAP_PRIME"')
 # CTL-186's other half: the REPORT must resolve a main's prime the same way the reader does. Its
 # mutant is a variant DIRECTORY, because `ctl-session.py` imports `ctl-compact.py` by path from its
 # own directory -- a lone mutated file cannot run at all (measured: it died on FileNotFoundError
@@ -1257,17 +1283,21 @@ for sibling in sorted((repo / "scripts/controller").glob("ctl-*.py")):
 copy_config(ctl_session_dir)
 ctl_session_target = ctl_session_dir / "ctl-session.py"
 ctl_session_original = (repo / "scripts/controller/ctl-session.py").read_text()
-ctl_session_before = '''        prime_dir = base
-        if isinstance(prime_dir, Path) and (prime_dir / "PRIME.md").is_file():
-            own_prime: list[Path] = [prime_dir / "PRIME.md"]
-        elif (root / role / "PRIME.md").is_file():
-            own_prime = [root / role / "PRIME.md"]
-        else:
-            own_prime = []'''
-ctl_session_after = '''        own_prime = sorted(root.glob(f"PROGRAM-*/{MAIN_PRIME}"))'''
+# The mutant reverts ONLY main's route to the pre-CTL-188 shape (glob the shared file), leaving the
+# other roles alone -- otherwise every project role loses its own prime and the mutant dies on an
+# EARLIER, unrelated assertion (measured: "the own prime did not win in the report", case 5 on
+# `alpha`), which proves nothing about the CTL-188 arm it is meant to guard.
+ctl_session_before = '''    own_prime: list[Path] = [root / role / "PRIME.md"] if (root / role / "PRIME.md").is_file() else []'''
+ctl_session_after = '''    own_prime = [root / role / "PRIME.md"] if (root / role / "PRIME.md").is_file() else sorted(root.glob(f"PROGRAM-*/PRIME-{role}.md")) if role == "main" else [root / role / "PRIME.md"] if (root / role / "PRIME.md").is_file() else []'''
+# The shared-prime half of CTL-188: a GLOB takes the alphabetically-first programme dir, while the
+# reader opens the CONFIGURED one. The mutant restores the glob, and the CTL-188(b) arm catches it.
+ctl_session_shared_before = '''    shared_prime = [root / program_dir / shared_name] if (root / program_dir / shared_name).is_file() else []'''
+ctl_session_shared_after = '''    shared_prime = sorted(root.glob(f"PROGRAM-*/{shared_name}"))'''
 assert ctl_session_before in ctl_session_original
-ctl_session_target.write_text(
-    ctl_session_original.replace(ctl_session_before, ctl_session_after, 1), encoding="utf-8")
+assert ctl_session_shared_before in ctl_session_original
+mutated = ctl_session_original.replace(ctl_session_before, ctl_session_after, 1)
+mutated = mutated.replace(ctl_session_shared_before, ctl_session_shared_after, 1)
+ctl_session_target.write_text(mutated, encoding="utf-8")
 # CTL-106: an EXPLICITLY EMPTY caller PI_EXTRA_ARGS must survive controller.local.env.
 # The loader preserves a NON-EMPTY caller value itself, so this line is the whole
 # guarantee for the empty case -- and for a review launch a leak is a widening.

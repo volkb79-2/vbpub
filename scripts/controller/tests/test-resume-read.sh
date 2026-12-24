@@ -143,11 +143,16 @@ printf 'PRIME-MAIN-OWN-2\n' > "$STATE/main/PRIME.md"
 CTL_SESSION_DIR="$STATE/sessions/foreign" rr main
 contains "$O" 'PRIME-MAIN-OWN-2' 'CTL-187: a foreign exported session dir does not shadow main own prime'
 not_contains "$O" 'FOREIGN-ROLE-PRIME' 'CTL-187: another role PRIME is never served as main rules'
-# ... and the REGISTERED arm: when the INDEX registers the directory for main, it DOES own the prime.
+# ... and the PARITY arm (CTL-188): a session dir does NOT own the prime even when the INDEX
+# registers it for main. That is what `read_topic` does for twelve roles -- `<state>/<topic>/PRIME.md`
+# then `$state/$PROGRAM/PRIME-<topic>.md`, never a session dir -- so matching it for main is the
+# fix, not a regression. (An earlier version of this file asserted the OPPOSITE; the measurement
+# overturned it, and a test that pins a wrong rule is worse than none.)
 printf 'main\tforeign\n' > "$STATE/sessions/index.tsv"
 printf 'REGISTERED-MAIN-PRIME\n' > "$STATE/sessions/foreign/PRIME.md"
 CTL_SESSION_DIR='' rr main
-contains "$O" 'REGISTERED-MAIN-PRIME' 'CTL-187: a session dir REGISTERED for main does own its prime'
+contains "$O" 'PRIME-MAIN-OWN-2' 'CTL-188: a registered session dir does NOT own main prime (project-role parity)'
+not_contains "$O" 'REGISTERED-MAIN-PRIME' 'CTL-188: the registered session prime is not served as main rules'
 rm -f "$STATE/sessions/index.tsv"
 # Leave no fixture behind: a later section pins main's PRIME header by SIZE, and an own prime that
 # this block created would change the file it measures (measured: it failed the cap assertion).
