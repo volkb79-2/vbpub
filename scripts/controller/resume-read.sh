@@ -399,6 +399,46 @@ plan_slice() {
   fi
 }
 
+# block_end <file> <start-line>: the LAST line of the RESUME block that begins at <start-line>.
+# CTL-189: the boundary is the next `## RESUME HERE #N` heading or the next LEVEL-1 `# ` heading
+# -- NEVER a bare `## `. `FIRST ACTION:` and `READ FIRST:` are the two labels a handover is
+# REQUIRED to carry (the controller-handover skill, and `ctx-hooks.py` parses them), and a
+# controller that writes them as `## FIRST ACTION` / `## READ FIRST` section headings -- the
+# documented shape -- had a 4,308 B block on this estate served as 295 B, with NO warning,
+# because the heading that INTRODUCES the first action was itself read as the block's end.
+# The `# ` boundary is what closes `ciu`'s block correctly at the `ctl compact` archive marker
+# line; a level-2-only terminator would swallow it.
+block_end() {
+  local file=$1 start=$2 hard
+  # A BLOCK'S STYLE IS READ FROM ITS OWN TEXT, never from a list of headings a controller might
+  # invent (`## STATE`, `## IN FLIGHT` …): such a list would DRIFT from what a writer does. The
+  # signal used is the BLOCK CONTRACT's own two labels -- `FIRST ACTION` and `READ FIRST` are
+  # mandatory and machine-parsed, so their presence AS HEADINGS identifies the divider style
+  # without knowing any of the writer's other section names:
+  #   DIVIDER style (`## FIRST ACTION` / `## READ FIRST` headings): every `## …` is CONTENT, and
+  #   only the next RESUME block or the next LEVEL-1 `# ` ends it. This is the style that was
+  #   served as 295 B of 4,308 B before CTL-189.
+  #   PLAIN style (the two labels as bare `FIRST ACTION:` / `READ FIRST:` lines -- the
+  #   controller-handover template itself): the next `## …` still ends it, so a sibling section
+  #   that follows a block stays out of the block.
+  # Two passes, because "the block" is what the style decides: the PERMISSIVE end bounds the first
+  # read, and the style is decided on that region.
+  hard=$(awk -v s="$start" '
+    NR > s && (/^## RESUME HERE #[0-9]+/ || /^# /) { print NR - 1; done = 1; exit }
+    { last = NR }
+    END { if (!done) print last }
+  ' "$file")
+  if sed -n "${start},${hard}p" -- "$file" | grep -qE '^## +(FIRST ACTION|READ FIRST)'; then
+    printf '%s\n' "$hard"
+  else
+    awk -v s="$start" '
+      NR > s && (/^## RESUME HERE #[0-9]+/ || /^# / || /^## /) { print NR - 1; done = 1; exit }
+      { last = NR }
+      END { if (!done) print last }
+    ' "$file"
+  fi
+}
+
 # resume_block <handoff> <label>: the newest `## RESUME HERE #N` block, then the `(#N ...)` update lines.
 resume_block() {
   local file=$1 start end number
@@ -410,7 +450,7 @@ resume_block() {
   start=$(grep -nE '^## RESUME HERE #[0-9]+' -- "$file" | awk -F: '{n=$0; sub(/^[^#]*## RESUME HERE #/, "", n); sub(/[^0-9].*$/, "", n); if (n+0 >= best) { best=n+0; line=$1 } } END { print line }')
   if [[ -z $start ]]; then missing "$file" "newest RESUME HERE block (no '## RESUME HERE #N' heading)"; return; fi
   number=$(sed -n "${start}p" -- "$file" | sed -E 's/^## RESUME HERE #([0-9]+).*/\1/')
-  end=$(awk -v s="$start" 'NR > s && /^## / { print NR - 1; found = 1; exit } END { if (!found) print NR }' "$file")
+  end=$(block_end "$file" "$start")
   sed -n "${start},${end}p" -- "$file" > "$TMP"
   # the 5th arg marks THIS slice eligible for the opt-in headroom (the 2nd arg is a LABEL, not a
   # kind -- an earlier condition matched on the label and therefore never fired)
