@@ -962,6 +962,47 @@ assert hook_output["hookEventName"] == "PostToolUse", payload
 assert "Context pressure is rising" in hook_output["additionalContext"], payload
 PY
 
+# 11b. CTL-185: the hop-off REMINDER on a compact SessionStart. Four arms, each a fact:
+#      (a) warmed + marker unset  -> the line names the verb and the anchor it would write;
+#      (b) warmed + marker ALREADY at the anchor -> says warming is already off, never "hop off"
+#          (the lie class CTL-183 fixed in the verb, in the reminder this time);
+#      (c) NOT warmed -> SILENCE (a session the watcher does not warm has nothing to stop, and this
+#          text is read on every compaction, so noise here is a tax on every resume);
+#      (d) any source other than `compact` -> SILENCE (the trigger is the event, not a timer).
+HOPROOT=$ROOT/hop
+mkdir -p "$HOPROOT/controller/keepalive" "$HOPROOT/sessions" "$HOPROOT/projects/-workspaces-x" "$HOPROOT/proc/7"
+HOP_SID=aaaaaaaa-1111-2222-3333-444444444444
+# The verb's liveness test reads /proc/<pid>/stat and compares field 22, so the fixture carries a
+# REAL stat for a REAL live pid; a fabricated pid would make every arm take the refusal path and the
+# warmed arms would never be exercised (the "fixture lacks the defect's shape" failure, inverted).
+cp /proc/$$/stat "$HOPROOT/proc/7/stat"
+HOP_START=$(awk '{ rest=$0; sub(/^[^)]*\) /,"",rest); split(rest,f," "); print f[20] }' "$HOPROOT/proc/7/stat")
+printf '{"pid":7,"sessionId":"%s","name":"vbpub-platform","procStart":"%s"}\n' "$HOP_SID" "$HOP_START" \
+  > "$HOPROOT/sessions/7.json"
+printf '%s\n' '{"type":"assistant","timestamp":"2026-12-23T23:00:00Z","message":{"usage":{"input_tokens":1000}}}' \
+  > "$HOPROOT/projects/-workspaces-x/$HOP_SID.jsonl"
+hop_start() { # hop_start <outfile> <source> <session-id>; env of the caller applies
+  printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","source":"%s"}' "$3" "$TRANSCRIPT" "$ROOT" "$2" \
+  | env CONTROLLER_HOME="$HOPROOT/controller" KEEPALIVE_SESSIONS_DIR="$HOPROOT/sessions" \
+        KEEPALIVE_PROJECTS_DIR="$HOPROOT/projects" KEEPALIVE_PROC="$HOPROOT/proc" \
+        python3 "$HOOKS" session-start --state-dir "$ROOT/state-hop$4" --extract "$BIN/fake-extract" > "$1" 2>&1
+}
+rm -f "$HOPROOT/controller/keepalive/$HOP_SID.abort"
+hop_start "$ROOT/hop-a.out" compact "$HOP_SID" ""
+contains "$ROOT/hop-a.out" 'HOP OFF?' 'a warmed session compacting is told it may stop warming'
+contains "$ROOT/hop-a.out" 'ctl hop-off' 'the reminder names the verb, not just the idea'
+[[ ! -e $HOPROOT/controller/keepalive/$HOP_SID.abort ]] || fail 'the reminder WROTE a marker (it must only remind; --dry-run writes nothing)'
+printf '%s\n' 1798066800 > "$HOPROOT/controller/keepalive/$HOP_SID.abort"
+hop_start "$ROOT/hop-b.out" compact "$HOP_SID" "b"
+contains "$ROOT/hop-b.out" 'WARMING IS ALREADY OFF' 'a marker already at the anchor is reported as already off'
+not_contains 'HOP OFF?' 'the reminder does not propose work already done' "$ROOT/hop-b.out"
+rm -f "$HOPROOT/controller/keepalive/$HOP_SID.abort"
+hop_start "$ROOT/hop-c.out" compact 'bbbbbbbb-2222-3333-4444-555555555555' "c"
+not_contains 'HOP OFF?' 'an UNWARMED session gets silence, not a reminder of nothing' "$ROOT/hop-c.out"
+not_contains 'NOT WARMED' 'an unwarmed session is not lectured about coverage on every compaction' "$ROOT/hop-c.out"
+hop_start "$ROOT/hop-d.out" startup "$HOP_SID" "d"
+not_contains 'HOP OFF?' 'a startup is not a compaction' "$ROOT/hop-d.out"
+
 # 12. statusline and stop are quiet, valid, and never raise.
 run "$ROOT/status.out" statusline '{}'
 contains "$ROOT/status.out" 'ctx ?' 'statusline without a transcript still answers'

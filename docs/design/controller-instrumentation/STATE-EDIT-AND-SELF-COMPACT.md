@@ -243,9 +243,16 @@ design exists to remove, and it had exactly one seam left.
 - **Self-compact ON IDLE (item 3b).** Its mechanical pieces are all shipped (`ctl state edit`,
   `rotate`, `hop-off`) and `--self` covers the pane path; what is deliberately NOT automated is the
   DECISION — which content to fold. A hook can REMIND a controller to fold and then hop off (it
-  cannot decide what leaves), and nothing yet reminds.
-- **Who calls `ctl hop-off` automatically.** Today a controller calls it at the end of a unit of
-  work.
+  cannot decide what leaves).
+- **Who calls `ctl hop-off` automatically — ANSWERED as far as it may be (CTL-185).** Nothing CALLS
+  it, and that is the correct end state: whether a session is finished or merely parked is the
+  controller's call, so the hook REMINDS and runs no verb. The reminder rides the SessionStart text
+  a resumed controller always reads, and fires on the ONE event that makes a context cheap — a
+  `source: "compact"` start. Its coverage answer is ASKED of the verb (`ctl hop-off --dry-run`,
+  which writes nothing), never restated, so the hook cannot drift from the watcher's NAME rule.
+  Two arms matter and both are witnessed: a refusal is SILENCE (an unwarmed session has nothing to
+  stop, and 6 of 6 live panes are unwarmed), and a marker already at the anchor says "warming is
+  already off" rather than proposing work already done. Four mutants, each dying on its own arm.
 
 ## Non-goals
 
