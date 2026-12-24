@@ -171,6 +171,13 @@ not two opinions to arbitrate.
   timestamped backup first. Use it when the file's SHAPE is wrong for the work ahead, not to fix a
   sentence. The two remaining pieces of CTL-175 — self-compaction on idle and with a pane — are
   designed in `docs/design/controller-instrumentation/STATE-EDIT-AND-SELF-COMPACT.md`.
+- **`ctl hop-off` stops the cache-warmth watcher warming YOUR session**, which is the third step
+  after a compaction: warm a bounded window while you may still continue at full context, compact,
+  then stop warming — a small context made warming a cost with nothing left to buy. It is
+  anchor-scoped, so warming resumes by itself on your session's next turn; `--stop` resumes it
+  immediately. Call it after you compact and before you park. Coverage is decided by the session's
+  NAME (the watcher's rule), so a session that is not one of its warmed roles gets a refusal that
+  names the list rather than a receipt for nothing.
 - **Neither verb ever chooses an edit.** No operation ⇒ a refusal; there is no tidy-up mode, no
   automatic under-cap pass, and the decision of what is superseded, what moves and what is remembered
   is YOURS. That is the operator's rule, and the reason `prune` is forbidden as a default.
