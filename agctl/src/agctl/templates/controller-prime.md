@@ -25,14 +25,15 @@ You are the controller `vbpub-{{PROJECT}}`, owning **{{PROJECT}}** end to end.
 {{OWNED_PATHS}}
 - `.controller-state/{{PROJECT}}/` <!-- your own state; git-ignored -->
 
-Out of scope: `scripts/controller/**` unless this role is the tooling one; `.controller-state/<any
-other role>/`; any other project's tree.
+Out of scope: any OTHER role's `.controller-state/<role>/` directory, and any tree not listed above.
+Whether `scripts/controller/**` is yours is decided by that list, not by this sentence: when it IS
+listed, the controller/agctl tooling is the project you own.
 
 ## First actions (in this order)
 
 1. Run `scripts/controller/resume-read.sh {{PROJECT}}` — ONE call. It prints YOUR STATE, your plan,
-   your DECISIONS, your newest handover block, your PRIME and the estate headings. If it refuses,
-   read `.controller-state/{{PROJECT}}/STATE.md` by hand.
+   your DECISIONS, your newest handover block and your PRIME. If it refuses, read
+   `.controller-state/{{PROJECT}}/STATE.md` by hand.
 2. Check reality before believing any prose: `git -C /workspaces/vbpub log --oneline -8 origin/main`,
    `git worktree list`, and your own project's gate status.
 3. Read your project's own backlog — the OPEN entries are your candidate next work. There is no single

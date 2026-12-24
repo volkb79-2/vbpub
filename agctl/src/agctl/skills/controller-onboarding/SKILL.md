@@ -44,7 +44,7 @@ scripts/controller/resume-read.sh <role>
 ```
 
 ONE call, and it prints every slice you need (STATE, plan, DECISIONS, the newest handover block,
-the PRIME, the estate headings). Then check reality before believing any prose: `git -C
+the PRIME). Then check reality before believing any prose: `git -C
 /workspaces/vbpub log --oneline -8 origin/main`, `git worktree list`, the project's own gate or lane
 state. Only then decide the next unit of work.
 
