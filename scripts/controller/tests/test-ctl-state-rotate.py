@@ -116,11 +116,14 @@ def test_it_never_empties_a_file_or_chooses_what_to_drop(tmp_path):
     state = write_state(tmp_path, FIXTURE)
     with __import__("pytest").raises(module.Refusal, match="never chooses what to drop"):
         module.plan_state_rotate(state, [], [], read_cap(module))
-    # keeping EVERYTHING is likewise refused: that is not a rotation, it is a no-op shape change
+    # KEEPING EVERYTHING IS A NO-OP, NOT A REFUSAL (CTL-182 F3): it used to raise "nothing to
+    # rotate", which is what made the retry `--self` recommends impossible. The PLAN now reports the
+    # fact and the standalone verb still refuses an `--apply` that would do nothing (separate case).
     all_sections = ["heading-ts:2026-12-14T09:12Z", "heading-ts:2026-12-16T04:20Z",
                     "heading-ts:2026-12-23T21:00Z"]
-    with __import__("pytest").raises(module.Refusal, match="nothing to rotate"):
-        module.plan_state_rotate(state, all_sections, [], read_cap(module))
+    plan = module.plan_state_rotate(state, all_sections, [], read_cap(module))
+    assert plan["no_op"] is True, "keeping every section must report a no-op, not raise"
+    assert "nothing to write" in plan["receipt"]
 
 
 def test_a_stale_plan_id_is_refused_and_writes_nothing(tmp_path):
@@ -177,3 +180,68 @@ def test_all_three_stamped_outputs_keep_their_date_at_apply(tmp_path, monkeypatc
     assert [path.name for path in backups] == ["STATE-backup-2026-12-24T0705Z-before-rotate.md"], backups
     archive = (tmp_path / "role" / "STATE-archive.md").read_text()
     assert "2026-12-24T07:05Z" in archive and module.PLAN_STAMP not in archive
+
+
+# ── CTL-182: the PREAMBLE, the NO-OP retry, and two rotations in one minute ──
+PREAMBLE = ("# vbpub-X STATE\n\nUpdated: 2026-12-24. Role: the X controller, owning everything;\n"
+            "no controller is above me. Plan: p.yaml.\n\n")
+
+
+def _preamble_state(tmp_path):
+    role = tmp_path / "role"
+    role.mkdir()
+    (role / "STATE.md").write_text(PREAMBLE + "## KEEP\n\nkeep me\n\n## DROP\n\ndrop me\n")
+    return role
+
+
+def test_the_preamble_SURVIVES_a_rotation_by_default(tmp_path):
+    """CTL-182 F1, the worst defect this series shipped: `section_spans` starts at the first `## `,
+    so the title and the Role:/Plan: authority paragraph were in NEITHER the new live file NOR the
+    archive -- they survived only in the timestamped backup, while the live pointer line claimed the
+    exact text was archived. Measured on edge's real 582 B preamble."""
+    module = load_module("ctl182-2")
+    role = _preamble_state(tmp_path)
+    plan = module.plan_state_rotate(role / "STATE.md", ["marker-prefix:## KEEP"], [], 14000)
+    assert "the X controller, owning everything" in plan["after_text"], \
+        "the preamble was DROPPED from the live file"
+    assert plan["after_text"].index("no controller is above me") < plan["after_text"].index("## KEEP"), \
+        "the preamble must stay ABOVE the sections it introduces"
+    assert "the X controller" not in plan["archive_text"], \
+        "the preamble was archived AND kept -- it must be one or the other"
+
+
+def test_dropping_the_preamble_ARCHIVES_it_never_discards_it(tmp_path):
+    """The only way to remove the preamble is `--drop-preamble`, and then it is ARCHIVED -- there is
+    no third option where it vanishes."""
+    module = load_module("ctl182-1")
+    role = _preamble_state(tmp_path)
+    plan = module.plan_state_rotate(role / "STATE.md", ["marker-prefix:## KEEP"], [], 14000,
+                                    None, True)
+    assert "the X controller, owning everything" not in plan["after_text"]
+    assert "the X controller" in plan["archive_text"], "a dropped preamble was DISCARDED, not archived"
+
+
+def test_an_apply_carries_the_preamble_to_disk(tmp_path):
+    module = load_module("ctl182-2")
+    role = _preamble_state(tmp_path)
+    plan = module.rotate_state(role / "STATE.md", ["marker-prefix:## KEEP"], [], 14000)
+    live = (role / "STATE.md").read_text()
+    assert "no controller is above me" in live, "the applied live file lost the author's role line"
+
+
+def test_the_retry_after_a_fold_is_a_NO_OP_not_a_refusal(tmp_path):
+    """CTL-182 F3: the identical re-run that `--self`'s no-pane refusal RECOMMENDS was refused by
+    the rotation itself ('every section is in --keep'), so the advised recovery path was impossible."""
+    module = load_module("ctl182-3")
+    role = _preamble_state(tmp_path)
+    # THROUGH THE REAL PLAN/APPLY PAIR: `rotate_state` writes ONLY when given an apply id, so the
+    # first version of this witness "folded" without writing and then asserted a retry that had
+    # nothing to retry -- a fixture that proves the wrong thing.
+    first = module.plan_state_rotate(role / "STATE.md", ["marker-prefix:## KEEP"], [], 14000)
+    assert first["no_op"] is False
+    module.rotate_state(role / "STATE.md", ["marker-prefix:## KEEP"], [], 14000, first["plan_id"])
+    second = module.plan_state_rotate(role / "STATE.md", ["marker-prefix:## KEEP"], [], 14000)
+    assert second["no_op"] is True, "the retry is not idempotent -- it must report a no-op"
+    assert "nothing to write" in second["receipt"], second["receipt"]
+
+

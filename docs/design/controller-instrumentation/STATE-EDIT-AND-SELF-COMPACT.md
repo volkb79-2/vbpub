@@ -52,15 +52,17 @@ ctl state edit ... --apply <plan-id>                            # the only writi
 | op | spelling | effect |
 |---|---|---|
 | remove | `--remove <selector>` | delete a whole section, append its text to `STATE-archive.md` |
-| replace section | `--replace <selector> --content-file <path>` | substitute a whole section body with the file's text |
-| **update a line** | `--subsection <selector> --match <text> --content-file <path>` | replace the LINES matching `--match` inside that section (the repointing case) |
+| replace section | `--replace <selector> <FILE>` | substitute a whole section body with the file's text |
+| **update a line** | `--update <selector> <MATCH> <FILE>` | replace the LINES matching `<MATCH>` inside that section (the repointing case); ONE op per section per plan |
+| **update the preamble** | `--update-preamble <MATCH> <FILE>` | the same, for the text ABOVE the first `## ` -- no section selector can reach it |
 | append | `--append <content-file> --after <selector>` (or `--after eof`) | insert a new section after a named one |
-| insert | `--insert-before <selector> --content-file <path>` | insert before a named section |
+| insert | `--append <after|eof> <FILE>` / `--insert-before <selector> <FILE>` | insert a named section |
 | pointer | `--pointer <selector> <text>` | the existing prune behaviour: empty the section, leave one pointer line |
 
 Selectors are exactly prune's: `heading-ts:UTC`, `superseded-by:VALUE`, `marker-prefix:TEXT`,
-`exact-file:PATH`. An `--append`'s new section is identified by its own first heading, so a
-later op can target it in the same plan.
+`exact-file:PATH`. **A later op CANNOT target a section this plan creates**: every selector is
+resolved against the file's CURRENT bytes, before any insert exists (measured -- the claim above was
+false when this doc was first written, and a reviewer found it).
 
 **Content comes by FILE, not argv** — deliberately. A controller writing a section to a file is
 bytes it was going to write anyway; re-emitting them on a command line doubles the output. The
@@ -115,7 +117,7 @@ Not every compaction should yield a fresh STATE (the operator's correction). Rot
 *rare, heavy* case and is a SEPARATE verb:
 
 ```
-ctl state rotate --state-dir <dir> --role <role> --sections <file> --plan | --apply <id>
+ctl state rotate --state-dir <dir> --role <role> --keep <selector> [--first <selector>] --plan | --apply <id>
 ```
 
 Effect: keep the named sections verbatim in a fresh STATE (in a chosen order), move everything
@@ -218,7 +220,7 @@ design exists to remove, and it had exactly one seam left.
 
 | gap | closed by |
 |---|---|
-| REPOINTING — no verb rewrites STATE in place | `ctl state edit --subsection` |
+| REPOINTING — no verb rewrites STATE in place | `ctl state edit --update` / `--update-preamble` |
 | "not every compaction yields a fresh STATE" | `rotate` is separate from `edit`; edit never rotates |
 | no self-compaction without a pane | `rotate` needs no pane; `--self` folds first, then refuses audibly (exit 3) naming what landed |
 | compaction only from a live pane, mid-turn impossible | `--self` with a pane, plus the on-idle form for between turns |
@@ -251,3 +253,45 @@ design exists to remove, and it had exactly one seam left.
 - Not a diff/patch engine — no line-level hunk application outside a named section.
 - No automatic selection of victims: the verb never decides what to remove. That is the operator's
   rule and the reason `prune` is forbidden as a default.
+
+## CTL-182 — what a FRESH REVIEW found in the shipped verbs (all FIXED 2026-12-24)
+
+The review was run exactly as the operator asked: a fresh session, the operator's own words as the
+intent to check against, read-only. It found **eight defects, one CRITICAL**, and the critical one
+had been shipped and proven "in production" by three controllers.
+
+1. **CRITICAL — `ctl state rotate` silently deleted the PREAMBLE (CTL-182 F1).** `section_spans`
+   starts at the first `## `, so the title and the `Updated:` / `Role:` / `Plan:` authority
+   paragraph are in neither the kept set nor the dropped set. The verb wrote `pointer + kept` as the
+   live file and `archive + header + dropped` as the archive — so on every real role STATE the
+   highest-value bytes went to NEITHER, surviving only in the timestamped backup, while the live
+   pointer line claimed the exact text was archived. Measured on edge's real 582 B preamble. `--self`
+   folds through this verb, so it inherited it. **Fix:** the preamble now SURVIVES verbatim by
+   default; `--drop-preamble` ARCHIVES it. There is no third option.
+2. **MAJOR — the append half voided the fold's promise (F2).** `append_state_section` re-ran its own
+   cap rotation with no knowledge of `--keep`, and because it removes a PREFIX of older sections
+   while `--first` hoists the forward section to the FRONT, it archived the very section `--first`
+   protects. **Fix:** `--self` passes `rotate=False`; the fold already rotated, so the append reports
+   size (advisory) and does not rotate again.
+3. **MAJOR — the retry the refusal recommends was impossible (F3).** The no-pane message says "a
+   later run WITH a pane can finish the persistence half"; the identical retry was refused AT THE
+   FOLD ("every section is in --keep"). **Fix:** a fold whose keep-set already is the whole file is a
+   recorded `no_op` (a PLAN FACT, not an exception), which `--self` honours; the standalone verb
+   still refuses an `--apply` that would do nothing.
+4. **MAJOR — post-fold refusals claimed "nothing was written" (F4).** True before the fold, FALSE
+   after it. **Fix:** the helper-missing refusal is built from the `fold` object, like
+   `no_pane_message` already was.
+5. **MODERATE — the backup filename collided within one minute (F5).** `now_utc()` is minute
+   resolution and `write_atomic` replaces, so two rotations in one minute destroyed the first's
+   recovery copy — the same clock-dependence CTL-178 removed from the plan id, still present in the
+   FILENAME. **Fix:** the name gains a counter until it is free.
+6. **MODERATE — `--update-preamble` twice in one plan (F6)** is refused as overlapping, and the
+   help did not say so. Documented here; still one preamble op per plan.
+7. **NIT — `hop-off --stop --dry-run` reported `"removed": true`** while the marker stayed on disk.
+8. **NIT — two `--first` selectors yield `[2nd, 1st]`** (each hoist climbs above the previous).
+
+**The lesson this round adds to the estate's own record:** a witness whose FIXTURE does not have the
+defect's shape is green on the bug. F2's first two fixtures were `rotated: 0` — the append's rotation
+never fired — so the mutant SURVIVED and the witness certified the defect. The shape required is
+(narrow): the forward section must be the OLDEST kept one, BIG, with a BIG newest section, or no prefix
+brings the file under the cap. Mutation-proving the witness is what surfaced it, not reading it.

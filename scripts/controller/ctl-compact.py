@@ -972,7 +972,7 @@ def prepend_handover_block(handoff: Path, block: str, *, write: bool = True,
 
 
 def append_state_section(state: Path, section: str, archive: Path, decisions: Path | None = None,
-                         *, write: bool = True) -> dict[str, Any]:
+                         *, write: bool = True, rotate: bool = True) -> dict[str, Any]:
     """Append a STATE section, rotating the oldest ones out when the file would pass its cap.
 
     Rotation is by WHOLE section (a section split across the live file and the archive is a section
@@ -1016,7 +1016,16 @@ def append_state_section(state: Path, section: str, archive: Path, decisions: Pa
     rotated = 0
     archive_bytes = 0
     decision_note: str | None = None
-    if len(merged.encode()) > rotation_cap:
+    # `rotate=False` IS SET BY `ctl compact --self`, AND IT IS A CORRECTNESS, NOT A TUNING (CTL-182,
+    # F2). The fold in that call has ALREADY rotated to exactly the keep-set the controller named,
+    # so this second, independent cap rotation runs with NO knowledge of it -- and because it removes
+    # a PREFIX of whole older sections while the fold's `--first` hoists the forward section to the
+    # FRONT, the append's rotation archived the very section `--first` exists to protect. Measured:
+    # `fold.planned_sections` named the forward section AND `STATE.md` no longer contained it, in one
+    # call. The cap stays ADVISORY and the post-append size is still reported (`over_effective_cap`),
+    # so nothing is refused; the controller keeps what it said it keeps, and a controller wanting a
+    # smaller file folds again deliberately.
+    if rotate and len(merged.encode()) > rotation_cap:
         starts = [match.start() for match in SECTION_RE.finditer(merged)]
         # The newest section is never a candidate for rotation: it is the section this call
         # exists to write. Rotation always removes a PREFIX of whole older sections, which is
@@ -1607,11 +1616,27 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
             # through the verb's own plan/apply pair keeps `ctl compact --self` on the same
             # staleness check `ctl state rotate --apply` performs, so a STATE that moved between
             # the two calls refuses rather than rotating bytes the controller never saw.
+            # THE FOLD IS IDEMPOTENT, BECAUSE ITS REFUSAL RECOMMENDS A RETRY (CTL-182, F3).
+            #
+            # The no-pane refusal tells the caller "a later run WITH a pane can finish the persistence
+            # half". The first version made that advice IMPOSSIBLE: the fold is not idempotent -- once
+            # it has run, the live file holds exactly `--keep`, so the identical retry hit the
+            # rotation's own "every section is in --keep, so there is nothing to rotate" refusal and
+            # exited 2 at the FOLD, before the pane gate it was trying to reach. Measured
+            # end-to-end: run 1 exit 3, run 2 (identical argv + a pane) exit 2. A tool that promises a
+            # retry it refuses is the CTL-180 "receipt is a lie" class one level up.
+            #
+            # So a fold whose keep-set ALREADY is the whole file is a recorded NO-OP, not a refusal:
+            # the file is in the state the controller asked for, which is the fold's precondition
+            # SATISFIED. Everything else the rotation refuses still refuses.
             preview = rotate.plan_state_rotate(state, list(args.keep), list(args.first),
                                                read_caps_cache["state"], archive)
-            plan = rotate.rotate_state(state, list(args.keep), list(args.first),
-                                       read_caps_cache["state"], preview["plan_id"],
-                                       archive_path=archive)
+            if preview["no_op"]:
+                plan = preview          # already folded: recorded, NOT rewritten (see the comment above)
+            else:
+                plan = rotate.rotate_state(state, list(args.keep), list(args.first),
+                                           read_caps_cache["state"], preview["plan_id"],
+                                           archive_path=archive)
         # BOTH REFUSAL CLASSES, BECAUSE THE LOAD MAKES TWO -- MEASURED, not defensive. In production
         # this file runs as `__main__`, so the chain rotate -> edit -> prune loads ctl-compact.py
         # AGAIN under the name `ctl_compact_state_prune_source`, and that copy defines its OWN
@@ -1629,6 +1654,7 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
             # wrapping is honest: whichever module raised it, the caller learns which verb refused.
             raise Refusal(f"--self fold refused: {error}") from error
         fold = {
+            "already_folded": bool(plan["no_op"]),
             "planned_sections": plan["kept"],
             "rotated_sections": plan["rotated"],
             "before": plan["before"],
@@ -1726,7 +1752,14 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
         # was written but the helper could not be launched". A refusal here wrote NOTHING, so
         # returning 4 would tell the caller the opposite of what happened -- the same class of
         # wrong message this ticket is about, one level up.
-        raise Refusal(f"the compaction helper is missing: {helper}; nothing was written")
+        # ON THE `--self` PATH THE FOLD HAS ALREADY WRITTEN THREE FILES, so the blanket
+        # "nothing was written" is a lie there (CTL-182, F4 -- the reviewer reproduced it: the
+        # message said nothing was written while STATE.md on disk had been rotated). Every post-fold
+        # refusal is built from the `fold` object, exactly as `no_pane_message` already is.
+        raise Refusal(f"the compaction helper is missing: {helper}; "
+                      + (f"the FOLD has already landed (see --self's fold in a receipt), but NOTHING "
+                         f"ELSE was written and nothing was typed" if fold is not None
+                         else "nothing was written"))
 
     # Step 1b: every CONTENT refusal is decided here, BEFORE the first write. A refusal after the
     # writes is a partial run: the handoff gains a block and STATE gains a section that the caller
@@ -1772,7 +1805,7 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
         handover = prepend_handover_block(handoff, block, write=False, role=role,
                                           has_decisions=has_decisions)
         state_result = append_state_section(state, section_text, archive, decisions_path,
-                                            write=False)
+                                            write=False, rotate=fold is None)
         # THE CAP IS ADVISORY AND THESE TWO REFUSALS ARE GONE (AGC-71/T2, operator 2026-12-18).
         # Until this unit `ctl compact` turned an over-cap block or STATE into exit 2, i.e. it left a
         # controller UNABLE TO KEEP ITS OWN HISTORY over a number the operator explicitly made
@@ -1793,7 +1826,8 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
 
         # Step 2b: APPLY. Re-planning (write=True) recomputes from the same inputs it just validated.
         handover = prepend_handover_block(handoff, block, role=role, has_decisions=has_decisions)
-        state_result = append_state_section(state, section_text, archive, decisions_path)
+        state_result = append_state_section(state, section_text, archive, decisions_path,
+                                            rotate=fold is None)
         # A BARE run writes no guidance file at all: the helper is told, by the EMPTY path, to type
         # `/compact` and nothing after it. Writing an empty file would work too, but it leaves a
         # nothing-file on disk that a later reader would have to interpret.
@@ -2008,7 +2042,8 @@ def build_parser() -> argparse.ArgumentParser:
                               "With no pane it REFUSES AUDIBLY (exit 3) after the rotation, naming "
                               "the successor path -- it never does half and reports success"))
     parser.add_argument("--keep", action="append", default=[], metavar="SELECTOR",
-                        help=("(--self only) a STATE section that SURVIVES the rotation verbatim; "
+                        help=("(--self only) a STATE section that SURVIVES the fold verbatim, and is "
+                              "never rotated out by the append half either (CTL-182); "
                               "repeatable, at least one required. Everything else is archived. The "
                               "verb never chooses what stays"))
     parser.add_argument("--first", action="append", default=[], metavar="SELECTOR",

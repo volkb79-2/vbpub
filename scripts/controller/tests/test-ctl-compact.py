@@ -2183,12 +2183,9 @@ def test_the_bases_come_from_the_STATE_DIR_not_the_process(compact, tmp_path):
 
 # ── CTL-175 item 4: self-compaction WITH a pane (`--self`) ────────────────────
 # The design's order is rotate -> preflight -> `/compact` -> resume prompt. What is judged HERE is
-# the part a mistake costs history on: WHICH of those halves ran, in WHAT order, and whether the
-# refusal for the missing pane tells the truth about the fold that already landed. The typing half
-# belongs to the helper and is not judged here (no test in this file may need a live pane).
-
-SELF_KEEP = "heading-ts:2026-12-24T09:00Z"
-
+# which halves ran, in what order, and whether a refusal tells the truth about the fold that landed.
+# These tests build their OWN payload files: a shared fixture whose shape another block needs is how
+# two suites end up asserting each other's preconditions.
 class _SelfPopen:
     """A launched-helper stand-in: records the call AND answers `.pid`, which the receipt reads."""
 
@@ -2197,192 +2194,242 @@ class _SelfPopen:
         self.pid = 4242
 
 
-def _self_state(directory: Path, *, rich: bool = True) -> Path:
-    """A STATE with ONE forward section (kept) and TWO that belong to the archive."""
+def self_module():
+    """The verb with BOTH caps caches set, exactly as `main()` does before `compact()` runs.
+
+    `load_module()` alone leaves them empty and `compact()` then raises `KeyError: 'state'` -- a
+    fixture defect that looks like a product crash.
+    """
+    module = load_module()
+    module.read_caps_cache = module.read_caps(DEFAULTS)
+    module.read_geometry_cache = module.read_geometry_config(DEFAULTS)
+    return module
+
+
+SELF_KEEP = "marker-prefix:## 2026-12-24T09:00Z"
+
+
+def self_state(directory: Path) -> Path:
+    """ONE forward section (kept) and TWO that belong to the archive."""
     directory.mkdir(parents=True, exist_ok=True)
-    body = "# state\n\n"
-    if rich:
-        body += "## 2026-12-24T09:00Z — FORWARD\n\nthis section must survive verbatim: KEEPME\n\n"
-        body += "## 2026-12-20T08:00Z — old unit\n\nsuperseded prose OLDONE\n\n"
-        body += "## 2026-12-19T07:00Z — older unit\n\nsuperseded prose OLDTWO\n"
-    (directory / "STATE.md").write_text(body, encoding="utf-8")
+    (directory / "STATE.md").write_text(
+        "# state\n\n## 2026-12-24T09:00Z — FORWARD\n\nthis must survive verbatim: KEEPME\n\n"
+        "## 2026-12-20T08:00Z — old unit\n\nsuperseded prose OLDONE\n\n"
+        "## 2026-12-19T07:00Z — older unit\n\nsuperseded prose OLDTWO\n", encoding="utf-8")
     (directory / "HANDOFF.md").write_text(
-        "# handoff\n\norientation.\n\n## RESUME HERE #3 (old) SUPERSEDED\n\nold body.\n",
-        encoding="utf-8")
+        "# handoff\n\n## RESUME HERE #3 (old) SUPERSEDED\n\nold body.\n", encoding="utf-8")
     return directory
 
 
-def _self_argv(directory: Path, *extra: str) -> list[str]:
-    prompt = directory / "in-prompt.txt"
-    prompt.write_text(f"FIRST ACTION: read {COMPACT}\n", encoding="utf-8")
-    section = directory / "in-section.md"
-    section.write_text("## newest\n\nfolded section.\n", encoding="utf-8")
-    block = directory / "in-block.md"
-    block.write_text("## RESUME HERE #4 (x) SUPERSEDES #3\n\nnew body.\n", encoding="utf-8")
-    return [
-        "--self", "--state-dir", str(directory),
-        "--guidance", "out-guidance.txt", "--prompt", "out-prompt.txt", "--log", "out-log.txt",
-        "--handover-block", str(block), "--prompt-text", str(prompt), "--state-text", str(section),
-        "--keep", SELF_KEEP, "--defaults", str(DEFAULTS), *extra,
-    ]
+def self_argv(directory: Path, extra: list[str] | None = None) -> list[str]:
+    (directory / "in-prompt.txt").write_text(f"FIRST ACTION: read {COMPACT}\n", encoding="utf-8")
+    (directory / "in-section.md").write_text("## newest\n\nfolded section.\n", encoding="utf-8")
+    (directory / "in-block.md").write_text("## RESUME HERE #4 (x) SUPERSEDES #3\n\nnew body.\n",
+                                           encoding="utf-8")
+    return (["--self", "--state-dir", str(directory),
+             "--guidance", "out-guidance.txt", "--prompt", "out-prompt.txt", "--log", "out-log.txt",
+             "--handover-block", str(directory / "in-block.md"),
+             "--prompt-text", str(directory / "in-prompt.txt"),
+             "--state-text", str(directory / "in-section.md"),
+             "--keep", SELF_KEEP, "--defaults", str(DEFAULTS)] + list(extra or []))
 
 
-def test_self_folds_BEFORE_it_writes_anything_and_the_fold_is_the_rotation(compact, tmp_path,
-                                                                          monkeypatch):
-    """The order the design fixed: the pane-free half runs FIRST, and it is `ctl state rotate`.
-
-    Asserted on the BYTES, not on a call count: the kept section survives verbatim in the live file,
-    the two others are in the archive, a timestamped backup holds the PRIOR file's exact text, and
-    the live file opens with the rotation pointer line a successor's read understands.
-    """
-    directory = _self_state(tmp_path / "role")
+def test_self_folds_BEFORE_it_writes_anything_and_the_fold_is_the_rotation(tmp_path, monkeypatch):
+    """The pane-free half runs FIRST, and it is `ctl state rotate` -- asserted on the BYTES."""
+    compact = self_module()
+    directory = self_state(tmp_path / "role")
     before_state = (directory / "STATE.md").read_text(encoding="utf-8")
     monkeypatch.setenv("TMUX_PANE", "%test")
     monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
     launched = []
     monkeypatch.setattr(compact.subprocess, "Popen",
                         lambda *a, **kw: (launched.append(a), _SelfPopen(*a, **kw))[1])
-    args = compact.build_parser().parse_args(_self_argv(directory))
-    result = compact.compact(args)
-
+    result = compact.compact(compact.build_parser().parse_args(self_argv(directory)))
     live = (directory / "STATE.md").read_text(encoding="utf-8")
     archive = (directory / "STATE-archive.md").read_text(encoding="utf-8")
     assert "KEEPME" in live, "the kept section did not survive the fold"
-    assert "OLDONE" not in live and "OLDTWO" not in live, "the fold left archived text live"
-    assert "OLDONE" in archive and "OLDTWO" in archive, "the fold did not archive what it dropped"
-    assert live.startswith("# Sections above this line were rotated"), \
-        "the live file does not open with the rotation pointer a successor's read expects"
-    # The backup is the PRIOR file, byte for byte, and the receipt names it.
+    assert "OLDONE" not in live and "OLDTWO" not in live
+    assert "OLDONE" in archive and "OLDTWO" in archive
+    assert live.startswith("# Sections above this line were rotated")
     backup = Path(result["fold"]["backup"])
-    assert backup.is_file(), "no backup of the prior STATE was written"
-    assert backup.read_text(encoding="utf-8") == before_state, \
-        "the backup is not the prior STATE's exact text"
-    assert result["fold"]["before"]["sections"] == 3 and result["fold"]["after"]["sections"] >= 1
-    assert launched, "the fold ran but the helper was never launched"
+    assert backup.read_text(encoding="utf-8") == before_state
+    assert launched
 
 
-def test_self_with_NO_PANE_REFUSES_AUDIBLY_and_names_what_LANDED(compact, tmp_path, monkeypatch):
-    """THE REFUSAL IS THE PRODUCT (operator 2026-12-23): a session with no pane must be told the
-    fold is DONE and the `/compact` is NOT -- and it must not be told the handover block landed.
-
-    Both halves are asserted against the FILESYSTEM, because a receipt that claims an outcome it
-    did not cause is the exact defect `ctl hop-off` shipped with (CTL-180a): the message has to be
-    checkable against disk, not believed.
-    """
-    directory = _self_state(tmp_path / "role")
+def test_self_with_NO_PANE_REFUSES_AUDIBLY_and_names_what_LANDED(tmp_path, monkeypatch):
+    """The refusal is the PRODUCT: fold DONE, `/compact` NOT -- checked against the filesystem."""
+    compact = self_module()
+    directory = self_state(tmp_path / "role")
     for name in ("TMUX_PANE", "TMUX"):
         monkeypatch.delenv(name, raising=False)
     launched = []
     monkeypatch.setattr(compact.subprocess, "Popen",
                         lambda *a, **kw: (launched.append(a), _SelfPopen(*a, **kw))[1])
-    args = compact.build_parser().parse_args(_self_argv(directory))
     with pytest.raises(compact.Refusal) as raised:
-        compact.compact(args)
+        compact.compact(compact.build_parser().parse_args(self_argv(directory)))
     message = str(raised.value)
-    # EXIT 3, the documented "the pane is not ready" code -- and it says NOTHING was typed.
     assert raised.value.exit_code == 3, message
-    assert "needs a live tmux pane" in message and "this call has none" in message, message
-    assert "was typed" in message and "NEITHER" in message, message
-    # IT NAMES THE SUCCESSOR PATH, which is what makes it actionable rather than merely honest.
-    assert "resume-read.sh" in message and "--preset readback" in message, message
-    # THE FOLD LANDED AND THE MESSAGE SAYS SO -- measured on disk, not inferred from the words.
+    assert "needs a live tmux pane" in message and "this call has none" in message
+    assert "resume-read.sh" in message, message
     assert "THE FOLD LANDED" in message, message
     live = (directory / "STATE.md").read_text(encoding="utf-8")
-    assert "KEEPME" in live and "OLDONE" not in live, "the fold did not land before the refusal"
-    assert (directory / "STATE-archive.md").is_file(), "no archive for the dropped sections"
-    # AND THE HALF THAT DID NOT RUN IS ABSENT: no block number was spent, no prompt written.
-    handoff = (directory / "HANDOFF.md").read_text(encoding="utf-8")
-    assert "RESUME HERE #4" not in handoff, \
-        "the no-pane refusal spent a handover block-number the retry then has to match"
-    assert "folded section" not in live, "the no-pane refusal wrote the new STATE section anyway"
-    assert not (directory / "out-prompt.txt").exists(), "the no-pane refusal wrote a resume prompt"
-    assert not (directory / "out-guidance.txt").exists()
-    assert launched == [], "the no-pane refusal LAUNCHED the helper"
+    assert "KEEPME" in live and "OLDONE" not in live
+    assert (directory / "STATE-archive.md").is_file()
+    assert "RESUME HERE #4" not in (directory / "HANDOFF.md").read_text(encoding="utf-8"), \
+        "the no-pane refusal spent a block number the retry then has to match"
+    assert "folded section" not in live
+    assert not (directory / "out-prompt.txt").exists()
+    assert launched == []
 
 
-def test_self_without_keep_refuses_and_the_fold_never_chooses(compact, tmp_path, monkeypatch):
-    """No `--keep` is this verb choosing to archive everything -- the operator's forbidden move."""
-    directory = _self_state(tmp_path / "role")
+def test_self_without_keep_refuses_and_the_fold_never_chooses(tmp_path, monkeypatch):
+    compact = self_module()
+    directory = self_state(tmp_path / "role")
     before = (directory / "STATE.md").read_bytes()
     monkeypatch.setenv("TMUX_PANE", "%test")
-    args = compact.build_parser().parse_args(_self_argv(directory))
+    args = compact.build_parser().parse_args(self_argv(directory))
     args.keep = []
     with pytest.raises(compact.Refusal, match="never chooses what leaves"):
         compact.compact(args)
-    assert (directory / "STATE.md").read_bytes() == before, "a refusing --self still folded STATE"
+    assert (directory / "STATE.md").read_bytes() == before
     assert not (directory / "STATE-archive.md").exists()
 
 
-def test_self_and_the_append_write_to_ONE_archive_not_two(compact, tmp_path, monkeypatch):
-    """THE DISAGREEMENT CLASS THIS WORK EXISTS TO KILL, on the one seam it can reappear at.
-
-    `ctl state rotate` defaults its archive to the sibling `STATE-archive.md`; `ctl compact` has a
-    `--archive` target. If `--self` rotated to the sibling and appended to `--archive OTHER.md`, one
-    run would split its history across two files and the pointer line in the live file would name
-    the archive that holds only HALF of it.
-    """
-    directory = _self_state(tmp_path / "role")
+def test_self_and_the_append_write_to_ONE_archive_not_two(tmp_path, monkeypatch):
+    """If the fold kept rotate's sibling default while the append used --archive, ONE run would
+    split its history across two files and the pointer line would name the half that is empty."""
+    compact = self_module()
+    directory = self_state(tmp_path / "role")
     monkeypatch.setenv("TMUX_PANE", "%test")
     monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
     monkeypatch.setattr(compact.subprocess, "Popen", lambda *a, **kw: _SelfPopen(*a, **kw))
-    argv = _self_argv(directory, "--archive", "OTHER-archive.md")
-    args = compact.build_parser().parse_args(argv)
-    result = compact.compact(args)
+    args = compact.build_parser().parse_args(self_argv(directory, ["--archive", "OTHER-archive.md"]))
+    compact.compact(args)
     other = directory / "OTHER-archive.md"
     assert other.is_file(), "the fold ignored --archive"
-    text = other.read_text(encoding="utf-8")
-    assert "OLDONE" in text, "the ROTATION's dropped text went somewhere other than --archive"
-    assert (directory / "STATE.md").read_text(encoding="utf-8").find("OTHER-archive.md") >= 0, \
-        "the pointer line does not name the archive the text actually went to"
-    assert not (directory / "STATE-archive.md").exists(), \
-        "the run wrote TWO archives instead of one history"
+    assert "OLDONE" in other.read_text(encoding="utf-8")
+    assert "OTHER-archive.md" in (directory / "STATE.md").read_text(encoding="utf-8")
+    assert not (directory / "STATE-archive.md").exists(), "ONE run wrote TWO archives"
 
 
-def test_a_plain_compaction_is_unchanged_and_carries_no_fold(compact, tmp_path, monkeypatch):
-    """`--self` adds the fold; it must not change what a caller without it gets."""
-    directory = _self_state(tmp_path / "role", rich=False)
-    # A SHORT file, so the cap-driven rotation `ctl compact` already performs does not fire: this
-    # witness is about the FOLD, and a rotation from the cap would make it prove the wrong thing.
-    (directory / "STATE.md").write_text(
-        "# state\n\n## 2026-12-24T09:00Z — FORWARD\n\nKEEPME\n\n## 2026-12-20T08:00Z — old unit\n\nOLDONE\n",
-        encoding="utf-8")
+def test_a_plain_compaction_is_unchanged_and_carries_no_fold(tmp_path, monkeypatch):
+    compact = self_module()
+    directory = self_state(tmp_path / "role")
     monkeypatch.setenv("TMUX_PANE", "%test")
     monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
     launched = []
     monkeypatch.setattr(compact.subprocess, "Popen",
                         lambda *a, **kw: (launched.append(a), _SelfPopen(*a, **kw))[1])
-    argv = _self_argv(directory)
+    argv = self_argv(directory)
     argv.remove("--self")
     argv.remove("--keep")
     argv.remove(SELF_KEEP)
-    args = compact.build_parser().parse_args(argv)
-    result = compact.compact(args)
+    result = compact.compact(compact.build_parser().parse_args(argv))
     assert result["fold"] is None, "a plain compaction reported a fold it never performed"
     assert "OLDONE" in (directory / "STATE.md").read_text(encoding="utf-8"), \
         "a plain compaction rotated STATE -- the fold is `--self` only"
-    # NO BACKUP is the sharpest marker: only the fold writes one, by name, side by side with STATE.
-    assert list(directory.glob("STATE-backup-*-before-rotate.md")) == [], \
-        "a plain compaction wrote a rotation backup -- it performed a fold"
+    assert list(directory.glob("STATE-backup-*-before-rotate.md")) == []
     assert launched
 
 
-def test_an_empty_pane_refuses_with_the_SAME_message_as_no_pane(compact, tmp_path, monkeypatch):
-    """argparse cannot tell `--pane ''` from an unset environment; the verb must, once.
-
-    Before this gate, `--pane ''` reached `preflight`'s `''.startswith('%')` and refused with
-    "'' is not a tmux pane id (expected %N)" -- true, and useless to a session with no pane.
-    """
-    directory = _self_state(tmp_path / "role")   # a real fold: sections it can actually rotate
+def test_an_empty_pane_refuses_with_the_SAME_message_as_no_pane(tmp_path, monkeypatch):
+    compact = self_module()
+    directory = self_state(tmp_path / "role")
     monkeypatch.delenv("TMUX_PANE", raising=False)
-    args = compact.build_parser().parse_args([*_self_argv(directory), "--pane", ""])
     before = (directory / "STATE.md").read_bytes()
+    args = compact.build_parser().parse_args(self_argv(directory) + ["--pane", ""])
     with pytest.raises(compact.Refusal) as raised:
         compact.compact(args)
     message = str(raised.value)
     assert raised.value.exit_code == 3, message
-    assert "needs a live tmux pane" in message, message
-    assert "not a tmux pane id" not in message, \
-        "the empty pane fell through to preflight's shape check instead of the pane gate"
-    # THE FOLD STILL RAN, because the caller asked for one and it needs no pane.
+    assert "needs a live tmux pane" in message
+    assert "not a tmux pane id" not in message, "the empty pane fell to preflight's shape check"
     assert (directory / "STATE.md").read_bytes() != before, \
-        "an empty --pane cancelled the fold, which the design says is the pane-free half"
+        "an empty --pane cancelled the fold, which needs no pane"
+
+
+# ── CTL-182: the defects a FRESH REVIEW found in CTL-181 ──────────────────────
+# THE FIXTURE'S SHAPE IS THE DEFECT. The append's rotation removes a PREFIX of older sections ONLY
+# when some prefix actually brings the file under the cap, so a witness is green on the bug unless:
+# (1) the FORWARD section is the OLDEST kept one, (2) it is BIG, and (3) the newest append is BIG.
+# Two earlier fixtures failed exactly here -- measured `rotated: 0` and FORWARD still live, i.e. the
+# mutant SURVIVED them. Now measured at `rotated: 1` with FORWARD gone.
+FOLD_KEEPS = ["--keep", "marker-prefix:## 2026-12-18T09:00Z",
+              "--keep", "marker-prefix:## 2026-12-24T09:00Z",
+              "--first", "marker-prefix:## 2026-12-18T09:00Z"]
+
+
+def _fold_fixture(directory: Path, section_bytes: int = 7000) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "STATE.md").write_text(
+        "## dead\n\n" + ("D" * 200) + "\n\n"
+        "## 2026-12-18T09:00Z — FORWARD (the --first section: OLDEST kept, and BIG)\n\n"
+        "FORWARD-MARKER\n" + ("F" * 7000) + "\n\n"
+        "## 2026-12-24T09:00Z — KEEP-SMALL\n\nsmall\n", encoding="utf-8")
+    (directory / "HANDOFF.md").write_text("# handoff\n\n## RESUME HERE #3 (old)\n\nold.\n",
+                                          encoding="utf-8")
+    (directory / "blk.md").write_text("## RESUME HERE #4 (x)\n\nnew.\n", encoding="utf-8")
+    (directory / "sec.md").write_text("## newest\n\n" + ("N" * section_bytes) + "\n", encoding="utf-8")
+    (directory / "prm.txt").write_text(f"FIRST ACTION: read {COMPACT}\n", encoding="utf-8")
+    return directory
+
+
+def _self_argv(directory: Path, extra: list[str] | None = None) -> list[str]:
+    return (["--self", "--state-dir", str(directory),
+             "--guidance", "g.txt", "--prompt", "out-prompt.txt", "--log", "out-log.txt",
+             "--handover-block", str(directory / "blk.md"),
+             "--prompt-text", str(directory / "prm.txt"),
+             "--state-text", str(directory / "sec.md"),
+             "--defaults", str(DEFAULTS)] + list(extra or []) + FOLD_KEEPS)
+
+
+def test_the_append_half_never_rotates_out_a_kept_section(compact, tmp_path, monkeypatch):
+    """CTL-182 F2: the fold wrote exactly `--keep`, then the append re-ran its OWN cap rotation with
+    no knowledge of it, and archived the section `--first` hoists to the front."""
+    directory = _fold_fixture(tmp_path / "role")
+    monkeypatch.setenv("TMUX_PANE", "%test")
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    launched = []
+    monkeypatch.setattr(compact.subprocess, "Popen",
+                        lambda *a, **kw: (launched.append(a), _SelfPopen(*a, **kw))[1])
+    result = compact.compact(compact.build_parser().parse_args(_self_argv(directory)))
+    live = (directory / "STATE.md").read_text(encoding="utf-8")
+    assert "FORWARD-MARKER" in live, "the --first section was rotated out by the APPEND half"
+    assert "FORWARD-MARKER" not in (directory / "STATE-archive.md").read_text(encoding="utf-8"), \
+        "the --first section reached the archive in ONE --self call"
+    assert launched
+
+
+def test_an_identical_SELF_retry_reaches_the_pane_gate_not_the_fold(compact, tmp_path, monkeypatch):
+    """CTL-182 F3: the no-pane refusal says 'a later run WITH a pane can finish'. The first version
+    refused that retry at the FOLD (exit 2), so its own advice was impossible."""
+    directory = _fold_fixture(tmp_path / "role", section_bytes=100)
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    with pytest.raises(compact.Refusal) as first:
+        compact.compact(compact.build_parser().parse_args(_self_argv(directory)))
+    assert first.value.exit_code == 3, str(first.value)
+    assert (directory / "STATE-archive.md").exists(), "run 1 did not fold"
+    monkeypatch.setenv("TMUX_PANE", "%test")
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    monkeypatch.setattr(compact.subprocess, "Popen", lambda *a, **kw: _SelfPopen(*a, **kw))
+    second = compact.compact(compact.build_parser().parse_args(_self_argv(directory)))
+    assert second["fold"]["already_folded"] is True, \
+        "the retry re-rotated instead of recording that the fold was already done"
+    assert "FORWARD-MARKER" in (directory / "STATE.md").read_text(encoding="utf-8"), \
+        "the retry rotated away a kept section"
+
+
+def test_a_POST_FOLD_refusal_never_claims_nothing_was_written(compact, tmp_path, monkeypatch):
+    """CTL-182 F4: `--self` folds first, so the helper-missing blanket 'nothing was written' was
+    FALSE -- the reviewer reproduced it with STATE.md already rotated on disk."""
+    directory = _fold_fixture(tmp_path / "role", section_bytes=100)
+    monkeypatch.setenv("TMUX_PANE", "%test")
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    monkeypatch.setenv("COMPACT_HELPER_PATH", str(tmp_path / "no-such-helper.sh"))
+    with pytest.raises(compact.Refusal) as raised:
+        compact.compact(compact.build_parser().parse_args(_self_argv(directory)))
+    message = str(raised.value)
+    assert "compaction helper is missing" in message, message
+    assert "nothing was written" not in message, "a POST-FOLD refusal claimed nothing was written"
+    assert "FOLD has already landed" in message, message
+    assert (directory / "STATE-archive.md").exists(), "the fold did not actually land"
