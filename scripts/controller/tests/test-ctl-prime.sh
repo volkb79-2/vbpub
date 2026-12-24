@@ -136,7 +136,14 @@ readout=$(env RESUME_READ_STATE="$PREC" RESUME_READ_REPO="$ROOT/repo" \
   RESUME_READ_CAP_DECISIONS=4000 RESUME_READ_CAP_GIT=1500 RESUME_READ_CAP_STATE=14000 \
   RESUME_READ_CAP_SUCCESSOR=1500 RESUME_READ_CAP_DECISION_FILE=4000 \
   bash "$CONTROLLER_DIR/resume-read.sh" unprimed 2>&1) || fail 'resume-read refused the unprimed fixture'
-[[ $readout == *SHARED-FALLBACK-MARKER* ]] || fail 'an unprimed role lost its shared PRIME fallback'
+# INVERTED DELIBERATELY (2026-12-24, PROGRAM retirement). This was the CONTROL arm proving the fix
+# could not be "stop printing the shared file at all". The shared fallback is now RETIRED with the
+# directory it lived in, so the control becomes: an unprimed role must be TOLD where its prime
+# belongs and must NOT be served a programme-era one. The marker file still EXISTS above, so the
+# absence assertion is a real one about a real file -- not the CTL-183 vacuous-marker trap.
+[[ $readout != *SHARED-FALLBACK-MARKER* ]] || fail 'PROGRAM-2026-11-24 is retired: an unprimed role must not read its shared prime'
+[[ $readout == *"$PREC/unprimed/PRIME.md [PRIME] MISSING =="* ]] \
+  || fail "an unprimed role must be told where its prime belongs: $(grep -E '^== .*PRIME' <<<"$readout")"
 
 # --- 9. A GUESSED PATH IS NEVER SHIPPED: the owned list is the CALLER's statement only ------------
 # MEASURED 2026-12-23 (CTL-171): the template hard-coded `docs/design/{{PROJECT}}/`, and for seven
