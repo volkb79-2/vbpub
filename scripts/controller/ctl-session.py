@@ -204,13 +204,14 @@ def geometry(root: Path, role: str, session: str) -> dict[str, object]:
     # (`is_file()` here is the reader's `-r` on a regular file), and every role takes the same branch.
     own_prime: list[Path] = [root / role / "PRIME.md"] if (root / role / "PRIME.md").is_file() else []
     own_prime_text = "this role's own PRIME"
-    # The shared programme file is a FALLBACK for every role. It is located by the CONFIGURED
-    # programme directory, not by globbing: sorted(glob) picks the alphabetically-first dir, which is
-    # not the one the reader uses (`RESUME_READ_PROGRAM`, defaulting like `.env.controller`'s
-    # shipped value), so with two programme dirs the report named a path the reader never opens.
-    shared_name = MAIN_PRIME if role == "main" else f"PRIME-{role}.md"
-    program_dir = os.environ.get("RESUME_READ_PROGRAM") or "PROGRAM-2026-11-24"
-    shared_prime = [root / program_dir / shared_name] if (root / program_dir / shared_name).is_file() else []
+    # PROGRAM RETIREMENT (2026-12-24): there is NO shared prime fallback any more, so this report no
+    # longer looks for one. It used to locate it by the CONFIGURED programme directory rather than by
+    # globbing (sorted(glob) picks the alphabetically-first dir, not the one the reader uses), which
+    # is how the report once named a path the reader never opens. The reader now serves the role's
+    # OWN `PRIME.md` and nothing else, so naming a retired directory here could only mislead a
+    # successor into thinking a rules file exists where none is consulted. Emitted empty on purpose:
+    # the KEY stays so any caller reading it keeps a stable shape.
+    shared_prime: list[Path] = []
     successor = base / "HANDOVER.md"
     if not successor.exists():
         successor = root / "handovers" / f"vbpub-{role}-successor.md"

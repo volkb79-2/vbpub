@@ -36,10 +36,14 @@ PROG=$STATE/PROGRAM-2026-11-24
 mkdir -p "$PROG" "$STATE/platform" "$STATE/core" "$STATE/handovers" "$ROOT/repo"
 
 # --- fixtures -----------------------------------------------------------------------------------
+# PROGRAM RETIREMENT (2026-12-24): these PROGRAM primes are kept as POSITIVE CONTROLS. They exist
+# and carry markers, so an assertion that they are NOT served is a real assertion about a real
+# file -- not one green on a bug (the CTL-183 lesson). `main`'s OWN prime is the one that is read.
 printf 'PRIME-MAIN-MARKER\nrules of the main controller\n' > "$PROG/PRIME-main-controller.md"
 printf 'PRIME-PLATFORM-MARKER\n' > "$PROG/PRIME-platform.md"
 printf 'PRIME-CORE-MARKER\n' > "$PROG/PRIME-core.md"
 mkdir -p "$STATE/main"
+printf 'OWN-MAIN-PRIME-MARKER\n' > "$STATE/main/PRIME.md"   # main's OWN prime, which WINS (CTL-186/CTL-196)
 cat > "$STATE/main/HANDOFF.md" <<'MD'
 # Handoff
 ## RESUME HERE #1 (old)
@@ -64,7 +68,11 @@ MD
 } > "$PROG/PROGRAM.md"
 printf '## A first\nA-BODY\n## B second\nB-BODY\n## C third\nC-BODY\n## D fourth\nD-BODY\n' > "$STATE/main/DECISIONS-FROZEN-ARCHIVE.md"
 printf 'STATE-PLATFORM-MARKER\n' > "$STATE/platform/STATE.md"
+# A role's OWN prime is what a role reads (PROGRAM-2026-11-24 is retired, 2026-12-24). The PROGRAM
+# copy of this marker stays on disk as the positive control the retirement arm asserts is NOT served.
+printf 'PRIME-PLATFORM-MARKER\n' > "$STATE/platform/PRIME.md"
 printf 'STATE-CORE-MARKER\n' > "$STATE/core/STATE.md"
+printf 'PRIME-CORE-MARKER\n' > "$STATE/core/PRIME.md"   # core's OWN prime (PROGRAM is retired, 2026-12-24)
 cat > "$STATE/platform/HANDOFF.md" <<'MD'
 ## RESUME HERE #11 (old)
 PLAT-OLD-BLOCK
@@ -99,8 +107,8 @@ rr() { # rr <role> [caps as VAR=val ...]: output in $ROOT/out, stderr in $ROOT/e
 rr main
 [[ $RC == 0 ]] || fail "main exited $RC"
 O=$ROOT/out
-contains "$O" "== $PROG/PRIME-main-controller.md [PRIME] (" 'the PRIME slice has its header'
-contains "$O" 'PRIME-MAIN-MARKER' 'the PRIME file is printed'
+contains "$O" "== $STATE/main/PRIME.md [PRIME] (" 'the PRIME slice has its header'
+contains "$O" 'OWN-MAIN-PRIME-MARKER' 'the PRIME file is printed (main reads its OWN, not the retired PROGRAM one)'
 # CTL-189: the header still names the number; the LINE RANGE is no longer pinned here, because
 # the boundary changed deliberately (`## FIRST ACTION` / `## READ FIRST` are block content now,
 # so a block written with those dividers is served whole instead of as its first 4 lines).
@@ -179,12 +187,20 @@ contains "$O" 'PRIME-MAIN-OWN-MARKER' 'CTL-186: main own prime text is printed'
 # serves the shared file. (This line first said 'PRIME-MAIN-MARKER\n', which no substring grep can
 # ever match -- a witness green on the bug, the CTL-183 lesson again.)
 not_contains "$O" 'PRIME-MAIN-MARKER' 'CTL-186: the shared prime is not what main reads when its own exists'
-# ... and the FALLBACK arm: with the own file gone, the shared programme file is served again.
+# ... and the RETIREMENT arm: with the own file gone there is NO programme fallback any more.
+# This arm used to assert the OPPOSITE (that the shared programme prime is served again) and it
+# is INVERTED DELIBERATELY: `PROGRAM-2026-11-24/` is retired (operator 2026-12-24: "retired only
+# after every reader has a verified alternative"), because keeping it as a LIVE read target is
+# what told a role its rules lived in a single-controller-era file. A role with no prime is now
+# told WHERE one would live -- and how to make one -- instead of being handed a retired one.
 rm -f "$STATE/main/PRIME.md"
 rr main
 [[ $RC == 0 ]] || fail "main exited $RC after the own prime was removed"
-contains "$O" "== $PROG/PRIME-main-controller.md [PRIME] (" 'CTL-186: the shared prime is the fallback'
-contains "$O" 'PRIME-MAIN-MARKER' 'CTL-186: a main with no own prime still reads the shared one'
+contains "$O" "== $STATE/main/PRIME.md [PRIME] MISSING ==" 'a missing prime is reported at the path where one belongs'
+# A witness with a POSITIVE CONTROL (the CTL-183 lesson: a marker no substring grep can match is
+# green on the bug). `$PROG/PRIME-main-controller.md` exists and carries PRIME-MAIN-MARKER in this
+# fixture, so "it is not served" is a real assertion about a real file.
+not_contains "$O" 'PRIME-MAIN-MARKER' 'PROGRAM-2026-11-24 is retired: its prime is never served, even with no alternative'
 
 # --- 1c. CTL-187: an EXPORTED session dir that is not MAIN's must never supply main's rules -------
 # CTL-186 first took `session_dir main` on trust, and that function returns CTL_SESSION_DIR
@@ -300,11 +316,11 @@ contains "$O" "$STATE/assay/HANDOFF.md [newest RESUME HERE block] MISSING ==" \
   'a registered role still names its MISSING handoff rather than dying'
 # CTL-190 retired the section 8 tail that used to witness this arm, so the witness moves to the
 # slice that now comes LAST in a topic read: the PRIME. A role whose handover is missing still reads
-# through to its final slice, and for `assay` that slice is the MISSING header naming the shared
-# fallback path -- this fixture has no `assay/PRIME.md`, so the reader has to report it rather than
-# stop early. (The marker must be one ASSAY actually prints; reusing a platform fixture marker here
-# is exactly how an assertion passes vacuously.)
-contains "$O" "$PROG/PRIME-assay.md [PRIME] MISSING ==" 'a registered role still reads the rest after missing files'
+# through to its final slice. PROGRAM RETIREMENT (2026-12-24) MOVED that path: there is no shared
+# fallback any more, so the MISSING header now names the role's OWN prime -- the place where one
+# would live -- instead of a retired programme directory. (The marker must be one ASSAY actually
+# prints; reusing a platform fixture marker here is exactly how an assertion passes vacuously.)
+contains "$O" "$STATE/assay/PRIME.md [PRIME] MISSING ==" 'a registered role still reads the rest after missing files'
 rm -rf "$STATE/assay"
 # A successor with no STATE.md at all is NOT a role either: the successor file cannot
 # conjure a controller that has no state.
@@ -572,8 +588,8 @@ env RESUME_READ_STATE="$EMPTY" RESUME_READ_REPO="$ROOT/repo" bash "$SCRIPT" main
 contains "$O" "no '## RESUME HERE #N' heading)] MISSING ==" 'a HANDOFF.md without a RESUME block says so'
 
 # --- 4. caps and the truncation marker --------------------------------------------------------------
-{ printf 'HEADPART-'; printf 'x%.0s' $(seq 1 150); printf '_TAILPART\n'; } > "$PROG/PRIME-main-controller.md"
-size=$(wc -c < "$PROG/PRIME-main-controller.md" | tr -d ' ')
+{ printf 'HEADPART-'; printf 'x%.0s' $(seq 1 150); printf '_TAILPART\n'; } > "$STATE/main/PRIME.md"
+size=$(wc -c < "$STATE/main/PRIME.md" | tr -d ' ')
 rr main RESUME_READ_CAP_PRIME=50
 contains "$O" "[PRIME] ($size B, cap 50 B) ==" 'the header carries the real size and the cap'
 contains "$O" 'HEADPART' 'a head slice keeps its start'
@@ -681,12 +697,19 @@ state_declared=$(awk -F= '$1 == "RESUME_READ_CAP_STATE" { print $2; exit }' "$CO
 [[ $printed == "$expected" && $printed == "$state_declared" ]] \
   || fail "an absent DECISIONS.md must not scale the STATE cap: printed=$printed expected=$expected declared=$state_declared"
 
-# --- 5. programme directory override, exit 2, read-only ----------------------------------------------
+# --- 5. no programme directory override any more; exit 2, read-only -----------------------------------
+# INVERTED DELIBERATELY (2026-12-24): `RESUME_READ_PROGRAM` selected a directory whose PRIME-<role>.md
+# was a live FALLBACK for every role. PROGRAM-2026-11-24 is retired, so the variable can no longer
+# change what a role reads -- a caller that sets it must not get a different prime. The fixture keeps
+# a PROGRAM-OTHER dir with its own marker as the POSITIVE CONTROL: if the reader still consulted it,
+# 'OTHER-PRIME' would appear, so this assertion is not vacuous.
 mkdir -p "$STATE/PROGRAM-OTHER"
 printf 'OTHER-PRIME\n' > "$STATE/PROGRAM-OTHER/PRIME-main-controller.md"
+printf 'PRIME-MAIN-MARKER\nrules of the main controller\n' > "$STATE/main/PRIME.md"
 before=$(tree_sum)   # no fixture changes from here on: everything below must leave the trees as they are
 rr main RESUME_READ_PROGRAM=PROGRAM-OTHER
-contains "$O" 'OTHER-PRIME' 'RESUME_READ_PROGRAM selects the programme directory'
+not_contains "$O" 'OTHER-PRIME' 'PROGRAM-2026-11-24 is retired: RESUME_READ_PROGRAM no longer selects the prime a role reads'
+contains "$O" 'PRIME-MAIN-MARKER' 'main still reads its OWN prime whatever programme directory is named'
 for role in '' bogus Main platform/../core ../x 'platform core' 'core assay'; do
   env RESUME_READ_STATE="$STATE" RESUME_READ_REPO="$ROOT/repo" bash "$SCRIPT" ${role:+"$role"} > "$O" 2> "$ROOT/err"
   rc=$?
