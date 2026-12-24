@@ -165,6 +165,20 @@ session_dir() {
   case $dir in /*) printf '%s\n' "$dir" ;; *) printf '%s/sessions/%s\n' "$state" "$dir" ;; esac
 }
 
+# indexed_session_dir <role> <state>: the role's session directory ONLY from `sessions/index.tsv`.
+# CTL-187: `session_dir` honours CTL_SESSION_DIR/RESUME_SESSION_DIR before the index, which is right
+# for a pane reading its OWN role -- but the export names whichever pane launched it, so using it to
+# decide what MAIN reads hands main another role's rules. A directory belongs to a role only when the
+# INDEX says so, and that is the question this function answers.
+indexed_session_dir() {
+  local role=$1 state=$2 dir
+  local index=$state/sessions/index.tsv
+  [[ -r $index ]] || return 0
+  dir=$(awk -F '\t' -v r="$role" '$1 == r { print $2; exit }' "$index")
+  [[ -n $dir ]] || return 0
+  case $dir in /*) printf '%s\n' "$dir" ;; *) printf '%s/sessions/%s\n' "$state" "$dir" ;; esac
+}
+
 state_dir() {
   if [[ -n ${RESUME_READ_STATE:-} ]]; then printf '%s\n' "$RESUME_READ_STATE"; return; fi
   local dir=$PWD
@@ -467,9 +481,15 @@ read_main() {
   # directory owns the role's files), and the SHARED file stays the FALLBACK for a `main` that has
   # not been primed yet -- printing its path when neither exists, so a role with no prime is still
   # told WHERE one would live.
+  # CTL-187: a session directory may only supply main's PRIME when it is REGISTERED FOR MAIN.
+  # `session_dir main` returns CTL_SESSION_DIR UNCONDITIONALLY (before the index), and the pi
+  # launchers export it on EVERY pane -- so taking it on trust here made a `rollback` (or any other)
+  # pane serve ITS OWN PRIME.md as main's rules (REPRODUCED). That is the "substitute another role's
+  # material" direction the reader refuses elsewhere (AGC-41). The index row is the only thing that
+  # says a directory belongs to main, so it is consulted directly rather than through the override.
   local prime_base=$state/main
   local main_sdir
-  main_sdir=$(session_dir main "$state")
+  main_sdir=$(indexed_session_dir main "$state")
   if [[ -n $main_sdir && -e $main_sdir/PRIME.md ]]; then prime_base=$main_sdir; fi
   if [[ -r $prime_base/PRIME.md ]]; then
     whole_file "$prime_base/PRIME.md" "PRIME" "$CAP_PRIME"

@@ -696,6 +696,9 @@ expect_killed resume-read-main-prime-shared-only \
   env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-main-prime-shared-only.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
 expect_killed resume-read-main-prime-no-fallback \
   env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-main-prime-no-fallback.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
+# CTL-187: an EXPORTED session dir that is not main's must never supply main's rules.
+expect_killed resume-read-main-prime-exported-dir \
+  env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-main-prime-exported-dir.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
 expect_killed ctl-session-main-prime-shared-glob \
   env CTL_SESSION_SCRIPT="$ROOT/mutants/scripts/controller/ctl-session-main-prime-shared-glob/ctl-session.py" bash "$SCRIPT_DIR/test-ctl-session.sh"
 expect_killed pi-extra-args-not-restored \

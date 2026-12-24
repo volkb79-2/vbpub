@@ -1230,6 +1230,13 @@ mutant("scripts/controller/resume-read.sh", "resume-read-main-prime-shared-only.
     whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"
   fi''',
        '  whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"')
+# CTL-187: main's prime may only come from a directory REGISTERED for main. `session_dir` honours
+# CTL_SESSION_DIR before the index and the pi launchers export it on EVERY pane, so trusting it handed
+# main a foreign pane's PRIME.md (REPRODUCED with a rollback-shaped dir). This mutant restores exactly
+# that, and the CTL-187 witness is what fails.
+mutant("scripts/controller/resume-read.sh", "resume-read-main-prime-exported-dir.sh",
+       '  main_sdir=$(indexed_session_dir main "$state")',
+       '  main_sdir=$(session_dir main "$state")')
 mutant("scripts/controller/resume-read.sh", "resume-read-main-prime-no-fallback.sh",
        '''  if [[ -r $prime_base/PRIME.md ]]; then
     whole_file "$prime_base/PRIME.md" "PRIME" "$CAP_PRIME"
