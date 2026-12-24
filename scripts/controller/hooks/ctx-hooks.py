@@ -1611,6 +1611,69 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None,
     return "\n".join(out + [REALITY_CHECK])
 
 
+def hop_off_reminder(session_name: str, session: str) -> str | None:
+    """The reminder to STOP warming after a compaction, or None when it does not apply (CTL-185).
+
+    WHY THIS IS A REMINDER AND NOT AN ACTION (operator rule, 2026-12-23; design doc § Still open).
+    The operator's sequence is keepalive -> idle-compact -> stop warming, and three shipped verbs
+    now serve steps 1-3. What nothing did was TELL the controller that step 3 exists. A hook may not
+    run it: whether a session is finished or merely parked is a CONTROLLER's call, and the whole
+    reason `ctl hop-off` is anchor-scoped is that the tool cannot know. So this prints a line and
+    runs nothing -- the hook's own contract ("never decide for the session") held.
+
+    THE TRIGGER IS THE EVENT, NOT A TIMER. A compaction is exactly what makes a context cheap, and
+    SessionStart carries its source in the hook JSON, so no clock is needed and none is invented.
+    (The readback record carries no timestamp, so "built recently" was not measurable; the compact
+    source IS the fact.)
+
+    THE COVERAGE ANSWER IS THE VERB'S, NOT A RESTATEMENT. `ctl hop-off` refuses a session the
+    watcher does not warm, because a marker there would record an action that changes nothing. The
+    watcher decides coverage by the session NAME, and a hook reads a session ID -- so rather than
+    copy the rule (the drifted-list failure CTL-174/CTL-180b both shipped), this ASKS the verb
+    with `--dry-run`, which writes nothing by its own contract.
+
+    A REFUSAL IS SILENCE, and that is the whole point of asking. Most sessions on this estate are
+    NOT warmed (the watcher covers seven role names, and measured 6 of 6 live panes carry only
+    TMUX_PANE), so a session it would refuse has nothing to stop: printing "not warmed" on every
+    compaction would be noise in the one text a resumed controller always reads, and the verb's
+    own refusal already teaches whoever runs it. Only a receipt with `"changed": true` -- a warmed
+    session whose marker would actually MOVE -- earns a line.
+    """
+    if session_name != "compact":
+        return None
+    ctl = Path(__file__).resolve().parents[1] / "ctl"
+    if not ctl.is_file():
+        return ("HOP OFF? After this compaction the context is cheap: if you are parking, stop the "
+                "cache-warmth watcher with `ctl hop-off` (the CLI was not found at this tree's "
+                "controller directory, so coverage was NOT checked).")
+    # `--cwd ""` = search EVERY project directory, and that is deliberate: the verb's default is
+    # `CLAUDE_PROJECT_DIR` or the CALLER's cwd, but the caller here is a HOOK running in whatever
+    # directory the session last cd'd into -- measured: a controller that cd's into a worktree made
+    # this search `<projects>/-workspaces-vbpub` and refuse a session whose transcript sat under
+    # `-workspaces-x`. The session's id is the fact the hook actually has; guessing a project from
+    # the hook's own cwd would hand the verb a wrong one. An ambiguous hit stays a REFUSAL in the
+    # verb rather than "take the first", which is the behaviour wanted here too.
+    argv = ["bash", str(ctl), "hop-off", "--session-id", session, "--cwd", "",
+            "--dry-run"]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=5.0, check=False)
+        payload = json.loads(proc.stdout or "{}")
+    except Exception:
+        return None   # an unasked question is not a fact about this session
+    if not isinstance(payload, dict) or proc.returncode != 0 or "changed" not in payload:
+        return None   # a refusal: nothing is warming this session, so nothing to stop
+    # `changed: false` means the marker ALREADY holds this anchor: warming is already off for this
+    # stretch, and saying "hop off" would describe work already done -- the lie class CTL-183 fixed
+    # in the verb's own dry-run receipt, in the reminder this time.
+    if payload.get("changed") is False:
+        return ("WARMING IS ALREADY OFF for this anchor (a marker at the current anchor skips "
+                "this session); it resumes by itself on your next assistant record.")
+    return (f"HOP OFF? After this compaction the context is cheap, so every further ping regrows "
+            f"what was just trimmed. If you are PARKING, stop the watcher now: `ctl hop-off` "
+            f"(it writes the abort marker at anchor {payload.get('anchor')}; warming resumes by "
+            f"itself on your next turn, and `ctl hop-off --stop` resumes it at once).")
+
+
 def session_start_text(
     state: Path, log_path: Path | None, extract: list[str], transcript: str,
     budget: int, tail: int, flags: tuple[list[str], list[str], list[str], list[str], list[str]],
@@ -1628,6 +1691,13 @@ def session_start_text(
     controller pastes works on the version that is really installed."""
     stored = load_readback_state(state, session)
     lines = [read_order(handoff, state, repo, session)]
+    hop = hop_off_reminder(session_name, session)
+    if hop is not None:
+        # THE ONE THING NOTHING REMINDED (design doc § Still open): after a compaction the context
+        # is CHEAP, so every further keepalive ping regrows what was just trimmed. The DECISION
+        # (which content to fold, and whether to stop warming at all) stays the controller's --
+        # this is a reminder, never an action, and no verb is run from a hook.
+        lines.append(hop)
     newest = None
     if stored.get("ok") is True:
         candidate = Path(str(stored.get("path") or ""))
