@@ -141,4 +141,17 @@ env -i PATH="$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$HOME_DIR" \
 [[ ! -e $HOME_DIR/keepalive/$SID.abort ]] || fail "--stop left the marker in place"
 grep -q '"removed": true' "$ROOT/verb" || fail "--stop did not report the removal: $(cat "$ROOT/verb")"
 
-echo "PASS ctl hop-off: the watcher skips at the verb's anchor, ignores a wrong one, resumes on the next turn, and --stop removes the marker"
+# 6. CTL-183: a DRY RUN reports what it WOULD do, never what it DID. The real `--stop` above asserted
+#    through the same seams this one uses, so the marker's presence is the only difference. A verb
+#    that reports `"removed": true` here is reporting an act it did not perform.
+printf '%s\n' "$ANCHOR_EPOCH" > "$HOME_DIR/keepalive/$SID.abort"
+env -i PATH="$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$HOME_DIR" \
+  KEEPALIVE_SESSIONS_DIR="$SESSIONS" KEEPALIVE_PROJECTS_DIR="$PROJECTS" KEEPALIVE_PROC="$PROC" \
+  python3 "$HOP_OFF" --session-id "$SID" --cwd "$CWD" --stop --dry-run > "$ROOT/dry" 2> "$ROOT/dryerr"
+[[ $? -eq 0 ]] || fail "ctl hop-off --stop --dry-run exited non-zero: $(cat "$ROOT/dryerr")"
+[[ -e $HOME_DIR/keepalive/$SID.abort ]] || fail "--stop --dry-run REMOVED the marker"
+grep -q '"removed": false' "$ROOT/dry" || fail "a dry run claimed a removal it did not perform: $(cat "$ROOT/dry")"
+grep -q '"would_remove": true' "$ROOT/dry" || fail "a dry run that would remove the marker did not say so: $(cat "$ROOT/dry")"
+rm -f "$HOME_DIR/keepalive/$SID.abort"
+
+echo "PASS ctl hop-off: the watcher skips at the verb's anchor, ignores a wrong one, resumes on the next turn, --stop removes the marker, and --stop --dry-run removes NOTHING"

@@ -252,13 +252,20 @@ def hop_off(session_id: str, *, cwd: str | None, stop: bool, dry_run: bool) -> d
             "the watcher warms interactive controller panes, so there is nothing to stop")
     path = marker_path(session_id)
     if stop:
+        # `removed` NAMES AN ACT THIS CALL PERFORMED, never an intention (CTL-183). Before this
+        # fix, `--stop --dry-run` returned "removed": true over a marker still on disk: the receipt
+        # reported the outcome of a run it did not perform -- CTL-180a's lie class, one field over.
+        # `would_remove` carries the intention, so a dry run can say what a real run WOULD do
+        # without claiming it happened. `changed` keeps the meaning it has in the write arm above
+        # ("the on-disk marker differs from what a real run leaves"), which is why it is asserted
+        # on dry runs there too.
+        present = path.exists()
         removed = False
-        if path.exists():
-            if not dry_run:
-                path.unlink()
+        if present and not dry_run:
+            path.unlink()
             removed = True
         return {"session_id": session_id, "action": "resume-warming", "marker": str(path),
-                "removed": removed, "changed": removed}
+                "removed": removed, "would_remove": present, "changed": present}
     if not is_warmed(session_id):
         names = coverage_names()
         record = session_record(session_id)

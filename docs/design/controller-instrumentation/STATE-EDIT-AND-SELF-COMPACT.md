@@ -288,6 +288,12 @@ had been shipped and proven "in production" by three controllers.
 6. **MODERATE — `--update-preamble` twice in one plan (F6)** is refused as overlapping, and the
    help did not say so. Documented here; still one preamble op per plan.
 7. **NIT — `hop-off --stop --dry-run` reported `"removed": true`** while the marker stayed on disk.
+   **FIXED (`f3e83e6a3`+1, CTL-183):** `removed` now names an act the call PERFORMED; `would_remove`
+   carries the intention, so a dry run says what a real run would do without claiming it happened.
+   Witnessed in both arms (a dry run over a present marker reports `removed: false` + `would_remove:
+   true` and leaves the file; one over an unmarked session reports both `false`), plus an end-to-end
+   step against the watcher's own seams. Each arm has its own mutant, and each dies on its own arm —
+   a field that is always `true` is not a report.
 8. **NIT — two `--first` selectors yield `[2nd, 1st]`** (each hoist climbs above the previous).
 
 **The lesson this round adds to the estate's own record:** a witness whose FIXTURE does not have the
