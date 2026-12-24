@@ -20,6 +20,12 @@ ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-ctx-hooks-test.XXXXXX")
 cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# CTL-184: the CTL-169 block's success branch called `pass`, which no other helper in this file
+# provides (only test-claude-job.sh and test-remote-gate.sh define it). Every GREEN run therefore
+# printed `line 815: pass: command not found` and exited 0 anyway: the assertion still ran and its
+# else-branch still called the real `fail`, but a witness that cannot SAY it passed is one nobody
+# can audit. One definition, and the success sentence is now the assertion's own evidence.
+pass() { echo "ok: $*"; }
 contains() { grep -qF -- "$2" "$1" || fail "$3 (missing: $2)"; }
 matches() { grep -qE -- "$2" "$1" || fail "$3 (no match: $2)"; }
 not_contains() {
