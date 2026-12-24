@@ -48,6 +48,32 @@ the PRIME). Then check reality before believing any prose: `git -C
 /workspaces/vbpub log --oneline -8 origin/main`, `git worktree list`, the project's own gate or lane
 state. Only then decide the next unit of work.
 
+**THEN the LAST SESSION'S PROSE, in a SECOND call — this is the "extract" step, and it exists so you
+do not re-derive what the previous session already concluded:**
+
+```
+scripts/controller/ctl resume-prose <role>
+```
+
+It serves roughly 3 KB of the previous session's OWN words — operator turns, the interview
+questions and answers, and the summaries the harness wrote at each compaction — and NOTHING else.
+It resolves the role's recorded session id itself (`.controller-state/sessions/index.tsv`), picks
+claude-code or pi itself, and bounds the size. You never reach for a transcript path, and you never
+pass `--preset readback`: `--budget-tokens` does NOT bound that preset (measured: 3,000 asked,
+66,001 B served, because interview records render whole). The honest bound is `--prose-only`.
+
+Why this is safe to rely on, measured 2026-12-24 on a real session:
+- records are emitted WHOLE at every bound, down to 10 words; every render ends on a complete
+  sentence, so nothing you read is cut mid-thought;
+- the byte budget is SOFT and searched: it serves the largest whole-record set that fits, and if a
+  single record cannot fit it OVER-SHOOTS and says so in its header rather than truncating;
+- a role with no recorded id, no transcript, or an empty extract REFUSES and names which — an
+  empty block is never passed off as "the last session had nothing to say".
+
+Read it as SUPPLEMENTARY to the state files, never as their replacement: the state files win on
+decisions and current facts, and where the prose and the state disagree, the DISAGREEMENT IS THE
+FINDING — report it rather than silently preferring one.
+
 **NEW role** (no `STATE.md`, and the operator has confirmed it is a new project): create it in ONE
 call, stating only what you know:
 
@@ -175,7 +201,8 @@ not two opinions to arbitrate.
   **With no pane it REFUSES (exit 3) AFTER the fold**, and the message is the point: it names what is
   ON DISK (the rotated STATE, the archive, the backup) and what was NOT written (the new block, the
   section, the guidance, the resume prompt), then the successor path that needs no pane
-  (`resume-read.sh <role>` + the BOUNDED prose extract, `--format <h> --prose-only --max-words 600`).
+  (`resume-read.sh <role>` plus `ctl resume-prose <role>`, the same bounded-prose verb step 2 uses,
+  so there is ONE recipe and not a second raw `extract` invocation to keep in sync).
   half is done", never as "compaction failed". Two facts worth knowing: the fold runs before the
   caller-content refusals (so a BAD payload still folds and then refuses, losslessly — rotation is
   copy-before-delete); and it threads your `--archive` into the rotation, so one run writes ONE
