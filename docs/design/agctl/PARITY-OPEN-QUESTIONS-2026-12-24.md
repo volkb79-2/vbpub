@@ -23,17 +23,22 @@ Explicitly NOT a blanket rename of pi's names to neutral ones: every existing la
 working launches to fix a naming complaint. The rename should ride with a compatibility alias
 (each `PI_CTL_X` honoured while a `CTL_X` twin exists), and be done per-variable, not in one sweep.
 
-## AGC-19 — cross-harness send/read is pi-only
+## AGC-19 — cross-harness send/read: MOSTLY SOLVED, one gap left
 
-**The defect.** A pi controller can message a peer (and be messaged) through the `ctl` send/read
-path. A claude controller cannot. So "which controller can coordinate" is decided by the harness,
-which is the asymmetry the operator's goal explicitly forbids: *"it should not matter if i resume a
-controller with pi or claude"*.
+**MEASURED 2026-12-24, and the plan item was STALE.** The generic half is FIXED: `ctl pane` is a
+harness-neutral send/read contract over the tmux pane every harness runs in (`send`, `send-text`,
+`read`, `wait-idle`, `exists`), and `ctl steer` routes through it for EVERY harness — its own
+comment says *"EVERY harness, because the mechanism is the PANE, not the harness (AGC-19)"*.
+Verified live: `ctl pane read %3` returned a running `claude --resume …` command line, so a claude
+pane is readable through the same verb as a pi one.
 
-**Why it is the more substantive of the two.** Naming (AGC-36) is cosmetic until someone adds a
-twin; AGC-19 is a FUNCTIONAL divergence today. Its practical cost: a claude `main` cannot hand a
-unit to a pi role through the recorded path, and a pi role cannot report back to a claude peer, so
-cross-harness coordination falls back to the operator relaying text.
+**The remaining gap is narrower than the item claimed:** `ctl send` (queue one peer message into a
+pi INBOX) is still pi-only, because the inbox is a pi extension mechanism. That is an ENVELOPE
+feature (durable queue + claim + completion record), not the send/read capability itself.
+
+**Why it still matters.** A claude `main` can STEER a pi pane and read it, but cannot send it a
+CLAIMABLE message that survives the recipient being busy — so coordination that needs a durable
+queue still falls back to the operator relaying text.
 
 **Recommendation (needs the operator).** Make send/read a property of the SESSION, not of the
 harness: one inbound queue + one outbound record per session id, addressed the same way whichever
