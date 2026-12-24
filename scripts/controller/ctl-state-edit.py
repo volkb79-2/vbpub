@@ -380,7 +380,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help="committed controller defaults that supply the advisory STATE cap")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--plan", action="store_true", help="print the receipt and plan id; write nothing")
-    mode.add_argument("--apply", metavar="PLAN_ID", help="apply only the matching sha256 id from --plan")
+    mode.add_argument("--apply", metavar="PLAN_ID",
+                      help=("apply only the matching sha256 id from --plan. RESTATE THE OPS BESIDE "
+                            "IT: the id alone refuses with 'at least one operation is required', "
+                            "because the operations ARE the plan's basis and an id without them "
+                            "cannot be checked against the file. `--apply` REPLACES `--plan`, it is "
+                            "not added to it"))
     parser.add_argument("--remove", action="append", default=[], metavar="SELECTOR",
                         help="remove a whole section (archived); repeatable")
     parser.add_argument("--pointer", action="append", nargs=2, default=[],
