@@ -699,6 +699,16 @@ expect_killed resume-read-main-prime-no-fallback \
 # CTL-187: an EXPORTED session dir that is not main's must never supply main's rules.
 expect_killed resume-read-main-prime-exported-dir \
   env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-main-prime-exported-dir.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
+# CTL-190: the two PROGRAM slices are retired from every role's read, and like CTL-186 this has
+# two halves with a DIFFERENT witness each -- restoring the `## 1-3.` headings dies on the TOPIC
+# arm, restoring the section 8 tail dies on MAIN's arm. MEASURED 2026-12-24: `mutate-sources.py`
+# staged both and NOTHING judged them, so suite31 passed 669/669 with the fix's own witnesses
+# never executed -- a mutant nobody scores is not a witness, and the count matching suite30's
+# exactly was the tell.
+expect_killed resume-read-program-headings \
+  env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-program-headings.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
+expect_killed resume-read-program-section8 \
+  env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-program-section8.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
 expect_killed ctl-session-main-prime-shared-glob \
   env CTL_SESSION_SCRIPT="$ROOT/mutants/scripts/controller/ctl-session-main-prime-shared-glob/ctl-session.py" bash "$SCRIPT_DIR/test-ctl-session.sh"
 expect_killed pi-extra-args-not-restored \
