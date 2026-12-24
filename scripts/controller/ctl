@@ -80,6 +80,15 @@
 #                                  with its evidence, and the receipt echoes the ENUMERATED
 #                                  sequence. `--check` reports the enumeration and refuses a hole.
 #                                  Never hand-assemble a handoff with `tail -n +2`.
+#   resume-prose <role>            the LAST SESSION'S PROSE in ONE call: operator turns, the
+#                                  interview answers and the harness's own compaction summaries,
+#                                  bounded (~1000 words measured at 3,242 B). The persisted state
+#                                  carries the DECISIONS; this carries what the previous session
+#                                  concluded and why (operator, 2026-12-24). It resolves the role's
+#                                  session id from sessions/index.tsv, so a controller never needs
+#                                  to know how to reach a transcript. A role with no recorded id,
+#                                  or a transcript that extracts empty, REFUSES and says which --
+#                                  never a silent empty block.
 #   relaunch                       record a request for THIS session to be replaced on a
 #                                  new route (AGC-26): a marker, never an exit or a launch
 #   relaunch-run <marker>          the DETACHED helper that CARRIES the request out (idle
@@ -268,6 +277,8 @@ case $verb in
     esac ;;
   decisions) run ctl-decisions.py "$@" ;;
   persistence) run ctl-persistence.py "$@" ;;
+  # CTL-193: the last session's PROSE, resolved from the recorded session id, in one call.
+  resume-prose) run ctl-resume-prose.py "$@" ;;
   handoff) run ctl-handoff.py "$@" ;;
   relaunch)
     # AGC-26: records a REQUEST for this session to be replaced on a new route. It exits
