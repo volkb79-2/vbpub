@@ -101,11 +101,65 @@ rr main
 O=$ROOT/out
 contains "$O" "== $PROG/PRIME-main-controller.md [PRIME] (" 'the PRIME slice has its header'
 contains "$O" 'PRIME-MAIN-MARKER' 'the PRIME file is printed'
-contains "$O" "== $STATE/main/HANDOFF.md [newest RESUME HERE #2 block, lines 6-9] (" 'the newest block header names the number and lines'
+# CTL-189: the header still names the number; the LINE RANGE is no longer pinned here, because
+# the boundary changed deliberately (`## FIRST ACTION` / `## READ FIRST` are block content now,
+# so a block written with those dividers is served whole instead of as its first 4 lines).
+# What the range must do is reach the block's REAL end -- asserted STRUCTURALLY at 1a below
+# (it must stop at `## Later section`, which is the next block's neighbour), never by a
+# recorded line number that is anchored to this fixture's current byte layout.
+contains "$O" "== $STATE/main/HANDOFF.md [newest RESUME HERE #2 block, lines " 'the newest block header names the number and lines'
 contains "$O" 'NEW-BLOCK-FIRST-ACTION' 'the newest block is printed'
 contains "$O" 'BODY-LINE-TWO' 'the whole newest block is printed'
 contains "$O" 'UPDATE-INSIDE-BLOCK' 'an update line inside the block stays in the block'
 not_contains "$O" 'OLD-BLOCK-MARKER' 'an older block is not printed'
+
+# --- 1a. CTL-189: a block's END is the next RESUME heading or the next LEVEL-1 heading ------------
+# The defect: `resume_block` ended the block at ANY `^## ` line. `FIRST ACTION:` and `READ FIRST:`
+# are the two labels a handover MUST carry (the controller-handover skill), and a controller that
+# writes them as section headings -- `## FIRST ACTION` -- had its own 4,308 B block on this estate
+# served as 295 B, with NO warning, because the heading that INTRODUCES the first action was read
+# as the block's end. These arms FAIL against the old `^## ` predicate:
+#   (a) a level-2 divider inside a block is CONTENT: everything after it must be served;
+#   (b) the next `## RESUME HERE #N` still ends it (no bleed from a following block);
+#   (c) the next LEVEL-1 `# ` still ends it -- `ciu`'s block is closed by the `ctl compact`
+#       archive marker line, and a level-2-only terminator would swallow that marker.
+CTL189=$ROOT/state-ctl189
+mkdir -p "$CTL189/main"
+cat > "$CTL189/main/HANDOFF.md" <<'MD'
+## RESUME HERE #1 (CTL-189 fixture)
+## FIRST ACTION -- the divider style the defect truncated
+DO-THE-THING-CTL189
+## READ FIRST, in order
+READ-FIRST-CTL189-ONE
+## IN FLIGHT AT THIS BOUNDARY
+IN-FLIGHT-CTL189
+## RESUME HERE #0 (an OLDER block that must NOT bleed upward)
+OLDER-BLOCK-CTL189-MARKER
+MD
+env RESUME_READ_STATE="$CTL189" RESUME_READ_REPO="$ROOT/repo" bash "$SCRIPT" main > "$ROOT/ctl189.out" 2>&1 \
+  || fail 'the CTL-189 fixture exited non-zero'
+contains "$ROOT/ctl189.out" 'DO-THE-THING-CTL189' 'CTL-189 (a): the FIRST ACTION body after a `## ` divider is served'
+contains "$ROOT/ctl189.out" 'READ-FIRST-CTL189-ONE' 'CTL-189 (a): a `## READ FIRST` list is served as block content'
+contains "$ROOT/ctl189.out" 'IN-FLIGHT-CTL189' 'CTL-189 (a): a later `## ` section of the SAME block is served'
+not_contains "$ROOT/ctl189.out" 'OLDER-BLOCK-CTL189-MARKER' 'CTL-189 (b): the next RESUME heading still ends the block'
+
+# CTL-189 (c): a LEVEL-1 `# ` heading ends the block. Without this arm a level-2-only fix passes
+# (a) and (b) and still swallows the archive-marker line that legitimately closes `ciu`'s block.
+CTL189B=$ROOT/state-ctl189b
+mkdir -p "$CTL189B/debian-rollback"
+# A role is REAL only while its STATE.md is readable -- the reader refuses a typo'd name exactly
+# this way, so the fixture states the role before it can be read.
+printf 'STATE-DEB-ROLLBACK-MARKER\n' > "$CTL189B/debian-rollback/STATE.md"
+cat > "$CTL189B/debian-rollback/HANDOFF.md" <<'MD'
+## RESUME HERE #1 (CTL-189 level-1 arm)
+RLB-BLOCK-BODY-CTL189
+# Sections above this line were rotated to STATE-archive.md by ctl compact at 2026-01-01T00:00Z
+RLB-AFTER-MARKER-CTL189
+MD
+env RESUME_READ_STATE="$CTL189B" RESUME_READ_REPO="$ROOT/repo" bash "$SCRIPT" debian-rollback > "$ROOT/ctl189b.out" 2>&1 \
+  || fail 'the CTL-189 level-1 fixture exited non-zero'
+contains "$ROOT/ctl189b.out" 'RLB-BLOCK-BODY-CTL189' 'CTL-189 (c): the block body before a `# ` marker is served'
+not_contains "$ROOT/ctl189b.out" 'RLB-AFTER-MARKER-CTL189' 'CTL-189 (c): a LEVEL-1 `# ` heading ends the block'
 
 # --- 1b. CTL-186: `main` READS ITS OWN PRIME, and the shared one is the FALLBACK --------------------
 # CTL-167 gave every PROJECT role "a role's own PRIME.md WINS"; `read_main` went straight at the

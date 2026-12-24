@@ -309,6 +309,42 @@ RESUME_RE = re.compile(r"^## RESUME HERE #\d+", re.MULTILINE)
 RESUME_BLOCK_RE = re.compile(r"^## RESUME HERE #(\d+)")
 # A line that starts a new labelled section of a handover block ("AFTER A RESTART ...:").
 SECTION_RE = re.compile(r"^(?:[A-Z][A-Z0-9 ()/,'-]{2,}:|\(#\d+|## )")
+# CTL-189: the END of a handover block, mirrored in `resume-read.sh:block_end` (ONE rule, two
+# consumers -- the CTL-188 class). A bare `## ` is NOT an end: `## FIRST ACTION` and `## READ
+# FIRST` are the two labels a handover must carry, and a controller writing them as section
+# headings (the documented shape) had a real 4,308 B block read as 295 B. A block ends at the
+# next `## RESUME HERE #N` or at the next LEVEL-1 `# ` heading (the `ctl compact` archive
+# marker line that closes `ciu`'s block).
+BLOCK_END_RE = re.compile(r"^(?:## RESUME HERE #\d+|# )", re.MULTILINE)
+# …and the PLAIN-style end set, which keeps the pre-CTL-189 rule verbatim (`## ` included):
+# the style is read from the BLOCK (see `block_style_divider` below), never from a list of
+# headings, so a controller's own section names never have to be known here.
+BLOCK_END_PLAIN_RE = re.compile(r"^(?:# |## )", re.MULTILINE)
+# The two labels the block contract REQUIRES, and what a controller writes when it states them
+# as section headings instead of bare lines. `read_order` must see BOTH shapes: a block served
+# in the documented style carries plain lines, one written with dividers carries `## FIRST
+# ACTION`, and neither may silently lose the read order.
+LABEL_RE = re.compile(r"^(?:#+\s*)?(?:FIRST ACTION|READ FIRST)\b")
+# The same two labels AS HEADINGS -- the signal that a block is written in the DIVIDER style.
+LABEL_HEADING_RE = re.compile(r"^## +(?:FIRST ACTION|READ FIRST)\b", re.MULTILINE)
+# Where the READ FIRST list begins, in either style.
+READ_FIRST_RE = re.compile(r"^(?:#+\s*)?READ FIRST\b")
+
+
+def block_is_divider(block: str) -> bool:
+    """A block's STYLE, read from its own text (mirrored in `resume-read.sh:block_end`).
+
+    The signal is the BLOCK CONTRACT's two mandatory labels -- `FIRST ACTION` and `READ FIRST`,
+    which this hook itself parses. Written AS HEADINGS they identify the divider style, in which
+    every `## …` is block CONTENT and only the next RESUME block or a LEVEL-1 `# ` ends it. As
+    bare `FIRST ACTION:` / `READ FIRST:` lines (the controller-handover template's own shape) the
+    block is PLAIN and the next `## …` is a sibling section that ends it.
+
+    Anchoring on the contract's labels rather than on a list of a writer's section names is
+    deliberate: `## STATE`, `## IN FLIGHT` and friends are the WRITER's vocabulary and would
+    drift out of any list kept here.
+    """
+    return LABEL_HEADING_RE.search(block) is not None
 # The readback marker the extract cuts the next build at. TWO shapes, because nyxloom writes
 # both and a hook that knows one silently records none:
 #   * `[readback marker: <m>]` -- the layout preset's footer line (session_extract/layout.py:452);
@@ -1547,16 +1583,30 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None,
                 if number is not None:
                     numbered.append((int(number.group(1)), head))
             chosen = max(numbered)[1] if numbered else (heads[-1] if heads else None)
-            block = text[chosen.start():] if chosen is not None else ""
+            if chosen is not None:
+                # CTL-189: the block is BOUNDED. Before this the slice had NO end bound at all
+                # (`text[chosen.start():]` ran to EOF), so `lines` was the whole rest of the file
+                # and the READ-FIRST scan below stopped on the first bare `## ` -- the
+                # `## FIRST ACTION` line itself.
+                after = (BLOCK_END_RE if block_is_divider(text[chosen.start():])
+                         else BLOCK_END_PLAIN_RE).search(text, chosen.end())
+                block = text[chosen.start():after.start()] if after is not None else text[chosen.start():]
+            else:
+                block = ""
     except Exception:
         block = ""
     lines = block.splitlines()
     header = lines[0][:200] if lines else ""
     first: list[str] = []
     for line in lines[1:]:
-        if first and (not line.strip() or SECTION_RE.match(line)):
+        # `first` is the READ FIRST LIST and nothing else: it BEGINS at the first READ FIRST line
+        # (bare, or as a `## READ FIRST` heading -- CTL-189) and collects continuation lines until
+        # a blank line or the next section. It must NOT begin at FIRST ACTION: in the divider
+        # style the block carries prose between the two labels, so starting at FIRST ACTION broke
+        # at the first blank line and the READ FIRST list was never printed to the pane.
+        if first and (not line.strip() or (SECTION_RE.match(line) and not LABEL_RE.match(line))):
             break
-        if first or line.startswith("READ FIRST"):
+        if first or READ_FIRST_RE.match(line):
             first.append(line)
     main = os.environ.get("CTX_MAIN_CONTROLLER") or MAIN_CONTROLLER_DEFAULT
     resume_read = (repo or state.parent) / "scripts" / "controller" / "resume-read.sh"
@@ -1613,7 +1663,7 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None,
     # whose file it is; it no longer presents `main` as the estate's commanding controller. (The
     # text is only reached when the session IS main, so "yours" is accurate.)
     out.append(f"HANDOVER LIST OF THE {main} ROLE (this session's own) ONLY:")
-    action = next((line for line in lines[1:] if line.startswith("FIRST ACTION")), "")
+    action = next((line for line in lines[1:] if LABEL_RE.match(line) and "FIRST ACTION" in line), "")
     if action:
         out.append(action[:600])
     if first:
