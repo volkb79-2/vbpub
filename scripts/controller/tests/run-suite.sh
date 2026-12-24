@@ -113,7 +113,7 @@ files=(
   "$queue_test"
 )
 for file in "${files[@]}"; do bash -n "$file" || exit $?; done
-for file in "$SCRIPT_DIR/../dev_profile.py" "$SCRIPT_DIR/../pi-pidns-bash" "$SCRIPT_DIR/../pi-rpc-driver.py" "$SCRIPT_DIR/../pi-auth-reseed.py" "$SCRIPT_DIR/test_dev.py" "$SCRIPT_DIR/../ctl-compact.py" "$SCRIPT_DIR/../ctl-decisions.py" "$SCRIPT_DIR/../ctl-state-prune.py" "$SCRIPT_DIR/../ctl-persistence.py" "$SCRIPT_DIR/../ctl-session.py" "$SCRIPT_DIR/../ctl-prime.py" "$SCRIPT_DIR/../ctl-handoff.py" "$SCRIPT_DIR/../ctl-state-edit.py" "$SCRIPT_DIR/../ctl-state-rotate.py" "$SCRIPT_DIR/mutate-sources.py"; do
+for file in "$SCRIPT_DIR/../dev_profile.py" "$SCRIPT_DIR/../pi-pidns-bash" "$SCRIPT_DIR/../pi-rpc-driver.py" "$SCRIPT_DIR/../pi-auth-reseed.py" "$SCRIPT_DIR/test_dev.py" "$SCRIPT_DIR/../ctl-compact.py" "$SCRIPT_DIR/../ctl-decisions.py" "$SCRIPT_DIR/../ctl-state-prune.py" "$SCRIPT_DIR/../ctl-persistence.py" "$SCRIPT_DIR/../ctl-session.py" "$SCRIPT_DIR/../ctl-prime.py" "$SCRIPT_DIR/../ctl-handoff.py" "$SCRIPT_DIR/../ctl-state-edit.py" "$SCRIPT_DIR/../ctl-state-rotate.py" "$SCRIPT_DIR/../ctl-hop-off.py" "$SCRIPT_DIR/mutate-sources.py"; do
   python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$file" || exit $?
 done
 for file in "$SCRIPT_DIR/../pi-ctl/core.mjs" "$SCRIPT_DIR/../pi-ctl/extension.mjs" "$SCRIPT_DIR/../pi-ctl/bridge.mjs" "$SCRIPT_DIR/../pi-ctl/test-core.mjs" "$SCRIPT_DIR/../pi-ctx-extension.js" "$SCRIPT_DIR/../pi-ctx-note-extension.js" "$SCRIPT_DIR/test-pi-ctx.mjs" "$SCRIPT_DIR/test-pi-ctx-note.mjs"; do
@@ -136,6 +136,13 @@ fi
 "$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-handoff.py" || exit $?
 "$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-state-edit.py" || exit $?
 "$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-state-rotate.py" || exit $?
+"$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-hop-off.py" || exit $?
+# CTL-179/CTL-180: the python witnesses can only prove the marker matches the anchor the verb
+# COMPUTED. The OUTCOME the operator bought -- the watcher actually skipping the session -- is only
+# provable against the watcher's own source, and that file caught a real defect the python ones
+# could not see (the anchor's UNIT: epoch seconds, not an ISO timestamp, which made every marker
+# inert). Both halves run, because either alone passes on a broken verb.
+bash "$SCRIPT_DIR/test-ctl-hop-off-watcher.sh" || exit $?
 # `ctl persistence` is the operator's own ask (AGC-71/T2): a named block moves WHOLE into an archive
 # in ONE call, and nothing refuses on a byte count. Registered beside ctl-compact's because the two
 # surfaces judge the same cap from opposite sides (the receipt reports it, the verb disposes by it).
