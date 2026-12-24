@@ -1891,6 +1891,42 @@ export function createController(pi, injected = {}, overrides = {}) {
 		pi.appendEntry?.("pi-ctl-original-goal", { text });
 	}
 
+	function recordRoleForSession() {
+		// HARNESS PARITY, role DERIVATION (operator 2026-12-24: "it should not matter if i resume a
+		// controller with pi or claude regardless of what harness was used on the last session").
+		// claude's SessionStart hook DERIVES a role through `resolve_plan_role`, whose DURABLE carrier
+		// is `<state>/sessions/<session_id>/role` -- the file `ctl-session-dir.sh <role>` writes and
+		// which the hook reads back when `CTX_ROLE` and `PI_CTL_NAME` are absent (measured: 6 of 6
+		// hand-started panes carry only TMUX_PANE). pi took its role from PI_CTL_NAME and RECORDED
+		// nothing, so a session started on pi left NO carrier behind: a later claude resume of that
+		// session id resolved to NO ROLE and got none of its role's slices. Recording it here closes
+		// that direction, and it is deliberately the SAME file and the SAME atomic write as
+		// `ctl-session-dir.sh` (temp file then rename; rewritten only when it differs, so a repeated
+		// start does not churn the mtime). A failure is logged, never fatal: a missing record degrades
+		// to "no role" exactly as it does for a hand-started claude pane.
+		// THE DIR IS ALREADY NAMED: the launcher exports `CTL_SESSION_DIR` (which the hook's own
+		// `ctl-session-dir.sh` also takes first, resolution rule 1), so this needs no new env var and
+		// cannot disagree with where the hook looks. It does NOT export a state ROOT.
+		const sessionDir = env.CTL_SESSION_DIR;
+		if (typeof sessionDir !== "string" || !pathModule.isAbsolute(sessionDir) || !NAME_PATTERN.test(name)) return;
+		const dir = sessionDir;
+		const record = pathModule.join(dir, "role");
+		try {
+			const current = fs.readFileSync(record, "utf8").trim();
+			if (current === name) return;   // already recorded: no write, no mtime churn
+		} catch {
+			// no record yet (or unreadable): write one below
+		}
+		try {
+			fs.mkdirSync(dir, { recursive: true });
+			const temp = pathModule.join(dir, `.role.${pid}`);
+			fs.writeFileSync(temp, `${name}\n`);
+			fs.renameSync(temp, record);
+		} catch (error) {
+			log("role_record_error", { role: name, reason: String(error?.message ?? error) });
+		}
+	}
+
 	function handoverPointer() {
 		// HARNESS PARITY, part 3. claude's SessionStart prints the newest 'RESUME HERE #N' block of the
 		// session's OWN handover, or an explicit "NO HANDOVER YET" that forbids substituting another
@@ -2306,6 +2342,7 @@ export function createController(pi, injected = {}, overrides = {}) {
 			initialized = true;
 		}
 		if (stopped) return;
+		recordRoleForSession();
 		// A fresh session runtime is exactly the proof that pi dropped the accepted
 		// copy: it is the only observable fact that the old agent-level queue is
 		// gone. Pi's "reload" keeps that queue, so it re-delivers nothing.

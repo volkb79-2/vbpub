@@ -945,6 +945,28 @@ test("self-compaction runs only at agent_end and carries the goal, in-flight ids
 	assert.equal(finalEvents.at(-1).event, "shutdown", "queued Pi events cannot write extension state after session shutdown");
 });
 
+test("a pi session RECORDS its role where claude's hook will look for it", async (t) => {
+	// HARNESS PARITY, role DERIVATION. claude's SessionStart derives a role through
+	// `resolve_plan_role`, whose DURABLE carrier is `<state>/sessions/<session_id>/role`.
+	// pi took its role from PI_CTL_NAME and recorded NOTHING, so a session started on pi
+	// left no carrier: a later claude resume of that id resolved to NO ROLE (the CTL-163
+	// "absent is not main" path) and got none of its role's slices. Asserted at the
+	// PRODUCTION seam -- the same file `ctl-session-dir.sh <role>` writes.
+	const sessionDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-role-record-"));
+	const ROLE = "receiver";   // the fixture's PI_CTL_NAME
+	const f = fixture({ CTL_SESSION_ID: "sid-record-1", CTL_SESSION_DIR: sessionDir });
+	t.after(f.cleanup);
+	await f.events.get("session_start")({ type: "session_start", reason: "startup" }, f.fakeContext);
+	const record = path.join(sessionDir, "role");
+	assert.equal(fs.readFileSync(record, "utf8").trim(), ROLE,
+		"pi must record its role where claude's hook reads it, or a cross-harness resume loses the role");
+	// IDEMPOTENT: a second start must not churn the record (same rule as ctl-session-dir.sh).
+	const before = fs.statSync(record).mtimeMs;
+	await f.events.get("session_start")({ type: "session_start", reason: "resume" }, f.fakeContext);
+	assert.equal(fs.readFileSync(record, "utf8").trim(), ROLE, "a resume keeps the recorded role");
+	assert.equal(fs.statSync(record).mtimeMs, before, "an unchanged role is not rewritten");
+});
+
 test("session-start PRIME context captures the first prompt once and survives resume for compaction", async (t) => {
 	for (const firstPrompt of [
 		{ messageType: "user", prompt: "typed startup goal" },
