@@ -32,8 +32,13 @@ DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN=100
 # change the cap or the name list.
 KEEPALIVE_POLL=60                                 # seconds between polls
 KEEPALIVE_MAX=3                                   # pings in a row without a real prompt (operator question 3, default 3)
-# KEEPALIVE_CTX_MAX is DERIVED below, after lib.sh is sourced: it is the ladder's
-# forced-yield value, owned by context-policy.json, never a second copy here.
+# KEEPALIVE_CTX_MAX is DERIVED below, after lib.sh is sourced: it is the policy's
+# compact-at value, owned by context-policy.json, never a second copy here. It is
+# deliberately NOT `controller.force_tokens` (CTL-191): force_tokens is the forced-yield
+# line (300k), which a warmed controller reaches only after it has already been
+# burning context for hours. The operator's rule (2026-12-22) is to keep warm "like 5
+# times and then idle-compact ... e.g. if context larger than 100k", so the gate must
+# sit at the compact trigger (150k), which is a DIFFERENT decision from forcing a yield.
 KEEPALIVE_NAMES="vbpub-main-controller vbpub-platform vbpub-core vbpub-assay vbpub-hostobs vbpub-edge vbpub-rollback"
 KEEPALIVE_MIN_WIDTH=80                            # panes narrower than this could wrap the ping
 # The ping: no digits (they would select a numbered menu option), starts with `[` (never a slash command, `!` or `#`).
@@ -57,11 +62,11 @@ log=$home_dir/logs/keepalive.log
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/resume-lib.sh"
 # shellcheck source=lib.sh
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
-# The cap is NOT a second copy of the forced-yield threshold: context-policy.json's
-# `controller.force_tokens` is the ONE owner (`controller_policy_threshold` reads it),
-# so the watcher and the hook cannot disagree about when a session must compact.
-KEEPALIVE_CTX_MAX=$(controller_policy_threshold controller.force_tokens) \
-  || { printf 'ctl-keepalive: cannot read controller.force_tokens from context-policy.json\n' >&2; exit 2; }
+# The cap is NOT a second copy of the compact trigger: context-policy.json's
+# `controller.compact_at_tokens` is the ONE owner (`controller_policy_threshold` reads it),
+# so the watcher and the hook cannot disagree about when a session should compact.
+KEEPALIVE_CTX_MAX=$(controller_policy_threshold controller.compact_at_tokens) \
+  || { printf 'ctl-keepalive: cannot read controller.compact_at_tokens from context-policy.json\n' >&2; exit 2; }
 BUSY_MARKERS+=("$COMPACTING_MARKER")   # the spinner of a running compaction counts as busy, as in compact-resume.sh
 FOOT_LINES=6                           # ... and it sits higher than the working spinner
 
@@ -78,49 +83,79 @@ skip() { # name sid reason [key]: a skip is logged once per change of reason per
 
 # analyze <jsonl> -> "<anchor epoch> <N> <ctx tokens> <ping newer 0|1> <requested TTL> <requestedModel> <provider>", or "none"
 analyze() {
-  python3 -I - "$1" "$PING_PREFIX" <<'PY'
+  python3 -I - "$1" "$PING_PREFIX" "$KEEPALIVE_MAX" <<'PY'
 import datetime, json, os, re, sys
-path, prefix = sys.argv[1], sys.argv[2]
+path, prefix, max_pings = sys.argv[1], sys.argv[2], int(sys.argv[3])
 def token(value):
     return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._:/-]+", value) else "unknown"
 def epoch(ts):
     return int(datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp())
+
+def walk(lines):
+    # Returns the seven-field tuple and a `terminated` flag. `terminated` is False only when the walk ran
+    # out of LINES at the start of a PARTIAL window: then the count is a lower bound and the caller must
+    # retry with more bytes. A walk that ends on a real prompt, on the ping cap, or at the START OF THE
+    # FILE is terminated -- the count it produced is exact, and re-reading a bigger window would only
+    # re-derive the same answer (CTL-191: the count is policy, the window is capacity).
+    anchor = ctx = requested = model = provider = None
+    n, counting, ping_ts = 0, True, 0
+    for line in reversed(lines):
+        try:
+            rec = json.loads(line)
+            kind, msg, ts = rec.get("type"), rec.get("message") or {}, epoch(rec["timestamp"])
+        except Exception:
+            continue
+        if kind == "assistant" and anchor is None:
+            u = msg.get("usage") or {}
+            tokens = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+            if rec.get("isApiErrorMessage") or msg.get("model") == "<synthetic>" or tokens == 0:
+                continue   # Claude Code's own error record (all-zero usage) is not an API request
+            # This is response-arrival time; the transcript has no persisted call timestamp. The policy's bounded
+            # response_anchor_margin_seconds is deducted from the observed safe age rather than inventing a call field.
+            anchor, ctx = ts, tokens
+            requested = token(rec.get("promptCacheRequested"))
+            model = token(rec.get("requestedModel"))
+            provider = token(rec.get("provider") or msg.get("provider"))
+        elif kind == "user" and counting and not rec.get("isMeta"):
+            c = msg.get("content")
+            if isinstance(c, list) and c and isinstance(c[0], dict) and c[0].get("type") != "tool_result":
+                c = c[0].get("text", "")
+            if not isinstance(c, str):
+                continue   # a tool result is not a prompt
+            counting = c.startswith(prefix)
+            if counting:
+                ping_ts = ping_ts or ts   # the newest prompt, when it is a ping
+                n += 1
+                if n >= max_pings:
+                    return (anchor, n, ctx, int(ping_ts > anchor), requested, model, provider), True   # the cap decides it
+        if anchor is not None and not counting:
+            return (anchor, n, ctx, int(ping_ts > anchor), requested, model, provider), True   # a real prompt ended the streak
+    return (anchor, n, ctx, int(ping_ts > anchor), requested, model, provider), False
+
+# THE READ WINDOW IS A CAPACITY, NOT A POLICY (CTL-191). A fixed 400 KB tail held only TWO ping cycles
+# on a real controller transcript: measured on `bd4e7b45`, the third-newest ping sat 437,881 B from EOF
+# and each ping cycle grows the file ~144 KB, so `n` pinned at 2 for 19 consecutive pings and the cap
+# could never fire. The window now GROWS until the walk reaches a real prompt (which ends the streak
+# by policy), reaches the START OF THE FILE, or hits an absurd ceiling -- and every fact except the
+# ping count is taken from the FIRST (newest) chunk, so a bigger read cannot move the anchor.
 size = os.path.getsize(path)
-with open(path, "rb") as fh:
-    fh.seek(max(0, size - 400_000))
-    lines = fh.read().decode("utf-8", "replace").splitlines()
-anchor = ctx = requested = model = provider = None
-n, counting, ping_ts = 0, True, 0
-for line in reversed(lines):
-    try:
-        rec = json.loads(line)
-        kind, msg, ts = rec.get("type"), rec.get("message") or {}, epoch(rec["timestamp"])
-    except Exception:
-        continue
-    if kind == "assistant" and anchor is None:
-        u = msg.get("usage") or {}
-        tokens = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
-        if rec.get("isApiErrorMessage") or msg.get("model") == "<synthetic>" or tokens == 0:
-            continue   # Claude Code's own error record (all-zero usage) is not an API request
-        # This is response-arrival time; the transcript has no persisted call timestamp. The policy's bounded
-        # response_anchor_margin_seconds is deducted from the observed safe age rather than inventing a call field.
-        anchor, ctx = ts, tokens
-        requested = token(rec.get("promptCacheRequested"))
-        model = token(rec.get("requestedModel"))
-        provider = token(rec.get("provider") or msg.get("provider"))
-    elif kind == "user" and counting and not rec.get("isMeta"):
-        c = msg.get("content")
-        if isinstance(c, list) and c and isinstance(c[0], dict) and c[0].get("type") != "tool_result":
-            c = c[0].get("text", "")
-        if not isinstance(c, str):
-            continue   # a tool result is not a prompt
-        counting = c.startswith(prefix)
-        if counting:
-            ping_ts = ping_ts or ts   # the newest prompt, when it is a ping
-            n += 1
-    if anchor is not None and not counting:
-        break
-print("none" if anchor is None else f"{anchor} {n} {ctx} {int(ping_ts > anchor)} {requested} {model} {provider}")
+chunk, ceiling = 400_000, 64_000_000
+result, terminated, limit = None, False, 0
+while not terminated and limit < ceiling:
+    limit = min(ceiling, max(chunk, limit * 4))
+    with open(path, "rb") as fh:
+        fh.seek(max(0, size - limit))
+        raw = fh.read()
+    lines = raw.decode("utf-8", "replace").splitlines()
+    at_start = size <= limit
+    if not at_start:
+        lines = lines[1:]   # the first line may be cut mid-record by the seek
+    result, terminated = walk(lines)
+    terminated = terminated or at_start or result[1] >= max_pings
+    if result[0] is None:
+        continue   # no anchor in this window yet: the newest API request is further back than `limit`
+anchor, n, ctx, after, requested, model, provider = result or (None, 0, None, 0, None, None, None)
+print("none" if anchor is None else f"{anchor} {n} {ctx} {after} {requested} {model} {provider}")
 PY
 }
 
