@@ -70,7 +70,11 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # budget without editing this script.
 controller_load_config || exit 2
 REPO=${RESUME_READ_REPO:-$(cd -- "$SCRIPT_DIR/../.." && pwd -P)}
-PROGRAM=${RESUME_READ_PROGRAM:?RESUME_READ_PROGRAM is not set: it comes from scripts/controller/.env.controller}
+# PROGRAM RETIREMENT (2026-12-24): there is no `$PROGRAM` any more. `PROGRAM-2026-11-24/` is
+# retired, and the SHARED prime fallback it used to supply is GONE -- every role now reads its
+# OWN `<role>/PRIME.md` (rendered by `ctl prime` from the generic template both harnesses use),
+# and a role without one is TOLD where one belongs rather than handed a programme-era file.
+# `RESUME_READ_PROGRAM` is therefore no longer read; setting it changes nothing (test-pinned).
 # Which topics print a HANDOFF block is decided by the FILE, not by a list: a topic
 # that keeps a HANDOFF.md with a `## RESUME HERE #N` block gets it, and one without
 # keeps its MISSING header. A second hard-coded list drifted from the role derivation
@@ -512,7 +516,7 @@ read_main() {
   if [[ -r $state/main/PRIME.md ]]; then
     whole_file "$state/main/PRIME.md" "PRIME" "$CAP_PRIME"
   else
-    whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"
+    whole_file "$state/main/PRIME.md" "PRIME" "$CAP_PRIME"   # MISSING header: say where one lives
   fi
   plan_slice main "$state"
   # main reads its OWN handoff when a session directory is registered; CTL-163 moved the fallback
@@ -609,10 +613,16 @@ read_topic() {
   # role's own directory is the authoritative one, and the shared programme file is the FALLBACK
   # for a role that has not been primed yet. The `else` prints the SHARED path when neither exists,
   # so a role with no prime is still told WHERE one would live.
+  # PROGRAM RETIREMENT (2026-12-24): the shared `$state/$PROGRAM/PRIME-<topic>.md` fallback is GONE.
+  # Measured before removing it: every role already has its OWN `PRIME.md` (rendered by `ctl prime`
+  # from the generic template both harnesses use) and `main` has `main/PRIME.md`, so the fallback
+  # served NOBODY -- while it kept a retired single-controller-era directory as a LIVE read target,
+  # which is the defect (a role was told its rules lived in the programme file). A role with no
+  # prime is now told where one would live, and how to make one.
   if [[ -r $state/$topic/PRIME.md ]]; then
     whole_file "$state/$topic/PRIME.md" "PRIME" "$CAP_PRIME"
   else
-    whole_file "$state/$PROGRAM/PRIME-$topic.md" "PRIME" "$CAP_PRIME"
+    whole_file "$state/$topic/PRIME.md" "PRIME" "$CAP_PRIME"   # MISSING header: say where one lives
   fi
   # CTL-190: the `## 1-3.` headings and the section 8 tail of `$state/$PROGRAM/PROGRAM.md` are NO
   # LONGER SERVED here either. They were ONE single-controller-era artifact -- 2026-11-24 binding
