@@ -69,6 +69,24 @@ Why this is safe to rely on, measured 2026-12-24 on a real session:
   single record cannot fit it OVER-SHOOTS and says so in its header rather than truncating;
 - a role with no recorded id, no transcript, or an empty extract REFUSES and names which — an
   empty block is never passed off as "the last session had nothing to say".
+- **EXPECT THE REFUSAL, and do not treat it as a defect in your role or an invitation to guess.**
+  Measured 2026-12-24 across all 13 roles: only the roles with an entry in
+  `.controller-state/sessions/index.tsv` (`main`, `assay`, `hostobs`, `rollback`, `cmru` and any
+  session started after the index landed) can be served. A role whose last session PRE-DATES the
+  index has no id, and no transcript named for it either, so no amount of searching recovers one
+  (`core`'s own STATE names an id that resolves to no file at all — recording it would have been
+  a fabrication). When you get that refusal: **skip the prose leg, say so in your first reply
+  ("last-session prose unavailable: <role> has no recorded session id — read STATE only"), and
+  continue from the files.** Never invent or adopt an id from prose to make the call succeed;
+  CTL-194 records the class and the forward fix (a SessionStart hook that records the id instead
+  of a retroactive guess).
+
+What the prose is FOR: it is the material a persisted state file cannot carry — what the operator
+SAID in their own words, what a compaction summary recorded that the state files then compressed
+away, and the interview answers that shaped a decision. Use it to (1) recover the operator's
+intent behind a rule the state records without its reason, (2) notice that the state files and
+the transcript disagree — which is the finding this step exists to surface, and (3) resume
+mid-thought on a unit the state recorded only as a status.
 
 Read it as SUPPLEMENTARY to the state files, never as their replacement: the state files win on
 decisions and current facts, and where the prose and the state disagree, the DISAGREEMENT IS THE
@@ -202,8 +220,13 @@ not two opinions to arbitrate.
   ON DISK (the rotated STATE, the archive, the backup) and what was NOT written (the new block, the
   section, the guidance, the resume prompt), then the successor path that needs no pane
   (`resume-read.sh <role>` plus `ctl resume-prose <role>`, the same bounded-prose verb step 2 uses,
-  so there is ONE recipe and not a second raw `extract` invocation to keep in sync).
-  half is done", never as "compaction failed". Two facts worth knowing: the fold runs before the
+  so there is ONE recipe and not a second raw `extract` invocation to keep in sync). **The ONE
+  place raw `nyxloom-harness extract` is still the answer** is a role with NO recorded session id
+  (CTL-194): the verb cannot resolve it, so if you can NAME a transcript yourself, serve it
+  directly — `nyxloom-harness extract <session-id-or-path> --prose-only --max-words 600` — and
+  never pass `--preset readback` (its `--budget-tokens` does not bound). If you cannot name one,
+  skip the prose leg as step 2 says; do not guess.
+  Read that refusal as "the fold half is done", never as "compaction failed". Two facts worth knowing: the fold runs before the
   caller-content refusals (so a BAD payload still folds and then refuses, losslessly — rotation is
   copy-before-delete); and it threads your `--archive` into the rotation, so one run writes ONE
   history. On that no-pane path no block-number is spent, so your retry is clean.

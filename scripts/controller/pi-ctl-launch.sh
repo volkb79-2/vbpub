@@ -239,7 +239,37 @@ for checked_path in "$root/locks" "$root/locks/$role.lock" "$root/sessions" "$ro
     exit 2
   }
 done
-prime=${PI_CTL_PRIME:-$MAIN_ROOT/.controller-state/PROGRAM-2026-11-24/PRIME-$role.md}
+# HARNESS PARITY (operator 2026-12-24: "we aim for pluggable harnesses so it should not matter
+# if i resume a controller with pi or claude regardless of what harness was used on the last
+# session"). A CLAUDE controller gets its rules from the SessionStart hook, which names
+# `resume-read.sh <role>` as the first command -- so it needs NO rules FILE. This launcher has to
+# hand pi ONE file, and it defaulted to the dead main-era `PROGRAM-2026-11-24/PRIME-<role>.md`,
+# which is why that directory could never be deleted. The rules a role actually owns are its
+# ROLE-DIR PRIME.md, which `ctl prime` renders from the SAME generic template the claude side
+# points at (`agctl/src/agctl/templates/controller-prime.md`) -- ONE rule, ONE content source,
+# either harness. Resolution, in order:
+#   1. $PI_CTL_PRIME                      an explicit caller choice, honoured exactly.
+#   2. <state>/<role>/PRIME.md            the role's OWN prime (CTL-167: a role's own wins).
+#   3. render it from the generic template, if the template is reachable.
+#   4. refuse, naming what to do -- never fall back to a retired PROGRAM file.
+# A role with no prime FILE is not an error on the claude side either, so the refusal here only
+# fires when pi is asked to start a role that has neither an explicit prime nor a renderable one.
+if [[ -n ${PI_CTL_PRIME:-} ]]; then
+  prime=$PI_CTL_PRIME
+elif [[ -f ${PI_CTL_STATE_ROOT:-$MAIN_ROOT/.controller-state}/$role/PRIME.md ]]; then
+  prime=${PI_CTL_STATE_ROOT:-$MAIN_ROOT/.controller-state}/$role/PRIME.md
+else
+  prime=
+fi
+if [[ -z $prime ]] && command -v ctl >/dev/null 2>&1; then
+  # Render from the generic template, so pi and claude start from the SAME rules. A render that
+  # refuses leaves `prime` empty and falls through to the named refusal below; it is never a
+  # silent PROGRAM fallback.
+  ctl prime "$role" >/dev/null 2>&1 || true
+  candidate=${PI_CTL_STATE_ROOT:-$MAIN_ROOT/.controller-state}/$role/PRIME.md
+  [[ -f $candidate ]] && prime=$candidate
+fi
+[[ -n $prime ]] || prime=${PI_CTL_STATE_ROOT:-$MAIN_ROOT/.controller-state}/$role/PRIME.md
 [[ $prime == /* ]] || { echo 'ERROR: PI_CTL_PRIME must be an absolute path' >&2; exit 2; }
 pi_bin=${PI_CTL_BIN:?PI_CTL_BIN is not set: it comes from scripts/controller/.env.controller (pi in the shipped default)}
 session_dir=${PI_CTL_SESSION_DIR:-$HOME/.pi/agent/sessions}
