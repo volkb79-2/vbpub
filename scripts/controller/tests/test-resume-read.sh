@@ -138,9 +138,9 @@ OLDER-BLOCK-CTL189-MARKER
 MD
 env RESUME_READ_STATE="$CTL189" RESUME_READ_REPO="$ROOT/repo" bash "$SCRIPT" main > "$ROOT/ctl189.out" 2>&1 \
   || fail 'the CTL-189 fixture exited non-zero'
-contains "$ROOT/ctl189.out" 'DO-THE-THING-CTL189' 'CTL-189 (a): the FIRST ACTION body after a `## ` divider is served'
-contains "$ROOT/ctl189.out" 'READ-FIRST-CTL189-ONE' 'CTL-189 (a): a `## READ FIRST` list is served as block content'
-contains "$ROOT/ctl189.out" 'IN-FLIGHT-CTL189' 'CTL-189 (a): a later `## ` section of the SAME block is served'
+contains "$ROOT/ctl189.out" 'DO-THE-THING-CTL189' 'CTL-189 (a): the FIRST ACTION body after a ## divider is served'
+contains "$ROOT/ctl189.out" 'READ-FIRST-CTL189-ONE' 'CTL-189 (a): a ## READ FIRST list is served as block content'
+contains "$ROOT/ctl189.out" 'IN-FLIGHT-CTL189' 'CTL-189 (a): a later ## section of the SAME block is served'
 not_contains "$ROOT/ctl189.out" 'OLDER-BLOCK-CTL189-MARKER' 'CTL-189 (b): the next RESUME heading still ends the block'
 
 # CTL-189 (c): a LEVEL-1 `# ` heading ends the block. Without this arm a level-2-only fix passes
@@ -158,8 +158,8 @@ RLB-AFTER-MARKER-CTL189
 MD
 env RESUME_READ_STATE="$CTL189B" RESUME_READ_REPO="$ROOT/repo" bash "$SCRIPT" debian-rollback > "$ROOT/ctl189b.out" 2>&1 \
   || fail 'the CTL-189 level-1 fixture exited non-zero'
-contains "$ROOT/ctl189b.out" 'RLB-BLOCK-BODY-CTL189' 'CTL-189 (c): the block body before a `# ` marker is served'
-not_contains "$ROOT/ctl189b.out" 'RLB-AFTER-MARKER-CTL189' 'CTL-189 (c): a LEVEL-1 `# ` heading ends the block'
+contains "$ROOT/ctl189b.out" 'RLB-BLOCK-BODY-CTL189' 'CTL-189 (c): the block body before a # marker is served'
+not_contains "$ROOT/ctl189b.out" 'RLB-AFTER-MARKER-CTL189' 'CTL-189 (c): a LEVEL-1 # heading ends the block'
 
 # --- 1b. CTL-186: `main` READS ITS OWN PRIME, and the shared one is the FALLBACK --------------------
 # CTL-167 gave every PROJECT role "a role's own PRIME.md WINS"; `read_main` went straight at the
