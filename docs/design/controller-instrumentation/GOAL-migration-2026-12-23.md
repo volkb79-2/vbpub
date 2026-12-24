@@ -107,7 +107,7 @@ use the bounded prose form.
 7. Retire `PROGRAM-2026-11-24/` after CTL-163 item 3.
 8. Final report + full suite + mutation suite green.
 
-## PROGRESS LEDGER (updated 2026-12-23T22:4xZ, `origin/main` = `2d9861b30`)
+## PROGRESS LEDGER (updated 2026-12-24T00:0xZ, `origin/main` = `d0761ff4e`)
 
 | step | state |
 |---|---|
@@ -120,7 +120,10 @@ use the bounded prose form.
 | 7. PROGRAM-2026-11-24 retirement | **NOT STARTED** — needs CTL-163 item 3 |
 | 8. suite green | **RE-RUN CLEAN** (`/tmp/suite21.log`) after every fix this round; earlier runs were stopped mid-flight because they pre-dated the changes and I had edited `run-suite.sh` under them |
 | CTL-171 (new) | **FILED + FIXED** (`6d30f68f9`) — `ctl prime` shipped a guessed `docs/design/<role>/` |
-| **Blocking gap: REPOINTING** | **DESIGNED, NOT BUILT** (`CTL-175`, `STATE-EDIT-AND-SELF-COMPACT.md`, commit `2d9861b30`) — was: **NO VERB CAN DO IT.** `ctl state` = `prune` only; `ctl compact` writes a whole new STATE and needs a live `--pane`. Stale authority lines in STATE can only be replaced by that role's own controller at its next compaction, or by an operator-authorised rewrite. Report it; do not improvise it. |
+| **REPOINTING** | **CLOSED — BUILT AND USED IN PRODUCTION.** `ctl state edit` (`f88ec52c5`, `0f95b16f5`) + `ctl state rotate` (`08a8fc8ec`) + CTL-178's clock fix (`693df8a76`). The `core`, `edge` and `platform` controllers repointed their OWN STATE with `--role`; old text is in each role's `STATE-archive.md`, and their HANDOFF blocks that said "STATE is UNCHANGED / apply at the next compaction" were superseded by new blocks (`edge` #5, `platform` #70) |
+| **SEQUENCE STEP 3 (stop warming)** | **SHIPPED** `d0761ff4e` — `ctl hop-off` (CTL-179), with CTL-180's two silent defects fixed (anchor UNIT, name-vs-id coverage) |
+| **SELF-COMPACT ON IDLE** | The mechanical half is BUILT (`edit`, `rotate`, `hop-off`); what remains is the CONTROLLER's decision of what to fold, which is deliberately not automated |
+| **SELF-COMPACT WITH PANE** | **OPEN** — item 4 of CTL-175; the pieces exist, the gating verb does not |
 
 
 ### PER-ROLE MIGRATION — SIX AGENTS REPORTED (2026-12-23T22:1x–22:3xZ)

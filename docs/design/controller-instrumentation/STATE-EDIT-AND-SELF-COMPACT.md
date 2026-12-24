@@ -1,11 +1,20 @@
 # STATE editing, rotation and self-compaction — the mechanism (design, 2026-12-23)
 
-Status: **DESIGN. Nothing built.** Build order agreed with the operator 2026-12-23:
+Status: **PARTS 1-2 AND THE WARMING HALF OF 3 BUILT** (2026-12-23/24). Build order agreed with the
+operator 2026-12-23:
 
-1. `ctl state edit` — the op surface (unblocks the migration's repointing gap)
-2. `ctl state rotate` — fresh STATE + archive + backup
-3. self-compact **on idle** — the fold/rotate half, no pane, no resume prompt
-4. self-compact **with pane** — the pane handshake, `/compact`, resume prompt
+| # | piece | state |
+|---|---|---|
+| 1 | `ctl state edit` — the op surface (unblocks the migration's repointing gap) | **SHIPPED** `f88ec52c5`, `0f95b16f5` |
+| 2 | `ctl state rotate` — fresh STATE + archive + backup | **SHIPPED** `08a8fc8ec` |
+| 3a | `ctl hop-off` — STOP warming a session whose context is cheap | **SHIPPED** `d0761ff4e` (CTL-179) |
+| 3b | self-compact **on idle** — fold via edit/rotate, record the receipt, then stop warming | **OPEN** — 3a is its last mechanical piece |
+| 4 | self-compact **with pane** — the pane handshake, `/compact`, resume prompt | **OPEN** |
+
+Both SHIPPED verbs were proven in PRODUCTION before this doc was updated: the `core`, `edge` and
+`platform` controllers repointed their own STATE with `ctl state edit --role`, and their corrections
+(edge STATE:3's whole role line, platform's dead `main` socket, core's false "only main merges") are
+now the live text with the old text in each role's `STATE-archive.md`.
 
 Why item 1 first: the other three *call* it, and it is the one that closes the measured
 REPOINTING gap (no verb can rewrite STATE in place, so stale authority lines could only be
@@ -147,6 +156,29 @@ mutually exclusive). The mechanical part cannot know whether a session is *finis
 The distinction that matters: the keepalive keeps a LARGE context usable; compaction makes it
 CHEAP. Do the cheap one only once the expensive one has been given up on.
 
+**Step 3 is BUILT: `ctl hop-off` (CTL-179).** It writes the anchor-scoped abort marker that
+`ctl-keepalive.sh` already honours, so the watcher skips this session until the session's next
+assistant record moves the anchor — i.e. warming resumes by itself on the operator's next turn, and
+`--stop` resumes it immediately. The lifetime is deliberate: the tool cannot know whether a session
+is finished or only stopped, so it stops ONE idle stretch rather than the warming.
+
+Two facts a caller should know, both measured on the watcher's own source:
+
+- **The marker holds EPOCH SECONDS.** The watcher's `analyze` converts the record's ISO timestamp;
+  a marker holding the ISO text is *silently inert* — the receipt would say warming stopped while it
+  continued (CTL-180a, a defect in this tool's own first version).
+- **Coverage is the session's NAME, not its id.** `2bd3b531-…` is the id of the session named
+  `vbpub-main-controller`, and the watcher compares the NAME against `KEEPALIVE_NAMES` while the
+  marker is keyed by the id. So `ctl hop-off` asks the live session record (CTL-180b).
+
+What is LEFT of item 3 is only the decision half: the controller choosing what to fold and calling
+`ctl state edit`/`rotate` before `ctl hop-off`. That is deliberately not automated — the operator's
+rule is that no mechanical pass chooses what high-level state survives.
+
+Its **size trigger** already exists in the watcher: past `KEEPALIVE_CTX_MAX` it refuses to ping and
+logs `context <n> >= <max>: compact instead`. Measured on the live estate: the `rollback` session's
+last pressure reading was `at: 100842`, right at the operator's ~100k line.
+
 ### With a pane — build last, it is the heaviest
 
 ```
@@ -179,18 +211,25 @@ audible, not silent.
 | compaction only from a live pane, mid-turn impossible | `--self` with a pane, plus the on-idle form for between turns |
 | a mechanical rule over high-level info | the controller supplies every op; the verb never chooses |
 
-## Open questions for the operator
+## Answered by building (all three were answered "recommended", and shipped)
 
-1. **Selector for an in-section line.** `--match <text>` is a substring match; should it be
-   required to match EXACTLY ONE line (refuse on 0 or >1) — the same ambiguity rule as sections?
-   Recommended: yes.
-2. **`rotate`'s section ordering.** Keep source order, or let the controller name the order? The
-   operator's "prepare live state files for the tasks ahead" suggests the controller should be
-   able to put the forward-relevant sections first. Recommended: source order by default,
-   `--first <selector>` to hoist.
-3. **On-idle trigger.** A hook that fires when the controller has been idle N minutes, or an
-   explicit `ctl compact --on-idle` the controller calls before parking? Recommended: explicit
-   verb first (a hook cannot decide what to fold), with the hook only *reminding*.
+1. **Selector for an in-section line.** `--update`/`--update-preamble` require EXACTLY ONE matching
+   line and REFUSE on 0 or >1 — the same ambiguity rule as sections. Following one agent's finding,
+   the help now also says a section takes ONE edit per plan, so two stale lines in one section need
+   two applies.
+2. **`rotate`'s ordering.** Source order by default, `--first <selector>` to hoist. A defensive
+   `sorted()` in that path silently destroyed the hoist once (measured); the comment forbidding it
+   is now part of the code, not just the commit.
+3. **On-idle trigger.** Explicit verbs, not a hook that decides. `ctl hop-off` is the mechanical act;
+   WHICH content to fold stays the controller's call.
+
+## Still open
+
+- **Self-compact WITH a pane (item 4).** The heavy path: `ctl state rotate` → preflight → `/compact`
+  → minimal resume prompt, refusing AUDIBLY when `TMUX_PANE` is unset. The refusal wording is
+  designed above and the pieces all exist; what is missing is the verb that gates them in order.
+- **Who calls `ctl hop-off` automatically.** Today a controller calls it at the end of a unit of
+  work. A hook could REMIND (it cannot decide what to fold), but nothing yet reminds.
 
 ## Non-goals
 
