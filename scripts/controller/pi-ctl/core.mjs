@@ -1891,6 +1891,39 @@ export function createController(pi, injected = {}, overrides = {}) {
 		pi.appendEntry?.("pi-ctl-original-goal", { text });
 	}
 
+	function handoverPointer() {
+		// HARNESS PARITY, part 3. claude's SessionStart prints the newest 'RESUME HERE #N' block of the
+		// session's OWN handover, or an explicit "NO HANDOVER YET" that forbids substituting another
+		// role's (AGC-41). pi printed NONETHELESS -- it named the reader, so a pi controller could
+		// reach the handover only if it read the first command, while a claude controller had it handed
+		// over. This names the file and its block count; it deliberately POINTS rather than pasting,
+		// because claude's own copy is capped at 3,000 B for the same reason (a pasted block spends
+		// start context on a file the reader will print anyway).
+		const stateRoot = env.CTL_STATE_ROOT && env.CTL_STATE_ROOT.length > 0
+			? env.CTL_STATE_ROOT
+			: pathModule.join(env.REPO_ROOT || process.cwd(), ".controller-state");
+		const candidates = [];
+		const sessionId = env.CTL_SESSION_ID;
+		if (typeof sessionId === "string" && sessionId.length > 0) candidates.push(pathModule.join(stateRoot, "sessions", sessionId, "HANDOFF.md"));
+		candidates.push(pathModule.join(stateRoot, name, "HANDOFF.md"));
+		for (const candidate of candidates) {
+			let text;
+			try {
+				text = fs.readFileSync(candidate, "utf8");
+			} catch {
+				continue;
+			}
+			const numbers = [...text.matchAll(/^## RESUME HERE #(\d+)/gm)].map((match) => Number(match[1]));
+			if (numbers.length === 0) continue;
+			const highest = Math.max(...numbers);
+			return `YOUR HANDOVER: ${candidate} -- newest block #${highest} of ${numbers.length}. Read it as your first file; ` +
+				"it is THIS role's, and another role's handover (including `main`'s) must never be substituted for it.";
+		}
+		return "NO HANDOVER YET for this role: no HANDOFF.md with a '## RESUME HERE #N' block was found. Read your " +
+			"STATE.md and your plan, then write one (`controller-handover` skill or `ctl compact`). Do NOT substitute " +
+			"another role's handover (including `main`'s).";
+	}
+
 	function initialContextBlock(ctx) {
 		const prime = primeRulesExcerpt();
 		return [
@@ -1910,6 +1943,14 @@ export function createController(pi, injected = {}, overrides = {}) {
 				"Then run `scripts/controller/ctl resume-prose " + name + "` for the last session's own words " +
 				"(operator turns, interview answers, compaction summaries); if it REFUSES for a role with no " +
 				"recorded session id, skip it and continue from the files -- never guess an id.",
+			handoverPointer(),
+			// HARNESS PARITY, part 4: claude's SessionStart closes with this REALITY CHECK verbatim
+			// (`ctx-hooks.py:REALITY_CHECK`); pi had no equivalent at all. The words are the same on
+			// purpose -- two harnesses giving a controller different opening advice is precisely the
+			// divergence this goal forbids.
+			"Then check reality before acting (git log and worktrees of your scope, running jobs without a .done marker, " +
+				"your runs' .done files, host campaigns, ListAgents), re-arm ONE Monitor, continue, and write your state file " +
+				"at the next boundary.",
 			"ORIGINAL GOAL (first prompt, verbatim):",
 			originalGoal(ctx),
 		].join("\n\n");

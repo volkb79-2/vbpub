@@ -968,6 +968,16 @@ test("session-start PRIME context captures the first prompt once and survives re
 		assert.match(firstResult.message.content, new RegExp(`resume-read\\.sh\\s+${f.env.PI_CTL_NAME}`),
 			"the first command must name THIS session's role");
 		assert.match(firstResult.message.content, /ctl resume-prose/, "the prose step must be named too, so both harnesses get last-session prose");
+		// PARITY PARTS 3+4: claude's SessionStart ALSO hands the session its OWN handover and closes
+		// with a REALITY CHECK. pi had neither, so a claude controller was told which handover to read
+		// and told to check reality first, while a pi controller was told neither. Proven necessary:
+		// deleting these two blocks left this file at 46/0, i.e. no assertion held them at all.
+		assert.match(firstResult.message.content, /NO HANDOVER YET|YOUR HANDOVER: /,
+			"the start context must POINT at this role's handover, or say plainly there is none");
+		assert.match(firstResult.message.content, /Do NOT substitute another role's handover/,
+			"AGC-41 carried to pi: another role's handover must never be substituted");
+		assert.match(firstResult.message.content, /Then check reality before acting/,
+			"claude's SessionStart closes with a REALITY CHECK; the same words must reach pi");
 		assert.match(firstResult.message.content, new RegExp(firstPrompt.messageType === "user" ? "typed startup goal" : firstPrompt.message.content));
 		f.sessionEntries.push({ type: "custom_message", customType: firstResult.message.customType, content: firstResult.message.content });
 		assert.equal(f.sessionEntries.filter((entry) => entry.type === "custom_message" && entry.customType === "pi-ctl-prime-goal").length, 1);
