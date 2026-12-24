@@ -131,6 +131,28 @@ rr main
 [[ $RC == 0 ]] || fail "main exited $RC after the own prime was removed"
 contains "$O" "== $PROG/PRIME-main-controller.md [PRIME] (" 'CTL-186: the shared prime is the fallback'
 contains "$O" 'PRIME-MAIN-MARKER' 'CTL-186: a main with no own prime still reads the shared one'
+
+# --- 1c. CTL-187: an EXPORTED session dir that is not MAIN's must never supply main's rules -------
+# CTL-186 first took `session_dir main` on trust, and that function returns CTL_SESSION_DIR
+# UNCONDITIONALLY (before the index) while the pi launchers export it on EVERY pane. REPRODUCED: a
+# `rollback`-shaped session dir's PRIME.md was served as main's rules. A directory belongs to main
+# only when `sessions/index.tsv` says so, and this arm is the one that fails without that rule.
+mkdir -p "$STATE/sessions/foreign"
+printf 'FOREIGN-ROLE-PRIME\n' > "$STATE/sessions/foreign/PRIME.md"
+printf 'PRIME-MAIN-OWN-2\n' > "$STATE/main/PRIME.md"
+CTL_SESSION_DIR="$STATE/sessions/foreign" rr main
+contains "$O" 'PRIME-MAIN-OWN-2' 'CTL-187: a foreign exported session dir does not shadow main own prime'
+not_contains "$O" 'FOREIGN-ROLE-PRIME' 'CTL-187: another role PRIME is never served as main rules'
+# ... and the REGISTERED arm: when the INDEX registers the directory for main, it DOES own the prime.
+printf 'main\tforeign\n' > "$STATE/sessions/index.tsv"
+printf 'REGISTERED-MAIN-PRIME\n' > "$STATE/sessions/foreign/PRIME.md"
+CTL_SESSION_DIR='' rr main
+contains "$O" 'REGISTERED-MAIN-PRIME' 'CTL-187: a session dir REGISTERED for main does own its prime'
+rm -f "$STATE/sessions/index.tsv"
+# Leave no fixture behind: a later section pins main's PRIME header by SIZE, and an own prime that
+# this block created would change the file it measures (measured: it failed the cap assertion).
+rm -rf -- "$STATE/sessions/foreign"
+rm -f "$STATE/main/PRIME.md"
 not_contains "$O" 'LATER-SECTION-MARKER' 'the block stops at the next ## section'
 contains "$O" "[update lines (#2 ...)]" 'the update lines have their own header'
 contains "$O" 'UPDATE-AFTER-BLOCK' 'an update line after the block is printed'
