@@ -5,7 +5,7 @@
 set -uo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-UNDER_TEST=$SCRIPT_DIR/../ctl-session.py
+UNDER_TEST=${CTL_SESSION_SCRIPT:-$SCRIPT_DIR/../ctl-session.py}
 
 pass=0
 fail=0
@@ -14,6 +14,8 @@ no() { printf 'FAIL ctl-session: %s\n' "$1"; fail=$((fail + 1)); }
 contains() { case $1 in *"$2"*) return 0 ;; *) return 1 ;; esac; }
 
 # A fake estate, fresh per case: <root>/sessions/index.tsv + role dirs, built by the case itself.
+# (CTL-186: `UNDER_TEST` takes the same override seam the other lanes' tests use, so a mutant of
+# `ctl-session.py` is judged by THIS file rather than by a hard-coded live path.)
 root() {
   local dir
   dir=$(mktemp -d)
@@ -228,6 +230,40 @@ if contains "$out" "$R/sessions/pi-dir" && contains "$out" "CTL_SESSION_DIR"; th
   ok "CTL_SESSION_DIR is the base (the reader honours it before the index)"
 else
   no "CTL_SESSION_DIR was not honoured: $out"
+fi
+rm -rf -- "$R" 2>/dev/null
+
+# --- 14. CTL-186: `main` reports the PRIME IT ACTUALLY READS, and the shared file is a FALLBACK --
+# The report called the programme file main's OWN prime ("the shared PRIME-main-controller.md"), and
+# `if role != "main"` meant `main` could never be told it was reading a stale shared prime -- so the
+# one warning this report exists to give was structurally impossible for main. Three arms, because
+# each fails on a different wrong implementation: (a) own file present -> the OWN path is named;
+# (b) own file absent, shared present -> the STALE wording, naming the shared path, is printed;
+# (c) neither -> "NONE (own or shared)" and the render advice, not a path that does not exist.
+R=$(root)
+mkdir -p "$R/main" "$R/PROGRAM-2026-11-24"
+printf 'state\n' > "$R/main/STATE.md"
+printf '## 1. A\n## 2. B\n## 3. C\n' > "$R/PROGRAM-2026-11-24/PROGRAM.md"
+printf 'SHARED\n' > "$R/PROGRAM-2026-11-24/PRIME-main-controller.md"
+out=$(ctl_session "$R" --role main)
+if contains "$out" "none of this role's own" && contains "$out" "PROGRAM-2026-11-24/PRIME-main-controller.md"; then
+  ok "CTL-186(b): a main with no own prime is TOLD it reads the stale shared one"
+else
+  no "CTL-186(b): the stale-shared warning was not printed for main: $out"
+fi
+printf 'OWN\n' > "$R/main/PRIME.md"
+out=$(ctl_session "$R" --role main)
+if contains "$out" "PRIME: " && contains "$out" "$R/main/PRIME.md" && contains "$out" "this role's own PRIME"; then
+  ok "CTL-186(a): main's OWN PRIME.md is reported as its own"
+else
+  no "CTL-186(a): main's own prime was not reported as its own: $out"
+fi
+rm -f "$R/main/PRIME.md" "$R/PROGRAM-2026-11-24/PRIME-main-controller.md"
+out=$(ctl_session "$R" --role main)
+if contains "$out" "NONE (own or shared)"; then
+  ok "CTL-186(c): with neither prime, the report says NONE rather than naming a missing path"
+else
+  no "CTL-186(c): an absent prime was not reported as NONE: $out"
 fi
 rm -rf -- "$R" 2>/dev/null
 

@@ -1219,6 +1219,48 @@ mutant("scripts/controller/resume-read.sh", "resume-read-project-role-nopidns.sh
 # a newest-first handover is legitimate and its #N claim is what names the newest block.
 mutant("scripts/controller/resume-read.sh", "resume-read-block-last-line.sh",
        'if (n+0 >= best) { best=n+0; line=$1 }', 'if (1) { line=$1 }')
+# CTL-186: `main` reads its OWN PRIME, and the programme file is only the FALLBACK. Two mutants,
+# because the defect has two halves and one mutant can only prove one of them: dropping the PREFERENCE
+# leaves main unable to ever read its own prime (the bug as measured), and dropping the FALLBACK
+# silently un-primes every `main` that has not rendered one yet.
+mutant("scripts/controller/resume-read.sh", "resume-read-main-prime-shared-only.sh",
+       '''  if [[ -r $prime_base/PRIME.md ]]; then
+    whole_file "$prime_base/PRIME.md" "PRIME" "$CAP_PRIME"
+  else
+    whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"
+  fi''',
+       '  whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"')
+mutant("scripts/controller/resume-read.sh", "resume-read-main-prime-no-fallback.sh",
+       '''  if [[ -r $prime_base/PRIME.md ]]; then
+    whole_file "$prime_base/PRIME.md" "PRIME" "$CAP_PRIME"
+  else
+    whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"
+  fi''',
+       '  whole_file "$prime_base/PRIME.md" "PRIME" "$CAP_PRIME"')
+# CTL-186's other half: the REPORT must resolve a main's prime the same way the reader does. Its
+# mutant is a variant DIRECTORY, because `ctl-session.py` imports `ctl-compact.py` by path from its
+# own directory -- a lone mutated file cannot run at all (measured: it died on FileNotFoundError
+# before reaching any assertion), and a mutant that dies before its witness proves nothing.
+ctl_session_dir = controller / "ctl-session-main-prime-shared-glob"
+ctl_session_dir.mkdir(parents=True, exist_ok=True)
+for sibling in sorted((repo / "scripts/controller").glob("*.sh")):
+    shutil.copy2(sibling, ctl_session_dir / sibling.name)
+for sibling in sorted((repo / "scripts/controller").glob("ctl-*.py")):
+    shutil.copy2(sibling, ctl_session_dir / sibling.name)
+copy_config(ctl_session_dir)
+ctl_session_target = ctl_session_dir / "ctl-session.py"
+ctl_session_original = (repo / "scripts/controller/ctl-session.py").read_text()
+ctl_session_before = '''        prime_dir = base
+        if isinstance(prime_dir, Path) and (prime_dir / "PRIME.md").is_file():
+            own_prime: list[Path] = [prime_dir / "PRIME.md"]
+        elif (root / role / "PRIME.md").is_file():
+            own_prime = [root / role / "PRIME.md"]
+        else:
+            own_prime = []'''
+ctl_session_after = '''        own_prime = sorted(root.glob(f"PROGRAM-*/{MAIN_PRIME}"))'''
+assert ctl_session_before in ctl_session_original
+ctl_session_target.write_text(
+    ctl_session_original.replace(ctl_session_before, ctl_session_after, 1), encoding="utf-8")
 # CTL-106: an EXPLICITLY EMPTY caller PI_EXTRA_ARGS must survive controller.local.env.
 # The loader preserves a NON-EMPTY caller value itself, so this line is the whole
 # guarantee for the empty case -- and for a review launch a leak is a widening.

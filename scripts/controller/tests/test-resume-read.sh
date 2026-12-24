@@ -106,6 +106,31 @@ contains "$O" 'NEW-BLOCK-FIRST-ACTION' 'the newest block is printed'
 contains "$O" 'BODY-LINE-TWO' 'the whole newest block is printed'
 contains "$O" 'UPDATE-INSIDE-BLOCK' 'an update line inside the block stays in the block'
 not_contains "$O" 'OLD-BLOCK-MARKER' 'an older block is not printed'
+
+# --- 1b. CTL-186: `main` READS ITS OWN PRIME, and the shared one is the FALLBACK --------------------
+# CTL-167 gave every PROJECT role "a role's own PRIME.md WINS"; `read_main` went straight at the
+# programme directory and never looked beside main's STATE, so `main/PRIME.md` could not take effect
+# (measured: both files present -> the shared file served, the own file served 0 times). Both arms
+# are asserted here on purpose: a fix that merely PREFERS the own file, without keeping the shared
+# fallback, would break a `main` that has not been primed yet -- and a fix that hardcodes the own
+# path would pass the first arm alone.
+mkdir -p "$STATE/main"
+printf 'PRIME-MAIN-OWN-MARKER\n' > "$STATE/main/PRIME.md"
+rr main
+[[ $RC == 0 ]] || fail "main exited $RC after the own prime was written"
+contains "$O" "== $STATE/main/PRIME.md [PRIME] (" 'CTL-186: main reads its OWN PRIME.md'
+contains "$O" 'PRIME-MAIN-OWN-MARKER' 'CTL-186: main own prime text is printed'
+# The negative half MUST fail against the buggy form: `contains` is `grep -qF` (LITERAL), so
+# asserting the absence of the marker's TEXT (`PRIME-MAIN-MARKER`) is what fails if the reader
+# serves the shared file. (This line first said 'PRIME-MAIN-MARKER\n', which no substring grep can
+# ever match -- a witness green on the bug, the CTL-183 lesson again.)
+not_contains "$O" 'PRIME-MAIN-MARKER' 'CTL-186: the shared prime is not what main reads when its own exists'
+# ... and the FALLBACK arm: with the own file gone, the shared programme file is served again.
+rm -f "$STATE/main/PRIME.md"
+rr main
+[[ $RC == 0 ]] || fail "main exited $RC after the own prime was removed"
+contains "$O" "== $PROG/PRIME-main-controller.md [PRIME] (" 'CTL-186: the shared prime is the fallback'
+contains "$O" 'PRIME-MAIN-MARKER' 'CTL-186: a main with no own prime still reads the shared one'
 not_contains "$O" 'LATER-SECTION-MARKER' 'the block stops at the next ## section'
 contains "$O" "[update lines (#2 ...)]" 'the update lines have their own header'
 contains "$O" 'UPDATE-AFTER-BLOCK' 'an update line after the block is printed'
