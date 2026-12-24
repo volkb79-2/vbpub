@@ -219,6 +219,47 @@ def test_stop_removes_the_marker_so_warming_resumes_at_once(tmp_path, monkeypatc
     assert again["removed"] is False
 
 
+def test_a_DRY_RUN_stop_never_reports_a_removal_it_did_not_PERFORM(tmp_path, monkeypatch):
+    """CTL-183 (found by CTL-182 F7): `--stop --dry-run` returned ``"removed": true`` over a marker
+    still on disk — a receipt for an act the call did not perform, which is CTL-180a's lie class.
+
+    A witness here must assert BOTH arms, or it passes the bug: the marker is still present AND
+    ``removed`` is False AND ``would_remove`` says what a real run would do. Asserting only
+    ``would_remove is True`` would be green on a verb that also claims ``removed``.
+    """
+    module, home, sid = hop_off_ready(
+        tmp_path, monkeypatch, names=["vbpub-platform"],
+        sessions_records=[{"pid": 7, "sessionId": "aaaaaaaa-1111-2222-3333-444444444444",
+                           "name": "vbpub-platform", "_live": True}],
+        transcript_records=[assistant("2026-12-23T23:00:00Z")])
+    module.hop_off(sid, cwd=None, stop=False, dry_run=False)
+    marker = home / "keepalive" / f"{sid}.abort"
+    assert marker.is_file()
+    planned = module.hop_off(sid, cwd=None, stop=True, dry_run=True)
+    assert planned["removed"] is False, (
+        "a DRY RUN reported that it removed the marker; the receipt describes an act the call "
+        f"never performed: {planned}")
+    assert planned["would_remove"] is True and planned["changed"] is True
+    assert marker.is_file(), "the dry run took the marker away"
+    # the real run, on the same marker, performs exactly what the dry run predicted
+    performed = module.hop_off(sid, cwd=None, stop=True, dry_run=False)
+    assert performed["removed"] is True and performed["would_remove"] is True
+    assert not marker.exists()
+
+
+def test_a_dry_run_stop_on_an_UNMARKED_session_predicts_nothing(tmp_path, monkeypatch):
+    """The other arm: no marker on disk means a real run would remove nothing, so both fields are
+    False. A field that is always True is not a report."""
+    module, home, sid = hop_off_ready(
+        tmp_path, monkeypatch, names=["vbpub-platform"],
+        sessions_records=[{"pid": 7, "sessionId": "aaaaaaaa-1111-2222-3333-444444444444",
+                           "name": "vbpub-platform", "_live": True}],
+        transcript_records=[assistant("2026-12-23T23:00:00Z")])
+    planned = module.hop_off(sid, cwd=None, stop=True, dry_run=True)
+    assert planned["removed"] is False and planned["would_remove"] is False
+    assert planned["changed"] is False
+
+
 def test_a_run_record_is_refused_by_name_not_mistaken_for_a_session(tmp_path, monkeypatch):
     """`pi-ctl/<role>/<role>.session` holds a RUN id such as `vbpub-hostobs-20261128T…`; there is no
     controller pane and no anchor, and a marker under that name would stop nothing."""
