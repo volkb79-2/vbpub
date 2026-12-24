@@ -370,29 +370,35 @@ READ_SLICE_KEYS = {
     "plan": "RESUME_READ_CAP_PLAN",
     "block": "RESUME_READ_CAP_BLOCK",
     "updates": "RESUME_READ_CAP_UPDATES",
-    "section8": "RESUME_READ_CAP_SECTION8",
     "decisions": "RESUME_READ_CAP_DECISIONS",
     "git": "RESUME_READ_CAP_GIT",
     "state": "RESUME_READ_CAP_STATE",
     "successor": "RESUME_READ_CAP_SUCCESSOR",
-    "headings": "RESUME_READ_CAP_HEADINGS",
     "decision_file": "RESUME_READ_CAP_DECISION_FILE",
 }
+# `section8` and `headings` are GONE (CTL-190): `resume-read.sh` no longer serves any slice of
+# `PROGRAM-*/PROGRAM.md` -- neither its `## 1-3.` headings nor its section 8 tail. A cap for a slice
+# the reader never prints is a cap in a receipt that describes nothing, and leaving the keys here
+# would keep them in `fit_caps`' sum, silently shrinking every cap a successor actually applies. The
+# `.env.controller` lines went with them (a required-but-unused key is the same defect one step
+# earlier). Everything below is the reader's CURRENT shape, and the arithmetic it mirrors moves with
+# it: the topic sum drops from 28,000 to 25,200, so an undecided topic is no longer scaled at all.
+#
 # The slices each SHAPE of read PRINTS, in resume-read.sh's own order (`read_main`, `read_topic`).
 # `main` is the distinguished coordinator read; every other role is the topic read. The order does
 # not change the arithmetic (the sum and each share are order-free), but it is the reader's order,
 # so a diff of these tuples is a diff of the reader's behaviour.
-MAIN_SLICES = ("prime", "plan", "block", "updates", "section8", "decisions", "git")
-TOPIC_SLICES = ("state", "plan", "block", "updates", "successor", "prime", "headings",
-                "section8", "decision_file")
+MAIN_SLICES = ("prime", "plan", "block", "updates", "decisions", "git")
+TOPIC_SLICES = ("state", "plan", "block", "updates", "successor", "prime", "decision_file")
 
 read_geometry_cache: dict[str, Any] = {}
 # ONE pattern for a numeric cap line, shared by BOTH readers of `.env.controller` (`read_caps` and
 # `read_geometry_config`), so they cannot drift about what a numeric key is. `[A-Z0-9_]` and NOT
-# `[A-Z_]`: `.env.controller` carries `RESUME_READ_CAP_SECTION8`, and a class without digits made that
-# key unmatchable -- so section8 answered None, None poisoned `fit_caps`, and EVERY effective cap in
-# every receipt was None (measured 2026-12-18, GREEN lane rgw-20261218T115425). `read_caps` never
-# requested a key containing a digit before, so the limitation was latent rather than pre-existing.
+# `[A-Z_]`: the key `RESUME_READ_CAP_SECTION8` (retired by CTL-190, but the class must stay correct
+# for ANY key carrying a digit) was unmatchable by a digit-less class -- so it answered None, None
+# poisoned `fit_caps`, and EVERY effective cap in every receipt was None (measured 2026-12-18, GREEN
+# lane rgw-20261218T115425). `read_caps` never requested a key containing a digit before, so the
+# limitation was latent rather than pre-existing.
 CAP_LINE_RE = re.compile(r"^([A-Z0-9_]+)=(\d+)$")
 
 

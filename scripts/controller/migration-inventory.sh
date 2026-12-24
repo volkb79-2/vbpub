@@ -111,7 +111,7 @@ for p in "$STATE_ROOT"/PROGRAM-*; do
         elif [[ -f $STATE_ROOT/$role/PRIME.md ]]; then readby="NO (role has its own)";
         else readby="role $role (STALE)"; fi ;;
       PLAN-*) readby="nothing (dead; plan is <role>/plan.yaml)" ;;
-      PROGRAM.md) readby="every role: sections 1-3 headings + section 8 tail" ;;
+      PROGRAM.md) readby="NOTHING (CTL-190: retired from every role's read; preserved at docs/design/controller-instrumentation/PROGRAM-2026-11-24-FROZEN.md)" ;;
       *) readby="nothing" ;;
     esac
     printf '| %s | %s | %s | %s |\n' "$name" "$(stat -c%s -- "$f")" "$(stat -c%y -- "$f" | cut -c1-16)" "$readby"

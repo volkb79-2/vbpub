@@ -353,9 +353,18 @@ hyg; has 'P1 state/main/plan\.yaml: .*plan.yaml > effective cap 1500 B.*NOT serv
 # ... and inside its cap it says NOTHING (the notifier is quiet when all is well).
 n_bytes 1200 > "$S/main/plan.yaml"
 hyg; lacks 'P1' 'a main plan inside its cap is silent'
-# A topic WITH a DECISIONS.md spends the decision share, so its own plan cap SCALES: 1,500 -> 1,312.
-# A 1,500 B plan is INSIDE its declared cap and OUTSIDE the effective one -- the silent case.
-(( $(authority_cap plan agctl 1) == 1312 )) || fail 'the effective plan cap is not 1312: the authority drifted'
+# A topic WITH a DECISIONS.md spends the decision share, so its own plan cap SCALES below its
+# declared value. A 1,500 B plan is then INSIDE its declared cap and OUTSIDE the effective one -- the
+# silent case this pair witnesses. CTL-190 retired two PROGRAM slices and the effective plan cap rose
+# 1,312 -> 1,438, so the LITERAL is gone: the number is derived from the one authority, and what is
+# pinned is the RELATIONSHIP the arms need (scaled, with the declared 1,500 strictly above it) rather
+# than a byte count that moves for reasons unrelated to this defect.
+plan_declared=$(awk -F= '$1 == "RESUME_READ_CAP_PLAN" { print $2; exit }' "$SCRIPT_DIR/../.env.controller")
+plan_effective=$(authority_cap plan agctl 1)
+[[ $plan_declared =~ ^[0-9]+$ && $plan_effective =~ ^[0-9]+$ ]] \
+  || fail "the plan caps are not numbers: declared=$plan_declared effective=$plan_effective"
+(( plan_declared > plan_effective )) \
+  || fail "the effective plan cap ($plan_effective) is not below its declared cap ($plan_declared): the arm below cannot discriminate"
 printf '## DEC-001 - a rule\nstatus: binding\n' > "$S/agctl/DECISIONS.md"
 n_bytes 1500 > "$S/agctl/plan.yaml"
 hyg; has 'P1 state/agctl/plan\.yaml: .*INSIDE its declared 1500 B cap.*NOT served' \
@@ -363,16 +372,31 @@ hyg; has 'P1 state/agctl/plan\.yaml: .*INSIDE its declared 1500 B cap.*NOT serve
 # P2: STATE.md against the cap the reader applies (main has no STATE slice, so no main finding).
 # The SCOPE is the assertion, not the number: the numbers move whenever STATE and BLOCK are
 # re-split (they are ONE budget), so a literal here fails for a reason that is not this defect.
-n_bytes 12500 > "$S/agctl/STATE.md"
+# CTL-190 moved them again (STATE 12,250 -> 13,424), and a fixed 12,500 B file fell INSIDE the new
+# cap -- the over-arm went silent and the under-arm would have passed for the wrong reason. Both
+# sizes are derived from the authority now, so the pair keeps straddling the cap it is about.
+state_effective=$(authority_cap state agctl 1)
+[[ $state_effective =~ ^[0-9]+$ ]] || fail "the effective state cap is not a number: $state_effective"
+n_bytes $((state_effective + 1000)) > "$S/agctl/STATE.md"
 hyg; has 'P2 state/agctl/STATE\.md: .*> effective cap [0-9]+ B' \
   'STATE is measured against the EFFECTIVE cap, not a 24,576 B literal'
-n_bytes 12000 > "$S/agctl/STATE.md"
+n_bytes $((state_effective - 1000)) > "$S/agctl/STATE.md"
 hyg; lacks 'P2' 'a STATE inside its effective cap is silent'
-# P3: the NEWEST HANDOFF block, never the whole file.
-{ printf '## RESUME HERE #1\n'; n_bytes 3600; } > "$S/agctl/HANDOFF.md"
+# P3: the NEWEST HANDOFF block, never the whole file. Same derivation, same reason.
+block_effective=$(authority_cap block agctl 1)
+[[ $block_effective =~ ^[0-9]+$ ]] || fail "the effective block cap is not a number: $block_effective"
+# JUST OVER the effective cap, derived: the old literal (3,600 B) sat inside the raised 3,835 B cap
+# and stopped discriminating, so the size must move with the cap or the arm goes quiet on a defect.
+{ printf '## RESUME HERE #1\n'; n_bytes $((block_effective + 50)); } > "$S/agctl/HANDOFF.md"
 hyg; has 'P3 state/agctl/HANDOFF\.md: .*newest RESUME HERE #1 block.*> effective cap [0-9]+ B' \
   'the newest HANDOFF block (effective), never the whole file (declared), is measured'
-{ printf '## RESUME HERE #1\n'; n_bytes 3300; } > "$S/agctl/HANDOFF.md"
+# THE WHOLE FILE IS NEVER THE SUBJECT (AGC-71): an OLD block far over the cap, with a SMALL newest
+# block, is silent. A checker that measured the file instead of the newest block would report here.
+{ printf '## RESUME HERE #0 (old)\n'; n_bytes $((block_effective * 2)); \
+  printf '## RESUME HERE #1 (newest)\n'; n_bytes 400; } > "$S/agctl/HANDOFF.md"
+hyg; lacks 'P3' 'P3 measures the NEWEST block, never the whole file (an old oversized block is silent)'
+# ... and a newest block comfortably inside its own cap is silent as well.
+{ printf '## RESUME HERE #1\n'; n_bytes $((block_effective - 500)); } > "$S/agctl/HANDOFF.md"
 hyg; lacks 'P3' 'a HANDOFF block inside its cap is silent'
 # CTL-163 (operator decision 2026-12-23): main's decisions are its OWN, at `<state>/main/DECISIONS.md`;
 # the estate-wide root `operator-decisions.md` is frozen (`DECISIONS-FROZEN-ARCHIVE.md`), not live.

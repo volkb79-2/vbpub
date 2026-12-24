@@ -1049,18 +1049,20 @@ remains for Codex run finals.
 Per-harness situations (interactive, headless, opencode, pi, Codex) with what builds a readback, what makes a session ingest it, whether each row is tested, and the command lines: [docs/design/ctlstat/HARNESS-COMPACTION-CHECKLIST.md](docs/design/ctlstat/HARNESS-COMPACTION-CHECKLIST.md).
 
 The recovery hook after a compaction (`SessionStart`) prints ONE first command,
-`scripts/controller/resume-read.sh <role>` (`main`, or the topic: platform, core, assay,
-hostobs, edge, rollback). It prints, in one tool call and each slice under a header with its
-size and cap, exactly what a restarted session needs and nothing else: for `main` the
-programme `PRIME-main-controller.md`, the newest `RESUME HERE #N` block of the role's OWN session
-`HANDOFF.md` (`.controller-state/sessions/index.tsv`) with
-its `(#N ...)` update lines, the last 40 lines of `PROGRAM.md` section 8, the last 3 sections
-of `operator-decisions.md`, `git log --oneline -8 origin/main` and the worktree count; for a
-topic its `STATE.md` and — **decided by the FILE, not a list** — the newest RESUME block of its
-`HANDOFF.md` whenever that file has one (platform and assay do today),
-plus its topic `DECISIONS.md` when present; its successor handover only when newer than `STATE.md`, `PRIME-<topic>.md`, and the
-`PROGRAM.md` section 1-3 headings plus the section 8 tail. It is read-only and offline; a
-missing file is a `MISSING` header, not a failure. The hook then prints the handover's
+`scripts/controller/resume-read.sh <role>` (the role name: any of the derived project
+controllers, or `main` when one exists). It prints, in one tool call and each slice under a header
+with its size and cap, exactly what a restarted session needs and nothing else: for ANY role its
+own `PRIME.md` (`$state/<role>/PRIME.md`, else the configured `$state/$PROGRAM/PRIME-<role>.md` as
+the fallback) and its own `<role>/plan.yaml`; for `main` additionally the newest `RESUME HERE #N`
+block of its `HANDOFF.md` with its `(#N ...)` update lines, the last 3 sections of its
+`DECISIONS.md`/frozen archive, `git log --oneline -8 origin/main` and the worktree count; for a
+topic its `STATE.md`, its `DECISIONS.md` when present, — **decided by the FILE, not a list** — the
+newest RESUME block of its `HANDOFF.md` whenever that file has one, and its successor handover only
+when newer than `STATE.md`. It is read-only and offline; a missing file is a `MISSING` header, not a
+failure. **No role is served any slice of `PROGRAM-*/PROGRAM.md`** (CTL-190): the single-controller
+era's `## 1-3.` headings and its section 8 log are preserved verbatim at
+`docs/design/controller-instrumentation/PROGRAM-2026-11-24-FROZEN.md`, but they are history, not any
+role's orientation — a controller's world-view is its own prime, plan, state, handover and decisions. The hook then prints the handover's
 `FIRST ACTION` and `READ FIRST` lines (main controller only) and the session's own readback
 `readback-<session_id>-N.md` (read IN FULL after the slices; the state is in
 `.controller-state/hooks/readback-state-<session_id>.json`; the newest 3 readbacks per session

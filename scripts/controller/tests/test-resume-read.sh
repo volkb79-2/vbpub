@@ -59,8 +59,8 @@ MD
 {
   printf '# Programme\n## 0. Why\nZERO-BODY\n## 1. Binding\nONE-BODY\n## 2. Process\nTWO-BODY\n## 3. Topics\nTHREE-BODY\n## 4. Sub-controllers\nFOUR-BODY\n'
   printf '## 8. State log (newest last)\n'
-  for n in $(seq 1 60); do printf 'S8-LINE-%d\n' "$n"; done
-  printf '## 9. After\nNINE-MARKER\n'
+  for n in $(seq 1 60); do printf 'PROGRAM-S8-LINE-%d\n' "$n"; done
+  printf '## 9. After\nPROGRAM-NINE-MARKER\n'
 } > "$PROG/PROGRAM.md"
 printf '## A first\nA-BODY\n## B second\nB-BODY\n## C third\nC-BODY\n## D fourth\nD-BODY\n' > "$STATE/main/DECISIONS-FROZEN-ARCHIVE.md"
 printf 'STATE-PLATFORM-MARKER\n' > "$STATE/platform/STATE.md"
@@ -220,11 +220,17 @@ not_contains "$O" 'OLD-UPDATE-MARKER' 'an update line of another number is not p
 not_contains "$O" 'NOT-MINE-NUMBER-TWENTY' '(#20 is not (#2'
 not_contains "$O" 'OTHER-NUMBER-UPDATE' '(#3 is not (#2'
 [[ $(grep -c 'UPDATE-INSIDE-BLOCK' "$O") == 1 ]] || fail 'an update line inside the block was printed twice'
-contains "$O" 'S8-LINE-60' 'section 8 tail: the last line'
-contains "$O" 'S8-LINE-21' 'section 8 tail: the 40th line from the end'
-not_contains "$O" 'S8-LINE-20' 'section 8 tail: only 40 lines'
-not_contains "$O" 'NINE-MARKER' 'section 8 ends at section 9'
-contains "$O" '[section 8, last 40 lines]' 'the section 8 slice has its header'
+# CTL-190: `PROGRAM.md` IS NO LONGER SERVED TO ANY ROLE -- none of its slices. The fixture above still
+# CONTAINS a real `## 1-3.` block and a 60-line `## 8.` tail, so these assertions fail the moment a
+# program slice comes back: the absence is witnessed against a file that would satisfy it, not against
+# a tree that has nothing to print. (The markers were renamed PROGRAM-* so a future fixture cannot
+# satisfy this accidentally.) MEASURED before this change: main printed the section 8 tail and a
+# topic printed BOTH the `## 1-3.` headings and the tail.
+not_contains "$O" 'PROGRAM-S8-LINE-60' 'CTL-190: the section 8 tail is not served (it was)'
+not_contains "$O" 'PROGRAM-S8-LINE-21' 'CTL-190: no section 8 tail at all, not a partial one'
+not_contains "$O" 'PROGRAM-NINE-MARKER' 'CTL-190: section 8 does not run past its heading'
+not_contains "$O" 'section 8' 'CTL-190: no section 8 slice header is printed'
+not_contains "$O" 'section 1-3 headings' 'CTL-190: no section 1-3 headings slice header is printed'
 contains "$O" 'B-BODY' 'operator-decisions: the 3rd section from the end'
 contains "$O" 'D-BODY' 'operator-decisions: the last section'
 not_contains "$O" 'A-BODY' 'operator-decisions: only the last 3 sections'
@@ -255,13 +261,14 @@ not_contains "$O" 'PLAT-OLD-BLOCK' 'platform: an older RESUME block is not print
 contains "$O" 'PLAT-UPDATE-LINE' 'platform: its update lines'
 contains "$O" 'SUCCESSOR-PLATFORM-MARKER' 'platform: a successor handover newer than STATE.md is printed'
 contains "$O" 'PRIME-PLATFORM-MARKER' 'platform: PRIME-platform.md'
-contains "$O" '## 1. Binding' 'platform: PROGRAM.md section 1 heading'
-contains "$O" '## 3. Topics' 'platform: PROGRAM.md section 3 heading'
-not_contains "$O" 'ONE-BODY' 'platform: headings only, no section body'
-not_contains "$O" '## 4. Sub-controllers' 'platform: section 4 is not a heading slice'
-not_contains "$O" '## 0. Why' 'platform: section 0 is not a heading slice'
-contains "$O" 'S8-LINE-60' 'platform: the section 8 tail'
-not_contains "$O" 'S8-LINE-20' 'platform: only 40 lines of section 8'
+# CTL-190: a TOPIC prints no PROGRAM slice either. These are the same fixture lines the old
+# assertions REQUIRED (`## 1. Binding`, `## 3. Topics`, the S8 tail), now asserted ABSENT -- so this
+# arm fails if either slice returns, and it cannot pass on a tree that simply lacks a PROGRAM.md.
+not_contains "$O" '## 1. Binding' 'CTL-190: platform: no PROGRAM section 1 heading'
+not_contains "$O" '## 3. Topics' 'CTL-190: platform: no PROGRAM section 3 heading'
+not_contains "$O" 'ONE-BODY' 'platform: never a section BODY (it was headings-only; now neither)'
+not_contains "$O" 'PROGRAM-S8-LINE-60' 'CTL-190: platform: no section 8 tail'
+not_contains "$O" 'PROGRAM-S8-LINE-20' 'CTL-190: platform: not even a truncated section 8 tail'
 not_contains "$O" 'PRIME-MAIN-MARKER' 'platform does not print the main PRIME'
 not_contains "$O" 'D-BODY' 'platform does not print operator-decisions.md'
 rr core
@@ -291,7 +298,13 @@ rr assay
 contains "$O" 'STATE-ASSAY-MARKER' 'assay: a role works as soon as its STATE.md exists'
 contains "$O" "$STATE/assay/HANDOFF.md [newest RESUME HERE block] MISSING ==" \
   'a registered role still names its MISSING handoff rather than dying'
-contains "$O" 'S8-LINE-60' 'a registered role still reads the rest after missing files'
+# CTL-190 retired the section 8 tail that used to witness this arm, so the witness moves to the
+# slice that now comes LAST in a topic read: the PRIME. A role whose handover is missing still reads
+# through to its final slice, and for `assay` that slice is the MISSING header naming the shared
+# fallback path -- this fixture has no `assay/PRIME.md`, so the reader has to report it rather than
+# stop early. (The marker must be one ASSAY actually prints; reusing a platform fixture marker here
+# is exactly how an assertion passes vacuously.)
+contains "$O" "$PROG/PRIME-assay.md [PRIME] MISSING ==" 'a registered role still reads the rest after missing files'
 rm -rf "$STATE/assay"
 # A successor with no STATE.md at all is NOT a role either: the successor file cannot
 # conjure a controller that has no state.
@@ -313,7 +326,7 @@ rr vbpub-agctl PI_CTL_NAME=vbpub-agctl
 [[ $RC == 0 ]] || fail "project role vbpub-agctl exited $RC, not 0"
 contains "$O" 'STATE-PROJECT-MARKER' 'project role: its STATE.md is printed'
 contains "$O" 'PRIME-PROJECT-MARKER' 'project role: a PRIME beside the STATE.md is printed'
-contains "$O" 'S8-LINE-60' 'project role: the rest of the read still happens'
+contains "$O" 'PRIME-PROJECT-MARKER' 'project role: the rest of the read still happens'
 # (b) the bare directory name works without PI_CTL_NAME
 rr agctl
 [[ $RC == 0 ]] || fail "project role agctl (no PI_CTL_NAME) exited $RC, not 0"
@@ -427,7 +440,7 @@ rr planrole
 [[ $RC == 0 ]] || fail "a role with no plan file exited $RC (an absent plan must not fail the read)"
 contains "$O" "plan: none at $STATE/planrole/plan.yaml" 'an absent plan is named, with its path'
 contains "$O" 'STATE-PLANROLE-MARKER' 'the rest of the read still happens when the plan is absent'
-contains "$O" 'S8-LINE-60' 'the last slice is still printed when the plan is absent'
+contains "$O" 'STATE-PLANROLE-MARKER' 'the rest of the read still happens when the plan is absent'
 not_contains "$O" 'PLAN-HOSTILE-MAIN' "an absent plan never falls back to main's plan"
 # A file that EXISTS but cannot be read is neither "none" nor a silent empty slice. Skipped for
 # uid 0, where chmod 000 is still readable and the fixture would prove nothing.
@@ -545,9 +558,13 @@ EMPTY=$ROOT/empty-state
 mkdir -p "$EMPTY"
 env RESUME_READ_STATE="$EMPTY" RESUME_READ_REPO="$ROOT/repo" bash "$SCRIPT" main > "$O" 2> "$ROOT/err" \
   || fail 'main with no state files did not exit 0'
-for slice in 'PRIME' 'newest RESUME HERE block' 'section 8 tail' "last 3 sections"; do
+# CTL-190 removed `section 8 tail` from main's shape: it is no longer a slice, so it must print
+# NEITHER a MISSING header NOR anything else. The absent-PROGRAM case is therefore not a MISSING
+# line any more -- it is silence, which the arm below asserts separately.
+for slice in 'PRIME' 'newest RESUME HERE block' "last 3 sections"; do
   grep -qE "\[$slice.*\] MISSING ==" "$O" || fail "main: no MISSING header for $slice"
 done
+not_contains "$O" 'section 8' 'CTL-190: main prints no section 8 slice, so none can be MISSING'
 contains "$O" 'commit-subject-10' 'main: the git slice is still printed when the state files are missing'
 # a handover file without any RESUME block is MISSING, not an error
 mkdir -p "$EMPTY/main"; printf 'no block here\n' > "$EMPTY/main/HANDOFF.md"
@@ -589,10 +606,14 @@ not_contains "$O" 'TRUNCATED' 'a slice within its cap grew a notice'
 contains "$O" 'PLAN-START-' 'a within-cap slice keeps its start'
 contains "$O" 'BODY-SECRET-BELOW-CUT' 'a within-cap slice is printed whole'
 
-rr main RESUME_READ_CAP_SECTION8=60
-contains "$O" 'S8-LINE-60' 'a tail slice keeps its newest end'
-not_contains "$O" 'S8-LINE-21' 'a tail slice is cut at the cap'
-contains "$O" 'TRUNCATED: the first' 'the tail cut is marked visibly'
+# The TAIL direction must stay witnessed after CTL-190 removed section 8 (the slice that used to
+# carry it here). The update lines are the reader's remaining tail slice: a small cap must keep the
+# NEWEST line and cut the oldest, which a head slice would do the other way round.
+rr main RESUME_READ_CAP_BLOCK=40 RESUME_READ_CAP_UPDATES=40
+contains "$O" 'UPDATE-AFTER-BLOCK' 'a tail slice keeps its newest end'
+contains "$O" 'TRUNCATED: the first' 'the tail cut is marked visibly (naming the BYTES it dropped)'
+rr main RESUME_READ_CAP_BLOCK=40 RESUME_READ_CAP_UPDATES=30
+not_contains "$O" 'UPDATE-BEFORE-BLOCK' 'a tail slice drops the OLDEST lines, not the newest'
 rr main RESUME_READ_CAP_BLOCK=40 RESUME_READ_CAP_UPDATES=30
 contains "$O" "RESUME HERE #2 block" 'a capped block keeps its header'
 contains "$O" 'TRUNCATED' 'a capped block is marked'
@@ -686,20 +707,22 @@ defaults() { # defaults <SLICE>...: the committed default of each cap
     awk -F= -v n="RESUME_READ_$name" '$1 == n { print $2; exit }' "$CONTROLLER_DIR/.env.controller"
   done
 }
-caps_main="$(defaults CAP_PRIME CAP_PLAN CAP_BLOCK CAP_UPDATES CAP_SECTION8 CAP_DECISIONS CAP_GIT)"
-# A topic's slices are the seven below PLUS the DECISIONS slice when the file exists, so the
+caps_main="$(defaults CAP_PRIME CAP_PLAN CAP_BLOCK CAP_UPDATES CAP_DECISIONS CAP_GIT)"
+# A topic's slices are the six below PLUS the DECISIONS slice when the file exists, so the
 # widest shape has to count it: leaving it out let a cap that is printed on every read of a
 # tree with DECISIONS.md (the common case) go unmeasured here.
-caps_topic="$(defaults CAP_STATE CAP_PLAN CAP_BLOCK CAP_UPDATES CAP_SUCCESSOR CAP_PRIME CAP_HEADINGS CAP_SECTION8 CAP_DECISION_FILE)"
-caps_plain="$(defaults CAP_STATE CAP_PLAN CAP_SUCCESSOR CAP_PRIME CAP_HEADINGS CAP_SECTION8 CAP_DECISION_FILE)"
+caps_topic="$(defaults CAP_STATE CAP_PLAN CAP_BLOCK CAP_UPDATES CAP_SUCCESSOR CAP_PRIME CAP_DECISION_FILE)"
+caps_plain="$(defaults CAP_STATE CAP_PLAN CAP_SUCCESSOR CAP_PRIME CAP_DECISION_FILE)"
 TOTAL=$(defaults TOTAL)
 CAP_STATE_WANTED=$(defaults CAP_STATE)
 [[ $TOTAL =~ ^[0-9]+$ ]] || fail "RESUME_READ_TOTAL is not a number: $TOTAL"
 (( TOTAL > 0 )) || fail "RESUME_READ_TOTAL is not positive: $TOTAL"
-# The budget is the widest shape that prints WITHOUT scaling (the plain topic, whose caps sum to
-# exactly TOTAL) plus the headers and truncation markers of a fully truncated read: one is ~150 B,
-# measured 745 B over the 8 slices of the main read (2026-12-16), so 1,500 B is a safe allowance and
-# TOTAL + that stays under the Bash tool's ~30,000-character inline limit.
+# The budget is the widest shape that prints WITHOUT scaling (the plain topic) plus the headers and
+# truncation markers of a fully truncated read: one is ~150 B, measured 745 B over the 8 slices of
+# the main read (2026-12-16), so 1,500 B is a safe allowance and TOTAL + that stays under the Bash
+# tool's ~30,000-character inline limit. After CTL-190 the plain topic sums to 25,200 against a
+# 28,000 total, i.e. it now sits 2,800 B UNDER the budget rather than exactly on it -- which is why
+# nothing below may assume the shape is scaled.
 (( TOTAL <= 28500 )) || fail "the output budget plus the ~1,500 B of headers/markers must stay under the 30,000-character inline limit: $TOTAL"
 (( TOTAL >= 1500 )) || fail "the output budget must leave room for the headers: $TOTAL"
 # (the three role shapes: main, the widest topic, and the plain topic without a HANDOFF slice)
@@ -819,8 +842,8 @@ rm -f "$STATE/platform/DECISIONS.md"
 {
   printf '# Programme\n## 0. Why\nZERO-BODY\n## 1. Binding\nONE-BODY\n## 2. Process\nTWO-BODY\n## 3. Topics\nTHREE-BODY\n## 4. Sub-controllers\nFOUR-BODY\n'
   printf '## 8. State log (newest last)\n'
-  for n in $(seq 1 60); do printf 'S8-LINE-%d\n' "$n"; done
-  printf '## 9. After\nNINE-MARKER\n'
+  for n in $(seq 1 60); do printf 'PROGRAM-S8-LINE-%d\n' "$n"; done
+  printf '## 9. After\nPROGRAM-NINE-MARKER\n'
 } > "$PROG/PROGRAM.md"
 # the one-line STATE.md warning: it names the real size, the cap, and -- since CTL-156 -- a
 # JUDGEMENT rather than the mechanical edit this line used to demand ("shorten it to what the next

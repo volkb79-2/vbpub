@@ -44,7 +44,10 @@ set -u
 # `controller_load_config` (lib.sh) like every other controller entrypoint: a host may
 # override it in controller.local.env and the caller's environment always wins. The
 # keys there are RESUME_READ_PROGRAM, RESUME_READ_TOTAL and RESUME_READ_CAP_<SLICE>
-# (PRIME, PLAN, BLOCK, UPDATES, SECTION8, DECISIONS, GIT, STATE, SUCCESSOR, HEADINGS).
+# (PRIME, PLAN, BLOCK, UPDATES, DECISIONS, GIT, STATE, SUCCESSOR). `PROGRAM-*/PROGRAM.md` is NOT a
+# slice any more (CTL-190): a single-controller-era artifact's `## 1-3.` headings and its section 8
+# tail were served to every role on every resume, which is the harm -- a role's world-view is its
+# OWN prime and its own state, not another era's programme log.
 # OUTPUT BUDGET: the Bash tool turns output above about 30,000 characters into a persisted file with
 # a 2 KB preview, so ONE call must stay under it. RESUME_READ_TOTAL is that budget: each cap below is
 # scaled down, proportionally and in whole bytes, when the number of slices a role prints times their
@@ -55,8 +58,9 @@ set -u
 # ACTUALLY applies - not the declared one (AGC-71/D1: a receipt certified a 2,975 B block against
 # 3,000 B while this script printed that block at 2,625 B). This script stays the RUNTIME authority and
 # a test pins the two against one role's real geometry.
-# Truncation keeps the start of a slice, except for the tail slices (section 8, update lines), which
-# keep the newest end. A cap cuts bytes, so a multi-byte character at the cut can be split.
+# Truncation keeps the start of a slice, except for the TAIL slices (the update lines, and STATE when
+# it declares a tail direction), which keep the newest end. A cap cuts bytes, so a multi-byte
+# character at the cut can be split.
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
@@ -72,7 +76,6 @@ PROGRAM=${RESUME_READ_PROGRAM:?RESUME_READ_PROGRAM is not set: it comes from scr
 # keeps its MISSING header. A second hard-coded list drifted from the role derivation
 # exactly the way a role table would (a project's HANDOFF.md was silently dropped),
 # so the file itself is the authority.
-TAIL_LINES=40
 # The output budget: the Bash tool inlines output up to about 30,000 characters and persists anything
 # larger (2 KB preview), which turns the "ONE call" orientation into a second Read. The budget covers
 # the widest shape that prints WITHOUT scaling (the plain topic: 28,000 B, including the 15,000 B STATE
@@ -97,7 +100,6 @@ CAP_BLOCK=${RESUME_READ_CAP_BLOCK:?RESUME_READ_CAP_BLOCK is not set: it comes fr
 CAP_BLOCK_EXTRA=${RESUME_READ_CAP_BLOCK_EXTRA:?RESUME_READ_CAP_BLOCK_EXTRA is not set: it comes from scripts/controller/.env.controller}
 [[ $CAP_BLOCK_EXTRA =~ ^[0-9]+$ ]] || CAP_BLOCK_EXTRA=0
 CAP_UPDATES=${RESUME_READ_CAP_UPDATES:?RESUME_READ_CAP_UPDATES is not set: it comes from scripts/controller/.env.controller}
-CAP_SECTION8=${RESUME_READ_CAP_SECTION8:?RESUME_READ_CAP_SECTION8 is not set: it comes from scripts/controller/.env.controller}
 CAP_DECISIONS=${RESUME_READ_CAP_DECISIONS:?RESUME_READ_CAP_DECISIONS is not set: it comes from scripts/controller/.env.controller}
 CAP_GIT=${RESUME_READ_CAP_GIT:?RESUME_READ_CAP_GIT is not set: it comes from scripts/controller/.env.controller}
 CAP_STATE=${RESUME_READ_CAP_STATE:?RESUME_READ_CAP_STATE is not set: it comes from scripts/controller/.env.controller}
@@ -110,18 +112,17 @@ CAP_STATE=${RESUME_READ_CAP_STATE:?RESUME_READ_CAP_STATE is not set: it comes fr
 # presented a mechanical edit as the required course, which is the thing that was rejected.
 STATE_RELIEF_SENTENCE='Only ONE relief is mechanical: "ctl persistence --release" removes pointer stubs whose bodies are provably in the archive. Which of your own sections to retire is YOUR judgement, not a byte count --- move one with "ctl persistence --move", or keep them.'
 CAP_SUCCESSOR=${RESUME_READ_CAP_SUCCESSOR:?RESUME_READ_CAP_SUCCESSOR is not set: it comes from scripts/controller/.env.controller}
-CAP_HEADINGS=${RESUME_READ_CAP_HEADINGS:?RESUME_READ_CAP_HEADINGS is not set: it comes from scripts/controller/.env.controller}
 # Decisions are NOT state: a binding decision outlives the STATE section it was written in, so it
 # is printed from its own file (DECISION-decisions-vs-state-20261214.md). Its cap is generous on
 # purpose: the point is that a successor reads the rules that still bind without re-deriving them.
 CAP_DECISION_FILE=${RESUME_READ_CAP_DECISION_FILE:?RESUME_READ_CAP_DECISION_FILE is not set: it comes from scripts/controller/.env.controller}
 
 # The caps a role's slices are printed under, scaled to fit the output budget: main prints PRIME,
-# its plan, block, update lines, section 8, the last decision sections and the git log; a topic prints
-# STATE, its plan, [DECISIONS], [its HANDOFF block and update lines], the successor, PRIME, the
-# section 1-3 headings and section 8. Every cap listed here is a slice that IS printed, so each is
-# counted; a slice that may not be printed (a topic's DECISIONS.md) is counted by the caller only
-# when the file exists (see read_topic, and the trap at state_oversize's neighbours).
+# its plan, block, update lines, the last decision sections and the git log; a topic prints STATE,
+# its plan, [DECISIONS], [its HANDOFF block and update lines], the successor and PRIME. Every cap
+# listed here is a slice that IS printed, so each is counted; a slice that may not be printed (a
+# topic's DECISIONS.md) is counted by the caller only when the file exists (see read_topic).
+# CTL-190: `PROGRAM.md`'s headings and section 8 are NOT here -- that slice is gone.
 fit_caps() {
   local total=0 cap scale=0
   for cap in "$@"; do total=$((total + cap)); done
@@ -461,15 +462,6 @@ resume_block() {
   else printf '== %s [update lines (#%s ...)] none ==\n' "$file" "$number"; fi
 }
 
-# section8_tail <program.md>: the last TAIL_LINES lines of `## 8.`
-section8_tail() {
-  local file=$1
-  if [[ ! -r $file ]]; then missing "$file" "section 8 tail"; return; fi
-  awk '/^## 8[. ]/ { p = 1 } p && /^## / && !/^## 8[. ]/ { exit } p { print }' "$file" | tail -n "$TAIL_LINES" > "$TMP"
-  if [[ -s $TMP ]]; then emit "$file" "section 8, last $TAIL_LINES lines" "$CAP_SECTION8" tail
-  else missing "$file" "section 8 (no '## 8.' heading)"; fi
-}
-
 last_sections() { # last_sections <file> <count>
   local file=$1 count=$2
   if [[ ! -r $file ]]; then missing "$file" "last $count sections"; return; fi
@@ -495,9 +487,9 @@ git_slices() {
 read_main() {
   local state=$1
   # Every slice main prints, scaled to the output budget in one step.
-  mapfile -t caps < <(fit_caps "$CAP_PRIME" "$CAP_PLAN" "$CAP_BLOCK" "$CAP_UPDATES" "$CAP_SECTION8" "$CAP_DECISIONS" "$CAP_GIT")
-  CAP_PRIME=${caps[0]} CAP_PLAN=${caps[1]} CAP_BLOCK=${caps[2]} CAP_UPDATES=${caps[3]} CAP_SECTION8=${caps[4]}
-  CAP_DECISIONS=${caps[5]} CAP_GIT=${caps[6]}
+  mapfile -t caps < <(fit_caps "$CAP_PRIME" "$CAP_PLAN" "$CAP_BLOCK" "$CAP_UPDATES" "$CAP_DECISIONS" "$CAP_GIT")
+  CAP_PRIME=${caps[0]} CAP_PLAN=${caps[1]} CAP_BLOCK=${caps[2]} CAP_UPDATES=${caps[3]}
+  CAP_DECISIONS=${caps[4]} CAP_GIT=${caps[5]}
   # A `main` READS ITS OWN PRIME TOO (CTL-186). CTL-167 gave every PROJECT role "a role's own
   # PRIME.md WINS"; `read_main` never got that branch and went straight at the programme directory,
   # so a corrected `main/PRIME.md` was IGNORED forever (measured: both files present -> the shared
@@ -534,7 +526,13 @@ read_main() {
   else
     resume_block "$state/main/HANDOFF.md"
   fi
-  section8_tail "$state/$PROGRAM/PROGRAM.md"
+  # CTL-190: NO `PROGRAM.md` slice is served. `$state/$PROGRAM/PROGRAM.md`'s `## 1-3.` headings and
+  # its section 8 tail used to be printed here and in `read_topic`; both are gone. They were ONE
+  # artifact of the single-controller era (binding decisions, a T0-T7 owners table and a 187 KB
+  # append-only milestone log) and serving it gave every current role a 2026-11-24 world-view as its
+  # orientation. The file itself is preserved verbatim at
+  # docs/design/controller-instrumentation/PROGRAM-2026-11-24-FROZEN.md; a role's orientation is its
+  # OWN prime, plan, handover and state, all of which are printed above.
   # CTL-163 (operator decision 2026-12-23): main's decisions are its OWN, beside its STATE.md. The
   # 152 KB root `operator-decisions.md` was an ESTATE-WIDE operator log from the main-controller era
   # (measured: 123 sections spanning ~14 projects), so a NEW main writes `<state>/main/DECISIONS.md`
@@ -546,7 +544,7 @@ read_main() {
 }
 
 read_topic() {
-  local state=$1 topic=$2 successor program=$1/$PROGRAM/PROGRAM.md
+  local state=$1 topic=$2 successor
   # A topic HANDOFF.md is printed when it HAS a RESUME block; when it is absent or has
   # none, the MISSING header is printed instead, so a reader always learns which it was.
   # The file decides; there is no list of which topics "have a handoff".
@@ -573,9 +571,9 @@ read_topic() {
   # against the scaled cap so it stayed quiet too.
   local decision_cap=0
   [[ -e $base/DECISIONS.md ]] && decision_cap=$CAP_DECISION_FILE
-  mapfile -t caps < <(fit_caps "$CAP_STATE" "$CAP_PLAN" "$CAP_BLOCK" "$CAP_UPDATES" "$CAP_SUCCESSOR" "$CAP_PRIME" "$CAP_HEADINGS" "$CAP_SECTION8" "$decision_cap")
+  mapfile -t caps < <(fit_caps "$CAP_STATE" "$CAP_PLAN" "$CAP_BLOCK" "$CAP_UPDATES" "$CAP_SUCCESSOR" "$CAP_PRIME" "$decision_cap")
   CAP_STATE=${caps[0]} CAP_PLAN=${caps[1]} CAP_BLOCK=${caps[2]} CAP_UPDATES=${caps[3]} CAP_SUCCESSOR=${caps[4]}
-  CAP_PRIME=${caps[5]} CAP_HEADINGS=${caps[6]} CAP_SECTION8=${caps[7]} CAP_DECISION_FILE=${caps[8]}
+  CAP_PRIME=${caps[5]} CAP_DECISION_FILE=${caps[6]}
   # STATE is served by the DIRECTION THE FILE DECLARES (CTL-156), not by a fixed end: see
   # `state_body_direction`. `state_slice` prints the same header and cap notice every other slice
   # does, and states in that header which end it served and what it omitted.
@@ -616,11 +614,13 @@ read_topic() {
   else
     whole_file "$state/$PROGRAM/PRIME-$topic.md" "PRIME" "$CAP_PRIME"
   fi
-  if [[ -r $program ]]; then
-    grep -E '^## [123]\.' -- "$program" > "$TMP"
-    emit "$program" "section 1-3 headings" "$CAP_HEADINGS"
-  else missing "$program" "section 1-3 headings"; fi
-  section8_tail "$program"
+  # CTL-190: the `## 1-3.` headings and the section 8 tail of `$state/$PROGRAM/PROGRAM.md` are NO
+  # LONGER SERVED here either. They were ONE single-controller-era artifact -- 2026-11-24 binding
+  # decisions, a T0-T7 owners table and a 187 KB append-only log -- and every role was handed it on
+  # every resume, which told a `core` or `edge` controller about topical owners and a merge
+  # discipline that predate per-role state. Preserved verbatim (not deleted) at
+  # docs/design/controller-instrumentation/PROGRAM-2026-11-24-FROZEN.md. A role's orientation is its
+  # OWN prime, plan, state, handover and decisions, all printed above.
 }
 
 # state_file_is_readable <path>: role registration requires an actual readable regular file.
