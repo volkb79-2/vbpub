@@ -1897,6 +1897,19 @@ export function createController(pi, injected = {}, overrides = {}) {
 			"PI CONTROLLER ROLE PRIME AND ORIGINAL GOAL (included once for this session):",
 			"ROLE PRIME (bounded excerpt):",
 			prime.text,
+			// HARNESS PARITY (operator 2026-12-24: "it should not matter if i resume a controller
+			// with pi or claude regardless of what harness was used on the last session"). A CLAUDE
+			// controller's SessionStart hook names ONE first command -- `resume-read.sh <role>`,
+			// which prints every slice with its size and cap -- and this block did not, so a pi
+			// controller read its prime and its goal and had no instruction to read its own
+			// STATE/plan/DECISIONS/HANDOFF. The compaction readback below already names this command;
+			// the START of a session now does too, which is the point at which it matters most.
+			"THE FIRST COMMAND IS ONE TOOL CALL THAT PRINTS YOUR SLICES (each under a header with its size and cap):",
+			`  scripts/controller/resume-read.sh ${name}`,
+			"Read the headers it prints -- they name the slice, its size and its cap; trust them over any list. " +
+				"Then run `scripts/controller/ctl resume-prose " + name + "` for the last session's own words " +
+				"(operator turns, interview answers, compaction summaries); if it REFUSES for a role with no " +
+				"recorded session id, skip it and continue from the files -- never guess an id.",
 			"ORIGINAL GOAL (first prompt, verbatim):",
 			originalGoal(ctx),
 		].join("\n\n");
