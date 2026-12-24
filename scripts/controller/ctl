@@ -40,6 +40,10 @@
 #                                  --apply creates the new STATE, renders the prime and records the
 #                                  role for this session id, and is idempotent.
 #   compact                        ONE call for the whole self-compaction path (claude pane)
+#   hop-off                        STOP the cache-warmth watcher warming this session (after a
+#                                  compaction the context is cheap; warming would regrow it). Anchor-
+#                                  scoped, so warming resumes by itself on the session's next turn;
+#                                  --stop removes the marker now
 #   state                          persistence-file operations on STATE.md
 #   state prune                    plan or atomically apply caller-selected whole-section REMOVALS
 #   state edit                     plan or atomically apply caller-stated rewrites (remove, replace,
@@ -253,6 +257,7 @@ case $verb in
       *) refuse "review is implemented for pi, codex and claude" 'use: ctl review -H pi …' ;;
     esac ;;
   compact) run ctl-compact.py "$@" ;;
+  hop-off) run ctl-hop-off.py "$@" ;;
   state)
     subverb=${1:-}; shift || true
     case $subverb in
