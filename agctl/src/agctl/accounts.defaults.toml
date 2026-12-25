@@ -22,14 +22,14 @@ label = "codex:github2"
 id = "github2"
 harness = "pi"
 provider = "openai-codex"
-auth_home = "~/.codex2"
+auth_home = "~/.codex-github2"
 
 [[account]]
 label = "codex:volker"
 id = "volker"
 harness = "pi"
 provider = "openai-codex"
-auth_home = "~/.codex"
+auth_home = "~/.codex-volker"
 
 # --- OpenAI Codex as a CLIENT of Open Design (a key account, not a subscription) ------------
 [[account]]
