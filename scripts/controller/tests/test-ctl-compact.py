@@ -2982,3 +2982,44 @@ def test_optional_decisions_section_refuses_a_non_retire_id_before_ANY_write(tmp
     assert _dir_snapshot(directory) == before, "the all-or-nothing DECISIONS refusal wrote something"
     assert not (directory / "STATE-archive.md").exists(), "the fold ran before the decisions refusal"
     assert launched == []
+
+
+# ── DEC-018 / DECISION-state-front-matter-20261225: the declared-order front-matter ──
+def test_front_matter_R1_R2_block_emitted_seq_matches_max_heading(compact, state_dir):
+    """R2: after an append the block's state-seq EQUALS the max heading seq read back from the
+    SAME file; R1 (descending): ctl compact REFUSES to rotate a declared-descending file (the
+    append stands; the refusal names ctl state rotate)."""
+    state = state_dir / "STATE.md"
+    state.write_text("# state\n\n## first section\n\n" + ("A" * 400) + "\n\n## second section\n\nnewest\n",
+                     encoding="utf-8")
+    result = compact.append_state_section(state, "## appended\n\nbody\n",
+                                          state_dir / "STATE-archive.md")
+    live = state.read_text(encoding="utf-8")
+    assert result["front_matter_added"] is True, result
+    assert live.startswith(compact.render_state_front_matter("ascending", 1) + "\n"), live[:400]
+    parsed = compact.parse_front_matter(live)
+    assert parsed["raw"]["state-order"] == "ascending"
+    assert int(parsed["raw"]["state-seq"]) == compact.highest_state_seq(live) == 1, parsed
+
+    # R1: a declared DESCENDING file over the cap REFUSES rotation; points to ctl state rotate.
+    cap = compact.read_caps_cache["state"]
+    padding = "P" * (cap // 2)
+    desc = state_dir / "STATE-desc.md"
+    desc.write_text(compact.render_state_front_matter("descending", 3)
+                    + f"## newest first seq 3\n\n{padding}\n\n## older seq 2\n\n{padding}\n",
+                    encoding="utf-8")
+    with pytest.raises(compact.Refusal) as refused:
+        compact.append_state_section(desc, "## newer still\n\nbody\n", state_dir / "STATE-archive.md")
+    message = str(refused.value)
+    assert "DESCENDING" in message and "ctl state rotate" in message, message
+    assert desc.read_text(encoding="utf-8").count("seq 3") == 1, "a refused rotation must write nothing"
+
+    # an INVALID declared state-order is refused naming the two valid values
+    bad = state_dir / "STATE-bad.md"
+    bad.write_text("# ── STATE front-matter (written by ctl; do not edit) ───────────────\n"
+                   "# state-order: sideways            # nope\n"
+                   "# state-seq: 0\n"
+                   "# ────────────────────────────────────────────────────────────────────\n\n"
+                   "## s\n\nbody\n", encoding="utf-8")
+    with pytest.raises(compact.Refusal, match="ascending.*descending"):
+        compact.append_state_section(bad, "## n\n\nb\n", state_dir / "STATE-archive.md")

@@ -321,3 +321,39 @@ def test_the_stamp_is_written_at_apply_time_not_at_plan_time(tmp_path, monkeypat
     archive = (tmp_path / "role" / "STATE-archive.md").read_text()
     assert "2026-12-24T07:05Z" in archive, "the archive lost its date"
     assert module.PLAN_STAMP not in archive, "the placeholder leaked into the written archive"
+
+
+def test_R8_newest_guard_honours_descending_and_add_needs_declare_order(tmp_path):
+    """R8: on a declared-descending file the newest section is the FIRST (highest seq), so
+    removing the LAST section is ALLOWED while removing the first is refused; and a blockless
+    file REFUSES to apply an add without --declare-order."""
+    import pytest
+    module = load_module("t13")
+    descending = (
+        module.prune.ctl_compact.render_state_front_matter("descending", 2)
+        + "## 2026-12-25T10:00Z newest top seq 2\n\nnewest body\n\n"
+        "## 2026-12-24T10:00Z oldest bottom seq 1\n\noldest body\n"
+    )
+    state = write_state(tmp_path, descending)
+    ops = {key: [] for key in module.OPS_KEYS}
+    ops["remove"] = [("heading-ts:2026-12-24T10:00Z",)]          # the LAST section = the OLDEST here
+    plan = module.plan_state_edit(state, ops, read_cap())
+    assert "oldest body" not in plan["after_text"] and "newest body" in plan["after_text"]
+    ops2 = {key: [] for key in module.OPS_KEYS}
+    ops2["remove"] = [("heading-ts:2026-12-25T10:00Z",)]         # the FIRST section = the NEWEST here
+    with pytest.raises(module.Refusal, match="newest section"):
+        module.plan_state_edit(state, ops2, read_cap())
+    # blockless file: --plan reports the inferred add, --apply REFUSES without --declare-order
+    blockless = write_state(tmp_path / "bl", STATE_FIXTURE)
+    new = content_file(tmp_path, "line2.txt", "changed\n")
+    ops3 = {key: [] for key in module.OPS_KEYS}
+    ops3["update"] = [("heading-ts:2026-12-16T04:20Z", "Main = vbpub-main-controller", str(new))]
+    planned = module.plan_state_edit(blockless, ops3, read_cap())
+    assert "front-matter: absent -> will add" in planned["receipt"], planned["receipt"]
+    with pytest.raises(module.Refusal, match="declare-order"):
+        module.edit_state(blockless, ops3, read_cap(), planned["plan_id"])
+    ops3["declare-order"] = [("ascending",)]
+    applied = module.edit_state(blockless, ops3, read_cap(),
+                                module.plan_state_edit(blockless, ops3, read_cap())["plan_id"])
+    assert blockless.read_text(encoding="utf-8").startswith("# ── STATE front-matter")
+    assert applied["front_matter_added"] is True
