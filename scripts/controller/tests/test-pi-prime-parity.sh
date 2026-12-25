@@ -270,8 +270,20 @@ import importlib.util
 spec = importlib.util.spec_from_file_location("ch", script_dir / "hooks" / "ctx-hooks.py")
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 claude = m.summariser_note({"ok": False, "reason": "fixture"}, scratch / "x")
-assert shared in claude, ("claude's rendered compaction note does NOT carry the shared requirement\n"
-                          f"  shared: {shared!r}\n  claude: {claude!r}")
+# F4 (fresh review 2026-12-25): `shared in claude` WAS A SUBSTRING TEST while the comment above
+# claimed full equality -- and a contradictory paraphrase APPENDED to the clause ("But prioritise
+# narrative when space is tight.") still passed it. That is the same shape as the defect CTL-224
+# fixed: a partial copy satisfies "contains". Extract the clause by its DELIMITERS instead, so the
+# clause region must BE the shared string and nothing else can be fused onto it.
+CLAUDE_PREFIX = "READBACK FOR THE CONTINUATION: "
+assert claude.startswith(CLAUDE_PREFIX + shared), (
+    "claude's rendered compaction note does not open with the shared requirement\n"
+    f"  shared: {shared!r}\n  claude: {claude!r}")
+claude_rest = claude[len(CLAUDE_PREFIX) + len(shared):]
+assert claude_rest.startswith(" The readback"), (
+    "the requirement clause must be followed IMMEDIATELY by the readback anchor -- anything else "
+    "fused on means the clause is not the shared string but a paraphrase of it\n"
+    f"  chars after the clause: {claude_rest[:120]!r}")
 
 # --- pi: the REAL rendered customInstructions, through the exported module. The writable base is
 #     THIS test's scratch dir, never scripts/controller/ -- a check that writes into the live tree is
@@ -294,8 +306,28 @@ pi_out = subprocess.run(["node", "--input-type=module", "-e", probe], capture_ou
 if pi_out.returncode != 0:
     raise SystemExit("pi probe failed to run at all (node missing or core.mjs threw): " + pi_out.stderr[-400:])
 pi_clause = pi_out.stdout
-assert shared in pi_clause, ("pi's rendered customInstructions does NOT carry the shared requirement\n"
-                              f"  shared: {shared!r}\n  pi: {pi_clause[:200]!r}")
+# F4: EXACT equality on the pi side too. The block is newline-joined, so the requirement is its own
+# line -- and the line it joins on either side is a FIXED neighbour, which lets the region between
+# the neighbours be compared as a WHOLE rather than searched for a substring.
+PI_BEFORE = "Controller self-compaction readback requirements:\n"
+PI_AFTER = "\nIN-FLIGHT LIST: "
+assert pi_clause.startswith(PI_BEFORE), (
+    f"pi's instruction list no longer opens with its known first line: {pi_clause[:120]!r}")
+rest = pi_clause[len(PI_BEFORE):]
+end = rest.find(PI_AFTER)
+assert end != -1, (
+    "pi's requirement clause is no longer followed by the IN-FLIGHT LIST line, so its extent cannot "
+    f"be established: {rest[:200]!r}")
+pi_requirement = rest[:end]
+# The list is `join("\n\n")`, so the region carries ONE separator newline on each side of the
+# clause. Removed exactly once each -- not `.strip()`, which would also hide a clause that really
+# did gain leading/trailing whitespace of its own.
+assert pi_requirement.startswith("\n") and pi_requirement.endswith("\n"), (
+    f"pi's clause must be its own newline-joined element: {pi_requirement[:40]!r}")
+pi_requirement = pi_requirement[1:-1]
+assert pi_requirement == shared, (
+    "pi's rendered requirement is NOT byte-identical to the policy string (CTL-224): a paraphrase or "
+    f"an extra clause would pass a contains() test and fail parity\n  shared: {shared!r}\n  pi: {pi_requirement!r}")
 
 print("OK")
 PY

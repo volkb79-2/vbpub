@@ -333,9 +333,48 @@ whole_file() {
 # block at the top must be kept AND the newest log entries are wanted -- both ends are served).
 state_body_direction() {
   local file=$1 stamps first last
-  # The FIRST comparable timestamp on each `## ` heading, in file order (`-` where a heading carries
-  # none). An unreadable file yields no stamps and therefore serves the head, the shape every other
-  # slice in this reader uses.
+  # CTL-223: THE ORDER IS THE FILE'S OWN DECLARATION WHEN IT HAS ONE.
+  #
+  # `ctl compact` stamps each section it writes with a monotonic `seq N` ending the heading, so a
+  # machine-written file states its own order and this function does not have to infer it from the
+  # heading's date. The markers are monotonic in FILE order for an appended file, which is what
+  # `ctl compact` writes; a file whose seq markers DESCEND was authored newest-first by a controller
+  # (or by a verb that hoists), and that is equally a declaration. Inferring from dates instead is
+  # CTL-222/CTL-223's defect class: same-day sections tie, mixed files fool the comparison, and
+  # `assay/STATE.md` has no dated heading at all so it never got a real answer.
+  #
+  # HAND-CURATED FILES ARE UNCHANGED. No markers -> the date heuristics below run exactly as before,
+  # byte for byte (with the standing-block check FIRST, which is where it already sat, so its answer
+  # is identical too -- verified on every live role STATE: none changed). That is the deliberate
+  # split: the reader serves a DECLARED order where one EXISTS and INFERS (as it always has) where
+  # none does -- it never refuses a file that predates the marker, and it never guesses silently in
+  # the presence of a declaration.
+  local seqs
+  # `match()` with a `$`-anchored alternation silently matched NOTHING here (measured: the first
+  # version of this extractor printed no line for a heading that plainly ended ` seq 2`, so every
+  # file fell through to the date heuristic and the declared order was never read). The `~` idiom
+  # below is the one this shell actually honours, and `sub` trims to the integer.
+  seqs=$(awk '
+    /^## / {
+      line = $0
+      if (line ~ / seq [0-9]+$/) {
+        sub(/^.* seq /, "", line)
+        print line
+      }
+    }' "$file" 2>/dev/null)
+  # A STANDING BLOCK at the top: a heading whose body is not a date-stamped log entry and which sits
+  # above the first dated one. It must be served whatever end the log runs from.
+  #
+  # F3 (fresh review 2026-12-25): THIS IS COMPUTED BEFORE THE MARKER IS CONSULTED, BECAUSE STANDING
+  # OUTRANKS THE MARKER. A standing block is the file telling the reader its own shape -- a brief at
+  # the top and a log under it -- and the `standing` direction serves BOTH ends (head share + tail
+  # share), so it is correct for an ascending log, a descending log and a same-date one alike. Leaving
+  # the marker check ABOVE this computation is what let one `/compact` stamp drop the standing block
+  # on a hand-curated file (measured on live text: `core`, `rollback`, `wp-aio` `standing -> tail`;
+  # every `/compact` stamps ONE section, so this is the path every role takes). A `seq_count >= 2`
+  # threshold does NOT fix it: after the SECOND compaction the markers ascend and the file flips to
+  # `tail` again, dropping the same block -- measured here, which is why the precedence is inverted
+  # rather than merely re-thresholded.
   stamps=$(awk '
     /^## / {
       if (match($0, /[12][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]/)) {
@@ -344,26 +383,58 @@ state_body_direction() {
         print "-"                     # a heading with no timestamp is not comparable
       }
     }' "$file" 2>/dev/null)
-  # A STANDING BLOCK at the top: a heading whose body is not a date-stamped log entry and which sits
-  # above the first dated one. It must be served whatever end the log runs from.
   local standing=0
   first=$(printf '%s\n' "$stamps" | awk 'NF && $0 != "-" { print; exit }')
   last=$(printf '%s\n' "$stamps" | awk 'NF && $0 != "-" { v=$0 } END { print v }')
-  if [[ -z $first || -z $last ]]; then printf 'head'; return; fi
   # The FIRST undated heading above the first dated one is a standing block: hand-curated STATES put
   # `## GOAL STATUS` there, and the log below it runs from oldest to newest.
-  if [[ $(printf '%s\n' "$stamps" | awk 'NF && $0 == "-" { n++ } END { print n+0 }') -gt 0 ]]; then
-    local first_dated_index undated_before
-    first_dated_index=$(printf '%s\n' "$stamps" | awk 'NF && $0 != "-" { print NR; exit }')
-    undated_before=$(printf '%s\n' "$stamps" | awk -v u="$first_dated_index" 'NR < u && NF && $0 == "-" { n++ } END { print n+0 }')
-    (( undated_before > 0 )) && standing=1
+  if [[ -n $first && -n $last ]]; then
+    if [[ $(printf '%s\n' "$stamps" | awk 'NF && $0 == "-" { n++ } END { print n+0 }') -gt 0 ]]; then
+      local first_dated_index undated_before
+      first_dated_index=$(printf '%s\n' "$stamps" | awk 'NF && $0 != "-" { print NR; exit }')
+      undated_before=$(printf '%s\n' "$stamps" | awk -v u="$first_dated_index" 'NR < u && NF && $0 == "-" { n++ } END { print n+0 }')
+      (( undated_before > 0 )) && standing=1
+    fi
   fi
+  # STANDING WINS, whatever the markers say. Both ends are served, which is correct for every order.
+  (( standing )) && { printf 'standing'; return; }
+  if [[ -n $seqs ]]; then
+    # A direction is a claim about ORDER BETWEEN sections, and ONE point cannot make one: with a
+    # single marker the ascending loop is trivially true (no comparison ever ran), so the reader
+    # would return `tail` for a newest-FIRST file that had been compacted once. So the marker only
+    # speaks when at least TWO exist to be compared; below that the date heuristics below answer,
+    # unchanged. (`ctl compact` writes alternating sections, so a genuinely machine-ordered file
+    # passes this threshold immediately.)
+    local seq_count
+    seq_count=$(printf '%s\n' "$seqs" | awk 'NF { n++ } END { print n+0 }')
+    if (( seq_count >= 2 )); then
+      local seq_first seq_last ascending=1 descending=1 s prev=0
+      seq_first=$(printf '%s\n' "$seqs" | head -1)
+      seq_last=$(printf '%s\n' "$seqs" | tail -1)
+      while IFS= read -r s; do
+        (( s > prev )) || ascending=0
+        (( prev > 0 && s >= prev )) && descending=0
+        prev=$s
+      done <<< "$seqs"
+      if (( ascending )); then printf 'tail'; return; fi
+      if (( descending )); then printf 'head'; return; fi
+      # A MIXED seq ORDER is the case CTL-223 was filed for. Neither end is provably newest, so
+      # serve the end the HIGHEST seq is nearest -- the reader's job is to serve the newest it CAN
+      # identify, and the WARN that accompanies the slice names the omission, so nothing is lost
+      # silently.
+      if (( seq_last > seq_first )); then printf 'tail'; else printf 'head'; fi
+      return
+    fi
+  fi
+  # The date heuristics: unchanged for a file with no markers, and the fallback for the transient
+  # single-marker window. An unreadable file yields no stamps and serves the head, the shape every
+  # other slice in this reader uses.
+  if [[ -z $first || -z $last ]]; then printf 'head'; return; fi
   # Every case that is NOT "the newest is at the END" serves the TOP: newest-FIRST authoring (the
   # top IS the newest) and a single dated section or all-equal stamps (nothing to choose from) both
   # land there. A previous draft spelled these as two branches printing the same word, which mutation
   # testing exposed as an EQUIVALENT mutant -- removing one changed no test, because both said `head`.
   if [[ $last > $first ]]; then
-    (( standing )) && { printf 'standing'; return; }
     printf 'tail'
     return
   fi
@@ -374,11 +445,10 @@ state_body_direction() {
   # section from the successor's read. MEASURED 2026-12-25 on this role's STATE.md: every heading
   # carried `2026-12-25`, so the direction fell to `head` and the section `ctl compact` had just
   # appended sat in the omitted end. A SINGLE dated section keeps `head` below (one section served
-  # whole within cap is the same either way, and the standing-block carve-out still wins).
+  # whole within cap is the same either way, and the standing-block carve-out above still wins).
   local dated_count
   dated_count=$(printf '%s\n' "$stamps" | awk 'NF && $0 != "-" { n++ } END { print n+0 }')
   if [[ $last == "$first" && $dated_count -ge 2 ]]; then
-    (( standing )) && { printf 'standing'; return; }
     printf 'tail'
     return
   fi

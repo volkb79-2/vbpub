@@ -421,6 +421,186 @@ def test_state_rotation_moves_whole_sections_and_writes_a_pointer(compact, state
     )
 
 
+def test_rotation_carries_the_PREAMBLE_into_the_live_file(compact, state_dir):
+    """CTL-225: a rotation must NOT eat the file title / role-authority preamble.
+
+    MEASURED, live estate 2026-12-25. `starts` are `## ` heading offsets, so `removed = merged[:keep_from]`
+    takes everything ABOVE the first heading -- the title and the `Role:` paragraph -- into the archive.
+    10 of 13 live STATE files open with such a title; the EXACTLY 4 that do not (agctl, ciu,
+    harness-audit, wp-aio) are the 4 whose line 1 is this function's own rotation pointer, and
+    `agctl/STATE-archive.md` holds no `Controller role:` at all. `ctl-state-rotate.py:223` already
+    carries the preamble verbatim (CTL-182); this is the sibling path that never got the carve-out.
+
+    The assertion is on a DISTINCTIVE marker above the first heading, so a rotation that keeps the
+    preamble passes and one that moves it to the archive fails -- and the marker must be absent from
+    the archive too, otherwise "kept in both" would pass a rotation that also archived it.
+    """
+    cap = compact.read_caps_cache["state"]
+    padding = "P" * (cap // 2)
+    preamble = "# vbpub-ROLE STATE (fixture)\n\nRole: this role exists to test the preamble carve-out.\n"
+    (state_dir / "STATE.md").write_text(
+        preamble + f"\n## first section\n\n{padding}\n\n## second section\n\n{padding}\n",
+        encoding="utf-8",
+    )
+    section = "## third section\n\n" + ("B" * 400) + "\n"
+    archive = state_dir / "STATE-archive.md"
+    result = compact.append_state_section(state_dir / "STATE.md", section, archive)
+    assert result["rotated"] == 1, result
+    live = (state_dir / "STATE.md").read_text(encoding="utf-8")
+    assert "## first section" not in live, "the fixture must actually have rotated a section"
+    # THE FIX: the preamble is in the LIVE file, above the pointer line.
+    assert "role exists to test the preamble carve-out" in live, (
+        "a rotation must carry the preamble VERBATIM into the live file (CTL-225); it went with the "
+        f"rotated sections instead. live head: {live[:200]!r}"
+    )
+    assert live.lstrip().startswith("# vbpub-ROLE STATE"), (
+        f"the preamble must stay at the TOP of the live file, not be reordered: {live[:120]!r}"
+    )
+    # and it is NOT duplicated into the archive: a rotation writes what it keeps OR archives what it
+    # does not, never both (the sibling verb's own rule).
+    archived = archive.read_text(encoding="utf-8") if archive.exists() else ""
+    assert "role exists to test the preamble carve-out" not in archived, (
+        "the preamble was kept AND archived; a rotation does one or the other"
+    )
+    # the carried preamble must also fit the cap it was measured against, or the rotation selected a
+    # candidate that lands over it by exactly the preamble's length.
+    assert len(live.encode()) <= cap, (
+        f"the carried preamble must be counted in the rotation size: {len(live.encode())} > {cap}"
+    )
+
+
+def test_the_WRITER_stamps_a_monotonic_seq_on_every_section_it_writes(compact, state_dir):
+    """F2 IMPORTANT (fresh review, 2026-12-25): the CTL-223 WRITER stamp had NO witness.
+
+    Measured gap: deleting the whole stamping block in `append_state_section` left pytest 108 and
+    `test-resume-read.sh` PASS. The reason is that the CTL-223 reader arms hand-write their own
+    ` seq N` into the fixture -- so those arms pin the READER's handling of a marker and say nothing
+    about whether the WRITER ever emits one. A reader that honours a marker no writer produces is a
+    feature that never fires in production: exactly the "a mutant that cannot fire is permanent
+    green" class (DEC-007).
+
+    So this witness drives the WRITER ONLY -- `append_state_section`, no hand-written marker -- and
+    reads the file back off disk. It asserts the three properties the reader relies on:
+      (a) every section carries a marker;
+      (b) the numbers are strictly INCREASING in append order (the reader sorts by them);
+      (c) a re-stamped heading REPLACES its old marker rather than appending a second one.
+    """
+    archive = state_dir / "STATE-archive.md"
+    state = state_dir / "STATE.md"
+    # A pre-existing hand-authored section that already declares a seq, to prove the writer
+    # continues the sequence rather than restarting at 1 and creating a duplicate.
+    state.write_text("# state\n\n## handled by hand seq 3\n\nolder prose\n", encoding="utf-8")
+    written_seqs = []
+    for name in ("first appended", "second appended", "third appended"):
+        result = compact.append_state_section(state, f"## {name}\n\nbody of {name}\n", archive)
+        assert result["within_cap"] is True or result["over_effective_cap"] is not None, result
+    for name in ("first appended", "second appended", "third appended", "handled by hand"):
+        line = next(
+            (ln for ln in state.read_text(encoding="utf-8").splitlines() if ln.startswith(f"## {name}")),
+            None,
+        )
+        assert line is not None, f"the section {name!r} is not in the written file at all"
+        match = compact.STATE_SEQ_RE.search(line)
+        assert match is not None, (
+            "every section a WRITER writes must carry its ` seq N` marker (CTL-223) -- the reader "
+            f"serves the declared order from it, and a reader fed by a writer that emits none is a "
+            f"feature that never fires. heading: {line!r}"
+        )
+        written_seqs.append(int(match.group(1)))
+    # (b) strictly increasing, and continuing past the hand-authored 3 rather than restarting.
+    appended = written_seqs[:3]
+    assert appended == sorted(appended) and len(set(appended)) == 3, (
+        f"each appended section must get a STRICTLY higher seq than the last: {appended}"
+    )
+    assert appended[0] > 3, (
+        "the writer must continue the file's existing sequence (`highest_state_seq`), not restart at "
+        f"1 and collide with a hand-authored marker: {appended}"
+    )
+    # (c) re-stamping an already-stamped heading must not produce ` seq 4 seq 5`.
+    twice = compact.stamp_state_seq("## x seq 7", 9)
+    assert twice.count(" seq ") == 1 and twice.endswith(" seq 9"), (
+        f"a re-stamp must REPLACE the old marker, not append a second: {twice!r}"
+    )
+
+
+def test_a_sectionless_over_cap_state_is_written_NOT_a_crash(compact, state_dir):
+    """F7 (fresh review 2026-12-25, PRE-EXISTING): `starts[-1]` raised IndexError on a file over the
+    cap with NO `## ` heading to rotate. The cap is ADVISORY (AGC-71/T2), and a file that cannot be
+    reduced must be WRITTEN ANYWAY, never crash the append that is recording the controller's state.
+    Nothing can be rotated out of a file with no sections, so `rotated` stays 0."""
+    cap = compact.read_caps_cache["state"]
+    (state_dir / "STATE.md").write_text("# title only\n\n" + ("x" * (cap + 2000)), encoding="utf-8")
+    result = compact.append_state_section(
+        state_dir / "STATE.md", "## the newest section\n\nbody\n", state_dir / "STATE-archive.md"
+    )
+    assert result["rotated"] == 0, "a file with no section has nothing older to rotate"
+    live = (state_dir / "STATE.md").read_text(encoding="utf-8")
+    assert "## the newest section" in live, "the appended section must be recorded regardless"
+    assert not (state_dir / "STATE-archive.md").exists(), (
+        "there was nothing to rotate, so no archive may be created with an empty pointer")
+
+
+def test_a_second_rotation_does_not_STACK_a_second_pointer(compact, state_dir):
+    """F1 BLOCKER (fresh review, 2026-12-25): the rotation pointer is REPLACEABLE, not preamble.
+
+    CTL-225 carries everything above the first `## ` into the live file. On a file that has rotated
+    before, that block holds THIS FUNCTION'S OWN pointer line from the previous pass -- so carrying
+    it verbatim stacks one more pointer per rotation (+145 B/pass), and because the candidate test
+    charges the carried block to every candidate, rotation eventually finds nothing that fits,
+    `rotated` flips back to 0 and the file grows without bound (reviewer-measured: 61 stacked
+    pointers, 101,995 B against the 14,000 B cap at pass 99 while the file it modelled should have
+    stayed near the cap).
+
+    THIS WITNESS NEEDS A **SECOND** ROTATION: the header line is written by the first rotation, so a
+    one-rotation fixture cannot see it accumulate -- which is exactly why CTL-225's own witness
+    passed with the bug in place. Assertions, each chosen so the bug fails them:
+      (a) EXACTLY one pointer, not "the pointer is present" (a count, not a substring);
+      (b) rotation still fires on a THIRD and later passes (the stall is invisible until it fires);
+      (c) the live file stays under the cap it measured, at the END of the run, not only the middle.
+    """
+    cap = compact.read_caps_cache["state"]
+    effective = compact.effective_cap("state", "topic", False)
+    assert effective is not None, "the fixture needs the reader's effective cap to size sections"
+    padding = "P" * (effective // 3)
+    preamble = "# vbpub-ROLE STATE (fixture)\n\nRole: preamble must survive every rotation.\n"
+    (state_dir / "STATE.md").write_text(preamble, encoding="utf-8")
+    archive = state_dir / "STATE-archive.md"
+    # Enough passes that the accumulate bug would pass the cap several times over; `effective // 3`
+    # per section means the second section already forces the first rotation (pass 2), so passes
+    # 3..20 each exercise the SECOND-and-later case the bug lives in.
+    rotations = 0
+    live = ""
+    for pass_number in range(1, 21):
+        result = compact.append_state_section(
+            state_dir / "STATE.md", f"## pass {pass_number}\n\n{padding}\n", archive
+        )
+        rotations += result["rotated"]
+        live = (state_dir / "STATE.md").read_text(encoding="utf-8")
+    assert rotations >= 15, (
+        "the fixture must rotate on nearly every pass; a run that stops rotating IS the stall this "
+        f"witness exists to catch ({rotations} rotations in 20 passes)"
+    )
+    pointers = live.count("# Sections above this line were rotated to")
+    assert pointers == 1, (
+        "exactly ONE rotation pointer belongs in the live file; the PREVIOUS one is replaceable and "
+        f"must be stripped before the carried preamble is computed (found {pointers})"
+    )
+    # (b) the LAST rotation measured the file it wrote: a stalled run leaves the newest sections in
+    # place and the file over the cap. Checked at the END, because the bug only crosses the cap late.
+    assert len(live.encode()) <= effective, (
+        f"the live file must stay under the {effective} B cap it measured at every rotation; it "
+        f"ended at {len(live.encode())} B -- rotation stalled and stopped reducing it"
+    )
+    # the title and role paragraph are still carried, above the single pointer
+    assert live.lstrip().startswith("# vbpub-ROLE STATE"), live[:120]
+    assert "Role: preamble must survive every rotation." in live
+    # (c) the pointer is NOT archived on any pass: it is bookkeeping, not state.
+    archived = archive.read_text(encoding="utf-8") if archive.exists() else ""
+    assert "# Sections above this line were rotated to" not in archived, (
+        "the rotation pointer was archived; only SECTIONS move to the archive, never the pointer"
+    )
+
+
 def test_rotation_removes_only_as_many_sections_as_the_cap_requires(compact, state_dir):
     """A5's "unsound rotation" clause, reproduced 2026-12-18.
 
@@ -628,8 +808,12 @@ def test_a_newest_section_past_the_cap_is_written_and_reported_not_refused(compa
     result = compact.append_state_section(state_dir / "STATE.md", oversized, archive)
     assert result["bytes"] > result["cap"], result
     assert result["within_cap"] is False and result["over_effective_cap"] is True, result
-    assert oversized.rstrip("\n") in (state_dir / "STATE.md").read_text(encoding="utf-8"), \
-        "the newest section was cut instead of written whole"
+    # The FACT this pins is "written WHOLE", not "written byte-identically": since CTL-223 the writer
+    # stamps the heading it receives with ` seq N`, so the literal heading is not what lands. Assert
+    # the body survives in full and the heading still identifies the section.
+    live = (state_dir / "STATE.md").read_text(encoding="utf-8")
+    assert "C" * 200000 in live, "the newest section's BODY was cut instead of written whole"
+    assert "## too big" in live, "the newest section's heading must still identify it"
 
 
 def test_a_plan_only_call_writes_nothing(compact, state_dir):

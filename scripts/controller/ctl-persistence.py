@@ -87,6 +87,9 @@ def _load_compact_authority() -> Any:
 ctl_compact = _load_compact_authority()
 Refusal = ctl_compact.Refusal
 SECTION_RE = ctl_compact.SECTION_RE
+# F5: the same marker regex the writer stamps with, so the selector strips exactly what the writer
+# adds. Sharing the authority keeps the two in step across a wording change.
+STATE_SEQ_RE = ctl_compact.STATE_SEQ_RE
 write_atomic = ctl_compact.write_atomic
 now_utc = ctl_compact.now_utc
 DEFAULTS = SCRIPT_DIR / ".env.controller"
@@ -154,8 +157,20 @@ def state_section_span(text: str, heading: str) -> tuple[int, int, str]:
     if not wanted:
         raise Refusal("state selector needs a heading text, e.g. "
                       "--move 'state:2026-12-14 gate events'")
-    matches = [part for part in state_sections(text) if section_heading_text(part["text"]) == wanted]
-    names = "; ".join(repr(section_heading_text(part["text"])) for part in state_sections(text))
+    # F5 (fresh review 2026-12-25): the CTL-223 ` seq N` marker is TOOL BOOKKEEPING, not heading
+    # text, and an operator naming a section does not type it -- nor could they: `ctl compact` adds
+    # it AFTER the section was authored and bumps it on every rewrite. An exact-head match therefore
+    # broke `--move state:<heading>` for every stamped section, which is an unadvertised interface
+    # change to a hand-typed selector. The marker is stripped from BOTH sides before comparing, so
+    # `state:2026-12-14 gate events` still names the section whether or not a stamp landed on it.
+    def _unmark(text: str) -> str:
+        return STATE_SEQ_RE.sub("", text).strip()
+
+    wanted_marked = _unmark(wanted)
+    matches = [part for part in state_sections(text)
+               if _unmark(section_heading_text(part["text"])) == wanted_marked]
+    names = "; ".join(repr(_unmark(section_heading_text(part["text"])))
+                      for part in state_sections(text))
     if not matches:
         raise Refusal(f"state selector state:{wanted} matched no '## ' section; this file has "
                       f"{names if names else 'none'}")

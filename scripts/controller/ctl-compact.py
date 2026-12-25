@@ -56,6 +56,58 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 RESUME_BLOCK_RE = re.compile(r"^## RESUME HERE #(\d+)\b", re.MULTILINE)
 SECTION_RE = re.compile(r"^## ", re.MULTILINE)
 
+# CTL-223: A SECTION'S ORDER IS STATED, NOT INFERRED FROM THE DATE IN ITS HEADING.
+#
+# `resume-read.sh`'s `state_body_direction` guesses which end is newest from the DATE text of the
+# first and last `## ` heading. That guess cannot be right for every file, and the estate proves it:
+# 13 live STATE files are authored in THREE styles (5 append-oldest-first, 5 prepend-newest-first,
+# 3 standing-block-plus-log), and `assay/STATE.md` carries NO dated heading at all, so it is served
+# by the "no dates" fallback rather than by any statement of order. The fix is not a fifth
+# heuristic: the AUTOMATED writer stamps every section it writes with a monotonic `seq`, and the
+# reader serves the DECLARED order when the marker is present, falling back to today's date
+# heuristic (unchanged) when it is not. A hand-curated file therefore keeps working byte-for-byte,
+# and a `ctl compact`-written one stops depending on its headings.
+#
+# The marker is deliberately ONE integer in the existing heading, not a new heading syntax or a
+# front-matter block: it adds no line to a file the reader slices by bytes, survives every
+# markdown tool, and is greppable. This is the non-DB step CTL-223 named; a DB remains an idea.
+STATE_SEQ_RE = re.compile(r"\s+seq\s+(\d+)\s*$")
+
+# F1 (fresh review 2026-12-25): THE ROTATION POINTER IS REPLACEABLE, NOT PREAMBLE.
+#
+# Defined HERE, beside the other heading/line patterns. `pointer_text` is written by the f-string in
+# `append_state_section`; this pattern must match that function's OWN output exactly or a rotation
+# would carry the previous pointer forever -- the accumulation this regex exists to strip. Keep the
+# wording in step with that f-string (an ANCHORED `match()` is NOT enough: the pointer sits BELOW
+# the title on every real file, so it is stripped with `subn`, wherever in the preamble it lands).
+ROTATION_POINTER_RE = re.compile(
+    r"# Sections above this line were rotated to .*? by ctl compact at "
+    r".*? \(exact text, in order; the live file is capped at \d+ B\)\.\n\n",
+    re.DOTALL,
+)
+
+
+def highest_state_seq(text: str) -> int:
+    """The highest `seq N` marker any `## ` heading in `text` declares (0 when none does).
+
+    Only headings are scanned, and the match must END the heading line: a `seq 3` quoted inside a
+    section body is prose about a seq, not a declaration. Returns 0 for a file with no markers,
+    which is the signal for "this file is hand-curated -- infer, as before".
+    """
+    highest = 0
+    for line in text.splitlines():
+        if not line.startswith("## "):
+            continue
+        found = STATE_SEQ_RE.search(line)
+        if found:
+            highest = max(highest, int(found.group(1)))
+    return highest
+
+
+def stamp_state_seq(heading_line: str, seq: int) -> str:
+    """The heading line with ` seq N` appended, replacing any marker it already carries."""
+    return STATE_SEQ_RE.sub("", heading_line).rstrip() + f" seq {seq}"
+
 
 class Refusal(Exception):
     """A step this tool could not establish. Carries its own exit status."""
@@ -1084,6 +1136,16 @@ def append_state_section(state: Path, section: str, archive: Path, decisions: Pa
         current = ""
     except OSError as error:
         raise Refusal(f"cannot read {state}: {error}") from error
+    # CTL-223: stamp this section's heading with the next monotonic `seq`, so the ordering is
+    # DECLARED in the data and the reader does not have to infer it from the heading's date. Done
+    # BEFORE `merged` is built, so the rotation and the byte measurements below all see exactly the
+    # text that gets written -- the same "measurement is what gets written" rule the rotation fix
+    # already honours. A section whose first line is not a `## ` heading is left untouched: not
+    # every caller passes a heading-first block, and inventing one would change its shape.
+    next_seq = highest_state_seq(current) + 1
+    first_line, newline, rest = section.partition("\n")
+    if first_line.startswith("## "):
+        section = stamp_state_seq(first_line, next_seq) + newline + rest
     merged = current.rstrip("\n") + "\n\n" + section.rstrip("\n") + "\n"
     cap = read_caps_cache["state"]
     # ROTATE AGAINST THE CAP THE READER APPLIES, NOT THE ONE THIS FILE DECLARES (CTL-148).
@@ -1119,10 +1181,17 @@ def append_state_section(state: Path, section: str, archive: Path, decisions: Pa
     # smaller file folds again deliberately.
     if rotate and len(merged.encode()) > rotation_cap:
         starts = [match.start() for match in SECTION_RE.finditer(merged)]
-        # The newest section is never a candidate for rotation: it is the section this call
-        # exists to write. Rotation always removes a PREFIX of whole older sections, which is
-        # what makes the live file and the archive each readable on their own.
-        newest = starts[-1]
+        # F7 (fresh review 2026-12-25, PRE-EXISTING): a file over the cap with NO `## ` heading at
+        # all makes `starts` empty, and `starts[-1]` raised IndexError -- the append crashed on a
+        # shape it was handed, when the whole point of the advisory cap is that a file is written
+        # ANYWAY (AGC-71/T2). Nothing can be rotated out of a file with no sections, so the plain
+        # append stands and `rotated` stays 0, exactly as it does below when there is no older
+        # section to move.
+        # The newest section is never a candidate for rotation: it is the section this call exists to
+        # write. Rotation always removes a PREFIX of whole older sections, which is what makes the
+        # live file and the archive each readable on their own. With NO section at all, `newest` is
+        # EOF and `keep_from == newest` below leaves the append untouched.
+        newest = starts[-1] if starts else len(merged)
         keep_from = newest
         # THE MEASUREMENT IS WHAT GETS WRITTEN, OR IT IS NOT A MEASUREMENT (REVIEW-2026-12-14
         # holistic A5, reproduced 2026-12-18). The old test built `merged[:c] + merged[c:]`, which
@@ -1140,7 +1209,60 @@ def append_state_section(state: Path, section: str, archive: Path, decisions: Pa
             f"# Sections above this line were rotated to {archive.name} by ctl compact at "
             f"{now_utc()} (exact text, in order; the live file is capped at {rotation_cap} B).\n\n"
         )
-        for index in range(len(starts) - 1):          # every section before the newest, OLDEST first
+        # CTL-225: THE PREAMBLE IS NOT A SECTION, AND IT MUST NOT BE ROTATED AWAY.
+        #
+        # `starts` are `## ` heading offsets, so everything ABOVE the first one -- the file title and,
+        # on every real role STATE in this estate, the `Updated:` / `Role:` / authority paragraph --
+        # sat in `removed` and went to the archive with the sections. `ctl-state-rotate.py:223` fixed
+        # exactly this class for the rotate verb (CTL-182: "the preamble is carried VERBATIM ... there
+        # is no third option") and left THIS sibling path unfixed. Measured 2026-12-25: 10 of 13 live
+        # STATE files open with a title (`# vbpub-assay STATE (…)`, `# vbpub-core STATE (…)`, …); the
+        # EXACTLY 4 that do not -- agctl, ciu, harness-audit, wp-aio -- are the 4 whose line 1 is this
+        # function's own rotation pointer, and `agctl/STATE-archive.md` holds no `Controller role:`
+        # at all. The skeleton every role starts from opens `# Controller role: {{PROJECT}}`, so a
+        # title existed and this path took it.
+        #
+        # Carried ABOVE the pointer line, by DEFAULT -- the sibling verb's choice, for its reason.
+        #
+        # F1 (fresh review, 2026-12-25): THE ROTATION POINTER IS NOT PREAMBLE -- IT IS REPLACEABLE.
+        # The block above `starts[0]` is not only the title: on a file that has rotated before, it is
+        # THIS FUNCTION'S OWN pointer line from the previous pass. Carrying the whole block verbatim
+        # stacks pointer on pointer -- one more per rotation, +145 B/pass -- and since the candidate
+        # test charges `preamble_len_prefix` to every candidate, rotation eventually finds NOTHING
+        # that fits, `rotated` flips back to 0 and the file grows without bound (reviewer-measured:
+        # 61 stacked pointers, 101,995 B against a 14,000 B cap at pass 99). The pointer's wording is
+        # regenerated on every pass by the very line that prepends it, so the previous one must be
+        # STRIPPED, not carried. Only what is above the pointer belongs to the file.
+        #
+        # A `while` because a file already damaged by the accumulate bug can carry more than one;
+        # stripping them all is what recovers it in a single pass instead of one per rotation.
+        preamble = merged[:starts[0]] if starts else ""
+        while True:
+            # `subn` is what makes this correct: the pointer sits AFTER the title (`# vbpub-ROLE
+            # STATE` is line 1, the pointer line 2+), so an ANCHORED `match()` at the head never
+            # sees it once a title is present -- measured, and it left 29 pointers and stalled at
+            # pass 30 exactly as before. `subn` removes it wherever it lands in the preamble.
+            preamble, hits = ROTATION_POINTER_RE.subn("", preamble)
+            if not hits:
+                break
+        if not preamble.strip():
+            preamble = ""                                   # a file that opens on its first heading
+        elif not preamble.endswith("\n"):
+            preamble += "\n"
+        # The preamble is carried into the live file, so the size measured BELOW must count it --
+        # otherwise a rotation chosen as "the smallest that fits" lands over the cap by exactly its
+        # length. Computed once, because the preamble does not change across candidates.
+        preamble_len_prefix = len(preamble.encode())
+        # STARTS AT 1, NOT 0, as a guard rather than a fix. With the preamble carried, `keep_from =
+        # starts[0]` rotates away NO section -- it restates what the live file already keeps -- so
+        # it can be accepted as "the smallest that fits" while `rotated` stays 0. MEASURED: it is
+        # not load-bearing today (the size test rejects it first, because `pointer_text +
+        # merged[starts[0]:]` is still the whole over-cap file), so neutering it back to 0 does NOT
+        # by itself reproduce the stall -- the F1 fix that does is the `subn` strip above. Kept
+        # anyway: the two are independent reasons index 0 is not a candidate, and the cheap one
+        # costs nothing. (A file with ONE section has `len(starts) == 1`, the range is empty,
+        # `keep_from` stays `newest` and nothing rotates -- correct: nothing older to move.)
+        for index in range(1, len(starts) - 1):       # every section before the newest, OLDEST first
             # Rotation is MINIMAL, because the review names OVER-rotation as the defect: the
             # live file must keep as much history as the cap allows. `keep_from = starts[index]`
             # rotates away everything before that section, so the SMALLEST index that fits is the
@@ -1148,10 +1270,16 @@ def append_state_section(state: Path, section: str, archive: Path, decisions: Pa
             # (Audited 2026-12-18: a descending walk breaks on the largest surviving candidate,
             # which is the largest rotation, and dropped two sections where one sufficed.)
             candidate = starts[index]
-            if len((pointer_text + merged[candidate:]).encode()) <= rotation_cap:
+            if preamble_len_prefix + len((pointer_text + merged[candidate:]).encode()) <= rotation_cap:
                 keep_from = candidate
                 break
-        removed = merged[:keep_from]
+        # The preamble is KEPT in the live file (below), so it must NOT also be archived: a rotation
+        # writes what it keeps OR archives what it does not, never both (the sibling verb's rule).
+        # Everything above the first section is either carried (the title/authority paragraph) or
+        # REPLACED (the previous pointer, which `pointer_text` re-emits) -- so the removed text
+        # starts at `starts[0]`, never at byte 0. Archiving the pointer block would put this
+        # function's own bookkeeping in the archive on every pass.
+        removed = merged[starts[0]:keep_from] if starts else merged[:keep_from]
         kept = merged[keep_from:]
         # NOTHING HERE REFUSES ON A BYTE COUNT (AGC-71/T2; DEC-001/DEC-002). The cap is ADVISORY: a
         # state that cannot be reduced (a single newest section larger than the cap) is WRITTEN
@@ -1174,7 +1302,9 @@ def append_state_section(state: Path, section: str, archive: Path, decisions: Pa
             archive_new = archive_current + header + removed
             # The SAME text that was measured above, never a second construction of it: a check
             # against one string and a write of another is exactly the defect this fix removes.
-            merged = pointer_text + kept
+            # CTL-225: the PREAMBLE stays at the top, above the pointer. It is neither removed into
+            # the archive nor dropped -- it is the file's own title and role authority.
+            merged = preamble + pointer_text + kept
             rotated = 1
             archive_bytes = len(archive_new.encode())
             if write:

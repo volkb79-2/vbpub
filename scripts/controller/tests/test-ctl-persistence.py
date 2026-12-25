@@ -224,6 +224,39 @@ def test_a_selector_that_names_nothing_refuses_and_changes_nothing(tmp_path, cap
     assert tree_bytes(*paths) == before, "a refusal changed a byte"
 
 
+def test_a_seq_stamped_heading_is_still_selectable_by_its_bare_text(tmp_path, capsys):
+    """F5 (fresh review 2026-12-25): the CTL-223 ` seq N` marker broke `--move state:<heading>`.
+
+    `ctl compact` stamps ` seq N` onto every heading it writes, so a selector an OPERATOR types by
+    copying the section's visible title -- `state:2026-11-01 old events` -- stopped matching as soon
+    as the section had passed through a compaction. The marker is tool bookkeeping, added AFTER the
+    section was authored and bumped on every rewrite, so it is never something a caller would type.
+
+    This drives the REAL `--move` path on a stamped heading and asserts it still resolves. The
+    fixture is the shipped `make_role`, with the marker added by the SAME `stamp_state_seq` the
+    writer uses -- so the witness cannot drift from the stamp's own shape.
+    """
+    module = load_module()
+    role = make_role(tmp_path)
+    state = role / "STATE.md"
+    compact = load_compact()
+    text = state.read_text(encoding="utf-8")
+    stamped = compact.stamp_state_seq("## " + STATE_HEADING, 4)
+    text = text.replace("## " + STATE_HEADING, stamped, 1)
+    assert stamped != "## " + STATE_HEADING, "the fixture must actually carry a marker"
+    state.write_text(text, encoding="utf-8")
+    code, body, err = run(module, capsys, role, "--role", "agctl",
+                          "--move", f"state:{STATE_HEADING}")
+    assert code == 0, (code, err)
+    assert len(body["moves"]) == 1, body["moves"]
+    # The move relocated the WHOLE section, marker and all, never a fragment of it.
+    moved = [m for m in body["moves"] if m.get("selector", "").startswith("state:")]
+    assert moved, body["moves"]
+    after = (role / "STATE-archive.md").read_text(encoding="utf-8")
+    assert stamped in after, (
+        "the stamped section must move WHOLE, heading marker included; the archive lost the marker")
+
+
 def test_an_ambiguous_state_heading_refuses_and_changes_nothing(tmp_path, capsys):
     """Two sections under one heading cannot be told apart; the verb refuses rather than choosing.
     A second valid selector in the SAME call must not move either (every selector is decided first)."""

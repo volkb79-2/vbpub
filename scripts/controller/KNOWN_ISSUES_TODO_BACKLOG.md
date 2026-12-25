@@ -6917,7 +6917,24 @@ Claude-side witnesses also green (`test-ctx-hooks.sh`), pi side `test-core.mjs` 
 sentence: arm 7a goes RED.
 
 ## CTL-225 — `ctl compact`'s rotation swallows the STATE preamble; CTL-182 fixed this exact class on the SIBLING path and left it unfixed
-**status:** OPEN (live data loss; fix is small and needs no ruling) · **sev:** BLOCKER · **area:** writer persistence · **filed:** 2026-12-25 (design agent a2bebaff, verified by reading) · **fixed:** —
+**status:** FIXED + a BLOCKER follow-up FIXED (see F1 below) · **sev:** BLOCKER · **area:** writer persistence · **filed:** 2026-12-25 (design agent a2bebaff, verified by reading) · **fixed:** 2026-12-25
+
+**F1 — THE FIRST FIX SHIPPED A WORSE BUG, AND A FRESH REVIEW CAUGHT IT (2026-12-25).** The naive preamble
+carry (`preamble = merged[:starts[0]]`, then `merged = preamble + pointer_text + kept`) treated the PREVIOUS
+rotation's pointer line -- which sits ABOVE the first `## ` -- as preamble too, so every rotation STACKED one
+more pointer (+145 B/pass) and, because the candidate size test charged the carried block to every candidate,
+rotation eventually found nothing that fit, `rotated` flipped to 0 and the file grew without bound
+(reviewer-measured: 61 stacked pointers, 101,995 B against a 14,000 B cap at pass 99). **A one-rotation witness
+cannot see this** -- the pointer does not exist until AFTER the first rotation, which is exactly why CTL-225's
+own witness passed with the bug in place (DEC-007). THE FIX: strip the replaceable pointer block
+(`ROTATION_POINTER_RE.subn("")`, looping so a file already damaged recovers in one pass) before computing the
+preamble; `removed` now starts at `starts[0]` so the pointer is never archived. **Measured after the fix, 99
+rotations: exactly 1 pointer, rotation fires on every pass from the third, file pinned at 9,582 B.** The
+candidate walk starts at `index 1` (a guard, not load-bearing -- neutering it back to 0 does NOT reproduce the
+stall; the `subn` strip is the fix that does). Witness:
+`test_a_second_rotation_does_not_STACK_a_second_pointer` -- 20 passes, asserts EXACTLY ONE pointer, that
+rotation still fires late, and that the live file stays under cap at the END; NEUTERED (carry restored) ->
+`found 18` pointers, RED.
 
 **Mechanism (verified this turn).** `append_state_section` (`ctl-compact.py:1154`) does
 `removed = merged[:keep_from]` then `merged = pointer_text + kept`. `keep_from` is a `## ` heading offset, so
@@ -6949,7 +6966,49 @@ agent).
 to copy).
 
 ## CTL-223 — STATE ordering is INFERRED from heading dates; a file authored in mixed order fools the reader
-**status:** OPEN (design follow-up) · **sev:** medium · **area:** reader/writer contract · **filed:** 2026-12-25 (operator asked "can we fix this structurally? a DB?") · **fixed:** —
+**status:** FIXED (the `seq N` marker, 2026-12-25) · **sev:** medium · **area:** reader/writer contract · **filed:** 2026-12-25 (operator asked "can we fix this structurally? a DB?") · **fixed:** 2026-12-25
+
+**SHIPPED: the writer STAMPS ` seq N` (monotonic, appended to the heading line) and the reader serves the
+DECLARED order when it has one, falling back to the unchanged date heuristics when it does not.** This is the
+"one rule, stated in the data" step from below -- no DB needed. The marker is one integer in the existing
+heading (no new line, survives every markdown tool, greppable). Three findings from a fresh review, all FIXED:
+
+- **F2 — the WRITER stamp had NO witness.** Deleting the whole stamping block in `append_state_section` left
+  pytest 108 and `test-resume-read.sh` PASS, because the reader arms HAND-WROTE their own ` seq N` -- a reader
+  honouring a marker no writer emits is a feature that never fires (DEC-007). Witness:
+  `test_the_WRITER_stamps_a_monotonic_seq_on_every_section_it_writes` drives `append_state_section` ONLY and
+  reads the file back: every section carries a marker, the numbers strictly ascend and CONTINUE past a
+  hand-authored `seq 3`, and a re-stamp REPLACES rather than doubles. NEUTERED (stamp block deleted) -> RED.
+- **F3 — ONE marker must NOT flip a hand-curated file.** `/compact` stamps one section per run; with one
+  marker the ascending test was trivially true (no comparison ran), so ANY file compacted once answered
+  `tail`, bypassing the date heuristics and cutting the standing GOAL block (measured: core/rollback/wp-aio
+  `standing -> tail`, ciu/edge/platform/truenas `head -> tail` -- a parity clause-(ii) loss, since which end
+  is served depended on whether a tool had stamped a line). A direction is a claim about order BETWEEN
+  sections and ONE point cannot make it, so the marker now speaks only when `seq_count >= 2`; below that the
+  date heuristics answer unchanged. Witness: `ctl223_single_marker` in `test-resume-read.sh` -- a standing
+  fixture with EXACTLY ONE marker must still serve the standing block.
+- **F3b -- THE `>= 2` THRESHOLD ONLY DEFERRED IT; the real fix is PRECEDENCE (found by my own self-review of
+  F3).** `/compact` stamps one section per RUN, so after the SECOND compaction the markers ascend, the marker
+  branch fires and the file flips to `tail` again -- dropping the same standing block with no threshold left
+  to save it (measured on live text: `core`, `rollback`, `wp-aio` all `standing -> tail` at TWO markers). THE
+  FIX: standing detection is computed and RETURNED before the marker is consulted at all. A standing block is
+  the file stating its own shape, and the `standing` direction serves BOTH ends (head share + tail share),
+  which is correct for an ascending log, a descending one and a same-date one alike -- so it outranks any
+  declaration. Witness: `ctl223_single_marker_two_passes` (TWO ascending markers must still serve the
+  standing block AND the newest log end); NEUTERED (standing return removed, marker-first restored) -> RED,
+  and it ALSO reds the original CTL-156 standing arm, which is what proves the precedence is load-bearing.
+  Live files with NO markers are byte-identical to before (`ciu`/`edge`/`platform`/`truenas`/`assay` still
+  `head`, `harness-audit`/`agctl` still `tail`): the change is confined to files that carry markers.
+- **F5 — the ` seq N` marker broke `--move state:<heading>`.** `ctl-persistence.py` matched the heading TEXT
+  exactly, so an operator's `state:2026-11-01 old events` stopped resolving the moment a compaction stamped
+  the section -- an unadvertised interface change to a hand-typed selector. The marker is tool bookkeeping,
+  added after authoring, so it is stripped from BOTH sides before comparing (`STATE_SEQ_RE`, shared from
+  `ctl-compact.py`). Witness: `test_a_seq_stamped_heading_is_still_selectable_by_its_bare_text`; NEUTERED ->
+  `matched no '## ' section`, RED.
+- **F7 (PRE-EXISTING, fixed):** a file over the cap with NO `## ` heading made `starts[-1]` raise IndexError
+  -- the append crashed on a shape it was handed, when the cap is advisory and such a file must be written
+  anyway. Now `newest = starts[-1] if starts else len(merged)`: nothing to rotate, append stands, `rotated: 0`.
+  Witness: `test_a_sectionless_over_cap_state_is_written_NOT_a_crash`.
 
 **Mechanism (measured this turn).** `state_body_direction` (resume-read.sh) infers "which end is newest" from
 the DATE text of the first and last `## ` heading. That inference is fragile in exactly the ways a controller
