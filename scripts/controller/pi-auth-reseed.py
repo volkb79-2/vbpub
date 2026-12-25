@@ -6,7 +6,7 @@ is DELIBERATELY a separate file from the codex CLI copy in `~/.codex*`/auth.json
 it says so: sharing one file invites silent refresh-token clobbering. A `codex login` refreshes ONLY
 the codex copy, so after a login pi keeps its stale, expired token until it is re-seeded from it.
 
-Usage:  pi-auth-reseed.py --from-codex-home ~/.codex2 --pi-account github2 [--dry-run]
+Usage:  pi-auth-reseed.py --from-codex-home ~/.codex-github2 --pi-account github2 [--dry-run]
 
 Prints key presence and the derived expiry only. Never prints a token value. Refuses a non-chatgpt
 (API-key) source and an already-expired source token.
@@ -31,7 +31,7 @@ def jwt_claims(token: str) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--from-codex-home", required=True, help="e.g. ~/.codex2")
+    ap.add_argument("--from-codex-home", required=True, help="e.g. ~/.codex-github2")
     ap.add_argument("--pi-account", required=True, help="e.g. github2 -> ~/.pi-codex-github2")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()

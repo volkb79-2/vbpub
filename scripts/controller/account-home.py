@@ -2,7 +2,7 @@
 """Resolve an account label to its home directory, from the ONE account registry.
 
 Usage: account-home.py <harness:account> [registry]
-Example: account-home.py codex:github2   ->  /home/vscode/.codex2
+Example: account-home.py codex:github2   ->  /home/vscode/.codex-github2
 
 The registry is `model-defaults.json` beside this script (its `accounts` object).
 Exit 2 when the account is unknown or the registry is unreadable: a launcher must

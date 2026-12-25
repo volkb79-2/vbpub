@@ -94,7 +94,7 @@ AUTH_PATHS=(
   .env.ai .config/claude-od/settings.json
   .pi .pi/agent
 )
-AUTH_DIRS=(.pi-codex-volker .pi-codex-github2 .codex .codex2
+AUTH_DIRS=(.pi-codex-volker .pi-codex-github2 .codex .codex-github2
   .codex-opendesign-github2 .codex-opendesign-volker)
 
 sync_auth() { # $1 = overlay host dir
@@ -183,7 +183,7 @@ cmd_status() {
         "$(command -v claude || echo MISSING)" "$(command -v pi || echo MISSING)" "$(command -v codex || echo MISSING)"
       printf "  auth present:"
       for f in .claude/.credentials.json .claude.json .env.ai .pi/auth.json \
-               .pi-codex-volker/auth.json .codex/auth.json .codex2/auth.json; do
+               .pi-codex-volker/auth.json .codex-github2/auth.json .codex-volker/auth.json; do
         [[ -e $HOME/$f ]] && printf " %s" "$f"
       done
       printf "\n"' 2>&1 | grep -v '^lab:'

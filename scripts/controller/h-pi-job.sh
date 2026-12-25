@@ -1323,7 +1323,7 @@ case $route in
     od_start_kind=pinned
     ;;
   # An OpenAI ChatGPT *subscription* (the same logins the codex CLI keeps in
-  # ~/.codex and ~/.codex2) served through pi's built-in `openai-codex`
+  # ~/.codex-github2 and ~/.codex-volker) served through pi's built-in `openai-codex`
   # provider. Each subscription needs its OWN agent directory, because
   # auth.json is keyed by provider id and two logins for one provider cannot
   # coexist in one file; the directory is seeded once from the codex CLI's

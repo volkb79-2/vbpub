@@ -23,7 +23,7 @@ cat > "$REGISTRY" <<'JSON'
   "opendesign:github2": {"provider": "opendesign_github2", "home": "~/.pi-opendesign-github2"},
   "anthropic:subscription": {"provider": "anthropic", "home": "~/.claude"},
   "anthropic:logged-out": {"provider": "anthropic", "home": "~/.claude-logged-out"},
-  "codex:github2": {"provider": "openai-codex", "home": "~/.codex2"}
+  "codex:github2": {"provider": "openai-codex", "home": "~/.codex-github2"}
 }}
 JSON
 cat > "$BIN/claude" <<'CLAUDE'
@@ -224,7 +224,7 @@ if sys.argv[1:2] != ["--list"]:
     raise SystemExit(2)
 rows = [
     "anthropic:subscription\t\t",
-    "codex:github2\t\t~/.codex2",
+    "codex:github2\t\t~/.codex-github2",
     "opendesign:github2\topendesign_github2\t",
 ]
 extra = os.environ.get("FIXTURE_FOURTH_ROW", "")
@@ -246,7 +246,7 @@ spec.loader.exec_module(module)
 rows = module.account_labels(Path(sys.argv[2]), None)
 assert rows == [
     ("anthropic:subscription", "", ""),
-    ("codex:github2", "", "~/.codex2"),
+    ("codex:github2", "", "~/.codex-github2"),
     ("opendesign:github2", "opendesign_github2", ""),
 ], rows
 PY

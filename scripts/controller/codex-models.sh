@@ -6,7 +6,7 @@ set -u
 # default page; this prints the SLUG `-m` takes, the display name, the default reasoning
 # effort and the effort levels the model actually accepts.
 #
-# --home PATH   CODEX_HOME to ask (default $HOME/.codex2; the two homes are different
+# --home PATH   CODEX_HOME to ask (default $HOME/.codex-github2; the two homes are different
 #               ChatGPT accounts and their catalogs differ)
 # --json        one document on stdout: {"home":..., "models":[{id,displayName,...}]}
 # --efforts     also print each model's supported reasoning efforts
@@ -19,7 +19,7 @@ set -u
 # Exit codes: 0 the catalog was read; 2 bad arguments or no answer (server refused, auth
 # problem, or a codex without the experimental app-server); 3 the answer carried no
 # `model/list` result.
-home=${HOME}/.codex2
+home=${HOME}/.codex-github2
 json=0 efforts=0 defaults=0
 while (( $# )); do
   case $1 in
