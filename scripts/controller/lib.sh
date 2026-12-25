@@ -1184,7 +1184,7 @@ trailer_shape_from_model() {
     # `deepseek-v4.1-flash-eco` as the route's model (`agctl/src/agctl/routes.defaults.toml:42`) and
     # it is PI_MODEL's value in `.env.controller:51,121`, so it is the ESTATE DEFAULT. Refusing it
     # made the audit fail closed on the commonest run in the estate rather than on an unknown.
-    deepseek-v4.1-flash|deepseek-v4.1-flash-eco) printf 'deepseek' ;;
+    deepseek-v4.1-flash|deepseek-v4.1-flash-eco|deepseek-v4.1-flash-eco-1214) printf 'deepseek' ;;
     ''|unknown) return 1 ;;
     *) return 1 ;;
   esac

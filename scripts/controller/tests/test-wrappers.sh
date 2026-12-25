@@ -543,7 +543,12 @@ done
 [[ $(cat "$ROOT/controller/runs/od-alternation-4.route") == deepseek-github2 ]] || fail 'automatic DeepSeek selection must alternate back to github2'
 contains "$CODEX_LOG" "HOME=$VOLKER_HOME" 'volker route selects the volker Codex home'
 contains "$CODEX_LOG" "HOME=$GITHUB2_HOME" 'github2 route selects the github2 Codex home'
-contains "$CODEX_LOG" 'deepseek-v4.1-flash-eco' 'DeepSeek route uses the configured default model'
+# THE MODEL ID COMES FROM CONFIG (operator rule 2026-12-25), so the expectation is
+# read from `.env.controller` rather than restated: this arm proves the DeepSeek route
+# launches the CONFIGURED model, and it keeps proving that after a model rename.
+config_model=$(sed -n 's/^CODEX_OPENDESIGN_MODEL=//p' "$SCRIPT_DIR/../.env.controller")
+[[ -n $config_model ]] || fail 'CODEX_OPENDESIGN_MODEL is absent from .env.controller: the DeepSeek route has no model'
+contains "$CODEX_LOG" "$config_model" 'DeepSeek route uses the configured default model'
 contains "$CODEX_LOG" 'model_reasoning_effort="high"' 'DeepSeek route uses the high route default'
 for run in od-alternation-1 od-alternation-2 od-alternation-3 od-alternation-4; do
   contains "$ROOT/controller/runs/$run.done" 'EFFORT=high' \
