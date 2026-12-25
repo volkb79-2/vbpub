@@ -6312,7 +6312,14 @@ are absent.
 
 ---
 ## CTL-199 — pi cannot DERIVE a role; parity holds one way only (claude->pi is broken)
-**status:** open · **sev:** major · **area:** harness parity · **filed:** 2026-12-25 (harness-audit)
+**status:** FIXED `3f45be02c` · **sev:** major · **area:** harness parity · **filed:** 2026-12-25 (harness-audit)
+
+**FIXED 2026-12-25** — `createController` now derives the role through the SAME chain claude's
+`resolve_plan_role` uses (CTX_ROLE -> PI_CTL_NAME (vbpub- stripped) -> recorded
+`<state>/sessions/<id>/role` -> refuse), so a claude-started id resumes on pi identically. Witness
+`test-core` (48/0): pi starts with `PI_CTL_NAME=''` + only a recorded role and derives it; CTX_ROLE
+beats the record; no carrier throws; the arm was PROVEN to go red (47/1) when the recorded-role
+branch is neutered. Parity now holds BOTH ways for role DERIVATION.
 
 **Measured.** `scripts/controller/pi-ctl/core.mjs:364`:
 `const name = requireName(overrides.name ?? env.PI_CTL_NAME, "PI_CTL_NAME")` — **throws** when
