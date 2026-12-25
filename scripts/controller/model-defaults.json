@@ -15,7 +15,7 @@
    "gpt-6.1-sol": "medium"
   },
   "pi": {
-   "deepseek-v4.1-flash-eco": "high",
+   "deepseek-v4.1-flash-eco-1214": "high",
    "gemini-flash-latest": "high",
    "gemini-3.8-flash": "high"
   },
@@ -66,7 +66,7 @@
    "login": "opendesign-api-key",
    "provider": "opendesign",
    "env_key": "OPENDESIGN_API_KEY_GITHUB2",
-   "model": "deepseek-v4.1-flash-eco",
+   "model": "deepseek-v4.1-flash-eco-1214",
    "note": "OpenDesign route through codex's model_providers, not a ChatGPT login"
   },
   "codex:opendesign-volker": {
@@ -74,7 +74,7 @@
    "login": "opendesign-api-key",
    "provider": "opendesign",
    "env_key": "OPENDESIGN_API_KEY_VOLKER",
-   "model": "deepseek-v4.1-flash-eco",
+   "model": "deepseek-v4.1-flash-eco-1214",
    "note": "restricted account; do not assume the github2 model set"
   },
   "opendesign:github2": {
