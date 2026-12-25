@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import importlib.util
 import json
 import os
@@ -257,6 +258,94 @@ def _registered_row_dir(root: Path, role: str, directory: Path) -> Path:
     rule `session_dirs`/`resume-read.sh`'s `session_dir` apply, factored so a row can be tested while
     ITERATING (the last row wins in `session_dirs`, but `handoff_base` must scan EVERY row of a role)."""
     return directory if directory.is_absolute() else root / "sessions" / directory
+
+
+SESSION_FILES = ("STATE.md", "HANDOFF.md", "DECISIONS.md")
+
+
+def register_session(state_dir: Path, role: str, session_dir: Path) -> dict[str, Any]:
+    """Register a NEW session directory for `role` in `<root>/sessions/index.tsv` (CTL-227).
+
+    THE ONE WRITER of the ownership table (readers: session_dirs/role_base/handoff_base/_owns here,
+    resume-read.sh, ctx-hooks.py, ctl-session.py, core.mjs). The row is `role<TAB><leaf>` (relative
+    under `<root>/sessions/`, the shape every existing row uses).
+
+    THE ORDERING RULE: ONE ROW PER ROLE, NEWEST REGISTRATION WINS. `session_dirs` is last-row-wins
+    while `handoff_base` and resume-read take the FIRST row that holds the gated file -- with two
+    rows for one role those two rules split STATE and HANDOVER across two directories (the CTL-205
+    divergence). So a new registration REPLACES every existing row for the role with its own: all
+    readers then agree on ONE directory. Ownership only bites when the new directory holds the gated
+    file (role_base: STATE.md; handoff_base: HANDOFF.md), so the state the reader served BEFORE the
+    replacement (role_base / handoff_base) is SEEDED into the new directory when it holds nothing
+    yet; a directory that is not seeded stays unowned and falls back exactly as before (CTL-206).
+
+    Conditions (anything else is a no-op returning ok=False): a plain role name; an absolute
+    `session_dir` resolving to a DIRECT child of `<root>/sessions` (not the root, not deeper, not
+    through a symlink out). Atomic: temp file in `sessions/` + `os.replace`, serialized by an flock
+    on `sessions/.index.lock`. Idempotent: a second call for the same (role, leaf) rewrites nothing.
+    Never raises: fail-open with the reason on return, caller decides whether to log.
+    """
+    root = state_root(state_dir)
+    sessions = root / "sessions"
+    try:
+        if not ROLE_NAME_RE.fullmatch(role or ""):
+            return {"ok": False, "reason": f"role {role!r} is not a plain role name"}
+        candidate = Path(session_dir)
+        if not candidate.is_absolute():
+            return {"ok": False, "reason": f"session dir {session_dir} is not absolute"}
+        resolved = candidate.resolve()
+        if resolved.parent != sessions.resolve() or not resolved.is_dir():
+            return {"ok": False, "reason": f"{resolved} is not a direct child directory of {sessions}"}
+        leaf = resolved.name
+        index = sessions / "index.tsv"
+        # WHAT THE READER SERVES BEFORE THE REPLACEMENT, resolved while the old rows still stand.
+        old_state, _ = role_base(root, role)
+        old_handoff, _ = handoff_base(root, role)
+        seeded: list[str] = []
+        with open(sessions / ".index.lock", "a", encoding="utf-8") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            except OSError:
+                pass
+            try:
+                lines = index.read_text(encoding="utf-8").splitlines() if index.is_file() else []
+            except OSError:
+                lines = []
+            kept: list[str] = []
+            had_row = False
+            changed = False
+            for line in lines:
+                row_role, sep, directory = line.partition("\t")
+                if sep and row_role.strip() == role:
+                    had_row = True
+                    if directory.strip() == leaf:
+                        changed = True
+                    continue
+                kept.append(line)
+            sources = {"STATE.md": old_state, "HANDOFF.md": old_handoff, "DECISIONS.md": old_state}
+            for name in SESSION_FILES:
+                target = resolved / name
+                source = sources[name] / name
+                if target.exists() or source.resolve() == target.resolve():
+                    continue
+                try:
+                    if source.is_file():
+                        temporary = resolved / f".{name}.{os.getpid()}.seed"
+                        temporary.write_bytes(source.read_bytes())
+                        os.replace(temporary, target)
+                        seeded.append(name)
+                except OSError:
+                    pass
+            new_lines = kept + [f"{role}\t{leaf}"]
+            if changed and not seeded and new_lines == lines:
+                return {"ok": True, "changed": False, "role": role, "dir": leaf, "seeded": seeded}
+            temporary = sessions / f".index.{os.getpid()}.tmp"
+            temporary.write_text("".join(line + "\n" for line in new_lines), encoding="utf-8")
+            os.replace(temporary, index)
+        return {"ok": True, "changed": True, "role": role, "dir": leaf, "seeded": seeded,
+                "replaced": had_row}
+    except Exception as error:  # noqa: BLE001 - a registration is fail-open, never a session failure
+        return {"ok": False, "reason": f"{type(error).__name__}: {error}"}
 
 
 def _owns(root: Path, directory: Path, role: str) -> bool:
