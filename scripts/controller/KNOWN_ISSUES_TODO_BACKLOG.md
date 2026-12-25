@@ -7093,3 +7093,37 @@ value by refusing 7 fixtures that had modelled nonexistent homes.
 `harness-home-encodes-provider-account` (a HOME encodes (provider, account); the provider is declared by
 the registry, the home only supplies credentials), memory
 `new-validation-grep-the-variable-not-the-old-value` (this change's own costliest lesson).
+
+## CTL-227 — self-compact "did not work out of the box" for a `ctl -H claude start --new` session
+**status:** OPEN · **sev:** HIGH · **area:** controller self-compaction · **filed:** 2026-12-25 (operator, live session)
+
+**Report (operator, verbatim):** "i have started you with `scripts/controller/ctl -H claude start --account
+opendesign:volker --new --name vbpub-harness-audit --cwd /workspaces/vbpub` , apparently self-compact didnt
+work out of the box for you."
+
+**Measured on that session (`bc079ddf-...`, pane `%74`):** the pane exported `CTX_ROLE=harness-audit`
+(both carriers absent->derived), a new session dir `.controller-state/sessions/bc079ddf-.../` was created
+with only `briefs/ compact/ reviews/ role runs/` (NO STATE.md, not in `index.tsv`, which still names the
+PREVIOUS session `9dc103db-...` for `harness-audit`), and `$HOME/controller/compact-receipts/%74.json` DOES
+NOT EXIST (never written). The context hook DID emit its advisory reminders at 200k and 250k (seen in the
+transcript). Open question to measure: whether `ctl compact --self` actually refused here (no pane receipt,
+role/base resolution via the role dir vs. unregistered session dir) or whether the "out of the box" gap is
+that pressure reminders are advisory only until 300k and nothing auto-invokes the compact. CHECK: run the
+verb on a fresh-start session fixture and record its receipt; a self-compact that needs hand-held setup is
+the defect.
+
+**Related:** CTL-181 (`ctl compact --self` exists), AGC-37 (atomic `--spec`), the 200k/250k advisory ladder.
+
+## CTL-228 — the handover skill was loaded at 250k and 70 further tool calls ran before compacting
+**status:** OPEN · **sev:** MEDIUM · **area:** controller discipline / hook · **filed:** 2026-12-25 (operator)
+
+**Report (operator):** "and now you used (how many?) tool calls since you loaded the `controller-handover`
+skill. both are things [for] the backlog. and then self-compact"
+
+**Measured:** transcript tool_use index of the `Skill(controller-handover)` call = 191; total tool_use at
+filing = 262, so **70 tool calls** after loading the skill before the compaction call (the skill itself is
+counted at 191). The skill was loaded at the 250k reminder; the hook's next forced threshold is 300k, so
+~60 calls remained advisory-only. This is a MEASURED behaviour gap, not just discipline: after the skill is
+loaded the controller should compact AT ONCE -- either the hook should treat "handover skill loaded" as the
+boundary and force the compact, or the skill text should say "the NEXT tool call is the compact call".
+Witness: the 70-call count above.
