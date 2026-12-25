@@ -1099,6 +1099,16 @@ test("session-start PRIME context captures the first prompt once and survives re
 		assert.match(firstResult.message.content, new RegExp(`resume-read\\.sh\\s+${f.env.PI_CTL_NAME}`),
 			"the first command must name THIS session's role");
 		assert.match(firstResult.message.content, /ctl resume-prose/, "the prose step must be named too, so both harnesses get last-session prose");
+		// CTL-201, the PROSE LEG'S CONSTRAINTS: claude's ROLE_RULE says the prose leg is SUPPLEMENTARY --
+		// the STATE files win, and a prose/state DISAGREEMENT is the finding to report. pi named the verb
+		// but NOT these constraints, so a pi controller could treat prose as authoritative where claude
+		// would not. These are the parity pin (clause iv): dropping either constraint flips this RED.
+		assert.match(firstResult.message.content, /supplementary to the slices, never a replacement/,
+			"the prose leg is SUPPLEMENTARY at pi start, as at claude (CTL-201)");
+		assert.match(firstResult.message.content, /STATE files win/,
+			"state files win over prose at pi start, as at claude (CTL-201)");
+		assert.match(firstResult.message.content, /DISAGREE.*is the finding/i,
+			"a prose/state disagreement is the finding to report, at pi start too (CTL-201)");
 		// CTL-201, the OTHER DIRECTION: claude's SessionStart tells a NON-controller session not to act
 		// as one, and tells every session that a failed command's OWN error text names what is missing.
 		// pi gave NEITHER, so an implementer/reviewer started on pi could read the controller slices and

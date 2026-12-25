@@ -2096,9 +2096,16 @@ export function createController(pi, injected = {}, overrides = {}) {
 			"THE FIRST COMMAND IS ONE TOOL CALL THAT PRINTS YOUR SLICES (each under a header with its size and cap):",
 			`  scripts/controller/resume-read.sh ${name}`,
 			"Read the headers it prints -- they name the slice, its size and its cap; trust them over any list. " +
-				"Then run `scripts/controller/ctl resume-prose " + name + "` for the last session's own words " +
-				"(operator turns, interview answers, compaction summaries); if it REFUSES for a role with no " +
-				"recorded session id, skip it and continue from the files -- never guess an id.",
+				// HARNESS PARITY, clause (i) (CTL-201, operator 2026-12-24: "a pi session must be given identically,
+				// and the reverse"): claude's ROLE_RULE states the prose leg is SUPPLEMENTARY -- the STATE files win,
+				// and a prose/state DISAGREEMENT is the finding to report. pi named the verb but NOT these constraints,
+				// so a pi controller could treat the prose as authoritative where claude would not. Same facts, both
+				// harnesses; the witness in test-core.mjs goes RED if either constraint sentence is dropped.
+				"Then run `scripts/controller/ctl resume-prose " + name + "` for the last session's OWN WORDS " +
+				"(operator turns, interview answers, compaction summaries) -- supplementary to the slices, never a " +
+				"replacement: the STATE files win, and where prose and state DISAGREE that disagreement is the finding " +
+				"to report. If it REFUSES for a role with no recorded session id, SKIP the leg and continue from the " +
+				"files -- never guess an id.",
 			handoverPointer(),
 			// HARNESS PARITY, the OTHER DIRECTION (CTL-201): claude's SessionStart tells a non-controller
 			// session NOT to act as one, and tells every session that a failed command's OWN error text names

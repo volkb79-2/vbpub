@@ -178,17 +178,28 @@ def geometry(root: Path, role: str, session: str) -> dict[str, object]:
     """
     compact = shared_module()
     base, source = compact.compact_write_base(root, role)
-    # CTL_SESSION_DIR IS THE READER'S STRONGEST CARRIER AND MUST BE HONOURED FIRST (CTL-170).
-    # `resume-read.sh:159` returns it BEFORE the index, and `pi-ctl-launch.sh:312` exports it for
-    # every pi pane WITHOUT writing an index row -- so on a pi pane the report's base was the role
-    # directory while the reader opened the launcher's directory. `ctl-compact.py`'s docstring also
-    # names it ("may be the state root, a role directory or a session directory"). Honouring it here
-    # is what makes the report agree with the reader on every launch path, not just `index.tsv`.
+    # CTL_SESSION_DIR IS HONOURED ONLY WHEN IT BELONGS TO THIS ROLE (CTL-206, fourth consumer).
+    # This used to honour the export UNCONDITIONALLY (CTL-170), citing `resume-read.sh:159` returning
+    # it before the index -- but CTL-205/206 made the reader's `handoff_base` refuse an export that
+    # is NOT one of the role's own `sessions/index.tsv` rows, because `pi-ctl-launch.sh:340` exports
+    # a fresh, UNREGISTERED `.controller-state/sessions/<id>` on every pi pane. So an unconditional
+    # honour here made the REPORT name a foreign/stale export as the base while the READER opened the
+    # role's own file -- the exact CTL-206 leak, in the one consumer the CTL-206 commit missed
+    # (measured 2026-12-25: a fixture with an unregistered `sessions/ext-1234` export made the reader
+    # open `sessions/reg-5678/HANDOFF.md` #3 while `ctl-session --json` reported
+    # `state_base=.../sessions/ext-1234`). The ownership predicate is the SAME one rule the reader
+    # applies: an index row for this role resolving to this directory.
     override = (os.environ.get("CTL_SESSION_DIR") or "").strip()
     if override:
         candidate = Path(override).expanduser().absolute()
-        if candidate.is_dir():
-            base, source = candidate, "CTL_SESSION_DIR (the launcher's own directory)"
+        registered = compact.session_dirs(root).get(role)
+        if registered is not None and candidate.is_dir():
+            try:
+                owns = registered.resolve() == candidate.resolve()
+            except OSError:
+                owns = False
+            if owns:
+                base, source = candidate, "CTL_SESSION_DIR (registered for this role)"
     handoff_base = base
     if role == "main":
         directory = compact.session_dirs(root).get("main")
