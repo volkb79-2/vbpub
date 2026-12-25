@@ -7030,3 +7030,58 @@ mixed-order loss.
 `resume-read.sh` is correct for an append-only (chronological) file; if you PREPEND by hand you must keep the
 whole file newest-first. Mixing the two is the one shape the current heuristic cannot resolve -- and CTL-223 is
 the fix, not a doc note.
+
+## CTL-226 — the `.codex2` naming migration left every codex ROUTE default pointed at a home with NO auth; roles' own state still carried the dead path as live recipes
+**status:** FIXED · **sev:** HIGH · **area:** harness routing · **filed:** 2026-12-25 (found while reading the fail-loud pass) · **fixed:** 2026-12-25 (`9fadddef1`, `7a9440561`, `64c6d52a9`)
+
+**Mechanism (measured on this box before the fix).** The naming migration moved subscription auth OUT of
+`~/.codex` and `~/.codex2` into `~/.codex-volker` (accountId `b604c738`) and `~/.codex-github2`
+(accountId `76282a03`); `~/.codex` became the LOG/DATA holder and carries **no `auth.json`**. Verified:
+`auth.json` present in `.codex-volker`/`.codex-github2`, ABSENT in `.codex`/`.codex2`. But the ROUTE
+defaults were not updated and still named the authless homes, so on this box there was no live value
+anywhere that pointed a codex route at an authful home:
+
+- `h-codex-job.sh:282` (luna) `route_home=${CODEX_HOME_OVERRIDE:-${CODEX_HOME_LUNA:-"$HOME/.codex2"}}`
+- `h-codex-job.sh:288` (sol)  `route_home=${CODEX_HOME_OVERRIDE:-${CODEX_HOME_REVIEW:-"$HOME/.codex"}}`
+- `~/controller/.env.controller.local:41,43` set BOTH to `"$HOME/.codex2"` -- also authless.
+- `model-defaults.json` claimed entitlements (`gpt-6.2-sol` etc.) that no measured probe had confirmed.
+
+**Why it was silent.** Nothing CHECKED that `$route_home` exists or carries auth before
+`export CODEX_HOME=$route_home`. A launch into an authless home failed LATE and opaque (`not supported
+when using Codex with a ChatGPT account` is an AUTH-TYPE refusal, not an entitlement verdict -- memory
+`harness-home-encodes-provider-account`), so the operator saw a model "unavailable" rather than "this
+home has no auth".
+
+**FIX, as shipped (two parts, both landed).**
+1. **FAIL LOUD, at the point of resolution** (`9fadddef1`, `h-codex-job.sh`): before `export CODEX_HOME`,
+   a luna/sol route asserts the home is a directory AND carries `auth.json`, and refuses `rc=2` naming
+   the variable and the home. Measured: both failure shapes refuse; a real home does not. The guard
+   immediately EXPOSED five, then two more, fixtures that modelled homes they never created
+   (`test-wrappers.sh`, `test-codex-parity.sh`, `test-hardening-tools.sh`, `test-ctl-limits.sh`,
+   `test-ctl-new.sh`) -- all made realistic in `9fadddef1`/`7a9440561`.
+2. **Point the defaults at the account homes**: luna and sol both -> `~/.codex-github2` (the github2
+   subscription, which carries auth), `CODEX_HOME_LUNA`/`CODEX_HOME_REVIEW` in the live env repointed,
+   `~/.codex2` deleted outright (operator's call; 2.7 GB, 95%/38 G free after). `CODEX_SQLITE_HOME`
+   deliberately stays `~/.codex/sqlite-shared` for ALL routes -- session data is shared, only AUTH is
+   per account. `model-defaults.json` entitlements corrected to the MEASURED matrix (`gpt-6.2-sol` and
+   `gpt-6-sol` github2 ACCEPTED / volker REFUSED; `gpt-6-luna` both ACCEPTED).
+
+**THE SECOND SURFACE, and why it is part of this entry.** The dead path was not only in code: 31
+controller-state files carried `~/.codex2`. Graded by HOW each line is consumed (not by the string),
+only the live *recipe* files were hazards -- `CODEX_HOME_REVIEW=`/`CODEX_HOME_LUNA=` are READ by the
+wrapper and inherited as its input (a hard `exit 2`), and a direct `codex exec` bypasses the wrapper
+altogether; a bare `CODEX_HOME=` fed TO the wrapper is inert because the wrapper overrides it. Repointed:
+`cmru/STATE.md:143`, `hostobs/STATE.md:123`, `platform/HANDOFF.md:886,1038,1056,1142,1163` (5 edits, 3
+files, token only). Everything else -- archives, frozen decision logs, dated successor snapshots
+(verified OLDER than their role STATE, so not live), `edge/HANDOVER.md` (the reader calls it "legacy and
+unread"), `c5/HANDOFF.md` (not a readable role) -- stays as history. Record:
+`.controller-state/harness-audit/ROLE-STATE-MIGRATION.md`.
+
+**Witness:** a fixture home with NO `auth.json` must make the route resolution REFUSE naming the variable;
+a home WITH auth must launch. Both arms measured green under the guard; the guard itself proved its
+value by refusing 7 fixtures that had modelled nonexistent homes.
+
+**Related:** CTL-223 (the `seq` marker work landed on the same head), memory
+`harness-home-encodes-provider-account` (a HOME encodes (provider, account); the provider is declared by
+the registry, the home only supplies credentials), memory
+`new-validation-grep-the-variable-not-the-old-value` (this change's own costliest lesson).
