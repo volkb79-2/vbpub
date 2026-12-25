@@ -6341,27 +6341,49 @@ exists.
 **Related:** CTL-163 (the carrier), parity part 5 (`165adbb67`).
 
 ---
-## CTL-200 — the handover resolvers use two DIFFERENT rules; a non-SID index row re-opens the divergence
-**status:** open · **sev:** medium · **area:** harness parity · **filed:** 2026-12-25 (harness-audit)
+## CTL-200 — the handover resolves through THREE gates, not one; `main` is the outlier and a topic dir with HANDOFF-no-STATE diverges
+**status:** open · **sev:** medium · **area:** harness parity · **filed:** 2026-12-25 (harness-audit), re-measured 2026-12-25 (sharper)
 
-**Measured.** After `fe092d2ff`, claude's `resolve_handoff` reads `sessions/index.tsv` and resolves
-the row's directory (absolute, or relative under `sessions/`) when it holds a `HANDOFF.md`. pi's
-`handoverPointer` (`core.mjs:1980-1990`) does NOT read the index: it uses the `sessions/<CTL_SESSION_ID>/HANDOFF.md`
-NAMING convention then `<role>/HANDOFF.md`.
+**Measured (all three consumers, live tree 2026-12-25).** A role's session directory is chosen by a
+DIFFERENT predicate in three places:
+- claude `resolve_handoff` (`ctx-hooks.py`): session dir if a `index.tsv` row has `basename == session_id`
+  AND that dir holds a `HANDOFF.md`; else `<state>/<role>/HANDOFF.md`.
+- pi `handoverPointer` (`core.mjs:2000`): `sessions/<CTL_SESSION_ID>/HANDOFF.md` if it exists; else
+  `<state>/<role>/HANDOFF.md`. It does NOT read `index.tsv` at all (grep: 0 hits) -> sid-naming only.
+- reader `resume-read.sh`: **main** (line 528) uses the session dir iff it holds `HANDOFF.md`; **topic**
+  roles (line 569) use it iff it holds `STATE.md` — and `base` then feeds STATE, DECISIONS and HANDOFF
+  together.
 
-**Failing state.** For the COMMON estate shape (index dir name == session id, relative) the two now
-agree (verified). But an index row `role<TAB>/abs/outside/SID` (absolute) or a relative dir whose
-`.name` differs from the hook's session id -> claude resolves `/abs/outside/SID/HANDOFF.md`; pi
-resolves a non-existent path -> "NO HANDOVER YET". The divergence is RE-OPENED by any future index
-shape, because the two consumers use two different RULES (index-driven vs sid-naming), not one.
+Three predicates: {basename==sid & HANDOFF}, {sid-naming}, {STATE} (topics) / {HANDOFF} (main).
 
-**Fix.** One resolver, one rule: make `handoverPointer` read `sessions/index.tsv` (or share a helper).
-Witness: one fixture, three consumers (claude `resolve_handoff`, pi `handoverPointer`, reader
-`session_dir`) asserting ONE path for a relative AND an absolute row.
+**Live state today.** For `main` (session dir has HANDOFF=Y, STATE=N) ALL THREE agree on
+`sessions/01a264ab.../HANDOFF.md` (#95) — because main's reader branch is HANDOFF-gated like claude/pi.
+Every real TOPIC session dir today has STATE=Y (gate holds). So nothing is broken TODAY, but:
+- a TOPIC dir with HANDOFF=Y, STATE=N (the exact shape `main` already has) -> the reader falls to
+  `<role>/HANDOFF.md` (a file nobody writes) while claude reads the sid-named dir and pi reads its
+  sid-named dir; if the row's dir name != the session id, claude/pi ALSO split (see the index-shape case).
 
-**Related:** CTL-188/F2 (`fe092d2ff` fixed the behavioural case; this closes the structural gap).
+**Failing shapes (witnessable).** (1) index row `role<TAB>/abs/outside/SID` (absolute) or a relative
+dir whose `.name` != session id -> claude resolves that dir, pi resolves a nonexistent sid path -> "NO
+HANDOVER YET". (2) a topic session dir with HANDOFF and no STATE -> reader and claude/pi take different
+files. Both are parity breaks: the SAME role+session resolves differently by harness.
 
----
+**Fix (ONE rule for all consumers).** A registered session dir owns the handover iff its
+`HANDOFF.md` exists — the predicate claude, pi, and reader-main already share. Make (a) the reader's
+TOPIC HANDOVER slice select its dir by `HANDOFF.md` (keep STATE/DECISIONS `base` on STATE.md), and
+(b) `handoverPointer` read `sessions/index.tsv` like claude (so a non-sid / absolute row resolves the
+SAME dir), OR extract one shared resolver. Witness: ONE fixture with (relative sid row, absolute row,
+basename!=sid row, HANDOFF-no-STATE dir) asserting claude `resolve_handoff`, pi `handoverPointer`, and
+reader `session_dir` land on ONE path each.
+
+**Why filed not patched now.** (b) touches pi's launch-time block and the reader's slice logic; both
+need a single witness-first change (the goal demands the cross-harness test, not a byte patch), and the
+reader's TOPIC gate interacts with STATE/DECISIONS migration (a judgement call). Filed with the exact
+measurement so the operator/next session does it as ONE change with the three-consumer witness.
+
+**Related:** CTL-188/F2 (`fe092d2ff` aligned the behaviour; this closes the structural three-gate gap),
+CTL-201 (start-context asymmetry).
+
 ## CTL-201 — start-context asymmetry: claude and pi name DIFFERENT role-derivation and prose blocks
 **status:** open · **sev:** medium · **area:** harness parity · **filed:** 2026-12-25 (harness-audit)
 
