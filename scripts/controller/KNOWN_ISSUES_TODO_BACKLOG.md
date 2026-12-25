@@ -7065,6 +7065,14 @@ home has no auth".
    deliberately stays `~/.codex/sqlite-shared` for ALL routes -- session data is shared, only AUTH is
    per account. `model-defaults.json` entitlements corrected to the MEASURED matrix (`gpt-6.2-sol` and
    `gpt-6-sol` github2 ACCEPTED / volker REFUSED; `gpt-6-luna` both ACCEPTED).
+3. **A SHIPPED DEFAULT THE GUARD THEN REFUSED (missed by `9fadddef1`, fixed 2026-12-25).**
+   `scripts/controller/.env.controller.local.example:31` still shipped `CODEX_HOME_REVIEW="$HOME/.codex"`
+   -- the AUTHLESS log/data home. That is now a hard `exit 2` for every sol launch, so the example
+   every new host copies BROKE review mode. Repointed to `~/.codex-github2` with the reason inline.
+   The same sweep fixed two current-behaviour sentences in `README.md` that still named `~/.codex2`
+   (the luna table row and the interactive helper's forced `CODEX_HOME`). Found by a fresh review
+   AFTER this entry was filed FIXED -- the lesson is that "the code is fixed" is not "the shipped
+   defaults are"; grep the EXAMPLE files, not just the live ones.
 
 **THE SECOND SURFACE, and why it is part of this entry.** The dead path was not only in code: 31
 controller-state files carried `~/.codex2`. Graded by HOW each line is consumed (not by the string),
