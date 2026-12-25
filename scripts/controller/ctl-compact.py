@@ -914,12 +914,18 @@ def read_optional_element_text(path: str | None) -> str:
 # handover into a corrupted one, and a corrupted handover is read by a successor who has nothing
 # else. A section marker line is the whole format, so the body stays verbatim.
 SPEC_SECTIONS = ("HANDOVER", "GUIDANCE", "PROMPT", "STATE")
+# OPTIONAL markers: absent means untouched. DECISIONS lists decision ids (one per line, e.g.
+# DEC-010) that the same one call archives through `ctl decisions`'s own `archive_entry`
+# under the same claim; PLAN has no writer today and is NOT accepted here.
+SPEC_OPTIONAL_SECTIONS = ("DECISIONS",)
+SPEC_ALL_SECTIONS = SPEC_SECTIONS + SPEC_OPTIONAL_SECTIONS
+DECISION_ID_RE = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$")
 SPEC_MARKER = re.compile(r"^===\s*([A-Z]+)\s*===\s*$")
 
 
 def parse_spec(text: str) -> dict[str, str]:
-    """Split a payload document into its four sections. Refuses anything that is not exactly one
-    section per name, in the declared set, each with a body.
+    """Split a payload document into its four required sections (and optional DECISIONS). Refuses
+    anything that is not exactly one section per name, in the declared set, each with a body.
 
     Every ambiguity is an exit-2 refusal decided BEFORE a byte is written: a duplicated marker
     (two authorities for one element is the CTL-126 duplication hazard), an unknown marker, a
@@ -933,10 +939,10 @@ def parse_spec(text: str) -> dict[str, str]:
         match = SPEC_MARKER.match(line)
         if match:
             name = match.group(1)
-            if name not in SPEC_SECTIONS:
+            if name not in SPEC_ALL_SECTIONS:
                 raise Refusal(
                     f"--spec line {number}: unknown section '===' {name} '==='; "
-                    f"expected one of {', '.join(SPEC_SECTIONS)}"
+                    f"expected one of {', '.join(SPEC_ALL_SECTIONS)}"
                 )
             if name in sections or current == name:
                 raise Refusal(
@@ -1864,36 +1870,172 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     prompt_path = targets["prompt"]
     log_path = targets["log"]
 
+    # --pane IS READ FROM THE ENVIRONMENT, ON BOTH FORMS, AND ONLY WHEN THE CALLER GAVE NONE.
+    # argparse cannot see TMUX_PANE, so an unset `--pane` used to be a hard usage error; now that
+    # the pane is established by this verb (the gate below), the environment is the natural
+    # default it always was in practice, and an explicit `--pane` still wins so a test or a hook
+    # can name a pane without a live session. It is read ONCE, before anything is decided, so the
+    # fold and the gate cannot disagree about whether a pane exists.
+    if not args.pane:
+        args.pane = os.environ.get("TMUX_PANE", "")
+    no_resume = bool(getattr(args, "no_resume", False))
+    self_mode = bool(getattr(args, "self_mode", False))
+
+    # ── VALIDATE BEFORE FOLD (2026-12-25) ────────────────────────────────────────────────────────
+    #
+    # The caller's payload is parsed, validated and checked BEFORE the fold writes a byte. It used
+    # to sit AFTER the fold (so a BAD payload with `--self` rotated STATE first and then refused
+    # exit 2), on the reasoning that the content checks "needed the write targets"; they do not --
+    # the checks take the state dir, and every `--spec` refusal is decidable from the payload
+    # alone. A bad payload now leaves STATE/HANDOFF byte-identical: no archive, no backup, no
+    # rotation, no claim, and Popen is never reached.
+    #
+    # The ONE-CALL payload (AGC-37) is parsed BEFORE the pane preflight too: it is caller input, so
+    # every refusal it can raise (an unknown, duplicated or missing section) is decidable without a
+    # live tmux server. Deciding it after the preflight would make a correct payload with a busy
+    # pane report a pane failure when the payload was the thing that was wrong.
+    separate = (args.handover_block, args.guidance_text, args.prompt_text, args.state_text)
+    spec_sections: dict[str, str] | None = None
+    # The payload's SOURCE label when the four elements came from `--spec`: a payload is not an
+    # element ON DISK, so it is reported by source and bytes, never as a path (AGC-46).
+    spec_source: str | None = None
+    if args.spec:
+        if any(given is not None for given in separate):
+            raise Refusal(
+                "--spec cannot be combined with --handover-block/--guidance-text/--prompt-text/"
+                "--state-text; the payload is the ONLY authority for those four elements, and two "
+                "authorities for one element is how one of them silently wins"
+            )
+        spec_sections = read_spec(args.spec)
+        spec_source = "<stdin>" if args.spec == "-" else args.spec
+    elif any(given is None for given in (args.handover_block, args.prompt_text, args.state_text)):
+        # THREE are required, not four: --guidance-text is optional (AGC-39), and its absence is
+        # the bare `/compact`. Saying "all four" here would refuse the very form the ticket wants.
+        raise Refusal(
+            "give --spec PATH|- (one payload carrying every element), or ALL THREE of "
+            "--handover-block/--prompt-text/--state-text (--guidance-text is OPTIONAL: omit it for "
+            "a bare `/compact`); a partial call cannot produce a complete handover"
+        )
+
+    if spec_sections is not None:
+        # A section marker is a line; the body is everything after it, terminated by that same
+        # newline so the file form and the spec form produce the identical text.
+        block = spec_sections["HANDOVER"] + "\n"
+        guidance_text = spec_sections["GUIDANCE"] + "\n"
+        prompt_text = spec_sections["PROMPT"] + "\n"
+        section_text = spec_sections["STATE"] + "\n"
+        decisions_body: str | None = spec_sections.get("DECISIONS")
+    else:
+        block = handover_block.read_text(encoding="utf-8")
+        # Each *_text argument is a PATH whose CONTENT becomes the element (measured defect
+        # 2026-12-14: the first version wrote the path string itself, so the guidance was 19 bytes
+        # of filename and the successor was compacted on nothing).
+        guidance_text = read_optional_element_text(args.guidance_text)
+        prompt_text = read_element_text(args.prompt_text)
+        section_text = read_element_text(args.state_text)
+        decisions_body = None
+    if not block.strip():
+        raise Refusal(f"{spec_source or handover_block} is empty; a handover block with nothing in "
+                      "it is not a block")
+    # GUIDANCE IS OPTIONAL (AGC-39): absent or empty means a BARE `/compact`. The hook re-primes
+    # the session already, so a guidance is normally a hand-typed copy of facts it delivers, typed
+    # from the context the compaction exists to relieve. `guidance_mode` records which form this
+    # run typed, so a reader can tell rather than infer. THE RESUME PROMPT IS NOT OPTIONAL: it is
+    # a different mechanism (sent after the compact settles) and it is what stops a session from
+    # idling at an empty prompt; dropping it would be a regression, not a cleanup.
+    guidance_mode = "bare" if not guidance_text.strip() else "typed"
+    if not prompt_text.strip():
+        raise Refusal(f"the resume prompt is empty; a compacted session would never "
+                      "be re-primed")
+    if not section_text.strip():
+        raise Refusal(f"the STATE section is empty; nothing would be recorded")
+
+    # OPTIONAL === DECISIONS === section: decision ids to archive through `ctl decisions`'s own
+    # archive_entry logic, ALL-OR-NOTHING under the same claim as the other writes. An absent
+    # marker leaves DECISIONS.md untouched. Each non-blank line is one id (DEC-010).
+    decision_ids: list[str] = []
+    if decisions_body is not None:
+        for number, raw in enumerate(decisions_body.splitlines(), start=1):
+            candidate = raw.strip()
+            if not candidate:
+                continue
+            if not DECISION_ID_RE.fullmatch(candidate):
+                raise Refusal(
+                    f"--spec line === DECISIONS === + {number}: {candidate!r} is not a decision id "
+                    "(expected one per line, e.g. DEC-010)")
+            if candidate in decision_ids:
+                raise Refusal(
+                    f"=== DECISIONS === line {number}: {candidate} appears twice; one payload "
+                    "cannot archive the same entry twice")
+            decision_ids.append(candidate)
+        # An EMPTY === DECISIONS === body is the normal template shape (nothing to archive): it
+        # leaves DECISIONS.md untouched, exactly like an absent marker.
+
+    # Step 1b: every CONTENT refusal is decided here, BEFORE the first write (and before the fold).
+    # A refusal after the writes is a partial run: the handoff gains a block and STATE gains a
+    # section that the caller was told did not happen, and the next attempt is then refused by the
+    # block number it wrote. A BARE run has no guidance text, and check_texts refuses an empty
+    # element by design (it guards the three that MUST carry content). So the guidance is included
+    # only when one was supplied: in bare mode there is nothing to check, and nothing to collide
+    # with the prompt.
+    texts = {"handover block": block, "resume prompt": prompt_text, "STATE section": section_text}
+    if guidance_mode == "typed":
+        texts["guidance"] = guidance_text
+    # CTL-165: the bases come from the state dir the caller NAMED, never from the cwd this
+    # process happens to hold, so `ctl compact` behaves the same from the repo root and from
+    # `scripts/controller/`.
+    check_texts(texts, prompt_text, bases=referenced_path_bases(state_dir))
+
+    # WHICH ROLE'S READ will print these files decides every EFFECTIVE cap (AGC-71/T1): `main`
+    # prints seven slices, a topic nine plus the decision file when it exists. `--role` wins;
+    # otherwise `derive_role` names its source in the receipt, so a caller can see whether the
+    # geometry it is reading describes the reader that will actually open these files.
+    # ONE DERIVATION, ONE SPELLING (CTL-164): the role and its base were resolved together above,
+    # so this reuses them rather than re-deriving -- a second `derive_role` here is how the
+    # decisions file drifted from the files the same call wrote.
+    role, role_source = write_role, write_role_source
+    decisions_path = write_base / "DECISIONS.md"
+    decisions_archive_path = write_base / "DECISIONS-archive.md"
+    has_decisions = os.path.exists(decisions_path)
+
+    # Validate the requested decision archives BEFORE the fold and before any write: a non-retire
+    # entry, an unknown id or a last-entry archive refuses HERE with DECISIONS.md byte-identical
+    # and STATE not yet rotated. Planning is read-only; the plan is recomputed under the claim.
+    if decision_ids:
+        decisions_module().plan_archive_entries(
+            decisions_path, decisions_archive_path, decision_ids)
+
+    # Step 1aa: THE HELPER IS A DECIDABLE PRECONDITION, SO IT IS DECIDED BEFORE THE FIRST WRITE
+    # (AGC-62b). It used to be checked immediately before `Popen`, i.e. AFTER the fold and the
+    # element writes: a run could write files and then refuse because the helper was missing,
+    # telling the caller nothing had landed. Every check DECIDABLE without touching the state dir
+    # precedes the fold now, so a missing helper leaves STATE/HANDOFF byte-identical. A
+    # `--no-resume` run launches nothing, so it neither requires nor checks the helper.
+    helper = compaction_helper()
+    if not no_resume and not helper.is_file():
+        # EXIT 2, NOT 4: exit 4 is documented as "every file was written but the helper could not
+        # be launched". A refusal here wrote NOTHING, so returning 4 would say the opposite.
+        raise Refusal(f"the compaction helper is missing: {helper}; nothing was written")
+
     # ── CTL-175 item 4, STEP 1: THE FOLD ─────────────────────────────────────────────────────────
     #
-    # WHY ROTATION IS STEP ONE. The design's order is rotate -> preflight -> `/compact` -> resume
-    # prompt, and rotation is the half that needs NO PANE. Putting it after the preflight would mean
-    # the one step a pane-less session CAN have is the step its missing pane cancels -- and that
-    # session is exactly the one whose successor has no pane to lean on either. So the fold runs
-    # first, and the pane is established immediately afterwards; `no_pane_message` is that refusal.
+    # WHY ROTATION IS BEFORE PREFLIGHT. The design's order is rotate -> preflight -> `/compact` ->
+    # resume prompt, and rotation is the half that needs NO PANE. Putting it after the preflight
+    # would mean the one step a pane-less session CAN have is the step its missing pane cancels --
+    # and that session is exactly the one whose successor has no pane to lean on either.
     #
     # A PANE-LESS `--self` CALL THEREFORE ASKS FOR SOMETHING UNREACHABLE, and the two facts are kept
     # apart on purpose: the fold HAPPENED (it is the half the design says must complete), and the
     # harness compaction DID NOT (it is the half that cannot). Reporting one word for both is how a
     # successor is told "it failed" about work that is on disk.
     #
-    # WHERE IT SITS, HONESTLY: before the caller-content refusals below, because those need the
-    # `--spec` parse, which needs the write targets the append will use. So a BAD PAYLOAD WITH
-    # `--self` FOLDS FIRST and then refuses (exit 2) with the fold's three paths named in the
-    # refusal. That is acceptable only because a rotation is a COPY-before-DELETE sequence: the
-    # backup is the prior file's exact text, the archive receives the removed sections' exact text,
-    # and the live file keeps everything `--keep`ed -- no version of this failure loses bytes. It is
-    # called out here rather than left for a caller to discover.
-    # --pane IS READ FROM THE ENVIRONMENT, ON BOTH FORMS, AND ONLY WHEN THE CALLER GAVE NONE.
-    # argparse cannot see TMUX_PANE, so an unset `--pane` used to be a hard usage error; now that
-    # the pane is established by this verb (the gate below), the environment is the natural
-    # default it always was in practice, and an explicit `--pane` still wins so a test or a hook
-    # can name a pane without a live session. It is read ONCE, before the fold, so the fold and
-    # the gate cannot disagree about whether a pane exists.
-    if not args.pane:
-        args.pane = os.environ.get("TMUX_PANE", "")
+    # VALIDATE BEFORE FOLD (2026-12-25): the payload's parse, its required sections, its content
+    # checks, the optional DECISIONS ids and the helper's existence are ALL decided above, BEFORE
+    # this block writes anything. A bad payload no longer folds first: STATE/HANDOFF stay
+    # byte-identical, no archive or backup is written, and no claim is taken. (The former order
+    # folded and then refused, which was lossless but not one transaction.)
     fold: dict[str, Any] | None = None
-    if getattr(args, "self_mode", False):
+    if self_mode:
         if not args.keep:
             # THE FOLD'S OWN PRECONDITION, decided before it touches anything: rotating with no
             # --keep is this verb choosing to drop everything, which the operator forbade.
@@ -1961,64 +2103,6 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
             "pointer": "the live file now carries the rotation pointer line naming the archive",
         }
 
-    # The ONE-CALL payload (AGC-37) is parsed BEFORE the pane preflight: it is caller input, so
-    # every refusal it can raise (an unknown, duplicated or missing section) is decidable without a
-    # live tmux server. Deciding it after the preflight would make a correct payload with a busy
-    # pane report a pane failure when the payload was the thing that was wrong.
-    separate = (args.handover_block, args.guidance_text, args.prompt_text, args.state_text)
-    spec_sections: dict[str, str] | None = None
-    # The payload's SOURCE label when the four elements came from `--spec`: a payload is not an
-    # element ON DISK, so it is reported by source and bytes, never as a path (AGC-46).
-    spec_source: str | None = None
-    if args.spec:
-        if any(given is not None for given in separate):
-            raise Refusal(
-                "--spec cannot be combined with --handover-block/--guidance-text/--prompt-text/"
-                "--state-text; the payload is the ONLY authority for those four elements, and two "
-                "authorities for one element is how one of them silently wins"
-            )
-        spec_sections = read_spec(args.spec)
-        spec_source = "<stdin>" if args.spec == "-" else args.spec
-    elif any(given is None for given in (args.handover_block, args.prompt_text, args.state_text)):
-        # THREE are required, not four: --guidance-text is optional (AGC-39), and its absence is
-        # the bare `/compact`. Saying "all four" here would refuse the very form the ticket wants.
-        raise Refusal(
-            "give --spec PATH|- (one payload carrying every element), or ALL THREE of "
-            "--handover-block/--prompt-text/--state-text (--guidance-text is OPTIONAL: omit it for "
-            "a bare `/compact`); a partial call cannot produce a complete handover"
-        )
-
-    if spec_sections is not None:
-        # A section marker is a line; the body is everything after it, terminated by that same
-        # newline so the file form and the spec form produce the identical text.
-        block = spec_sections["HANDOVER"] + "\n"
-        guidance_text = spec_sections["GUIDANCE"] + "\n"
-        prompt_text = spec_sections["PROMPT"] + "\n"
-        section_text = spec_sections["STATE"] + "\n"
-    else:
-        block = handover_block.read_text(encoding="utf-8")
-        # Each *_text argument is a PATH whose CONTENT becomes the element (measured defect
-        # 2026-12-14: the first version wrote the path string itself, so the guidance was 19 bytes
-        # of filename and the successor was compacted on nothing).
-        guidance_text = read_optional_element_text(args.guidance_text)
-        prompt_text = read_element_text(args.prompt_text)
-        section_text = read_element_text(args.state_text)
-    if not block.strip():
-        raise Refusal(f"{spec_source or handover_block} is empty; a handover block with nothing in "
-                      "it is not a block")
-    # GUIDANCE IS OPTIONAL (AGC-39): absent or empty means a BARE `/compact`. The hook re-primes
-    # the session already, so a guidance is normally a hand-typed copy of facts it delivers, typed
-    # from the context the compaction exists to relieve. `guidance_mode` records which form this
-    # run typed, so a reader can tell rather than infer. THE RESUME PROMPT IS NOT OPTIONAL: it is
-    # a different mechanism (sent after the compact settles) and it is what stops a session from
-    # idling at an empty prompt; dropping it would be a regression, not a cleanup.
-    guidance_mode = "bare" if not guidance_text.strip() else "typed"
-    if not prompt_text.strip():
-        raise Refusal(f"the resume prompt is empty; a compacted session would never "
-                      "be re-primed")
-    if not section_text.strip():
-        raise Refusal(f"the STATE section is empty; nothing would be recorded")
-
     # The pane is preflighted AFTER the bundle above, and that order is load-bearing: every refusal
     # above is about CALLER CONTENT, so it must not depend on a live tmux server. A busy pane used
     # to mask an empty section, and the caller was told to wait on tmux when the payload was wrong.
@@ -2027,49 +2111,16 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     # "no pane in this environment" from "the caller typed `--pane ''`", and `preflight`'s first act
     # is `pane.startswith("%")` on a str -- an empty pane reaches a `''.startswith` true-or-refuse
     # judgement whose message ('not a tmux pane id') is TRUE but useless to the session that has no
-    # pane at all. The refusal built above names the successor path. This gate therefore applies to
-    # BOTH forms: `--self` is only where the pane is read from the environment and where a fold may
+    # pane at all. The refusal built above names the successor path. This gate applies to BOTH
+    # forms: `--self` is only where the pane is read from the environment and where a fold may
     # already have landed, never where the precondition is dropped. (CTL-175 item 4.)
-    if not args.pane:
-        raise Refusal(no_pane_message(fold), exit_code=3)
-    facts = preflight(args.pane)
-
-    # Step 1aa: THE HELPER IS A DECIDABLE PRECONDITION, SO IT IS DECIDED BEFORE THE FIRST WRITE
-    # (AGC-62b). It used to be checked immediately before `Popen`, i.e. AFTER the guidance and the
-    # resume prompt had been written: a run could write both files and then refuse because the
-    # helper was missing, telling the caller nothing had landed. The invariant is not "the launch is
-    # last" (Popen was already last) -- it is that every check DECIDABLE without touching the state
-    # dir precedes the first write, and only a non-decidable failure may follow one. `helper.is_file()`
-    # is decidable here, so it belongs here. The `except OSError` around `Popen` stays where it is:
-    # that failure genuinely cannot be pre-decided, and it already says the files landed (exit 3).
-    helper = compaction_helper()
-    if not helper.is_file():
-        # EXIT 2, NOT 4, and that is the point of moving this: exit 4 is documented as "every file
-        # was written but the helper could not be launched". A refusal here wrote NOTHING, so
-        # returning 4 would tell the caller the opposite of what happened -- the same class of
-        # wrong message this ticket is about, one level up.
-        # ON THE `--self` PATH THE FOLD HAS ALREADY WRITTEN THREE FILES, so the blanket
-        # "nothing was written" is a lie there (CTL-182, F4 -- the reviewer reproduced it: the
-        # message said nothing was written while STATE.md on disk had been rotated). Every post-fold
-        # refusal is built from the `fold` object, exactly as `no_pane_message` already is.
-        raise Refusal(f"the compaction helper is missing: {helper}; "
-                      + (f"the FOLD has already landed (see --self's fold in a receipt), but NOTHING "
-                         f"ELSE was written and nothing was typed" if fold is not None
-                         else "nothing was written"))
-
-    # Step 1b: every CONTENT refusal is decided here, BEFORE the first write. A refusal after the
-    # writes is a partial run: the handoff gains a block and STATE gains a section that the caller
-    # was told did not happen, and the next attempt is then refused by the block number it wrote.
-    # A BARE run has no guidance text, and check_texts refuses an empty element by design (it
-    # guards the three that MUST carry content). So the guidance is included only when one was
-    # supplied: in bare mode there is nothing to check, and nothing to collide with the prompt.
-    texts = {"handover block": block, "resume prompt": prompt_text, "STATE section": section_text}
-    if guidance_mode == "typed":
-        texts["guidance"] = guidance_text
-    # CTL-165: the bases come from the state dir the caller NAMED, never from the cwd this
-    # process happens to hold, so `ctl compact` behaves the same from the repo root and from
-    # `scripts/controller/`.
-    check_texts(texts, prompt_text, bases=referenced_path_bases(state_dir))
+    # `--no-resume` LAUNCHES NOTHING AND TYPES NOTHING: no pane is needed and the gate (and the
+    # preflight, which needs a live tmux server) is skipped entirely.
+    facts: dict[str, Any] | None = None
+    if not no_resume:
+        if not args.pane:
+            raise Refusal(no_pane_message(fold), exit_code=3)
+        facts = preflight(args.pane)
 
     # Step 2: PLAN every element and decide every remaining refusal BEFORE the first byte changes (A5).
     # The HANDOFF block number, the STATE cap and its rotation are all decidable from the inputs plus
@@ -2083,25 +2134,21 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     # file, while the claim exists to stop a second PLANNER from reading a tree this run is halfway
     # through applying. A refusal inside this block raises through `finally`, so the claim is gone
     # and the state dir is exactly as it was -- the retry then finds the same block number free.
-    # WHICH ROLE'S READ will print these files decides every EFFECTIVE cap (AGC-71/T1): `main`
-    # prints seven slices, a topic nine plus the decision file when it exists. `--role` wins;
-    # otherwise `derive_role` names its source in the receipt, so a caller can see whether the
-    # geometry it is reading describes the reader that will actually open these files.
-    # ONE DERIVATION, ONE SPELLING (CTL-164): the role and its base were resolved together above,
-    # so this reuses them rather than re-deriving -- a second `derive_role` here is how the
-    # decisions file drifted from the files the same call wrote.
-    role, role_source = write_role, write_role_source
-    decisions_path = write_base / "DECISIONS.md"
-    has_decisions = os.path.exists(decisions_path)
-
     # THE CLAIM IS TAKEN ON THE DIRECTORY BEING APPLIED, not on `--state-dir`: a session directory
     # is a separate tree, so two compactions aimed at one session were serialized by nothing while
     # each held a claim in a different directory. `ctl persistence` already claims `base`.
+    decisions_archived: list[dict[str, Any]] = []
     with claimed(write_base):
         handover = prepend_handover_block(handoff, block, write=False, role=role,
                                           has_decisions=has_decisions)
         state_result = append_state_section(state, section_text, archive, decisions_path,
                                             write=False, rotate=fold is None)
+        # The optional DECISIONS ids are re-planned UNDER the claim (so the plan is against the
+        # tree this run holds) before anything is written: a refusal there leaves the tree as found.
+        archive_plan = None
+        if decision_ids:
+            archive_plan = decisions_module().plan_archive_entries(
+                decisions_path, decisions_archive_path, decision_ids)
         # THE CAP IS ADVISORY AND THESE TWO REFUSALS ARE GONE (AGC-71/T2, operator 2026-12-18).
         # Until this unit `ctl compact` turned an over-cap block or STATE into exit 2, i.e. it left a
         # controller UNABLE TO KEEP ITS OWN HISTORY over a number the operator explicitly made
@@ -2124,6 +2171,10 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
         handover = prepend_handover_block(handoff, block, role=role, has_decisions=has_decisions)
         state_result = append_state_section(state, section_text, archive, decisions_path,
                                             rotate=fold is None)
+        # The optional DECISIONS archives, applied after every validation and BEFORE the element
+        # files: archive first, then the live decision file (ctl-decisions' own write order).
+        if archive_plan is not None:
+            decisions_archived = decisions_module().apply_archive_entries(archive_plan)
         # A BARE run writes no guidance file at all: the helper is told, by the EMPTY path, to type
         # `/compact` and nothing after it. Writing an empty file would work too, but it leaves a
         # nothing-file on disk that a later reader would have to interpret.
@@ -2181,26 +2232,56 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     # The helper's EXISTENCE was decided in step 1aa, before the first write (AGC-62b), so there is
     # no post-write refusal here any more: what remains is the launch itself, and its only failure
     # mode (`OSError` below) is one that genuinely cannot be pre-decided.
+    # `--no-resume` LAUNCHES NOTHING: the same writes (handover block, STATE section, guidance,
+    # prompt, receipt, optional DECISIONS archive) land, no helper is started, nothing is typed,
+    # and no pane is needed. The resume prompt file is the recovery an operator can paste later.
     log = log_path
     environment = dict(os.environ)
     environment["COMPACT_RESUME_SESSION_ID"] = args.session_id or environment.get(
         "CLAUDE_CODE_SESSION_ID", ""
     )
-    # An EMPTY guidance argument is what selects the bare `/compact` in the helper (AGC-39).
-    guidance_arg = str(guidance) if guidance_mode == "typed" else ''
-    command = [str(helper), args.pane, guidance_arg, str(prompt_path), str(log)]
-    try:
-        process = subprocess.Popen(
-            command,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-            env=environment,
-        )
-    except OSError as error:
-        raise Refusal(f"cannot launch {helper}: {error}; the files are written and are the recovery",
-                      exit_code=4)
-    launched_at = now_utc()   # ONE clock reading: three calls could straddle a second boundary
+    process = None
+    command: list[str] = []
+    if not no_resume:
+        # An EMPTY guidance argument is what selects the bare `/compact` in the helper (AGC-39).
+        guidance_arg = str(guidance) if guidance_mode == "typed" else ''
+        command = [str(helper), args.pane, guidance_arg, str(prompt_path), str(log)]
+        try:
+            process = subprocess.Popen(
+                command,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                env=environment,
+            )
+        except OSError as error:
+            raise Refusal(f"cannot launch {helper}: {error}; the files are written and are the recovery",
+                          exit_code=4)
+    launched_at = now_utc() if process is not None else None   # ONE clock reading
+
+    if no_resume:
+        receipts = {
+            "launch": None,
+            "restart": {"confirmed": None,
+                        "reason": "--no-resume: nothing was launched, so no harness compaction "
+                                  "was started and no SessionStart(compact) receipt is expected"},
+            "prompt": {"submitted": None,
+                       "reason": "--no-resume: the resume prompt was written to disk and NOT typed"},
+        }
+        next_step = ("--no-resume: files written and NOTHING launched or typed; paste the prompt "
+                     "file when reopening, or run resume-read.sh <role> in a fresh session")
+    else:
+        receipts = {
+            "launch": {"at": launched_at, "pid": process.pid, "log": str(log)},
+            "restart": {"confirmed": None,
+                        "reason": "the helper has not reported a SessionStart(compact) receipt; "
+                                  "watch helper.log and this run's own pane"},
+            "prompt": {"submitted": None,
+                       "reason": "sent only after the helper observes the restart receipt"},
+        }
+        next_step = ("the helper waits for the pane to be idle, types /compact <guidance>, waits "
+                     "for the receipt bound to the session id, then types the resume prompt; "
+                     "watch the log")
 
     return {
         "schema": "agctl-compact/1",
@@ -2215,14 +2296,7 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
         # receipt (the SessionStart(compact) marker bound to the session id), which this verb never
         # sees — so it is `None` here by construction, not by omission.
         "launched_at": launched_at,
-        "receipts": {
-            "launch": {"at": launched_at, "pid": process.pid, "log": str(log)},
-            "restart": {"confirmed": None,
-                        "reason": "the helper has not reported a SessionStart(compact) receipt; "
-                                  "watch helper.log and this run's own pane"},
-            "prompt": {"submitted": None,
-                       "reason": "sent only after the helper observes the restart receipt"},
-        },
+        "receipts": receipts,
         # Kept for the existing readers and for the launch-time meaning they already give it.
         "completed_at": launched_at,
         "pane": facts,
@@ -2249,16 +2323,19 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
         # truncated, so what leaves the file has to be chosen at the moment the session still knows
         # what retired — which is this one. `ctl decisions archive <ID>` performs the choice.
         "decision_dispositions": decision_report,
+        # Decision entries archived by this run's optional === DECISIONS === payload section (one
+        # per requested id, in request order); empty when the marker was absent.
+        "decisions_archived": decisions_archived,
         # The read geometry (AGC-71): the caps a successor's read ACTUALLY applies, per file. The
         # summary names the files past their effective cap and the ones INSIDE their declared cap
         # but OUTSIDE the effective one - the silent-invisibility case `within_cap` used to certify
         # as fine. Nothing here refuses a write.
         "read_geometry": read_geometry_report,
-        "helper": {"script": str(helper), "pid": process.pid, "log": str(log),
-                   "command": command},
+        "helper": ({"script": str(helper), "pid": process.pid, "log": str(log),
+                    "command": command} if process is not None else None),
+        "no_resume": no_resume,
         "session_id": environment["COMPACT_RESUME_SESSION_ID"] or None,
-        "next": "the helper waits for the pane to be idle, types /compact <guidance>, waits for the "
-                "receipt bound to the session id, then types the resume prompt; watch the log",
+        "next": next_step,
     }
 
 
@@ -2279,7 +2356,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help=("the Claude Code pane this session runs in (TMUX_PANE, or --self to "
                               "read it from the environment). REQUIRED in practice: with no pane "
                               "this verb refuses (exit 3) and points at ctl state rotate + "
-                              "resume-read.sh, which need no pane"))
+                              "resume-read.sh, which need no pane. NOT required with --no-resume"))
     parser.add_argument("--state-dir", required=True, metavar="DIR",
                         help="the controller state directory holding the files below")
     parser.add_argument("--handoff", default="HANDOFF.md", metavar="NAME",
@@ -2297,8 +2374,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--spec", metavar="PATH",
                         help="ONE payload document carrying all four elements, section-delimited "
                              "(=== HANDOVER === / === GUIDANCE === / === PROMPT === / "
-                             "=== STATE ===); '-' reads STDIN. This is the ONLY form that is "
-                             "atomic against auto-compaction, so it is the form to use")
+                             "=== STATE ===, plus OPTIONAL === DECISIONS === listing decision ids "
+                             "to archive, one per line); '-' reads STDIN. This is the ONLY form "
+                             "that is atomic against auto-compaction, so it is the form to use")
     parser.add_argument("--handover-block", metavar="PATH",
                         help="a file holding the '## RESUME HERE #N' block to prepend "
                              "(four-file form; refused together with --spec). WRITE IT "
@@ -2333,10 +2411,12 @@ def build_parser() -> argparse.ArgumentParser:
     # `--self` is not a second verb: it is this one, told that the caller is the session being
     # compacted and that the FOLD comes first. Without `--self` nothing below changes.
     parser.add_argument("--self", action="store_true", dest="self_mode",
-                        help=("self-compaction: ROTATE the state first, keeping only --keep, then "
-                              "persist the new section and compact. Reads --pane from TMUX_PANE. "
-                              "With no pane it REFUSES AUDIBLY (exit 3) after the rotation, naming "
-                              "the successor path -- it never does half and reports success"))
+                        help=("self-compaction: VALIDATE the payload first, then ROTATE the state, "
+                              "keeping only --keep, then persist the new section and compact. Reads "
+                              "--pane from TMUX_PANE. With no pane it REFUSES AUDIBLY (exit 3) after "
+                              "the rotation, naming the successor path -- it never does half and "
+                              "reports success; a BAD payload refuses BEFORE the fold, leaving "
+                              "STATE/HANDOFF byte-identical"))
     parser.add_argument("--keep", action="append", default=[], metavar="SELECTOR",
                         help=("(--self only) a STATE section that SURVIVES the fold verbatim, and is "
                               "never rotated out by the append half either (CTL-182); "
@@ -2344,6 +2424,14 @@ def build_parser() -> argparse.ArgumentParser:
                               "verb never chooses what stays"))
     parser.add_argument("--first", action="append", default=[], metavar="SELECTOR",
                         help="(--self only) hoist a kept section to the top of the rotated STATE")
+    parser.add_argument("--no-resume", action="store_true", dest="no_resume",
+                        help=("save WITHOUT resuming: run the same fold (with --self), validation "
+                              "and writes (HANDOFF block, STATE section, guidance/prompt files, "
+                              "optional DECISIONS archive, receipt) but launch NO helper, type NO "
+                              "/compact and send NO resume prompt. Needs no --pane (the pane gate "
+                              "and preflight are skipped); the receipt has launch: null and "
+                              "no_resume: true. Later resume: paste the prompt file or run "
+                              "resume-read.sh <role> in a fresh session"))
     return parser
 
 

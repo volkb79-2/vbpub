@@ -55,7 +55,7 @@ records and state. The verbs you will actually use:
 |---|---|---|
 | your slices after a restart | `resume-read.sh <role>` | one call; sized; read-only |
 | gate a commit | `remote-gate.sh <host> <project-dir> <lane> <sha>` | **read `result.json`'s `verdict`**, never the exit code; a PASS is worthless without `binding: verified` and `killed==reported` |
-| compact yourself at a boundary | `ctl compact --pane $TMUX_PANE --state-dir <dir> --guidance <name> --prompt <name> --spec -` | ONE call, payload on STDIN; it preflights the pane and launches the helper itself |
+| compact yourself at a boundary | `ctl compact --self --pane $TMUX_PANE --state-dir <dir> --role <role> --keep 'marker-prefix:## <heading>' --guidance <name> --prompt <name> --spec -` | ONE call, payload on STDIN; it validates the payload first, folds STATE keeping only `--keep`, preflights the pane and launches the helper itself; add `--no-resume` to save everything without resuming (no pane needed) |
 | rotate/prune state | `ctl state prune` (see its warning: it does NOT archive — CTL-133) | copy the file first |
 | occupancy of a host | `remote-gate.sh status --occupancy [host-alias]` (read-only; takes and drops each fork lock) | a wall clock cannot witness a held lock |
 | doctor for the kit | `ctl-doctor.sh` | reports what is running or absent |
@@ -154,7 +154,7 @@ states a gap you must know before planning pi work: agctl's CODE supports `pi` o
 - **Auto-compaction is DISABLED in this estate** (operator 2026-12-18: auto-compact is not the
   right approach; we want self-compaction). Nothing will compact you with no turn. **Compacting
   at a boundary is therefore a HABIT you must keep**, not a safety net you can rely on.
-- The supported self-compaction is the ONE `ctl compact … --spec -` call above. The fallback
+- The supported self-compaction is the ONE `ctl compact --self --keep … --spec -` call above (`--no-resume` saves without resuming). The fallback
   (`compact-resume.sh`, launched DETACHED with `setsid`) is only for a pane where the verb
   cannot run.
 - Re-arm a Monitor before you wait on anything; a monitor EXPIRING is not a failure.
