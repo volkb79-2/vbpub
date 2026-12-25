@@ -168,13 +168,50 @@ def resolve(root: Path, args: argparse.Namespace) -> tuple[str, str]:
     return "", "none"
 
 
+def handoff_base_for(root: Path, role: str, base: Path) -> Path:
+    """The directory whose HANDOFF.md `resume-read.sh:handoff_base` will print (CTL-212).
+
+    THE STATE BASE AND THE HANDOVER BASE ARE DIFFERENT PREDICATES (CTL-205 split them): `state_base`
+    (`ctl-compact.role_base`) is STATE.md-gated -- a session dir owns it only when it holds a STATE.md --
+    while the reader's `handoff_base` (`resume-read.sh:208`) is HANDOFF.md-gated and falls back to
+    `<root>/<role>`. This report used to set `handoff_base = base` for every role and re-derive it ONLY
+    for `main`, so for any role whose registered row holds a HANDOFF but not a STATE (main's OWN live
+    shape: `sessions/01a264ab STATE=N HANDOFF=Y`), `ctl session` said the handover was absent while the
+    reader printed it -- and the onboarding skill tells the model to trust `ctl session` for that
+    (`controller-onboarding/SKILL.md` "the reader decides ... ctl session prints that decision").
+    ONE RULE FOR EVERY ROLE, `main` INCLUDED (CTL-163/CTL-188), mirroring the reader's precedence:
+    an explicit `RESUME_HANDOFF_DIR` that holds a HANDOFF.md, else the role's first registered index row
+    that holds one, else `<root>/<role>` (or `base`'s own dir when `base` is already that role dir and
+    holds the file).
+    """
+    explicit = (os.environ.get("RESUME_HANDOFF_DIR") or "").strip()
+    if explicit:
+        candidate = Path(explicit).expanduser().absolute()
+        if (candidate / "HANDOFF.md").is_file():
+            return candidate
+    try:
+        rows = (root / "sessions" / "index.tsv").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        rows = []
+    for line in rows:
+        reg_role, sep, directory = line.partition("\t")
+        if not sep or reg_role.strip() != role or not directory.strip():
+            continue
+        candidate = Path(directory.strip())
+        if not candidate.is_absolute():
+            candidate = root / "sessions" / directory.strip()
+        if (candidate / "HANDOFF.md").is_file():
+            return candidate
+    # the reader's unconditioned last resort is the role's own directory (resume-read.sh:233)
+    return root / role
+
+
 def geometry(root: Path, role: str, session: str) -> dict[str, object]:
     """What the READER will open for this role, taken from the reader's own rule.
 
-    `state_base` and its source come from `ctl-compact.py:compact_write_base` (THE ONE RULE, CTL-164).
-    For `main` the reader additionally prefers a session dir's HANDOFF even when it has no STATE.md
-    (`resume-read.sh:468-470`), so main's handover base is computed the same way here: the reader's
-    `session_dir main` when that directory holds a HANDOFF.md, else `<root>/main`.
+    `state_base` and its source come from `ctl-compact.py:compact_write_base` (THE ONE RULE, CTL-164);
+    the HANDOVER base comes from `handoff_base_for` (CTL-212), which mirrors `resume-read.sh:handoff_base`
+    rather than reusing the STATE.md-gated `state_base` -- the two are different predicates (CTL-205).
     """
     compact = shared_module()
     base, source = compact.compact_write_base(root, role)
@@ -200,11 +237,7 @@ def geometry(root: Path, role: str, session: str) -> dict[str, object]:
                 owns = False
             if owns:
                 base, source = candidate, "CTL_SESSION_DIR (registered for this role)"
-    handoff_base = base
-    if role == "main":
-        directory = compact.session_dirs(root).get("main")
-        if directory is not None and (directory / "HANDOFF.md").exists():
-            handoff_base = directory
+    handoff_base = handoff_base_for(root, role, base)
     plan = plan_path(root, role)
     # ONE PRIME RULE FOR EVERY ROLE, `main` INCLUDED (CTL-188). The reader serves
     # `<root>/<role>/PRIME.md` and falls back to `$state/$PROGRAM/PRIME-<role>.md`; it NEVER serves a
@@ -240,7 +273,7 @@ def describe(root: Path, role: str, how: str, geo: dict[str, object], session: s
     base = geo["state_base"]
     rows = [f"role: {role} (from {how})"]
     rows.append(f"state base: {base}  <- {geo['state_base_source']}"
-                + ("" if geo["handoff_base"] == base else f"; handover from {geo['handoff_base']} (main's rule)"))
+                + ("" if geo["handoff_base"] == base else f"; handover from {geo['handoff_base']} (the READER's HANDOFF rule)"))
     rows.append(f"STATE: {'present' if geo['state_present'] else 'MISSING'} at {base}/STATE.md")
     if geo["decisions_present"]:
         rows.append(f"DECISIONS: {(base / 'DECISIONS.md').stat().st_size} B at {base}/DECISIONS.md")
