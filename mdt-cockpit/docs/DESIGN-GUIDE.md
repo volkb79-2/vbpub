@@ -450,7 +450,7 @@ Two consequences, and both are why `claude-od` is a launcher rather than a confi
   `history.jsonl`, `skills`, `plugins`, `settings.json` and `.claude.json`, and anything missed
   among them silently splits state — the failure mode that a shared store simply does not have.
 - **Route facts live in a settings file, the secret does not.** The base URL, the pinned model id
-  and the compaction window are shipping facts, so they live in
+  and the auto-compact switch are shipping facts, so they live in
   `customization/claude-od.d/settings.json` and are installed image-wide; the key stays in
   `~/.env.ai` and only the selected account's key is exported. `.env.ai` is not sourced into the
   caller's shell, so no other key from it reaches the process.
@@ -459,10 +459,10 @@ The base URL follows the protocol family, not the harness. The gateway serves Op
 and Anthropic at the host root, and Claude Code appends `/v1/messages` itself, so a `/v1` base
 asks for `/v1/v1/messages` and the gateway's 404 arrives as "the selected model may not exist".
 That message names everything except the cause, so the launcher refuses a `/v1` base by name
-instead of passing it through. The compaction window is set for the same reason: Claude Code
-assumes a 1M-token window for a model it does not recognize, while the gateway's budget for these
-models is 328000. 300000, not the budget itself: a trigger AT the ceiling would let the
-summarising request be the one that overflows.
+instead of passing it through. Auto-compaction is disabled (`autoCompactEnabled: false`) and no
+`autoCompactWindow` value is shipped (operator decision 2026-12-25): the estate compacts by a
+written handover at a boundary, not by a summariser fired between tool calls; the gateway's
+budget for these models is 328000, and a session that ignores the ladder reaches that ceiling.
 
 The model is pinned with `ANTHROPIC_MODEL` to the route's own id, which is why the printed name
 and the id actually answered for are the same one. The Anthropic tier aliases are retired: they

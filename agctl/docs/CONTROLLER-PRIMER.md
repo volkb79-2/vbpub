@@ -150,7 +150,8 @@ states a gap you must know before planning pi work: agctl's CODE supports `pi` o
 ## 5. Your context is the resource that runs out first
 
 - Watch the `[context]` notes on your tool results. The estate's ladder advises a voluntary
-  stop from 200k and FORCES one at 300k (a PreToolUse deny after a 5-call grace).
+  stop from 200k and FORCES one at 300k (a PreToolUse deny after a 15-call grace, plus a
+  Stop `decision:block` backstop when a turn ends at or above 300k).
 - **Auto-compaction is DISABLED in this estate** (operator 2026-12-18: auto-compact is not the
   right approach; we want self-compaction). Nothing will compact you with no turn. **Compacting
   at a boundary is therefore a HABIT you must keep**, not a safety net you can rely on.

@@ -390,9 +390,9 @@ proxies that get mistaken for the truth (a container's `Up` clock, assay's progr
 heartbeat, a remote run's frozen `heartbeat`, a lane summary line, a `head -N`
 listing) and the rule behind them — a LABEL or a NAME is not a BEHAVIOUR, so find
 the claim in the layer that OWNS it before repeating it**, and — for the
-session itself — **which of the three context numbers is actually yours**: the
-`autoCompactWindow` the harness reads at process start, the 200k/250k/300k
-pressure ladder that does *not* read it, and the pi yield thresholds. Read it
+session itself — **which of the three context numbers is actually yours**: the provider's
+328k window (auto-compact is disabled, so no harness `autoCompactWindow` is set or read), the
+200k/250k/300k pressure ladder that does *not* read it, and the pi yield thresholds. Read it
 before your first tool call in a gate or a pi-run role: it exists so an agent
 does not spend its first twenty calls deriving them.
 
@@ -803,11 +803,14 @@ It does not stand still in anticipation of a compaction — neither an automatic
 operator's `/compact`. Below 200k a pressure note is a "persist at the next semantic boundary
 and CONTINUE" note. From 200k the ladder below asks it to reach a voluntary stop for
 compaction at a good compaction point and to hand it to `ctl compact --spec` as ONE call: 200k
-INFORM, 250k URGE. From 300k the yield is FORCED: 5 more tool calls pass, then `pre-tool-use`
+INFORM, 250k URGE. From 300k the yield is FORCED: 15 more tool calls pass, then `pre-tool-use`
 DENIES every call except the handover (writes under the state directory, `plan.yaml`, the hook's
 `scratchpad_dir`; reads of the state dir, `plan.yaml` and `scripts/controller/`; the
 `controller-handover` skill), that ONE `ctl compact` call, and one bare launch of the checkout's
-own `compact-resume.sh` (the FALLBACK, where the verb cannot run).
+own `compact-resume.sh` (the FALLBACK, where the verb cannot run). The Stop hook is the
+mechanical backstop at the same 300k: when a top-level controller's turn ends there it returns
+`{"decision":"block","reason":...}` naming the ONE `ctl compact --self … --spec -` call (once
+per fill band; suppressed while `stop_hook_active` is true).
 The deny reason carries a copy-paste template; the guidance and prompt files go under the
 state directory. (This rule exists because a controller read "stop at a semantic boundary" as
 an instruction to stand still until the operator compacted, and lost hours in which work was
@@ -964,18 +967,23 @@ The hook (`scripts/controller/hooks/ctx-hooks.py`) sends one wording per role (a
 subagent has `agent_id` in the hook input, and `CTX_HOOK_ROLE=agent|controller` overrides the
 detection for a spawned top-level session). The thresholds are named values, no ceiling and no
 `autoCompactWindow` enters them (operator 2026-11-24; the 500k/650k tiers are gone): controller
-`CTX_INFORM_AT` 200k, `CTX_URGE_AT` 250k, `CTX_FORCE_AT` 300k with `CTX_FORCE_GRACE` 5 tool calls;
+`CTX_INFORM_AT` 200k, `CTX_URGE_AT` 250k, `CTX_FORCE_AT` 300k with `CTX_FORCE_GRACE` 15 tool calls
+(`controller.force_grace_calls`, raised 2026-12-25, DEC-015);
 agent `CTX_SOFT_AGENT` 200k:
 
 - **Controller / interactive session**: at 200k INFORM: reach a voluntary stop for compaction at
   the next semantic boundary (a good compaction point): draft the handover (controller-handover
   skill), sync the plan, hand all four elements to `ctl compact --spec` in ONE call (see
   "Successor restart" above) and end the turn. At 250k the same reminder, with a stronger
-  urge. At 300k the yield is FORCED: after a grace of `CTX_FORCE_GRACE` (5) more tool calls a
+  urge. At 300k the yield is FORCED: after a grace of `CTX_FORCE_GRACE` (15) more tool calls a
   PreToolUse hook DENIES every tool call except the handover itself (Write/Edit of a file under
   `.controller-state/`, `plan.yaml`, Read under the state dir and `scripts/controller/`, the
   `controller-handover` skill, ONE `ctl compact` call, and a Bash call that is only the launch of
   `compact-resume.sh`/`clear-resume.sh` as the FALLBACK), until the context is below 300k again.
+  Auto-compaction is DISABLED in every harness config (DEC-015), so the ladder is the only stop;
+  a Stop hook `decision:block` at >= 300k is the mechanical backstop at the end of a turn (once
+  per fill band; a session that ignores the ladder reaches the provider's context error at the
+  328k window).
   The deny message prints that ONE-call template. The
   controller decides how its agents are guided.
 - **Agent session**: marker only below its soft threshold. From it, follow the dispatch brief's

@@ -121,8 +121,6 @@ def test_every_closed_vocabulary_value_a_consumer_types_is_documented() -> None:
 # smoke lane. Each one names the failure it prevents, and each fails on the pre-CTL-122
 # file (the aliases were present, the pin absent, and the window was a bare literal 200000).
 OD_SETTINGS = "customization/claude-od.d/settings.json"
-# The gateway's real budget for these models (pi/agent/models.json, both OD providers).
-ROUTE_BUDGET = 328000
 # Tier words the launcher refuses on --model; the settings must not reintroduce them either.
 RETIRED_TIER_ALIASES = (
     "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
@@ -141,23 +139,29 @@ def test_the_od_settings_pin_one_real_model_id_and_keep_no_tier_alias() -> None:
         assert alias not in env, f"{OD_SETTINGS} still maps {alias}: tier words are retired (CTL-122)"
 
 
-def test_the_od_compaction_window_sits_below_the_route_budget() -> None:
+def test_the_od_settings_disable_auto_compaction_and_carry_no_window_literal() -> None:
+    """DEC-015 (operator 2026-12-25): auto-compact is disabled in every harness config and no
+    harness settings file carries an autoCompactWindow value. With auto-compaction off the
+    controller ladder is the stop, so a shipped template must say `autoCompactEnabled: false`
+    and must not carry a window number (the old 300000 was a trigger value for auto-compact).
+    The harness guide must state the same: auto-compact disabled, no window literal."""
     document = json.loads(_read(OD_SETTINGS))
-    window = document.get("autoCompactWindow")
-    assert isinstance(window, int), f"{OD_SETTINGS} must set an integer autoCompactWindow, not {window!r}"
-    assert window < ROUTE_BUDGET, (
-        f"autoCompactWindow {window} is not BELOW the route budget {ROUTE_BUDGET}: "
-        "the summarising request itself would be over the ceiling"
+    assert document.get("autoCompactEnabled") is False, (
+        f"{OD_SETTINGS} must set autoCompactEnabled to false (DEC-015, operator 2026-12-25)"
     )
-    # Claude Code assumes a 1M window for an id it does not know; anything near 1000000 is
-    # the harness's guess leaking into the shipped default rather than a measured budget.
-    assert window < 1_000_000
-    # DEC-006: a shipped default that disagrees with the number the docs state is worse than
-    # none. The harness guide carries the explanation, so it must name THIS number.
+    assert "autoCompactWindow" not in document, (
+        f"{OD_SETTINGS} still carries autoCompactWindow {document.get('autoCompactWindow')!r}: "
+        "auto-compact is disabled and no window number belongs in harness settings (DEC-015)"
+    )
+    assert "autoCompactWindow" not in json.dumps(document.get("env", {})), (
+        f"{OD_SETTINGS} carries an autoCompactWindow in its env block"
+    )
     guide = _read("docs/AI-HARNESSES.md")
-    assert f"`autoCompactWindow` to {window}" in guide, (
-        f"{OD_SETTINGS} ships autoCompactWindow {window}, but docs/AI-HARNESSES.md does not "
-        f"state that number — the shipped default and the documented one must be one number"
+    assert "autoCompactEnabled" in guide and "false" in guide, (
+        "docs/AI-HARNESSES.md must state that auto-compaction is disabled"
+    )
+    assert "300000" not in guide.split("## Claude Code", 1)[-1].split("## Codex", 1)[0], (
+        "docs/AI-HARNESSES.md (Claude Code section) still states a window literal"
     )
 
 

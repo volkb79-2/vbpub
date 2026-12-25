@@ -1869,8 +1869,12 @@ printf '%s' '<hook JSON>' | scripts/controller/hooks/ctx-hooks.py pre-compact \
 ```
 
 Subcommands: `statusline`, `post-tool-use`, `pre-compact`, `session-start`,
-`stop` (the same five words as the retired untracked `.controller-state/hooks/ctx.py`) and
-`pre-tool-use` (the forced yield at 300k: 5 grace calls, then a deny that still allows the
+`stop` (the same five words as the retired untracked `.controller-state/hooks/ctx.py`; for a
+top-level controller at fill >= `CTX_FORCE_AT` (300k) the Stop hook is also the mechanical
+backstop — `{"decision":"block","reason":...}` naming `ctl compact --self … --spec -`,
+once per fill band, suppressed when the input's `stop_hook_active` is true; otherwise the
+plain `{"systemMessage":...}` marker) and
+`pre-tool-use` (the forced yield at 300k: 15 grace calls, then a deny that still allows the
 handover writes (under the state directory, this role's OWN derived plan file, chosen by
 `ctx-hooks.py plan-path <role>` -- AGC-43; the hook's `scratchpad_dir`), the
 reads those edits need (the state directory, that role's plan file, `scripts/controller/` -- the harness
@@ -1955,8 +1959,9 @@ counts "calls to the 300k forced yield" (no ceiling, no `autoCompactWindow`). A
 controller below 200k is told to persist and plan a voluntary stop; at 200k
 (`CTX_INFORM_AT`) and 250k (`CTX_URGE_AT`) to write the handover and launch
 `compact-resume.sh` detached; from 300k (`CTX_FORCE_AT`) `pre-tool-use` denies every
-call after `CTX_FORCE_GRACE` (5) tool calls except the handover writes and that
-launch. An agent (`CTX_SOFT_AGENT`, default 200000)
+call after `CTX_FORCE_GRACE` (15) tool calls except the handover writes and that
+launch, and `stop` emits `{"decision":"block",...}` at the same 300k when a turn ends
+(once per fill band). An agent (`CTX_SOFT_AGENT`, default 200000)
 gets the marker only until its threshold, then finish-or-PARTIAL. A controller
 past 200k with a HANDOFF.md older than 15 minutes also gets a stale-state
 warning, and `session-start` prints a role rule (main controller, sub-controller
