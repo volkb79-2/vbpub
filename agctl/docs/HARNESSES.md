@@ -53,12 +53,13 @@ validation and does not change those launchers or the shipped default route.
 | capability | Claude Code | pi | evidence |
 |---|---|---|---|
 | a live context gauge | harness `[context]` notes driven by the ladder | the same notes, from a pi extension | `ctx-hooks.py`, `pi-ctx-note-extension.js` |
-| **a compaction THRESHOLD it honours** | **NONE** — the ladder's first advice is `inform_tokens` **200k**, and no Claude-side file reads `compact_at_tokens` | `compact_at_tokens` **150k** via `pi-ctl` | `pi-ctl/core.mjs:47,394`; `grep` finds no other consumer |
-| self-compaction | the agent calls `ctl compact` at a boundary (ONE call, `--spec -`) | **the harness does it itself** at turn end | `pi-ctl/core.mjs:2044` `triggerSelfCompaction` on `pi.on("agent_end")` `:2300` |
+| **a compaction THRESHOLD it honours** | **NONE** — the ladder's first advice is `inform_tokens` **200k**, and no Claude-side file reads `compact_at_tokens` | `compact_at_tokens` **150k** via `pi-ctl` | `pi-ctl/core.mjs:62,484`; `grep` finds no other consumer |
+| self-compaction | the agent calls `ctl compact` at a boundary (ONE call, `--spec -`) | **the harness does it itself** at turn end | `pi-ctl/core.mjs:2451` `triggerSelfCompaction` on `pi.on("agent_end")` `:2708` |
 | voluntary yield | n/a — a controller compacts, it does not yield | the YIELD block + priming brief (`/E-021/`) | `implementer-yield-block.md` |
-| **harness AUTO-compaction** | **exists**: `autoCompactEnabled` (default true) + `autoCompactWindow`; **disabled in this estate 2026-12-18**, see §3 | its own `compactAt`, above | harness strings: "autoCompactEnabled setting + DISABLE_AUTO_COMPACT / DISABLE_COMPACT env" |
+| **harness AUTO-compaction** | **exists**: `autoCompactEnabled` (default true) + `autoCompactWindow`; **disabled in this estate 2026-12-18, restated 2026-12-25 (DEC-015)**, see §3 | its own `compactAt`, above | harness strings: "autoCompactEnabled setting + DISABLE_AUTO_COMPACT / DISABLE_COMPACT env" |
 | **harness IDLE compaction** | **exists** (`idleCompaction`, default true) and fires at the WINDOW after **cache expiry**, never on opportunity | n/a | strings `tengu_idle_compact_fired`, `compacted_after_cache_expiry`; two real cases measured in `.claude/projects/` with NO user turn, ~3300 s and ~3107 s after turn end |
 | measured auto-compact trigger | preTokens **266,691-267,825** on a 300k window (~33k summary buffer); 580 boundaries, NONE below it | — | transcript scan 2026-12-18 |
+| **mechanical backstop at the limit** | **BUILT**: `stop` mode emits `{"decision":"block","reason":...}` naming `ctl compact --self … --spec -` when a top-level controller's turn ends at fill >= `force_tokens` (300k): once per fill band, suppressed by `stop_hook_active: true`, fail open (pre-tool-use deny after the 15-call grace remains the in-turn stop) | **TO BE BUILT**: pi `tool_call` block after the grace (the controller pi-ctl has no ladder today; only the headless `pi-ctx-extension.js` blocks) | `ctx-hooks.py` `stop` mode / `stop_block_decision`; DEC-015 |
 | can an OUTSIDE process compact it? | no CLI subcommand; two routes only: `claude -p --resume <id> "/compact …"` (idle session), or type `/compact` into the pane | `ctx.compact()` in-process | `claude --help` Commands list |
 
 **The three numbers, never to be collapsed:** `compact_at_tokens` **150k** is pi's; the Claude
@@ -66,7 +67,7 @@ ladder first advises a stop at `inform_tokens` **200k**; the harness acts by its
 WINDOW (~267k effective here, and that is now DISABLED — §3). Policy says 150k, Claude hears
 200k, and the harness previously acted at 267k.
 
-## 3. Auto-compaction is DISABLED in this estate (operator decision 2026-12-18)
+## 3. Auto-compaction is DISABLED in this estate (operator decision 2026-12-18; restated 2026-12-25, DEC-015)
 
 **Decision, verbatim:** "auto-compact is not the right approach. and we should remove the
 auto-compaction window for that model. (a) actually it is larger, (b) does it bring
@@ -86,33 +87,42 @@ Three reasons, each checked:
   between two tool calls is exactly the hazard `AGC-37`/`AGC-46` closed by making the handover
   and the launch ONE call.
 
-**What was changed (2026-12-18), in `~/.claude/settings.json`:**
+**What was changed (2026-12-18), in `~/.claude/settings.json` — and restated 2026-12-25 (DEC-015, operator):**
 - `autoCompactEnabled = false` — the model-INDEPENDENT switch (harness strings: "Whether
   auto-compact is enabled on the worker (autoCompactEnabled setting + DISABLE_AUTO_COMPACT /
   DISABLE_COMPACT env; DISABLE_COMPACT also disables manual /compact)"). This is the switch
   that actually turns it off; removing a window alone does not.
 - the per-model `modelSettings.deepseek-v4.1-flash-eco-1214.autoCompactWindow` was REMOVED (it held
-  a pinned 300 000).
-- the top-level `autoCompactWindow: 800000` was KEPT: it is the general default for every
-  OTHER model, and removing it would leave those models on the harness default rather than on
-  a stated value.
+  a pinned 300 000). **It was re-added TEMP as a manual workaround (400000, above the 328k
+  window; operator 2026-12-25: "setting 400.000 was just a temp manual workaround to prohibit
+  unwanted auto-compact") and is REMOVED again** under DEC-015.
+- the top-level `autoCompactWindow: 800000` is REMOVED too (2026-12-25, DEC-015): auto-compact
+  is disabled in every harness config and no `autoCompactWindow` value belongs in harness
+  settings. The shipped `mdt-cockpit/customization/claude-od.d/settings.json` carries
+  `autoCompactEnabled: false` and no window; the manual-setup guide is
+  `mdt-cockpit/docs/AI-HARNESSES.md` § "Disable auto-compact in each harness" (Claude Code
+  settings, Pi `compaction.enabled: false`, Codex UNVERIFIED).
+- pi: `~/.pi/agent/settings.json` `"compaction": { "enabled": false }` (2026-12-25, DEC-015);
+  manual `/compact` still works.
 
 **Two consequences that must be stated, not discovered later:**
 1. **Settings are read at process START** (`docs/AGENT-FACTS.md` §0 has the `stat`/`ps`
-   verification recipe). The change reaches sessions started AFTER 04:36Z on 2026-12-18 — not
-   the session that made it. A pane's footer and a "N% until auto-compact" reading still
-   describe the OLD value until it restarts.
+   verification recipe). The change reaches sessions started AFTER 04:36Z on 2026-12-18 (and
+   again after the 2026-12-25 removal of the window values) — not the session that made it. A
+   pane's footer and a "N% until auto-compact" reading still describe the OLD value until it
+   restarts.
 2. **With auto-compaction off, the ramp above the window is unbounded unless a decision
-   intervenes.** The forced-yield ladder (`force_tokens` 300k, "the forced yield afterwards")
-   is the only remaining mechanical stop for a Claude controller, and it is a PRE-TOOL-USE
-   deny with a 5-call grace — so the session must compact at a boundary BEFORE it, or the deny
-   fires. Idle compaction was the only thing that could previously act with no turn; it is
-   now off with it. **This makes `ctl compact` at 200k-250k the load-bearing habit**, and it is
-   the reason `CTL-132` (no opportunity-triggered compaction) is more urgent, not less.
+   intervenes.** The ladder is the only stop for a Claude controller: INFORM 200k advisory,
+   URGE 250k, FORCE 300k with a 15-call grace (`force_grace_calls`, DEC-015) then a
+   PRE-TOOL-USE deny, and the Stop hook `decision:block` at >= 300k when a turn ends (once per
+   fill band; `stop_hook_active` suppresses it). A session that ignores the ladder hits the
+   provider's context error at the 328k window. Idle compaction was the only thing that could
+   previously act with no turn; it is now off with it. **This makes `ctl compact --self` at
+   200k-250k the load-bearing habit.**
 
 **Do NOT re-enable auto-compaction to "fix" a long session.** The correct responses are: compact
-at a boundary with `ctl compact`; or force one turn with a Stop hook `decision:block`
-(`CTL-132`'s fix 1); or `DISABLE_COMPACT` awareness — note that `DISABLE_COMPACT` also
+at a boundary with `ctl compact --self … --spec -`; the Stop hook `decision:block` backstop now
+forces one turn at >= 300k; or `DISABLE_COMPACT` awareness — note that `DISABLE_COMPACT` also
 disables MANUAL `/compact`, so it is the wrong lever for this estate.
 
 ## 4. Prompt cache — lifetime and who tracks it

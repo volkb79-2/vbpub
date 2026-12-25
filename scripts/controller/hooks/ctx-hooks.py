@@ -49,7 +49,8 @@ retired untracked `.controller-state/hooks/ctx.py` are kept, so re-pointing
                  pressure note and the digest may both fire, bounded to this
                  hook's one cap.
   pre-tool-use   the forced yield (controller kind only; never in a subagent):
-                 from FORCE_AT (300k) the first FORCE_GRACE (5) tool calls pass;
+                 from FORCE_AT (300k) the first FORCE_GRACE tool calls pass
+                 (controller.force_grace_calls in context-policy.json, today 15);
                  after that every call is DENIED (PreToolUse permissionDecision
                  deny) with the instruction to write the handover, hand it to
                  `ctl compact --spec` (or launch compact-resume.sh detached on
@@ -115,7 +116,14 @@ retired untracked `.controller-state/hooks/ctx.py` are kept, so re-pointing
                  `$CONTROLLER_HOME/compact-receipts/$TMUX_PANE.json` (default
                  `$HOME/controller/compact-receipts/`); compact-resume uses it
                  to confirm that the session completed compaction.
-  stop           a user-visible scrollback marker (time and context fill).
+  stop           a user-visible scrollback marker (time and context fill). For a
+                 top-level controller at fill >= force_tokens it is also the
+                 mechanical backstop (auto-compaction is disabled): it prints
+                 {"decision":"block","reason": ...} naming the ONE `ctl compact
+                 --self ... --spec -` call, UNLESS the input carries
+                 stop_hook_active true or this session already blocked in the
+                 same fill band (once-per-band marker under <state>/hooks/), so
+                 it cannot loop; otherwise the plain systemMessage. Fail open.
 
 Thresholds are NOT stated here: context-policy.json's `controller` block is the
 ONE owner (inform/urge/force/grace/agent-soft/arm/step), and the CTX_INFORM_AT,
@@ -1212,14 +1220,84 @@ def force_files(state: Path | None, session: str) -> list[Path]:
 
 
 def drop_force_files(state: Path | None, session: str) -> None:
-    """Forget this session's grace count: the fill band it belonged to has ended.
-    Called by pre-compact AND by session-start, so the reset does not depend on
-    which of the two hooks fires (review M2)."""
+    """Forget this session's grace count and its stop-block marker: the fill band they
+    belonged to has ended. Called by pre-compact AND by session-start, so the reset does
+    not depend on which of the two hooks fires (review M2)."""
     for entry in force_files(state, session):
         try:
             entry.unlink(missing_ok=True)
         except Exception:
             pass
+    for entry in stop_block_files(state, session):
+        try:
+            entry.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+def stop_block_files(state: Path | None, session: str) -> list[Path]:
+    """This session's stop-block once-per-band markers (one per `who`), never another's."""
+    if state is None:
+        return []
+    try:
+        return sorted((state / "hooks").glob(f"stopblock-{session}-*.json"))
+    except Exception:
+        return []
+
+
+def stop_block_decision(
+    hook: dict, state: Path | None, session: str, who: str, fill: int | None,
+    limits: tuple[int, int, int, int],
+) -> str | None:
+    """The Stop hook's mechanical backstop (DEC-015): the block reason for a top-level
+    controller whose fill is at or above FORCE_AT, or None to leave the plain marker.
+
+    Auto-compaction is disabled in this estate, so a session that ignores the ladder
+    and ends its turn above the force threshold would sit there with nothing acting.
+    `{"decision":"block","reason":...}` makes the harness continue the turn with that
+    reason (`Stop hook feedback: ...`), which forces the `ctl compact --self` call.
+    Loop guards: the harness sets `stop_hook_active: true` once a block has been
+    delivered, and a once-per-fill-band marker under `<state>/hooks/` makes a second
+    Stop in the same band print the plain marker, so the hook can never block twice."""
+    _inform, _urge, force, _grace = limits
+    if state is None or fill is None:
+        return None
+    key = state_key(state, "stopblock", session, who)
+    if key is None:
+        return None
+    if fill < force:
+        # Below FORCE the band is over: clear the marker (no `try` directly after this line,
+        # so the force-below mutant anchor in mutate-sources.py stays unique).
+        reset = key
+        try:
+            reset.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return None
+    if truthy(str(hook.get("stop_hook_active") or "")):
+        return None
+    if read_state(key).get("blocked"):
+        return None
+    write_state(key, {"blocked": True, "at": fill, "force": force})
+    role = resolve_plan_role(hook, state)[0]
+    now = time.strftime("%H:%MZ", time.gmtime())
+    plan_note = f" Your own plan file is {plan_path(state, role)}." if role else ""
+    return (
+        f"[{now} ctx {fill // 1000}k] STOP BACKSTOP: auto-compaction is disabled and the context is "
+        f"{fill // 1000}k (forced-yield limit {force // 1000}k), so this turn must not end without "
+        "the handover. Do this now, in ONE call: (1) COMPOSE the handover text (controller-handover "
+        "skill) -- do NOT write files for it; the verb writes the handoff block, the STATE section, "
+        "the guidance and the resume prompt. (2) Give it ONE payload on STDIN, markers in this order: "
+        "=== HANDOVER ===, === GUIDANCE === (EMPTY is normal), === PROMPT === (starts with a FIRST "
+        "ACTION), === STATE === (the NEW state section to APPEND; prior sections stay). Start from "
+        f"this line, append your payload, then a line that is only SPEC:\n"
+        f"{controller_dir()}/ctl compact --self --pane \"$TMUX_PANE\" --state-dir {state} "
+        "--keep <selector> --guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC'\n"
+        "(--keep is REQUIRED, repeatable: the fold keeps exactly the sections you name and archives "
+        f"the rest, with a backup, before the helper launch).{plan_note} "
+        "(3) end the turn; do not start new work."
+    )
+
 
 
 def force_count(state: Path | None, session: str, who: str) -> int:
@@ -2508,6 +2586,17 @@ def run(mode: str, args: argparse.Namespace) -> int:
 
     if mode == "stop":
         must_keep_note(hook, state, "Stop", log_path)
+        who = str(hook.get("agent_id") or "main")
+        session = str(hook.get("session_id") or "x")
+        limits = controller_limits()
+        reason = (
+            None if session_kind(args, hook) == "spawned"
+            else stop_block_decision(hook, state, session, who, fill, limits)
+        )
+        if reason is not None:
+            log(log_path, {"ev": "stop-block", "ctx": fill, "force": limits[2]})
+            print(json.dumps({"decision": "block", "reason": reason}))
+            return 0
         note = f"[{now} ctx {fill // 1000}k]" if fill is not None else f"[{now} ctx ?]"
         print(json.dumps({"systemMessage": note}))
         return 0
