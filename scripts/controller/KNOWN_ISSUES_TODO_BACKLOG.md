@@ -6342,7 +6342,7 @@ exists.
 
 ---
 ## CTL-200 — the handover resolved through THREE gates; now ONE (role-keyed) -- FIXED, harness switch loses nothing
-**status:** FIXED · **sev:** medium · **area:** harness parity · **filed:** 2026-12-25 (harness-audit) · **fixed:** 694f8ad3e
+**status:** FIXED IN TWO PARTS (resolvers `694f8ad3e`; reader `bd6fb9149`, CTL-205) · **sev:** medium · **area:** harness parity · **filed:** 2026-12-25
 
 **Measured (all three consumers, live tree 2026-12-25).** A role's session directory is chosen by a
 DIFFERENT predicate in three places:
@@ -6381,7 +6381,7 @@ need a single witness-first change (the goal demands the cross-harness test, not
 reader's TOPIC gate interacts with STATE/DECISIONS migration (a judgement call). Filed with the exact
 measurement so the operator/next session does it as ONE change with the three-consumer witness.
 
-**RESOLVED (694f8ad3e).** The two resolvers that diverged from the writer/reader key were made role-keyed like the writer (`ctl-compact session_dirs`) and reader (`resume-read session_dir`): claude's `candidate.name == session_id` gate removed, pi's sid-naming replaced by an index read (role row), both honouring `CTL_SESSION_DIR` first. MEASURED live violation: on a HARNESS SWITCH (sid != registered dir name) both fell to the absent `<role>/HANDOFF.md`; now both land on the registered dir. Witnesses that FAIL on the old code: pi test-core (role-row neutered -> RED 48/1), claude test-pi-prime-parity (sid-gate restored -> RED). The reader's TOPIC `base` gate on STATE.md remains (correct for the STATE/DECISIONS slice); it diverges from a HANDOFF slice only for a topic dir with STATE=Y HANDOFF=N, a shape that does not exist today and is now consistent with the role-keyed HANDOFF rule.
+**RESOLVED IN TWO PARTS (and the fresh review caught the first commit's overclaim).** `694f8ad3e` aligned claude's `resolve_handoff` and pi's `handoverPointer` to each other and to the writer/reader KEY (ROLE row, `CTL_SESSION_DIR` first): claude's `candidate.name == session_id` gate removed, pi's sid-naming replaced by an index read. Witnesses that FAIL on the old code: pi test-core (role-row neutered -> RED 48/1), claude test-pi-prime-parity (sid-gate restored -> RED). BUT that was PREMATURE: the fresh review then MEASURED that the READER (`resume-read.sh`, the consumer a pi session actually runs) still honoured an EMPTY exported `CTL_SESSION_DIR` unconditionally -- the live pi-pane shape (`pi-ctl-launch.sh:342` exports `sessions/vbpub-<role>`, no HANDOFF) -- so a pi reader printed MISSING while a claude pane printed the real block. `bd6fb9149` (CTL-205) fixed the reader with the SAME HANDOFF predicate; the three-consumer witness (claude + pi + reader) now pins ONE path on one fixture. The earlier claim "a topic dir with STATE=Y HANDOFF=N does not exist today" was ALSO wrong -- it is `main`'s own live shape. Residual: CTL-206 (export has no ROLE check: a foreign export supplies another role's handover), CTL-207 (pi vs claude disagree when the registered HANDOFF has no RESUME block).
 
 **Related:** CTL-188/F2 (`fe092d2ff` aligned the behaviour; this closes the structural three-gate gap),
 CTL-201 (start-context asymmetry).
@@ -6493,3 +6493,61 @@ the runner telling you the mutant OR the arm is wrong — never assume the arm.
 
 **Related:** CTL-192 (unjudged mutants), CTL-203 (the check this was stacked behind), CTL-203's rule (a
 gate that never runs certifies nothing).
+
+---
+## CTL-205 — the READER honoured an empty exported CTL_SESSION_DIR and printed MISSING while claude showed the block
+**status:** FIXED · **sev:** important · **area:** harness parity · **filed:** 2026-12-25 · **fixed:** bd6fb9149
+
+**Measured (fresh review 2026-12-25).** A pi session RUNS the reader (`resume-read.sh`); the start block
+only POINTS at the file. `pi-ctl-launch.sh:342` exports `CTL_SESSION_DIR=<repo>/.controller-state/
+sessions/vbpub-<role>` for every pane, and that dir holds NO HANDOFF.md (only briefs/compact/reviews/
+runs). `resume-read.sh:163` (`session_dir`) honoured the export UNCONDITIONALLY, so `base` stayed the
+empty export and `resume_block` fell to `<role>/HANDOFF.md` -> `MISSING`. The two resolvers guarded the
+export on `is_file(HANDOFF.md)` and fell through to the index row -> the real block. Result: a pi pane's
+reader showed MISSING while a claude pane showed #101 -- the SAME role+state, resolved BY HARNESS.
+
+**Fix.** New `handoff_base <role> <state>` in resume-read.sh: ONE predicate for the HANDOVER slice across
+ALL consumers (a dir owns the handover iff it HOLDS a HANDOFF.md) -- export-if-holds -> role row
+(resolved DIRECTLY, not via `session_dir`, which re-honours the export) -> role dir. HANDOFF and
+HANDOVER slices use it; STATE/DECISIONS keep the STATE.md-gated `base`. Fixes the topic case too
+(reader STATE.md vs hooks HANDOFF.md; main's live shape is HANDOFF=Y STATE=N).
+
+**Witness:** test-pi-prime-parity.sh THIRD-consumer arm invokes resume-read.sh on a fixture with an
+EMPTY exported CTL_SESSION_DIR, asserting the registered dir. PROVEN to discriminate (unconditional
+export -> RED). With the pi test-core arm and the claude harness-switch arm, all THREE consumers pin
+ONE path on one fixture (clause iv).
+
+---
+## CTL-206 — CTL_SESSION_DIR / index row carry NO ROLE CHECK, so a foreign export supplies another role's handover
+**status:** open · **sev:** important · **area:** harness parity / isolation · **filed:** 2026-12-25
+
+**Measured (fresh review).** `ctx-hooks.py` resolve_handoff and `core.mjs` handoverPointer (and now the
+reader's `handoff_base`) accept an exported `CTL_SESSION_DIR`/`RESUME_SESSION_DIR` (or an index row)
+without checking it names THIS role. Measured: `resolve_handoff(role="cmru")` with assay's exported dir
+-> the assay session's HANDOFF; `role="main"` likewise. This is the CTL-187 class (a foreign export
+supplying another role's material) that `indexed_session_dir` closed for the PRIME slice, re-opened for
+the HANDOVER slice.
+
+**Failing state.** A controller pane whose env carried a stale or misdirected `CTL_SESSION_DIR` would
+read another role's handover. Low likelihood (the launcher sets it per-pane) but it is a cross-role
+leak, which the estate treats as a hazard.
+
+**Fix.** Every consumer checks the export/dir against the ROLE (e.g. the dir is the role's own row in the
+index, or a marker file), OR only the role row is trusted and the raw export is dropped. Witness:
+export assay's dir while role=cmru -> all three consumers resolve cmru's own path, not assay's.
+
+---
+## CTL-207 — pi and claude disagree when the registered HANDOFF has NO '## RESUME HERE #N' block
+**status:** open · **sev:** medium · **area:** harness parity · **filed:** 2026-12-25
+
+**Measured (fresh review).** `core.mjs:2029-2034` reads a candidate but `continue`s when
+`numbers.length === 0` (no RESUME block), then names `<role>/HANDOFF.md`. `ctx-hooks.py:736` returns the
+session-dir file on `is_file()` alone. One fixture, one role, a session HANDOFF with no RESUME block:
+pi -> `<role>/HANDOFF.md`, claude -> `sessions/regdir/HANDOFF.md`. Two different files, one role+state.
+
+**Failing state.** A role whose session HANDOFF exists but has not yet been given a `## RESUME HERE` block
+(the first compaction writes it later) resolves differently by harness.
+
+**Fix.** ONE predicate on both sides: both `is_file`, or both "has a RESUME block", with a witness.
+
+**Related:** CTL-200/205 (the same one-rule theme), CTL-206.
