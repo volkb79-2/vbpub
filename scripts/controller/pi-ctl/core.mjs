@@ -1988,16 +1988,43 @@ export function createController(pi, injected = {}, overrides = {}) {
 		// HARNESS PARITY, part 3. claude's SessionStart prints the newest 'RESUME HERE #N' block of the
 		// session's OWN handover, or an explicit "NO HANDOVER YET" that forbids substituting another
 		// role's (AGC-41). pi printed NONETHELESS -- it named the reader, so a pi controller could
-		// reach the handover only if it read the first command, while a claude controller had it handed
-		// over. This names the file and its block count; it deliberately POINTS rather than pasting,
-		// because claude's own copy is capped at 3,000 B for the same reason (a pasted block spends
-		// start context on a file the reader will print anyway).
+		// reach the handover only if it read the first command, while a claude controller had it
+		// handed over. This names the file and its block count; it deliberately POINTS rather than
+		// pasting, because claude's own copy is capped at 3,000 B for the same reason (a pasted block
+		// spends start context on a file the reader will print anyway).
+		// ONE HANDOVER RULE, KEYED BY ROLE (CTL-200), shared with claude's `resolve_handoff` and the
+		// reader's `session_dir`. The registered session dir owns this role's handover, found by the
+		// ROLE row in `sessions/index.tsv` -- NOT by `sessions/<CTL_SESSION_ID>` naming. The writer
+		// (`ctl-compact.py:session_dirs`) and reader (`resume-read.sh:session_dir`) both key by
+		// ROLE, so pi keying by the session id was a THIRD rule that broke the SAME way claude's did:
+		// on a harness switch (`CTL_SESSION_ID` is a fresh uuid, not the registered dir's name) the
+		// sid-named path is absent and pi fell to `<role>/HANDOFF.md` -- a file nobody writes -- while
+		// the handover sat in the registered dir. A `CTL_SESSION_DIR` the launcher exported wins first
+		// (the reader honours it before the index), then the role row, then the role path.
 		const stateRoot = env.CTL_STATE_ROOT && env.CTL_STATE_ROOT.length > 0
 			? env.CTL_STATE_ROOT
 			: pathModule.join(env.REPO_ROOT || process.cwd(), ".controller-state");
 		const candidates = [];
-		const sessionId = env.CTL_SESSION_ID;
-		if (typeof sessionId === "string" && sessionId.length > 0) candidates.push(pathModule.join(stateRoot, "sessions", sessionId, "HANDOFF.md"));
+		const sessionDir = env.CTL_SESSION_DIR;
+		if (typeof sessionDir === "string" && sessionDir.length > 0 && pathModule.isAbsolute(sessionDir)) {
+			candidates.push(pathModule.join(sessionDir, "HANDOFF.md"));
+		}
+		// the role row in the index: role<TAB>dir, dir relative under sessions/ or absolute.
+		try {
+			const indexLines = fs.readFileSync(pathModule.join(stateRoot, "sessions", "index.tsv"), "utf8").split("\n");
+			for (const line of indexLines) {
+				const tab = line.indexOf("\t");
+				if (tab <= 0) continue;
+				const registered = line.slice(0, tab).trim();
+				const directory = line.slice(tab + 1).trim();
+				if (registered !== name || directory.length === 0) continue;
+				const dir = pathModule.isAbsolute(directory) ? directory : pathModule.join(stateRoot, "sessions", directory);
+				candidates.push(pathModule.join(dir, "HANDOFF.md"));
+				break;
+			}
+		} catch {
+			// no index (or unreadable): the role path below is the only fallback
+		}
 		candidates.push(pathModule.join(stateRoot, name, "HANDOFF.md"));
 		for (const candidate of candidates) {
 			let text;
