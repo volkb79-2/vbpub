@@ -18,8 +18,9 @@ the operator and are never committed.
   needs. Only the two database passwords exist as secrets, generated once by CIU
   into the ignored `.ciu/secrets` store and consumed through `/run/secrets/*`.
 - **Images**: the nginx, mariadb and php-fpm pins come from
-  `versions/oci-images.json`, written by `cmru versions resolve` with the
-  14-day age window; the PHP image is built from `php/Dockerfile` (the official
+  `versions/oci-images.json`, written by `cmru versions resolve` (nginx and PHP:
+  newest stable release, age window 0 days; MariaDB: 14-day age window); the
+  PHP image is built from `php/Dockerfile` (the official
   image does not bundle `pdo_mysql`).
 
 ## Quick start

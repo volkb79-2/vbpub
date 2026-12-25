@@ -1,6 +1,6 @@
 {
   "generated_by": "cmru versions resolve",
-  "resolved_at": "2026-12-25T20:17:49Z",
+  "resolved_at": "2026-12-25T21:43:04Z",
   "schema_version": 1,
   "targets": {
     "oci.mariadb": {
@@ -14,21 +14,21 @@
     },
     "oci.nginx": {
       "age_source": "oci-image-created-fallback",
-      "digest": "sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae",
+      "digest": "sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce",
       "image": "docker.io/library/nginx",
       "reason": null,
-      "released_at": "2026-11-25T08:08:08Z",
-      "tag": "1.31.10-alpine",
-      "version": "1.31.10"
+      "released_at": "2026-12-13T22:52:04Z",
+      "tag": "1.30.9-alpine",
+      "version": "1.30.9"
     },
     "oci.php-fpm": {
       "age_source": "oci-image-created-fallback",
-      "digest": "sha256:951fb5b1780219b81d5daffa4cebef8e0077c537f3893d9790a5dfcd66ca334d",
+      "digest": "sha256:5773ad51c021843cfb14c27c52b65ac090eb246ff49e46431379dee1b4cefe9c",
       "image": "docker.io/library/php",
       "reason": null,
-      "released_at": "2026-11-10T07:25:57Z",
-      "tag": "8.5.12-fpm-alpine",
-      "version": "8.5.12"
+      "released_at": "2026-12-19T09:03:13Z",
+      "tag": "8.5.14-fpm-alpine",
+      "version": "8.5.14"
     }
   }
 }

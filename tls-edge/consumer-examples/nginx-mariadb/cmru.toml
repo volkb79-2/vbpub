@@ -55,34 +55,39 @@ commands = [
 ]
 
 # The three upstream OCI images the stack runs. The concrete version and digest
-# are chosen by `cmru versions resolve nginx-mariadb` (14-day age window from
-# the estate default); the stack pins are asserted against versions/oci-images.json
-# by tests/test_project.py. Each constraint names the current MAJOR release line
-# (not a patch picked by hand), so a re-resolve may move within the line.
+# are chosen by `cmru versions resolve nginx-mariadb`; the stack pins are
+# asserted against versions/oci-images.json by tests/test_project.py. Each
+# constraint names a MAJOR release line (not a patch picked by hand), so a
+# re-resolve may move within the line.
 # The upper bound `<X.0.0-0` excludes prereleases and variant tags of the
 # ceiling version (cmru's SemVer subset sorts a prerelease below its release:
 # `<9.0.0` would admit `9.0.0-alpha`).
+# Age windows (operator 2026-12-25): nginx and PHP are main products of this
+# stack and take the newest STABLE release directly (`age_window_days = 0`, no
+# 14-day vetting buffer); mariadb keeps the estate default.
+# nginx STABLE line 1.30 (even minor = stable; 1.31 is the mainline branch).
 [versions.targets."oci.nginx"]
 mode = "single"
-constraint = ">=1.31.0,<2.0.0-0"
+constraint = ">=1.30.0,<1.31.0-0"
+age_window_days = 0
 
 [versions.targets."oci.nginx".oci]
 image = "docker.io/library/nginx"
 tag = "{version}-alpine"
 
 [versions.targets."oci.nginx".resolved]
-version = "1.31.10"
-resolved_at = "2026-12-25T20:17:49Z"
-age_cutoff = "2026-12-11T20:17:49Z"
-age_window_days = 14
+version = "1.30.9"
+resolved_at = "2026-12-25T21:43:04Z"
+age_cutoff = "2026-12-25T21:43:04Z"
+age_window_days = 0
 resolved_regime = "released"
 
 [versions.targets."oci.nginx".resolved.sources.oci]
-version = "1.31.10"
-released_at = "2026-11-25T08:08:08Z"
+version = "1.30.9"
+released_at = "2026-12-13T22:52:04Z"
 age_source = "oci-image-created-fallback"
-tag = "1.31.10-alpine"
-digest = "sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae"
+tag = "1.30.9-alpine"
+digest = "sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce"
 
 [versions.targets."oci.mariadb"]
 mode = "single"
@@ -94,8 +99,8 @@ tag = "{version}"
 
 [versions.targets."oci.mariadb".resolved]
 version = "12.3.3"
-resolved_at = "2026-12-25T20:17:49Z"
-age_cutoff = "2026-12-11T20:17:49Z"
+resolved_at = "2026-12-25T21:43:04Z"
+age_cutoff = "2026-12-11T21:43:04Z"
 age_window_days = 14
 resolved_regime = "released"
 
@@ -106,30 +111,32 @@ age_source = "oci-image-created-fallback"
 tag = "12.3.3"
 digest = "sha256:4aaf88b3106382c8c18e49f0cec60267be618fc22f858c4503afb2a2555afed3"
 
-# PHP 8 line. `>=8.5.0` (not `>=8.6.0`): on 2026-12-25 cmru preview found the
-# 8.6 releases (8.6.0/8.6.1, 2026-12-16/19) inside the 14-day age window
-# (cutoff 2026-12-11), so the line starts at 8.5 and picks the highest
-# age-eligible 8.x now -- 8.6 follows automatically once it ages in.
+# PHP 8.5 line. `age_window_days = 0` (operator 2026-12-25): PHP is a main
+# product of this stack and is taken from the newest stable release directly.
+# The line is pinned to 8.5 (`<8.6.0-0`): 8.6 is a different major release line
+# and would become eligible silently otherwise -- move the constraint when
+# the 8.6 line is adopted (cmru KI-258 asks the tool to report it, INFO only).
 # The `-fpm-alpine` suffix is literal after {version}, so variant tags
-# (`8.6.1-fpm-alpine3.25`) cannot match the template.
+# (`8.5.14-fpm-alpine3.25`) cannot match the template.
 [versions.targets."oci.php-fpm"]
 mode = "single"
-constraint = ">=8.5.0,<9.0.0-0"
+constraint = ">=8.5.0,<8.6.0-0"
+age_window_days = 0
 
 [versions.targets."oci.php-fpm".oci]
 image = "docker.io/library/php"
 tag = "{version}-fpm-alpine"
 
 [versions.targets."oci.php-fpm".resolved]
-version = "8.5.12"
-resolved_at = "2026-12-25T20:17:49Z"
-age_cutoff = "2026-12-11T20:17:49Z"
-age_window_days = 14
+version = "8.5.14"
+resolved_at = "2026-12-25T21:43:04Z"
+age_cutoff = "2026-12-25T21:43:04Z"
+age_window_days = 0
 resolved_regime = "released"
 
 [versions.targets."oci.php-fpm".resolved.sources.oci]
-version = "8.5.12"
-released_at = "2026-11-10T07:25:57Z"
+version = "8.5.14"
+released_at = "2026-12-19T09:03:13Z"
 age_source = "oci-image-created-fallback"
-tag = "8.5.12-fpm-alpine"
-digest = "sha256:951fb5b1780219b81d5daffa4cebef8e0077c537f3893d9790a5dfcd66ca334d"
+tag = "8.5.14-fpm-alpine"
+digest = "sha256:5773ad51c021843cfb14c27c52b65ac090eb246ff49e46431379dee1b4cefe9c"
