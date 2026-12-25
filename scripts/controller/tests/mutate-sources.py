@@ -1176,7 +1176,7 @@ mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-handover-read.py",
        '        if tool == "Read":\n            # Read is read-only',
        '        if False:\n            # Read is read-only')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-allow-skill.py",
-       '        return data.get("skill") == HANDOVER_SKILL', '        return False')
+       '        return data.get("skill") in HANDOVER_SKILLS', '        return False')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-allow-scratch.py",
        '        scratch = target_of(hook.get("scratchpad_dir"))',
        '        scratch = None')
