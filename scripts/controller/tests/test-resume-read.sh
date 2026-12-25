@@ -1313,4 +1313,172 @@ contains "$O" 'UNDATED-STANDING-GOAL' 'B2: an UNDATED standing block must surviv
 grep -qF 'served the standing' "$O" \
   || fail "B2: an undated file with markers must be served standing, not tail: $(grep -m1 'STATE --' "$O")"
 
+# --- DEC-018: DECLARED-ORDER front-matter ---------------------------------------------------------
+BLOCK_ASC() { # $1=seq: the STATE front-matter block as ctl writes it
+  printf '# ── STATE front-matter (written by ctl; do not edit) ───────────────\n'
+  printf '# state-order: ascending          # newest section is the LAST one in the file\n'
+  printf '# state-seq: %s                    # highest seq assigned so far\n' "$1"
+  printf '# state-layout: log               # log | flat | standing+log\n'
+  printf '# ────────────────────────────────────────────────────────────────────\n\n'
+}
+BLOCK_DESC() {
+  printf '# ── STATE front-matter (written by ctl; do not edit) ───────────────\n'
+  printf '# state-order: descending         # newest section is the FIRST one in the file\n'
+  printf '# state-seq: %s                    # highest seq assigned so far\n' "$1"
+  printf '# state-layout: log               # log | flat | standing+log\n'
+  printf '# ────────────────────────────────────────────────────────────────────\n\n'
+}
+
+# R4: INVALID state-order -> the slice REFUSES, serves NEITHER end. The headings carry dates that
+# DESCEND (the inferred answer would be head), so a reader that fell back to the heuristic would
+# serve the top and be caught.
+ctl223_invalid_order() {
+  local d=$STATE/ctl223inv sd=$STATE/ctl223inv/STATE.md
+  mkdir -p "$d"
+  {
+    printf '# ── STATE front-matter (written by ctl; do not edit) ───────────────\n'
+    printf '# state-order: sideways            # not one of the two valid values\n'
+    printf '# state-seq: 2                     # highest seq assigned so far\n'
+    printf '# ────────────────────────────────────────────────────────────────────\n\n'
+    printf '## 2026-12-25 — TOP-SIDE-INVALID-SERVE\n\nTOP-END-BODY\n\n'
+    printf 'x%.0s' $(seq 1 3000); printf '\n\n'
+    printf '## 2026-12-24 — BOTTOM-SIDE-INVALID-SERVE\n\nBOTTOM-END-BODY\n\n'
+    printf 'y%.0s' $(seq 1 3000); printf '\n'
+  } > "$sd"
+  printf 'PRIME KEEP\n' > "$d/PRIME.md"
+  bytes=$(wc -c < "$sd"); INVALID_CAP=$(( bytes / 2 - 50 ))
+}
+ctl223_invalid_order
+rr ctl223inv RESUME_READ_CAP_STATE="$INVALID_CAP"
+[[ $RC == 0 ]] || fail "ctl223inv exited $RC"
+O=$ROOT/out
+contains "$O" '[STATE] INVALID-ORDER' 'R4: an invalid declared state-order must REFUSE the slice'
+contains "$O" 'state-order: sideways' 'R4: the refusal names the offending line'
+contains "$O" 'ascending (newest section LAST), descending (newest section FIRST)' 'R4: the refusal names both valid values'
+not_contains "$O" 'TOP-END-BODY' 'R4: an invalid state-order serves NEITHER end (top served)'
+not_contains "$O" 'BOTTOM-END-BODY' 'R4: an invalid state-order serves NEITHER end (bottom served)'
+
+# R5: DECLARED order with NON-MONOTONIC seqs -> serve the declared end AND name the offending seqs.
+# The declared order is ascending (so the END -- seq 8 -- is served); the top section carries seq 12,
+# the middle seq 11: 12 then 11 then 8 breaks ascending, and the WARN must name 11 and 8.
+ctl223_nonmonotonic() {
+  local d=$STATE/ctl223mono sd=$STATE/ctl223mono/STATE.md
+  mkdir -p "$d"
+  {
+    BLOCK_ASC 12
+    printf '## 2026-12-25 newest-by-seq-but-at-top seq 12\n\nMONO-SEQ12-AT-TOP-BODY\n\n'
+    printf 'a%.0s' $(seq 1 2500); printf '\n\n'
+    printf '## 2026-12-25 middle seq 11\n\nmiddle body\n\n'
+    printf 'b%.0s' $(seq 1 2500); printf '\n\n'
+    printf '## 2026-12-24 old seq 8\n\nMONO-SEQ8-DECLARED-END-BODY\n'
+    printf 'c%.0s' $(seq 1 2500); printf '\n'
+  } > "$sd"
+  printf 'PRIME KEEP\n' > "$d/PRIME.md"
+  bytes=$(wc -c < "$sd"); MONO_CAP=$(( bytes / 2 - 50 ))
+}
+ctl223_nonmonotonic
+rr ctl223mono RESUME_READ_CAP_STATE="$MONO_CAP"
+[[ $RC == 0 ]] || fail "ctl223mono exited $RC"
+O=$ROOT/out
+contains "$O" 'MONO-SEQ8-DECLARED-END-BODY' 'R5: declared ascending end is still served'
+not_contains "$O" 'MONO-SEQ12-AT-TOP-BODY' 'R5: declared ascending serves the END, not the top'
+grep -qF 'seq violation: non-monotonic heading seq(s) 11,8' "$O" \
+  || fail "R5: the WARN must NAME the violating seqs: $(grep -m1 'WARN STATE' "$O")"
+grep -qF '(declared: state-order ascending' "$O" \
+  || fail "R5: the WARN says the order is declared: $(grep -m1 'WARN STATE' "$O")"
+
+# DECLARED ascending over cap: serve the tail; WARN says declared, NOT inferred.
+ctl223_declared_asc() {
+  local d=$STATE/ctl223dasc sd=$STATE/ctl223dasc/STATE.md
+  mkdir -p "$d"
+  {
+    BLOCK_ASC 2
+    printf '## 2026-12-25 oldest-declared-first seq 1\n\nOLD-DECL-BODY\n\n'
+    printf 'd%.0s' $(seq 1 2500); printf '\n\n'
+    printf '## 2026-12-25 newest-declared-last seq 2\n\nNEW-DECL-BODY\n\n'
+    printf 'e%.0s' $(seq 1 2500); printf '\n'
+  } > "$sd"
+  printf 'PRIME KEEP\n' > "$d/PRIME.md"
+  bytes=$(wc -c < "$sd"); DASC_CAP=$(( bytes / 2 - 50 ))
+}
+ctl223_declared_asc
+rr ctl223dasc RESUME_READ_CAP_STATE="$DASC_CAP"
+[[ $RC -eq 0 ]] || fail "ctl223dasc exited $RC"
+contains "$ROOT/out" 'NEW-DECL-BODY' 'declared ascending serves the newest (LAST) section'
+grep -qF '(declared: state-order ascending; state-layout: log)' "$ROOT/out" \
+  || fail "declared ascending WARN carries the declared clause: $(grep -m1 'WARN STATE' "$ROOT/out")"
+
+# DECLARED descending over cap (identical dates would otherwise make the reader serve tail): head.
+ctl223_declared_desc() {
+  local d=$STATE/ctl223ddesc sd=$STATE/ctl223ddesc/STATE.md
+  mkdir -p "$d"
+  {
+    BLOCK_DESC 2
+    printf '## 2026-12-25 newest-declared-first seq 2\n\nNEW-DESC-TOP-BODY\n\n'
+    printf 'f%.0s' $(seq 1 2500); printf '\n\n'
+    printf '## 2026-12-25 oldest-declared-last seq 1\n\nOLD-DESC-BOTTOM-BODY\n\n'
+    printf 'g%.0s' $(seq 1 2500); printf '\n'
+  } > "$sd"
+  printf 'PRIME KEEP\n' > "$d/PRIME.md"
+  bytes=$(wc -c < "$sd"); DDESC_CAP=$(( bytes / 2 - 50 ))
+}
+ctl223_declared_desc
+rr ctl223ddesc RESUME_READ_CAP_STATE="$DDESC_CAP"
+[[ $RC -eq 0 ]] || fail "ctl223ddesc exited $RC"
+contains "$ROOT/out" 'NEW-DESC-TOP-BODY' 'declared descending serves the newest (FIRST) section despite equal dates'
+not_contains "$ROOT/out" 'OLD-DESC-BOTTOM-BODY' 'declared descending does not serve the oldest (bottom)'
+grep -qF '(declared: state-order descending' "$ROOT/out" \
+  || fail "declared descending WARN carries the declared clause: $(grep -m1 'WARN STATE' "$ROOT/out")"
+
+# No block -> today's behaviour + the WARN admits INFERRED (the un-marked parity case).
+rr ctl222 RESUME_READ_CAP_STATE="$SAME_DATE_CAP"
+grep -qF '(direction INFERRED from heading dates, not declared)' "$ROOT/out" \
+  || fail "un-marked file WARN must admit the direction is INFERRED: $(grep -m1 'WARN STATE' "$ROOT/out")"
+
+# R7: OLDEST-FIRST DECISIONS over cap serves the NEWEST entries when it declares ascending;
+# a blockless oldest-first file is unchanged (head; no direction logic without a declaration).
+ctl223_decisions() {
+  local d=$STATE/ctl223dec sd=$STATE/ctl223dec
+  mkdir -p "$d"
+  printf 'PRIME KEEP\n' > "$d/PRIME.md"
+  cp -- "$STATE/ctl222/STATE.md" "$d/STATE.md"
+  {
+    printf '# ── DECISIONS front-matter (written by ctl; do not edit) ───────────────\n'
+    printf '# decisions-order: ascending       # newest decision is the LAST one in the file\n'
+    printf '# ────────────────────────────────────────────────────────────────────\n\n'
+    local n
+    for n in 1 2 3 4 5 6 7 8; do
+      printf '## DEC-00%d - rule number %d\n\nstatus: binding\n\n' "$n" "$n"
+      printf 'dec-%d body text repeated to make the file exceed the cap. ' "$n" | awk '{for(i=0;i<8;i++) printf "%s", $0}'
+      printf '\n\n'
+    done
+  } > "$sd/DECISIONS.md"
+  bytes=$(wc -c < "$sd/DECISIONS.md"); DEC_CAP=$(( bytes / 2 - 50 ))
+}
+ctl223_decisions
+rr ctl223dec RESUME_READ_CAP_DECISION_FILE="$DEC_CAP" RESUME_READ_CAP_STATE=$(( $(wc -c < "$STATE/ctl223dec/STATE.md") + 100 ))
+contains "$ROOT/out" 'DEC-008 - rule number 8' 'R7: oldest-first DECISIONS declaring ascending serves the NEWEST entries'
+not_contains "$ROOT/out" 'DEC-001 - rule number 1' 'R7: the OLDEST decision is the part omitted'
+
+# Invalid decisions-order refuses the DECISIONS slice too.
+{
+  printf '# ── DECISIONS front-matter (written by ctl; do not edit) ───────────────\n'
+  printf '# decisions-order: sideways        # invalid\n'
+  printf '# ────────────────────────────────────────────────────────────────────\n\n'
+  printf '## DEC-001 - rule\n\nbody\n'
+} > "$STATE/ctl223dec/DECISIONS.md"
+rr ctl223dec RESUME_READ_CAP_DECISION_FILE="$DEC_CAP" RESUME_READ_CAP_STATE=$(( $(wc -c < "$STATE/ctl223dec/STATE.md") + 100 ))
+contains "$ROOT/out" '[DECISIONS] INVALID-ORDER' 'an invalid decisions-order refuses the DECISIONS slice'
+not_contains "$ROOT/out" 'DEC-001 - rule' 'an invalid decisions-order serves neither end'
+
+# R6 PARITY: the un-marked role STATE files serve identical bytes for the un-dated case. This is a
+# FIXTURE with the real files' SHAPES (no block, mixed: a blockless dated file must serve exactly
+# what the date heuristic served before); asserted on a known-good body marker, with a positive
+# control in each end so a wrong end is caught.
+rm -f "$STATE/ctl223dec/DECISIONS.md"
+rr ctl156c RESUME_READ_CAP_STATE="$CHRONO_CAP"
+contains "$ROOT/out" 'SECTION-07 MARCHING-07' 'R6 parity: un-marked chronological serves its newest'
+grep -qF 'the file is CHRONOLOGICAL (newest at the END)' "$ROOT/out" \
+  || fail 'R6 parity: un-marked chronological keeps today sentence'
+
 echo 'PASS resume-read: slices per role, caps, MISSING, successor-newer rule, exit 2, read-only, --prime, CTL-223 declared seq order'
