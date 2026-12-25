@@ -138,12 +138,12 @@ grep -qF "route 'routeB'" "$ROOT/stderr" || fail 'the refusal did not name the r
 # 4b. DUE, WITH --apply, and the resolver ANSWERS: the tuple it returned is what the
 #     executor is given, including the harness's OWN exit verb -- never the env default and
 #     never pi's /quit for a harness that uses /exit.
-DUE_TUPLE='{"route":"routeB","provider":"opendesign_volker","model":"deepseek-v4.1-flash-eco","effort":"high","thinking":"high","account":"volker","agent_dir":null,"harness":"pi","quit_verb":"/exit"}'
+DUE_TUPLE='{"route":"routeB","provider":"opendesign_volker","model":"deepseek-v4.1-flash-eco-1214","effort":"high","thinking":"high","account":"volker","agent_dir":null,"harness":"pi","quit_verb":"/exit"}'
 rc=0; FAKE_RESOLVE_ROUTE=routeB FAKE_RESOLVE_RC=0 FAKE_RESOLVE_JSON="$DUE_TUPLE" \
   CTL_RESTART_PANE='%9' run_check 0 '{"outcome":"restart","route":"routeB"}' --allowance-json "$ROOT/allowance.json" --apply assay || rc=$?
 (( rc == 3 )) || { cat "$ROOT/stderr" >&2; fail "an applied restart must exit 3, got $rc"; }
 grep -qF -- 'RESOLVE routeB' "$CALLS" || { cat "$CALLS" >&2; fail 'the decided route id was not resolved'; }
-grep -qF -- 'RELAUNCH %9 --provider opendesign_volker --model deepseek-v4.1-flash-eco --thinking high --quit /exit assay' "$CALLS" \
+grep -qF -- 'RELAUNCH %9 --provider opendesign_volker --model deepseek-v4.1-flash-eco-1214 --thinking high --quit /exit assay' "$CALLS" \
   || { cat "$CALLS" >&2; fail 'the executor was not given the RESUMED tuple, its exit verb and the pane'; }
 # AGC-32: an API-key tuple carries NO agent dir, so the flag must not be sent at all — an
 # absent selector is a fact, and a launcher given one on a key route refuses the launch.

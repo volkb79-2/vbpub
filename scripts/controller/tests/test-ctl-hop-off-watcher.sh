@@ -40,15 +40,19 @@ chmod +x "$BIN/tmux"
 
 # The transcript: one assistant record that carries usage. Its timestamp IS the anchor the watcher
 # computes, and therefore the value the marker must hold to be honoured. It must ALSO sit inside the
-# route's eligible ping window, which for opendesign/deepseek-v4.1-flash-eco is 6000..6600 s old
-# (context-policy.json). So it is anchored RELATIVE TO NOW, not to a fixed date: a hard-coded anchor
-# was already 4 hours stale when this file was first run, and the watcher correctly skipped it --
-# a fixture defect that reads exactly like the failure the test is looking for.
+# route's eligible ping window, which for the configured Open Design model is 6000..6600 s old
+# (context-policy.json). The model id is READ from `.env.controller` (operator rule: a model id lives
+# in config, not in a script) -- the policy key is the configured id, so a literal here silently
+# becomes `ttl unknown` on the next rename. So it is anchored RELATIVE TO NOW, not to a fixed date:
+# a hard-coded anchor was already 4 hours stale when this file was first run, and the watcher
+# correctly skipped it -- a fixture defect that reads exactly like the failure the test is looking for.
 ANCHOR=$(date -u -d '-6300 seconds' '+%Y-%m-%dT%H:%M:%SZ')
+CONFIG_MODEL=$(sed -n 's/^PI_MODEL=//p' "$SCRIPT_DIR/../.env.controller")
+[[ -n $CONFIG_MODEL ]] || fail 'PI_MODEL is absent from .env.controller: the fixture has no model to model'
 # `promptCacheRequested` and `requestedModel` are PRODUCTION fields the watcher requires: without
 # them `analyze` reports `requested=unknown` and the route gate refuses before anything else can be
 # measured (a fixture that omits them fails for a reason that looks like the bug under test).
-printf '%s\n' "{\"type\":\"assistant\",\"timestamp\":\"$ANCHOR\",\"promptCacheRequested\":\"1h\",\"requestedModel\":\"deepseek-v4.1-flash-eco\",\"message\":{\"usage\":{\"input_tokens\":1000},\"model\":\"deepseek-v4.1-flash-eco\"}}" \
+printf '%s\n' "{\"type\":\"assistant\",\"timestamp\":\"$ANCHOR\",\"promptCacheRequested\":\"1h\",\"requestedModel\":\"$CONFIG_MODEL\",\"message\":{\"usage\":{\"input_tokens\":1000},\"model\":\"$CONFIG_MODEL\"}}" \
   > "$PROJECTS/${CWD//\//-}/$SID.jsonl"
 # The live session record: coverage is decided by its NAME (measured: the id is a bare UUID).
 printf '%s\n' "{\"pid\":7,\"procStart\":\"4242\",\"sessionId\":\"$SID\",\"name\":\"vbpub-platform\",\"cwd\":\"$CWD\",\"tmux\":\"s:@0.%9\"}" \
@@ -126,7 +130,7 @@ grep -q 'aborted-for-this-anchor' "$HOME_DIR/logs/keepalive.log" || fail "the wa
 #    marker no longer matches and the watcher warms again. That lifetime is what makes this safe to
 #    call on going idle -- it stops ONE idle stretch, not the session.
 NEW_ANCHOR=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
-printf '%s\n' "{\"type\":\"assistant\",\"timestamp\":\"$NEW_ANCHOR\",\"promptCacheRequested\":\"1h\",\"requestedModel\":\"deepseek-v4.1-flash-eco\",\"message\":{\"usage\":{\"input_tokens\":1000},\"model\":\"deepseek-v4.1-flash-eco\"}}" \
+printf '%s\n' "{\"type\":\"assistant\",\"timestamp\":\"$NEW_ANCHOR\",\"promptCacheRequested\":\"1h\",\"requestedModel\":\"$CONFIG_MODEL\",\"message\":{\"usage\":{\"input_tokens\":1000},\"model\":\"$CONFIG_MODEL\"}}" \
   >> "$PROJECTS/${CWD//\//-}/$SID.jsonl"
 clear_log
 watcher_poll

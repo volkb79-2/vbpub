@@ -27,6 +27,11 @@ ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-pi-ctl.XXXXXX")
 cleanup() { rm -rf -- "$ROOT"; }
 trap cleanup EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+# The default model the launcher resolves is CONFIG (operator rule 2026-12-25: a model id lives in
+# config, not in a script). The launcher reads `.env.controller` beside itself, so the expectation
+# must be the same file's value -- restating the literal makes this test red on the next rename.
+CONFIG_MODEL=$(sed -n 's/^PI_CTL_MODEL=//p' "$CONTROLLER_DIR/.env.controller")
+[[ -n $CONFIG_MODEL ]] || fail 'PI_CTL_MODEL is absent from .env.controller: the default-model arms have no value to assert'
 has_arg() {
   local wanted=$1 argument
   shift
@@ -237,7 +242,7 @@ if run_launcher --print-command --agent-dir '' hostobs > "$ROOT/agent-empty.out"
 fi
 
 print_output=$(run_launcher --print-command hostobs)
-[[ $print_output == *"opendesign_volker"* && $print_output == *"deepseek-v4.1-flash-eco"* && $print_output == *"high"* ]] \
+[[ $print_output == *"opendesign_volker"* && $print_output == *"$CONFIG_MODEL"* && $print_output == *"high"* ]] \
   || fail '--print-command did not show the resolved defaults (thinking defaults to high since bea44ae93)'
 [[ $print_output == *"$STATE_ROOT/locks/hostobs.lock"* && $print_output == *'flock held by the pane until pi exits'* ]] \
   || fail '--print-command did not describe the persistent pane lock'
@@ -300,7 +305,7 @@ mapfile -d '' -t setopt_args < "$TMUX_SETOPT"
 pane_command=$(last_pane_command)
 command_contains_word 'opendesign_volker' "$pane_command" \
   || fail 'default provider was not an exact pane-command argument'
-command_contains_word 'deepseek-v4.1-flash-eco' "$pane_command" \
+command_contains_word "$CONFIG_MODEL" "$pane_command" \
   || fail 'default model was not an exact pane-command argument'
 command_contains_word 'high' "$pane_command" \
   || fail 'default thinking level was not an exact pane-command argument'
@@ -461,14 +466,14 @@ run_pane() {
   env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_PIDNS="${PI_CTL_PIDNS:-on}" \
     PI_CTL_TEST_PI_ARGV="$PI_ARGV" \
     PI_CTL_TEST_PI_KEYS="$PI_KEYS" PI_CTL_TEST_LOCK_PATH="$state_root/locks/$role.lock" \
-    "$PANE_SCRIPT" "$role" "$provider" deepseek-v4.1-flash-eco max \
+    "$PANE_SCRIPT" "$role" "$provider" "$CONFIG_MODEL" max \
       "$fresh_id" "$state_root" "$PRIME" "$BIN/pi" "$ROOT/sessions" \
       "$CONTROLLER_DIR/pi-pidns-extension.js" "$CONTROLLER_DIR/pi-ctl/extension.mjs" \
       "$CONTROLLER_DIR/pi-pidns-bash" "vbpub-$role"
 }
 
 if env -i HOME="$HOME_DIR" PATH="$EMPTY_BIN" PI_CTL_PIDNS=off /bin/bash "$PANE_SCRIPT" \
-  hostobs opendesign_volker deepseek-v4.1-flash-eco max "$fresh_id" "$STATE_ROOT" "$PRIME" "$BIN/pi" \
+  hostobs opendesign_volker "$CONFIG_MODEL" max "$fresh_id" "$STATE_ROOT" "$PRIME" "$BIN/pi" \
   "$ROOT/sessions" "$CONTROLLER_DIR/pi-pidns-extension.js" "$CONTROLLER_DIR/pi-ctl/extension.mjs" \
   "$CONTROLLER_DIR/pi-pidns-bash" vbpub-hostobs > "$ROOT/no-flock-pane.out" 2>&1; then
   fail 'pane accepted a missing flock command'
@@ -483,7 +488,7 @@ contains_arg '--no-approve' "${pi_args[@]}"
 contains_arg "$CONTROLLER_DIR/pi-pidns-extension.js" "${pi_args[@]}"
 contains_arg "$CONTROLLER_DIR/pi-ctl/extension.mjs" "${pi_args[@]}"
 contains_arg 'opendesign_volker' "${pi_args[@]}"
-contains_arg 'deepseek-v4.1-flash-eco' "${pi_args[@]}"
+contains_arg "$CONFIG_MODEL" "${pi_args[@]}"
 contains_arg 'max' "${pi_args[@]}"
 contains_arg "$fresh_id" "${pi_args[@]}"
 
@@ -494,7 +499,7 @@ run_pane_off() {
   env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_PIDNS=off \
     PI_CTL_TEST_PI_ARGV="$PI_ARGV" PI_CTL_TEST_PI_KEYS="$PI_KEYS" \
     PI_CTL_TEST_LOCK_PATH="$STATE_ROOT/locks/$role_off.lock" \
-    "$PANE_SCRIPT" "$role_off" opendesign_volker deepseek-v4.1-flash-eco high \
+    "$PANE_SCRIPT" "$role_off" opendesign_volker "$CONFIG_MODEL" high \
       "$fresh_id" "$STATE_ROOT" "$PRIME" "$BIN/pi" "$ROOT/sessions" \
       "$CONTROLLER_DIR/pi-pidns-extension.js" "$CONTROLLER_DIR/pi-ctl/extension.mjs" \
       "$CONTROLLER_DIR/pi-pidns-bash" "vbpub-$role_off"
@@ -513,7 +518,7 @@ grep -Fq 'PI_CTL_PIDNS=off' "$ROOT/pane-off.out" \
 if env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_PIDNS=of \
     PI_CTL_TEST_PI_ARGV="$PI_ARGV" PI_CTL_TEST_PI_KEYS="$PI_KEYS" \
     PI_CTL_TEST_LOCK_PATH="$STATE_ROOT/locks/bad.lock" \
-    "$PANE_SCRIPT" bad opendesign_volker deepseek-v4.1-flash-eco high \
+    "$PANE_SCRIPT" bad opendesign_volker "$CONFIG_MODEL" high \
       "$fresh_id" "$STATE_ROOT" "$PRIME" "$BIN/pi" "$ROOT/sessions" \
       "$CONTROLLER_DIR/pi-pidns-extension.js" "$CONTROLLER_DIR/pi-ctl/extension.mjs" \
       "$CONTROLLER_DIR/pi-pidns-bash" vbpub-bad > "$ROOT/pane-bad.out" 2>&1; then

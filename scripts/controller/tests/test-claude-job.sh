@@ -56,7 +56,7 @@ printf 'x\n' > "$wt/f"; git -C "$wt" add f; git -C "$wt" commit -qm base
 prompt=$ROOT/prompt.txt; printf 'do the thing\n' > "$prompt"
 export CONTROLLER_RUNS_DIR=$ROOT/runs CONTROLLER_HOME=$ROOT/home
 export PATH=$BIN:$PATH CLAUDE_JOB_CLAUDE=$BIN/claude
-export ANTHROPIC_MODEL=deepseek-v4.1-flash-eco
+export ANTHROPIC_MODEL=deepseek-v4.1-flash-eco-1214
 # CLAUDE_JOB_ROLE is part of the launch contract now (AGC-17): a launch with no
 # role cannot say which rule paragraph it appended, so the wrapper refuses it.
 # It is set for every case here, and reassigned by the role cases below.
@@ -90,7 +90,7 @@ CJ_REPORT=$report rc=$(run_case ok CJ_ASSERT_PRINT="$ok_argv" CJ_WRITE_REPORT="$
 grep -q 'OUTCOME=SUCCESS' "$ROOT/runs/ok.done" || fail "success did not record SUCCESS: $(cat "$ROOT/runs/ok.done")"
 grep -q 'hello from the fake' "$ROOT/runs/ok.last.txt" || fail "last.txt is not the assistant text"
 grep -q "^$wt$" "$ROOT/runs/ok.wt" || fail "wt record does not name the worktree"
-grep -q 'model=deepseek-v4.1-flash-eco' "$ROOT/runs/ok.route" || fail "route record lost the model"
+grep -q 'model=deepseek-v4.1-flash-eco-1214' "$ROOT/runs/ok.route" || fail "route record lost the model"
 # REVIEW BLOCKING 3: this wrapper must RECORD WHO OWNS the name (pi/codex do at
 # h-pi-job.sh:1590 / h-codex-job.sh:531; claude did not), or a reader cannot tell a
 # live run from a leftover lock record. Asserted on the real launch above.
@@ -167,7 +167,7 @@ claude_trailer=$(bash -c '. "$1/lib.sh"; review_trailer claude' _ "$SCRIPT_DIR/.
   || fail "review_trailer claude renders '$claude_trailer', not the trailer this wrapper renders"
 grep -qF -- "review_trailer \"\$audit_route\"" "$SCRIPT_DIR/../job-check.sh" \
   || fail "job-check does not render its route trailer through review_trailer, so the two spellings can drift"
-grep -q 'HARNESS=claude MODEL=deepseek-v4.1-flash-eco ROLE=implementer' "$ROOT/runs/ruled.done" \
+grep -q 'HARNESS=claude MODEL=deepseek-v4.1-flash-eco-1214 ROLE=implementer' "$ROOT/runs/ruled.done" \
   || fail "the done record does not state the role: $(cat "$ROOT/runs/ruled.done")"
 grep -q 'role=implementer' "$ROOT/runs/ruled.route" || fail "the route record does not state the role"
 

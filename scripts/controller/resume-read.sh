@@ -388,13 +388,31 @@ state_body_direction() {
   last=$(printf '%s\n' "$stamps" | awk 'NF && $0 != "-" { v=$0 } END { print v }')
   # The FIRST undated heading above the first dated one is a standing block: hand-curated STATES put
   # `## GOAL STATUS` there, and the log below it runs from oldest to newest.
-  if [[ -n $first && -n $last ]]; then
-    if [[ $(printf '%s\n' "$stamps" | awk 'NF && $0 == "-" { n++ } END { print n+0 }') -gt 0 ]]; then
-      local first_dated_index undated_before
+  #
+  # B2 (fresh review, 2026-12-25): THE DATED HEADING MUST NOT BE A PRECONDITION. The old form opened
+  # with `if [[ -n $first && -n $last ]]`, i.e. it only looked for a standing block when at least one
+  # `## ` heading carried a date. MEASURED: `edge`, `platform`, `truenas`, `ciu` and (before its
+  # rewrite) `assay` have ZERO dated headings, so `standing` stayed 0, the CTL-223 marker branch
+  # answered instead, and after the SECOND `ctl compact` append the reader returned `tail` -- cutting
+  # the standing block off the head. On `truenas` the omitted text was literally
+  # `## GOAL STATUS: CLEARED by the operator ~19:12Z. Do not resume closing A7 on your own initiative.`
+  # -- an operator directive a successor must not miss. Their current `head` was a date-fallback
+  # ACCIDENT, not a classification, so "no live file changed" was true of the file NOW and false of
+  # the file AFTER the next compaction. The rule is shape, not dates: ANY undated `## ` heading
+  # sitting above dated ones (or above the whole undated body) is a standing block.
+  if [[ $(printf '%s\n' "$stamps" | awk 'NF && $0 == "-" { n++ } END { print n+0 }') -gt 0 ]]; then
+    local first_dated_index undated_before
+    if [[ -n $first ]]; then
       first_dated_index=$(printf '%s\n' "$stamps" | awk 'NF && $0 != "-" { print NR; exit }')
       undated_before=$(printf '%s\n' "$stamps" | awk -v u="$first_dated_index" 'NR < u && NF && $0 == "-" { n++ } END { print n+0 }')
-      (( undated_before > 0 )) && standing=1
+    else
+      # NO dated heading anywhere: every heading is undated, so the standing-block question is just
+      # "is there more than one undated heading above the log?" -- and serving BOTH ends is the safe
+      # answer for any order, which is exactly what `standing` means.
+      undated_before=$(printf '%s\n' "$stamps" | awk 'NF && $0 == "-" { n++ } END { print n+0 }')
+      (( undated_before > 1 )) || undated_before=0
     fi
+    (( undated_before > 0 )) && standing=1
   fi
   # STANDING WINS, whatever the markers say. Both ends are served, which is correct for every order.
   (( standing )) && { printf 'standing'; return; }

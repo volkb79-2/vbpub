@@ -1,6 +1,6 @@
 {
   "env": {
-    "ANTHROPIC_MODEL": "deepseek-v4.1-flash-eco",
+    "ANTHROPIC_MODEL": "deepseek-v4.1-flash-eco-1214",
     "ANTHROPIC_SMALL_FAST_MODEL": "deepseek-v4-flash",
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
   },

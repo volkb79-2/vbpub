@@ -92,8 +92,8 @@ plans use GPT-6-Sol at xhigh when directed.
 | Route | Launch | Model / effort | Remaining limits |
 |---|---|---|---|
 | `luna` | `CODEX_ROUTE=luna scripts/controller/codex-impl.sh <worktree> <brief> <run>` | `gpt-6-luna` / `xhigh` | `scripts/controller/ctl-limits.sh --route luna` |
-| `deepseek-volker` | `CODEX_ROUTE=deepseek-volker scripts/controller/codex-impl.sh <worktree> <brief> <run>` | `deepseek-v4.1-flash-eco` / `high` | `scripts/controller/ctl-limits.sh --route deepseek-volker` |
-| `deepseek-github2` | `CODEX_ROUTE=deepseek-github2 scripts/controller/codex-impl.sh <worktree> <brief> <run>` | `deepseek-v4.1-flash-eco` / `high` | `scripts/controller/ctl-limits.sh --route deepseek-github2` |
+| `deepseek-volker` | `CODEX_ROUTE=deepseek-volker scripts/controller/codex-impl.sh <worktree> <brief> <run>` | `deepseek-v4.1-flash-eco-1214` / `high` | `scripts/controller/ctl-limits.sh --route deepseek-volker` |
+| `deepseek-github2` | `CODEX_ROUTE=deepseek-github2 scripts/controller/codex-impl.sh <worktree> <brief> <run>` | `deepseek-v4.1-flash-eco-1214` / `high` | `scripts/controller/ctl-limits.sh --route deepseek-github2` |
 | `sol/review` | `scripts/controller/codex-review.sh <worktree> <brief> <run>` | `gpt-6-sol` / `xhigh` | `scripts/controller/ctl-limits.sh --route sol` |
 
 `ctl-limits.sh` is read-only and informational: a run proceeds until the
@@ -1177,7 +1177,7 @@ scripts/controller/pi-ctl-launch.sh --fresh hostobs
 scripts/controller/pi-ctl-launch.sh --print-command hostobs
 ```
 
-The defaults are provider `opendesign_volker`, model `deepseek-v4.1-flash-eco`, thinking
+The defaults are provider `opendesign_volker`, model `deepseek-v4.1-flash-eco-1214`, thinking
 `max`, and the repository root as the working directory. Set `PI_CTL_PROVIDER` to
 `opendesign_github2` to switch accounts; the pane sources `$HOME/.env.ai` and exports
 only the matching `OPENDESIGN_API_KEY_*` key. `PI_CTL_MODEL`, `PI_CTL_THINKING`,

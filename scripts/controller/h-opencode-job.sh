@@ -17,11 +17,21 @@ prompt=$(realpath -e -- "$2") || exit 2
 name=$3
 [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $name != *..* ]] || { echo "invalid run name: $name" >&2; exit 2; }
 opencode_bin=${OPENCODE_COMMAND:?OPENCODE_COMMAND is not set: it comes from scripts/controller/.env.controller (opencode in the shipped default)}
+# THE MODEL ID COMES FROM CONFIG, NEVER FROM A LITERAL HERE (operator rule
+# 2026-12-25: "the model name only occurs on config, it should not be in
+# scripts!"). Two config sources, in precedence order: a caller's
+# `OPENCODE_MODEL` is a FULL `provider/model` and wins outright (unchanged
+# documented override); otherwise the id is composed
+# `$OPENCODE_PROVIDER/$OPENCODE_MODEL_ID`, both from `.env.controller`, so a
+# rename touches config only. Both are `${VAR:?}` -- a missing value REFUSES
+# naming the variable and its file, rather than launching a run against a model
+# nobody chose.
 if [[ -n ${OPENCODE_MODEL:-} ]]; then
   model=$OPENCODE_MODEL
 else
   provider=${OPENCODE_PROVIDER:?OPENCODE_PROVIDER is not set: it comes from scripts/controller/.env.controller (opendesign_github2 in the shipped default)}
-  model=$provider/deepseek-v4.1-flash-eco
+  model_id=${OPENCODE_MODEL_ID:?OPENCODE_MODEL_ID is not set: it comes from scripts/controller/.env.controller (the route model id for the configured provider)}
+  model=$provider/$model_id
 fi
 
 # A3/CTL-37: ONE run name carries ONE run. This wrapper used to write its records

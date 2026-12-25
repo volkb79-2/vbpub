@@ -125,7 +125,7 @@ schema_version = 2
 id = "z"
 provider = "opendesign"
 account = "github2"
-model = "deepseek-v4.1-flash-eco"
+model = "deepseek-v4.1-flash-eco-1214"
 effort = "high"
 harnesses = ["pi"]
 """
@@ -146,7 +146,7 @@ schema_version = 2
 id = "ok"
 provider = "opendesign"
 account = "volker"
-model = "deepseek-v4.1-flash-eco"
+model = "deepseek-v4.1-flash-eco-1214"
 effort = "high"
 harnesses = ["pi"]
 """
@@ -324,7 +324,7 @@ schema_version = 2
 id = "od"
 provider = "opendesign"
 account = "volker"
-model = "deepseek-v4.1-flash-eco"
+model = "deepseek-v4.1-flash-eco-1214"
 effort = "high"
 harnesses = ["pi"]
 """
@@ -341,7 +341,7 @@ schema_version = 2
 id = "claude-od"
 provider = "opendesign"
 account = "volker"
-model = "deepseek-v4.1-flash-eco"
+model = "deepseek-v4.1-flash-eco-1214"
 effort = "high"
 harnesses = ["claude"]
 """

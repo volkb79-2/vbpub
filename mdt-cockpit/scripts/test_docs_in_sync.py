@@ -103,7 +103,7 @@ def test_every_closed_vocabulary_value_a_consumer_types_is_documented() -> None:
         "aider-main-pin.toml", "cmru versions resolve", "docker login docker.io", "until an aider release supports Python 3.14",
         "AIDER_COMMIT", "COPILOT_VERSION",
         "ZSH_DISABLE_COMPFIX", "ZSH_CACHE_DIR",
-        "deepseek-v4.1-flash-eco", "OPENDESIGN_API_KEY_GITHUB2", "OPENDESIGN_API_KEY_VOLKER",
+        "deepseek-v4.1-flash-eco-1214", "OPENDESIGN_API_KEY_GITHUB2", "OPENDESIGN_API_KEY_VOLKER",
         "opendesign_github2", "opendesign_volker", "model_reasoning_effort", "#high",
         "--thinking high", "opencode-od", "pi-od", "max", "low", "high",
         "claude-od", "CLAUDE_OD_ACCOUNT", "CLAUDE_OD_SETTINGS", "CLAUDE_OD_PYTHON",

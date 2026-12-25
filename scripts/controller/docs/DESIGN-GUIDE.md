@@ -1279,7 +1279,7 @@ value separate from `context-policy.json`'s empirical `observed_safe_ping_age_se
 and 24,117 assistant records, `requestedModel` appears on 24,081, `promptCacheRequested` on 24,073 and `provider` on
 NONE. The provider is therefore a REFINEMENT, never a requirement. When the record names one, the policy looks up that
 exact `observed[provider][model]`. When it does not, the route resolves by `requestedModel` alone -- and only because
-exactly one provider claims that model (`deepseek-v4.1-flash-eco` -> opendesign; `claude-sonnet-5-5`, `claude-opus-5-5`
+exactly one provider claims that model (`deepseek-v4.1-flash-eco-1214` -> opendesign; `claude-sonnet-5-5`, `claude-opus-5-5`
 and `claude-haiku-5-5` -> anthropic). Zero claimants and two claimants both mean `unknown`, logged as
 `ttl unknown; keepalive not armed for this route`, so ambiguity is refused rather than guessed, and a named provider
 never falls back to the model-only rule. The suite's default assistant fixture emits no provider either: a fixture that

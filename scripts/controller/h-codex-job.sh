@@ -303,7 +303,7 @@ case $route in
         od_start_kind=auto-resume
       fi
     fi
-    default_model=deepseek-v4.1-flash-eco
+    default_model=${CODEX_OPENDESIGN_MODEL:?CODEX_OPENDESIGN_MODEL is not set: it comes from scripts/controller/.env.controller (the Open Design route model id)}
     default_effort=high
     auto_default=2
     ;;
@@ -311,7 +311,7 @@ case $route in
     od_account=${route#deepseek-}
     route_record=$route
     od_start_kind=pinned
-    default_model=deepseek-v4.1-flash-eco
+    default_model=${CODEX_OPENDESIGN_MODEL:?CODEX_OPENDESIGN_MODEL is not set: it comes from scripts/controller/.env.controller (the Open Design route model id)}
     default_effort=high
     auto_default=2
     ;;
