@@ -36,8 +36,8 @@ ciu env generate                     # once per checkout: writes ignored ciu.env
 ```
 
 `configure` validates the domain set as bare DNS names (the first one is the
-canonical domain the page lists), runs CIU mode `configure` with **no edge
-surface**, waits for the seed job's receipt, records the applied set under
+canonical domain, recorded beside the page in `site-config.json`), runs CIU mode
+`configure` with **no edge surface**, waits for the seed job's receipt, records the applied set under
 `.ciu/nginx-mariadb/run/domains.env`, and only then publishes with a normal
 `ciu up` whose router rule covers exactly that set. `./bootstrap.sh up` re-ups
 with the recorded set; it refuses if the last configure receipt is not `ok`.
@@ -47,18 +47,22 @@ only (no configured set).
 
 ## Webroot: where content goes
 
-CIU creates the webroot hostdir `.` as `vol-web-html` beside this file
-(`vol-<service>-<purpose>`; mounted at `/usr/share/nginx/html` for nginx and
-`/var/www/html` for PHP, read-only) and owns it as `CONTAINER_UID:DOCKER_GID`
+CIU creates the webroot hostdir declared as `[nginx_mariadb.web.hostdir] html`
+in `ciu.defaults.toml.j2` as `vol-web-html` beside this file
+(`vol-<service>-<purpose>`) and owns it as `CONTAINER_UID:DOCKER_GID`
 (mode 0775). Its absolute host path is what the compose template emits
-(no path is hardcoded).
+(no path is hardcoded); `web` and `php` mount it read-only at `/var/www/html`.
 
 **To serve your own site, put the files in `vol-web-html/`** — `index.php` and
 `index.html` are served by nginx, `index.php` runs through PHP-FPM. The
-`configure` step seeds a demo page (`index.php` + `site-config.json`) and a
-demo table there; the page mirrors the request's `Host` header and reads the
-demo rows when you click "Read demo rows". Removing `index.php` and adding your
-own content replaces it. Content changes need no restart.
+`configure` step seeds a demo page (`index.php` + `site-config.json`) into the
+webroot and a demo table into the database; the page mirrors the request's
+`Host` header and reads the demo rows when you click "Read demo rows". Removing
+`index.php` and adding your own content replaces it. Content changes need no
+restart.
+
+Database data lives in the named Docker volume `db_data` (not a host
+directory); `ciu clean` removes it together with the stack.
 
 The webroot directory is gitignored (`vol-*/`).
 
@@ -80,15 +84,20 @@ the block).
 `db_password` and `db_root_password` are `GEN_LOCAL` secrets materialized once
 by CIU at `.ciu/secrets/nginx_mariadb/*` (mode 0440). MariaDB reads them through
 `MARIADB_PASSWORD_FILE` / `MARIADB_ROOT_PASSWORD_FILE` and the PHP page and jobs
-through `/run/secrets/*`; the values never enter a container environment. To
-rotate, remove the two files and re-create the stack (`ciu clean`, then `init`
-and `configure` again) — the database volume keeps the old credentials.
+through `/run/secrets/*`; the values never enter a container environment.
+
+The database takes its passwords only on first initialization, so rotating them
+also resets the database: `ciu secrets reset --dir . --yes` (deletes the two
+stored secrets), `ciu clean --dir . --yes` (removes containers, the `db_data`
+volume and the `vol-web-html` webroot), then `./bootstrap.sh init` and
+`./bootstrap.sh configure --domain ...` again. `ciu clean` alone keeps the
+stored secrets (S4.25), hence the separate reset.
 
 ## Verified externally (how to check)
 
 ```sh
 curl -fsS https://<domain>/ | grep -o '<title>.*</title>'
-curl -fsS 'https://<domain>/?read=demo' | grep -c '<tr>'
+curl -fsS 'https://<domain>/?read=demo' | grep -c '^<tr>'
 docker ps --filter name=nginx-mariadb-          # db has no published port
 ```
 

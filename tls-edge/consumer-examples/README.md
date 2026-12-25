@@ -20,6 +20,7 @@ Check any example offline before starting it: `docker compose --env-file ../.env
 | `pattern-d-guarded` | the same plus a basicAuth guard | + a middleware and its attachment |
 | `pattern-e-media-udp` | HTTPS UI plus an application-published raw TCP/UDP media pair | HTTP router; media bypasses Traefik |
 | [Jitsi Meet deployment](https://github.com/volkb79-2/vbpub/tree/main/voice-screen-share/jitsi-server) | in-repository consumer | standard `websecure` host router; JVB media stays direct on UDP 10000 |
+| [`nginx-mariadb`](nginx-mariadb/README.md) | in-repository full stack (own CIU root): nginx + PHP-FPM + private MariaDB | pattern-a labels generated from a per-instance prefix; `configure` seeds the domain set |
 
 ## In-repository Jitsi deployment
 
@@ -90,3 +91,15 @@ routers or entrypoints.
 The application must advertise the same public host and port pair to its
 clients. Mattermost Calls and Jitsi JVB are examples of application-owned
 media endpoints.
+
+## nginx-mariadb: a full stack with its own CIU root
+
+[`nginx-mariadb/`](nginx-mariadb/README.md) is the in-repository full-stack example: nginx + PHP-FPM +
+MariaDB as a standalone CIU root (its own `ciu.global.defaults.toml.j2`), driven by
+`./bootstrap.sh init`, `./bootstrap.sh configure --domain HOST [...]` and `./bootstrap.sh up`, not by
+`docker compose up`. It still consumes the edge exactly as pattern-a: `web` is the only service on
+`ingress_public`, carrying the same three labels, with the router and service named
+`<container_prefix>-web` (unique per stack instance) and the OR-joined `Host(...)` rule built from the
+domain set the operator supplied at `configure` time. MariaDB lives on the stack's internal network
+only and is never public. The stack's own README documents the webroot (`vol-web-html`) and the
+secrets flow.

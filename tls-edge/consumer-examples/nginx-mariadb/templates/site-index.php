@@ -29,18 +29,26 @@ $rows = null;
 $dbError = null;
 if ($showDb) {
     try {
-        $pwFile = getenv('DB_PASSWORD_FILE') ?: '/run/secrets/db_password';
-        $pw = @file_get_contents($pwFile);
+        // Every database setting is REQUIRED from the container environment
+        // (compose sets all five); a missing one is refused, never defaulted.
+        $env = static function (string $name): string {
+            $value = getenv($name);
+            if ($value === false || $value === '') {
+                throw new RuntimeException('database configuration is unavailable');
+            }
+            return $value;
+        };
+        $pw = @file_get_contents($env('DB_PASSWORD_FILE'));
         if ($pw === false) {
-            throw new RuntimeException('credential unavailable');
+            throw new RuntimeException('database credential is unavailable');
         }
         $dsn = sprintf(
             'mysql:host=%s;port=%s;dbname=%s;charset=utf8mb4',
-            getenv('DB_HOST') ?: 'db',
-            getenv('DB_PORT') ?: '3306',
-            getenv('DB_NAME') ?: 'demo'
+            $env('DB_HOST'),
+            $env('DB_PORT'),
+            $env('DB_NAME')
         );
-        $pdo = new PDO($dsn, getenv('DB_USER') ?: 'demo_app', trim($pw), [
+        $pdo = new PDO($dsn, $env('DB_USER'), trim($pw), [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_TIMEOUT => 3,
         ]);

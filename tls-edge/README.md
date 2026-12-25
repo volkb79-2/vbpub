@@ -103,6 +103,7 @@ tls-edge/
     pattern-a-public-only/
     pattern-d-guarded/          ← basicAuth per-route guard (labels only; no edge changes)
     pattern-e-media-udp/        ← HTTPS host + application-published TCP and UDP media
+    nginx-mariadb/              ← in-repo full stack (nginx + PHP-FPM + private MariaDB), own CIU root
     README.md                   ← label-by-label explanation
 
   ARCHITECTURE.md             ← design rationale, tradeoffs, rejected alternatives

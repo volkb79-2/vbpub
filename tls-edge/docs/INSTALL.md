@@ -288,6 +288,11 @@ Rules: one host name per service, globally unique router/service names (`<stack>
 published HTTP ports 80/443 on the consumer. Raw TCP/UDP media is published directly by the application;
 its host port pair must be disjoint from `TLS_EDGE_PUBLIC_PORTS`, as in `pattern-e-media-udp`.
 
+`consumer-examples/nginx-mariadb/` is a full nginx + PHP-FPM + private MariaDB stack that is its
+own CIU root: it consumes the same edge labels (generated from a per-instance prefix and the domain
+set supplied at `configure` time) and is driven by its own `bootstrap.sh`; see
+[its README](../consumer-examples/nginx-mariadb/README.md).
+
 ## 6. Update
 
 `bin/tls-edge-installer` is a copy of the release's `get.py`, so `update` targets `/srv/tls-edge-instance` by

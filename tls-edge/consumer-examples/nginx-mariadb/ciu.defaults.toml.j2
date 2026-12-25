@@ -26,9 +26,10 @@ mem_swap_limit = "256m"
 cpus = "0.5"
 
 # The one webroot directory the operator can drop content into. CIU creates it
-# (mode 0775, owner CONTAINER_UID:DOCKER_GID) and exposes its absolute physical path
-# as `nginx_mariadb.web.hostdir.html`; the stack mounts it at /usr/share/nginx/html
-# (nginx, read-only) and /var/www/html (PHP, read-only at runtime).
+# (mode 0775, owner CONTAINER_UID:DOCKER_GID) as vol-web-html beside this file and
+# exposes its absolute physical path as `nginx_mariadb.web.hostdir.html`; the stack
+# mounts it read-only at /var/www/html in both nginx and PHP (the configure seed
+# job mounts it read-write while it runs).
 [nginx_mariadb.web.hostdir]
 html = ""
 
@@ -48,8 +49,10 @@ mem_limit = "512m"
 mem_swap_limit = "1g"
 cpus = "1"
 
-# The one-shot jobs of the `init`/`configure` modes run the same php image (it
-# carries the php CLI and pdo_mysql).
+# The one-shot jobs of the `init`/`configure` modes run the mariadb image (POSIX
+# sh + the `mariadb` client), NOT the built php image: CIU-117 instance-scopes
+# project-built images in the BASE render only, so a mode overlay must never
+# name the built image.
 [nginx_mariadb.job]
 name = "job"
 mem_limit = "256m"
