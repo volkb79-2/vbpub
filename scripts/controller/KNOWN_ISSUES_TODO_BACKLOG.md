@@ -6783,3 +6783,41 @@ bases_COINCIDE_is_unaffected` pins the no-regression half. test-ctl-compact 107/
 **Related:** CTL-164 (the read/write base was first unified for the STATE-gated case), CTL-205 (the two
 predicates were split), CTL-212 (report aligned to reader — the READ side of this), CTL-216 (the override
 arms this import now also covers), CTL-208 (the role-dir fallback is unconditional).
+
+## CTL-217 — pi's start block lacked THREE sentences claude's SessionStart gives (clause i)
+**status:** FIXED (2026-12-25) · **sev:** important · **area:** harness parity · **filed:** 2026-12-25 (third re-review a02729b6, clause i) · **fixed:** (this commit)
+
+**Measured.** `initialContextBlock` (core.mjs) vs claude's `ROLE_RULE` (ctx-hooks.py:401). claude carries,
+pi did not: (1) `INVOKE THE controller-onboarding SKILL` (:412 — the maintained entry point that derives the
+role and reads the slices in one call); (2) the peer/no-superior rule (:433-435 — "no controller is your
+superior ... a `main` is a controller like every other ... message it as a peer, not as a boss"); (3) the
+`DERIVED PROJECT CONTROLLER roles` list (:1735-1741) rendered from `derived_project_roles` (STATE.md presence).
+Per-sentence grep: claude=1 pi=0 on each. So a controller started on pi was not told about the skill that
+keeps onboarding correct, could read the handover list as a chain of command, and had to re-derive the role
+list. (`ANY OTHER SESSION` / `do not act as a controller` were already on BOTH, from CTL-201.)
+
+**FIX.** Ported all three: the skill sentence; the peer/no-superior sentence verbatim; a new
+`derivedProjectRoles()` (the ctx-hooks predicate — readable regular non-symlink `<state>/<role>/STATE.md`,
+main included, root never a candidate) + `derivedRolesHintLines()` rendering the same list.
+
+**WITNESS (clause iv, each PROVEN RED-on-neuter).** test-core arm 27 asserts each sentence; deleting the
+skill or peer sentence → RED (48/1); forcing `derivedRolesHintLines()` to `[]` → RED ("pi must list the
+DERIVED PROJECT CONTROLLER roles ..."). Restored: test-core 49/49; ctx-hooks + pi-prime-parity PASS.
+
+**Related:** CTL-201 (the earlier CTL-201 half — prose-leg constraints + ANY-OTHER-SESSION — already both ways).
+
+## CTL-218 — a RECORDED `vbpub-main-controller` derived `main` on claude, the raw string on pi
+**status:** FIXED (2026-12-25) · **sev:** low (latent) · **area:** harness parity (role derivation) · **filed:** 2026-12-25 (third re-review a02729b6, item 3) · **fixed:** (this commit)
+
+**Measured.** claude's `resolve_plan_role` normalises a recorded role that is `PLAN_MAIN_NAMES` to `main`
+(ctx-hooks.py:633 `if recorded in PLAN_MAIN_NAMES: return "main"`). pi's recorded-role arm returned the raw
+string (core.mjs:424) — its comment CLAIMED a recorded role is always a plain name, but
+`ctl-session-dir.sh vbpub-main-controller --id ...` writes that exact string into `<session>/role`. A session
+resumed on pi then resolved main's files on claude and a NON-EXISTENT role on pi. Same class as CTL-213, on
+the recorded carrier, which CTL-213's arm did not cover.
+
+**FIX + WITNESS.** The recorded arm now maps `MAIN_NAMES.has(read) ? "main" : read`. test-core derivation arm
+(e) writes `vbpub-main-controller` to a temp `<session>/role` and asserts pi derives `main`'s inbox;
+PROVEN RED-on-neuter (reverting to the raw string → RED, 48/1). (CTL-216 — the ctl-session override arms —
+is FOLDED into CTL-215, whose shared `handoff_base(... honour_exports=True)` import now gives the report the
+reader's full predicate including `RESUME_HANDOFF_DIR` and the ownership-gated exports, so no separate entry.)

@@ -417,10 +417,18 @@ export function createController(pi, injected = {}, overrides = {}) {
 		}
 		for (const candidate of candidates) {
 			try {
-				// `plain`, NOT `stripAlias`: a RECORDED role is a plain role name (claude strips
-				// `vbpub-` only from PI_CTL_NAME). (A stale `skipAlias` reference here after the
-				// rename threw INSIDE try and was silently swallowed -- the candidate looked absent.)
-				const recorded = plain(fs.readFileSync(candidate, "utf8"));
+				// `plain` strips the `vbpub-` PANE alias (claude does NOT strip it from a recorded
+				// role either) -- but the MAIN ALIAS is normalised here as claude's `resolve_plan_role`
+				// does (ctx-hooks.py:633, `if recorded in PLAN_MAIN_NAMES: return "main"`). The old
+				// comment claimed a recorded role is always a plain name; MEASURED otherwise (CTL-218):
+				// `ctl-session-dir.sh vbpub-main-controller --id ...` writes that exact string into
+				// `<session>/role`, so claude derives `main` and pi derived `vbpub-main-controller`,
+				// resolving main's files on one harness and a non-existent role on the other.
+				const read = plain(fs.readFileSync(candidate, "utf8"));
+				// MAIN ALIAS normalised as claude's `resolve_plan_role` does (ctx-hooks.py:633):
+				// a recorded `vbpub-main-controller` is `main` on claude but was the raw string on
+				// pi (CTL-218) -- main's files on one harness, a non-existent role on the other.
+				const recorded = MAIN_NAMES.has(read) ? "main" : read;
 				if (recorded) return recorded;
 			} catch {
 				// no record at this path: try the next
@@ -2138,6 +2146,42 @@ export function createController(pi, injected = {}, overrides = {}) {
 			"(including `main`'s).";
 	}
 
+	// CTL-217: claude's `derived_project_roles` (ctx-hooks.py:1637) lists every role `resume-read.sh`
+	// can resolve -- a readable, regular, NON-symlink `<state>/<role>/STATE.md` -- so a session can
+	// recognise its own role from the estate. pi had no such helper, so a controller started on pi
+	// had to re-derive the list. ONE predicate, no name special-case: `main` is included like any
+	// other role when it has a STATE.md (CTL-163), and the state ROOT is never a candidate.
+	function derivedProjectRoles() {
+		const stateRoot = env.CTL_STATE_ROOT && env.CTL_STATE_ROOT.length > 0
+			? env.CTL_STATE_ROOT
+			: pathModule.join(env.REPO_ROOT || process.cwd(), ".controller-state");
+		let names;
+		try { names = fsModule.readdirSync(stateRoot, { withFileTypes: true }); } catch { return []; }
+		const roles = [];
+		for (const entry of names) {
+			if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+			const stateFile = pathModule.join(stateRoot, entry.name, "STATE.md");
+			let stat;
+			try { stat = fsModule.lstatSync(stateFile); } catch { continue; }
+			if (stat.isSymbolicLink() || !stat.isFile()) continue;
+			roles.push(entry.name);
+		}
+		return roles.sort();
+	}
+
+	// The rendered DERIVED PROJECT CONTROLLER hint claude's SessionStart appends (ctx-hooks.py:1730),
+	// or NO lines when no role has a STATE.md -- the same empty case claude takes. One call to
+	// `derivedProjectRoles()` here, so the list is enumerated once.
+	function derivedRolesHintLines() {
+		const roles = derivedProjectRoles();
+		if (roles.length === 0) return [];
+		const names = roles.map((role) => `${role} (vbpub-${role})`).join(", ");
+		return [" DERIVED PROJECT CONTROLLER roles (from on-disk state): " + names + ". If your session name " +
+			"matches one of these role names or its `vbpub-<role>` alias, you are a project controller: " +
+			"run `scripts/controller/resume-read.sh <role>` as your first command. A role is present only while " +
+			"<state>/<role>/STATE.md is a readable regular file (symlinks are refused)."];
+	}
+
 	function initialContextBlock(ctx) {
 		const prime = primeRulesExcerpt();
 		return [
@@ -2153,7 +2197,16 @@ export function createController(pi, injected = {}, overrides = {}) {
 			// the START of a session now does too, which is the point at which it matters most.
 			"THE FIRST COMMAND IS ONE TOOL CALL THAT PRINTS YOUR SLICES (each under a header with its size and cap):",
 			`  scripts/controller/resume-read.sh ${name}`,
-			"Read the headers it prints -- they name the slice, its size and its cap; trust them over any list. " +
+			// HARNESS PARITY, clause (i) (CTL-217): claude's ROLE_RULE names the `controller-onboarding`
+			// SKILL as what DRIVES (it derives the role and reads the slices in one call, and is kept
+			// correct when the reader changes), names the peer/no-superior rule, and lists the DERIVED
+			// PROJECT CONTROLLER roles a session may be. pi carried NONE of the three, so a controller
+			// started on pi was not told about the skill that is the maintained entry point, could treat
+			// a handover list as a chain of command, and had to re-derive the role list. Same facts both.
+			"INVOKE THE `controller-onboarding` SKILL and let IT drive: it derives your role and reads these slices in one " +
+				"call, and the skill is kept correct when the reader changes while this greeting is not. The command above " +
+				"is the FALLBACK, named so a harness without the skill still has a first read. " +
+				"Read the headers it prints -- they name the slice, its size and its cap; trust them over any list. " +
 				// HARNESS PARITY, clause (i) (CTL-201, operator 2026-12-24: "a pi session must be given identically,
 				// and the reverse"): claude's ROLE_RULE states the prose leg is SUPPLEMENTARY -- the STATE files win,
 				// and a prose/state DISAGREEMENT is the finding to report. pi named the verb but NOT these constraints,
@@ -2165,6 +2218,18 @@ export function createController(pi, injected = {}, overrides = {}) {
 				"to report. If it REFUSES for a role with no recorded session id, SKIP the leg and continue from the " +
 				"files -- never guess an id.",
 			handoverPointer(),
+			// HARNESS PARITY, clause (i) (CTL-217): claude's ROLE_RULE states plainly that no controller
+			// is a session's superior -- a `main` is "a controller like every other with different TASKS;
+			// message it as a peer if you need something from it, not as a boss". pi gave only the
+			// adjacent "handover list is NOT yours" line, so a pi session could still read the handover
+			// list as a chain of command. The same sentence, so the peer relationship is not harness-shaped.
+			"The handover list below is NOT yours, and no controller is your superior to report to. A\n" +
+				" `main`, when one exists, is a controller like every other with different TASKS (merge\n" +
+				" coordination) -- message it as a peer if you need something from it, not as a boss.",
+			// HARNESS PARITY, clause (i) (CTL-217): claude's SessionStart lists the DERIVED PROJECT
+			// CONTROLLER roles from on-disk state, so a session recognises its own role without deriving
+			// it. pi listed none; render the same list from the same predicate (STATE.md presence).
+			...derivedRolesHintLines(),
 			// HARNESS PARITY, the OTHER DIRECTION (CTL-201): claude's SessionStart tells a non-controller
 			// session NOT to act as one, and tells every session that a failed command's OWN error text names
 			// what is missing. pi gave neither, so an implementer/reviewer started on pi could read the
