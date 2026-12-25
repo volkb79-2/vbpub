@@ -4,6 +4,13 @@ set -uo pipefail
 # slices per role, caps with a visible truncation marker, MISSING headers, the successor-newer rule,
 # exit 2 for an unknown role, and that nothing is written. No real controller state is read.
 while IFS= read -r name; do unset "$name"; done < <(compgen -v | grep -E '^RESUME_READ_' | grep -vx RESUME_READ_SCRIPT)
+# The role CARRIERS must not be ambient either: a Claude pane exports CTX_ROLE (this checkout's
+# own shell does), and resume-read.sh prefers CTX_ROLE over PI_CTL_NAME. Every arm below that
+# needs a carrier states it EXPLICITLY on the `rr` line; one that does not must see none, or the
+# ambient value answers for the fixture -- measured 2026-12-25: CTX_ROLE=harness-audit in the
+# pane turned `rr vbpub-agctl PI_CTL_NAME=vbpub-agctl` into a refusal (exit 2) in the running
+# suite, and the same file passes with `env -u CTX_ROLE`.
+unset CTX_ROLE PI_CTL_NAME
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 CONTROLLER_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
 SCRIPT=${RESUME_READ_SCRIPT:-$SCRIPT_DIR/../resume-read.sh}
