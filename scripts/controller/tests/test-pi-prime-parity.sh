@@ -221,6 +221,31 @@ echo "$noblock_reader" | grep -qF "no '## RESUME HERE #N' heading" \
 # through the real seams -- but pi's arm lives in test-core.mjs; this file pins claude + reader.
 printf 'regrole\tregdir\n' > "$HSTATE/sessions/index.tsv"
 
-echo "PASS pi prime parity (own PRIME wins | no PROGRAM default | both launchers identical | explicit | refusal | handover by role + harness switch | reader agrees | foreign export refused | no-block HANDOFF agrees)"
+# 6d. CTL-209: a role with TWO index rows where only the SECOND holds a HANDOFF.md must resolve the
+# SAME file on claude, pi, and the reader. claude (registered_session_dirs) and pi (indexRows) iterate
+# ALL of a role's rows; the reader took only the FIRST (awk '... exit'), so it printed MISSING while
+# both resolvers named the second row's file. This arm fails on the old first-row-only reader.
+mkdir -p "$HSTATE/sessions/multi1" "$HSTATE/sessions/multi2" "$HSTATE/multirole"
+printf 'MULTIROLE-STATE\n' > "$HSTATE/multirole/STATE.md"
+printf '## RESUME HERE #5\nSECOND-ROW-HANDOVER-MARKER\n' > "$HSTATE/sessions/multi2/HANDOFF.md"
+printf 'multirole\tmulti1\nmultirole\tmulti2\n' > "$HSTATE/sessions/index.tsv"
+multi_claude=$(python3 -I - "$SCRIPT_DIR" "$HSTATE" <<'PY'
+import sys, importlib.util, argparse, pathlib, os
+script_dir, state = sys.argv[1], pathlib.Path(sys.argv[2]).resolve()
+os.environ.pop("CTL_SESSION_DIR", None); os.environ.pop("RESUME_SESSION_DIR", None)
+spec = importlib.util.spec_from_file_location("ch", pathlib.Path(script_dir, "../hooks/ctx-hooks.py"))
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+print(m.resolve_handoff(argparse.Namespace(handoff_file=None), state, "multirole"))
+PY
+) || fail "resolve_handoff (multi-row) raised"
+[[ "$multi_claude" == "$HSTATE/sessions/multi2/HANDOFF.md" ]] \
+  || fail "claude must name the row that HOLDS the HANDOFF (CTL-209); got: $multi_claude"
+multi_reader=$(env -u CTL_SESSION_DIR RESUME_READ_STATE="$HSTATE" \
+  bash "$SCRIPT_DIR/../resume-read.sh" multirole 2>&1) || fail "resume-read (multi-row) exited nonzero"
+echo "$multi_reader" | grep -qF "$HSTATE/sessions/multi2/HANDOFF.md" \
+  || fail "the READER must scan ALL of a role's rows, not just the first (CTL-209); got: $(echo "$multi_reader" | grep -E 'HANDOFF.md|MISSING' | head -1)"
+printf 'regrole\tregdir\n' > "$HSTATE/sessions/index.tsv"
+
+echo "PASS pi prime parity (own PRIME wins | no PROGRAM default | both launchers identical | explicit | refusal | handover by role + harness switch | reader agrees | foreign export refused | no-block HANDOFF agrees | multi-row agrees)"
 
 

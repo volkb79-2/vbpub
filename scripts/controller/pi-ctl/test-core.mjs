@@ -365,6 +365,34 @@ test("pi's handoverPointer resolves BY ROLE like claude's resolve_handoff -- a h
 	fs.writeFileSync(regdirH, saved);
 	assert.ok(blocklessPointer.includes(regdirH),
 		`pi must name a registered blockless HANDOFF by presence, not block-validity (CTL-207): got ${blocklessPointer}`);
+	// (e) CTL-208: a role whose handover lives in ITS OWN DIRECTORY and has NO index row must STILL be
+	// served. The ownership gate (`if (!ownerOf(dir)) continue`) applied to the `<state>/<role>` FALLBACK
+	// too, but that dir is BY CONSTRUCTION never an index row -- so pi reported "NO HANDOVER YET" for
+	// every such role while claude's `resolve_handoff` and the reader's `handoff_base` both served
+	// `<role>/HANDOFF.md` (the unconditioned last resort). MEASURED live: 10 estate roles incl `core`
+	// (role-dir HANDOFF, no index row) got NO HANDOVER from pi and #-block from claude+reader. This
+	// FAILS on that code (it returns the NO HANDOVER line, not the role path).
+	const roleOnlyState = path.join(temp, "roleonly");
+	fs.mkdirSync(path.join(roleOnlyState, "roleonly-ha"), { recursive: true });
+	fs.writeFileSync(path.join(roleOnlyState, "roleonly-ha", "HANDOFF.md"),
+		"## RESUME HERE #49\nROLE-DIR-ONLY-HANDOVER-MARKER\n");
+	const roleOnlyPointer = async () => {
+		const handlers = new Map();
+		const pi = { on(e, fn) { handlers.set(e, fn); }, registerTool() {}, appendEntry() {}, sendMessage() {} };
+		const env = {
+			PI_CTL_NAME: "roleonly-ha", CTL_STATE_ROOT: roleOnlyState,
+			HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "", REPO_ROOT: repo,
+		};
+		createController(pi, { env, cwd: repo, verifySessionLock: () => 12 }, { root: path.join(temp, "roleonly-root") });
+		const ctx = { sessionManager: { getEntries: () => [] }, getContextUsage: () => undefined };
+		await handlers.get("session_start")({ type: "session_start", reason: "startup" }, ctx);
+		const r = handlers.get("before_agent_start")({ messageType: "user", prompt: "go" }, ctx);
+		const content = Array.isArray(r?.message?.content) ? r.message.content.join("\n") : String(r?.message?.content ?? "");
+		return content.split("\n").find((line) => line.includes("YOUR HANDOVER") || line.includes("NO HANDOVER")) ?? "";
+	};
+	const roleOnlyLine = await roleOnlyPointer();
+	assert.ok(roleOnlyLine.includes(path.join(roleOnlyState, "roleonly-ha", "HANDOFF.md")),
+		`a role with a role-directory HANDOFF and no index row must still be served, as claude+reader do (CTL-208): got ${roleOnlyLine}`);
 });
 
 test("rejects symlinked state directories before changing the external target mode", (t) => {

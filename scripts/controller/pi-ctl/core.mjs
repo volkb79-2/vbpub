@@ -2004,12 +2004,12 @@ export function createController(pi, injected = {}, overrides = {}) {
 		const stateRoot = env.CTL_STATE_ROOT && env.CTL_STATE_ROOT.length > 0
 			? env.CTL_STATE_ROOT
 			: pathModule.join(env.REPO_ROOT || process.cwd(), ".controller-state");
-		// A directory owns THIS role's handover iff it BELONGS to this role -- it is one of the role's
-		// index rows, or its `<dir>/role` marker names the role -- AND it HOLDS a HANDOFF.md. The
-		// ownership check is what makes the launcher export safe: pi exports `CTL_SESSION_DIR` on
-		// EVERY pane, so a stale/misdirected export must not supply another role's handover (CTL-206).
-		// Presence (is_file), NOT a RESUME-block validity, selects the file, so pi and claude agree
-		// even before the first block is written (CTL-207).
+		// A directory owns THIS role's handover iff it is one of the role's index rows (OWNERSHIP BY
+		// REGISTRATION; a `<dir>/role` marker is deliberately NOT ownership -- pi stamps the marker into
+		// whatever CTL_SESSION_DIR was exported). The check makes the launcher export safe: pi exports
+		// `CTL_SESSION_DIR` on EVERY pane, so a stale/misdirected export must not supply another role's
+		// handover (CTL-206). Presence (a readable HANDOFF.md), NOT a RESUME-block validity, selects the
+		// file, so pi and claude agree even before the first block is written (CTL-207).
 		const indexRows = () => {
 			const rows = [];
 			let lines;
@@ -2056,7 +2056,6 @@ export function createController(pi, injected = {}, overrides = {}) {
 			candidates.push(viewDir);
 		}
 		candidates.push(...indexRows());
-		candidates.push(pathModule.join(stateRoot, name));
 		for (const dir of candidates) {
 			const candidate = pathModule.join(dir, "HANDOFF.md");
 			let text;
@@ -2073,6 +2072,31 @@ export function createController(pi, injected = {}, overrides = {}) {
 				: "has no '## RESUME HERE #N' block yet -- read it whole, then write one";
 			return `YOUR HANDOVER: ${candidate} -- ${block}. Read it as your first file; ` +
 				"it is THIS role's, and another role's handover (including `main`'s) must never be substituted for it.";
+		}
+		// THE ROLE-DIRECTORY FALLBACK IS UNCONDITIONAL (claude:806 and reader:233 do the same). The
+		// `<state>/<role>` dir is BY CONSTRUCTION never an index row, so gating it through ownerOf() --
+		// as this function did until CTL-208 -- made pi report NO HANDOVER for every role whose handover
+		// lives in its own directory and has no index row (MEASURED 2026-12-25: 10 live roles incl `core`;
+		// claude and the reader both served `<role>/HANDOFF.md` while pi said NO HANDOVER YET). Ownership
+		// guards the EXPORT, never the role's own directory.
+		{
+			const roleDir = pathModule.join(stateRoot, name);
+			const candidate = pathModule.join(roleDir, "HANDOFF.md");
+			let text;
+			try {
+				text = fs.readFileSync(candidate, "utf8");
+			} catch {
+				text = null;
+			}
+			if (text !== null) {
+				const numbers = [...text.matchAll(/^## RESUME HERE #(\d+)/gm)].map((match) => Number(match[1]));
+				const highest = numbers.length > 0 ? Math.max(...numbers) : 0;
+				const block = numbers.length > 0
+					? `newest block #${highest} of ${numbers.length}`
+					: "has no '## RESUME HERE #N' block yet -- read it whole, then write one";
+				return `YOUR HANDOVER: ${candidate} -- ${block}. Read it as your first file; ` +
+					"it is THIS role's, and another role's handover (including `main`'s) must never be substituted for it.";
+			}
 		}
 		return "NO HANDOVER YET for this role: no HANDOFF.md was found for this role's registered session " +
 			"dir or its role directory. Read your STATE.md and your plan, then write one " +
