@@ -14,10 +14,11 @@ db_user = "demo_app"
 
 # Image pins match versions/oci-images.json, written by
 # `cmru versions resolve --config cmru.orchestration.toml nginx-mariadb`
-# (14-day age window; tests/test_project.py asserts the match).
+# (nginx and php take the newest stable release directly, age window 0 days;
+# mariadb keeps the 14-day window; tests/test_project.py asserts the match).
 [nginx_mariadb.web]
 name = "web"
-image = "nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae"
+image = "nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce"
 # nginx listens on an unprivileged port so the worker runs as CONTAINER_UID with no
 # capabilities; the edge forwards to this port.
 port = 8080
