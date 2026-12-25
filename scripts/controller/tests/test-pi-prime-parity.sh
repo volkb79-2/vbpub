@@ -246,6 +246,80 @@ echo "$multi_reader" | grep -qF "$HSTATE/sessions/multi2/HANDOFF.md" \
   || fail "the READER must scan ALL of a role's rows, not just the first (CTL-209); got: $(echo "$multi_reader" | grep -E 'HANDOFF.md|MISSING' | head -1)"
 printf 'regrole\tregdir\n' > "$HSTATE/sessions/index.tsv"
 
-echo "PASS pi prime parity (own PRIME wins | no PROGRAM default | both launchers identical | explicit | refusal | handover by role + harness switch | reader agrees | foreign export refused | no-block HANDOFF agrees | multi-row agrees)"
+# 7. CTL-224: THE COMPACTION READBACK REQUIREMENT IS ONE STRING, AND BOTH HARNESSES RENDER IT
+#    (clause i: whatever a claude session is given, a pi session is given, and the reverse).
+#    MEASURED DEFECT: claude's `summariser_note` named FOUR in-flight categories, pi's
+#    `compactionInstructions` named SEVEN -- a controller compacted on claude was never told to keep
+#    dispatched work, wake-ups or monitors, then resumed on pi (or vice versa) having lost them. The
+#    old witness (test-core.mjs, CTL-214a) asserted five SUBSTRINGS, which a PARTIAL copy satisfies:
+#    that is precisely how the two lists diverged while the arm stayed green. The assertion here is
+#    FULL EQUALITY of the rendered clause, so no partial copy and no paraphrase can pass it.
+#
+#    The clause is read from context-policy.json by both sides, so this arm also pinpoints WHICH
+#    side drifted: a failure names the claude text, the pi text and the shared text side by side.
+readback_parity=$(python3 -I - "$SCRIPT_DIR/.." "$TMP" <<'PY'
+import json, pathlib, subprocess, sys
+
+script_dir, scratch = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve()
+policy = json.load(open(script_dir / "context-policy.json", encoding="utf-8"))
+shared = policy["controller"].get("compaction_readback_requirement")
+assert isinstance(shared, str) and shared.strip(), "controller.compaction_readback_requirement is absent/empty"
+
+# --- claude: the REAL rendered PreCompact note, produced by the same function the hook calls ---
+import importlib.util
+spec = importlib.util.spec_from_file_location("ch", script_dir / "hooks" / "ctx-hooks.py")
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+claude = m.summariser_note({"ok": False, "reason": "fixture"}, scratch / "x")
+assert shared in claude, ("claude's rendered compaction note does NOT carry the shared requirement\n"
+                          f"  shared: {shared!r}\n  claude: {claude!r}")
+
+# --- pi: the REAL rendered customInstructions, through the exported module. The writable base is
+#     THIS test's scratch dir, never scripts/controller/ -- a check that writes into the live tree is
+#     a check that can corrupt the tree it judges (a recorded defect class).
+core = (script_dir / "pi-ctl" / "core.mjs")
+probe = (
+    "import { createController } from " + json.dumps(str(core.as_uri())) + ";\n"
+    "let captured;\n"
+    "const handlers = new Map();\n"
+    "const api = { on(e, fn){ handlers.set(e,fn); }, registerTool(){}, appendEntry(){}, sendMessage(){} };\n"
+    "const env = { PI_CTL_NAME:'rbparity', CTL_STATE_ROOT:" + json.dumps(str(scratch / "probe-state")) + ",\n"
+    "  HOME: process.env.HOME ?? '', PATH: process.env.PATH ?? '', REPO_ROOT: " + json.dumps(str(script_dir.parent.parent)) + " };\n"
+    "createController(api, { env, cwd: " + json.dumps(str(scratch)) + ", verifySessionLock: () => 12 },\n"
+    "  { root: " + json.dumps(str(scratch / "probe-root")) + " });\n"
+    "const ctx = { getContextUsage: () => ({tokens:500000}), sessionManager: { getEntries: () => [] }, compact(o){ captured = o; } };\n"
+    "handlers.get('agent_end')({}, ctx);\n"
+    "process.stdout.write(String(captured?.customInstructions ?? ''));\n"
+)
+pi_out = subprocess.run(["node", "--input-type=module", "-e", probe], capture_output=True, text=True)
+if pi_out.returncode != 0:
+    raise SystemExit("pi probe failed to run at all (node missing or core.mjs threw): " + pi_out.stderr[-400:])
+pi_clause = pi_out.stdout
+assert shared in pi_clause, ("pi's rendered customInstructions does NOT carry the shared requirement\n"
+                              f"  shared: {shared!r}\n  pi: {pi_clause[:200]!r}")
+
+print("OK")
+PY
+) || fail "the compaction readback requirement is not identical on both harnesses (CTL-224): $readback_parity"
+[[ "$readback_parity" == "OK" ]] || fail "readback parity probe did not report OK (got: $readback_parity)"
+
+# 7a. DISCRIMINATION: the witness above can only be satisfied if BOTH harnesses READ the shared string
+#     rather than restating it. If either side kept a hand-written copy, the two could diverge again
+#     exactly as they did before CTL-224, and this arm is what forbids it. It asserts the literal is
+#     GONE from both SOURCES: a "shared" policy beside a stale in-file sentence is the defect wearing
+#     a shared source's clothes.
+mutation_seen=$(python3 -I - "$SCRIPT_DIR/.." <<'PY'
+import pathlib, sys
+script_dir = pathlib.Path(sys.argv[1]).resolve()
+for src in (script_dir / "hooks" / "ctx-hooks.py", script_dir / "pi-ctl" / "core.mjs"):
+    text = src.read_text(encoding="utf-8")
+    for stale in ("running dispatched work", "pending wake-ups and active monitors",
+                  "every running job, worktree, host campaign and pending decision"):
+        assert stale not in text, f"{src.name} still carries a hand-written copy: {stale!r}"
+print("OK")
+PY
+) || fail "a harness restates the readback requirement instead of reading the policy (CTL-224 discrimination): $mutation_seen"
+[[ "$mutation_seen" == "OK" ]] || fail "the CTL-224 discrimination arm did not report OK (got: $mutation_seen)"
+
+echo "PASS pi prime parity (own PRIME wins | no PROGRAM default | both launchers identical | explicit | refusal | handover by role + harness switch | reader agrees | foreign export refused | no-block HANDOFF agrees | multi-row agrees | readback requirement identical)"
 
 

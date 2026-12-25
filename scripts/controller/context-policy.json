@@ -67,6 +67,7 @@
     "agent_soft_tokens": 200000,
     "readback_budget_tokens": 30000,
     "readback_tail_prose_tokens": 10000,
+    "compaction_readback_requirement": "keep (a) the session's ORIGINAL goal -- what the work is for, in the words it began with -- and (b) the IN-FLIGHT list: every running job, worktree, host campaign and pending decision, plus running dispatched work, pending wake-ups and active monitors, each with the identifier a later reader needs. Do not summarise them away in favour of narrative, and do not invent identifiers; if an item is uncertain, say so explicitly.",
     "estate_batch_seconds": 180,
     "pressure_step_tokens": 50000,
     "note_step_tokens": 10000

@@ -243,6 +243,39 @@ def _controller_value(key: str) -> int:
     return value
 
 
+def _controller_text(key: str) -> str:
+    """A controller-policy STRING, read from the same file as every threshold here (CTL-224).
+
+    The compaction readback requirement is the ONE thing both harnesses must say IDENTICALLY
+    (goal clause i: whatever a claude session is given, a pi session must be given, and the
+    reverse). It was carried as two hand-written sentences -- one in `summariser_note` here, one
+    in pi-ctl/core.mjs's `compactionInstructions` -- and CTL-214 updated only pi's, so claude kept
+    designating FOUR in-flight categories while pi named SEVEN: a controller compacted on claude
+    was never told to preserve dispatched work, wake-ups or monitors. A second copy is what made
+    that possible, so the fix is not a second copy of the corrected sentence: the sentence lives
+    in context-policy.json and this function reads it, exactly as `_controller_value` reads the
+    numeric keys.
+
+    REFUSES on absence, like its numeric sibling. A missing key must not fall back to a stale
+    literal in this file -- that fallback is the drift the shared file exists to prevent, and it
+    is silent. A key that is present but empty or non-string is refused for the same reason.
+    """
+    try:
+        with open(_POLICY_PATH, encoding="utf-8") as source:
+            value = json.load(source).get("controller", {}).get(key)
+    except (OSError, json.JSONDecodeError) as error:
+        raise SystemExit(f"ctx-hooks: cannot read the controller policy {_POLICY_PATH}: {error}")
+    if not isinstance(value, str) or not value.strip():
+        raise SystemExit(
+            f"ctx-hooks: {_POLICY_PATH}: controller.{key} must be a non-empty string "
+            "(the compaction readback requirement the harnesses share)"
+        )
+    return value
+
+
+COMPACTION_READBACK_REQUIREMENT = _controller_text("compaction_readback_requirement")
+
+
 STEP = _controller_value("pressure_step_tokens")      # the ladder's cadence
 ARM_AT = _controller_value("arm_tokens")           # first note from this fill on
 INFORM_AT = _controller_value("inform_tokens")     # controller: reach a voluntary stop for compaction
@@ -1566,10 +1599,16 @@ def summariser_note(result: dict, state: Path, handoff_note: str = "") -> str:
             "by hand (the SessionStart hook prints the exact command)."
         )
     return (
-        "READBACK FOR THE CONTINUATION: keep (a) the session's ORIGINAL goal -- what the work "
-        "is for, in the words it began with -- and (b) the IN-FLIGHT list: every running job, "
-        "worktree, host campaign and pending decision, each with the identifier a later reader "
-        "needs. Do not summarise them away in favour of narrative. " + anchor + handoff_note
+        # CTL-224: the requirement clause is NOT a literal here any more. It is read from
+        # context-policy.json's `controller.compaction_readback_requirement` (see
+        # `_controller_text` above) and is byte-identical to the clause pi-ctl/core.mjs renders,
+        # which `tests/test-pi-prime-parity.sh` asserts by full equality -- a token scan passed a
+        # partial copy once, and that is how claude came to name four in-flight categories while
+        # pi named seven (CTL-214 fixed pi only). What stays claude-specific is appended BELOW the
+        # shared clause: `anchor` (this hook's readback path and size, a fact the summariser must
+        # act on) and `handoff_note` (which handover this session read and how stale it is).
+        "READBACK FOR THE CONTINUATION: " + COMPACTION_READBACK_REQUIREMENT
+        + " " + anchor + handoff_note
     )
 
 

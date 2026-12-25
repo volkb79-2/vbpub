@@ -19,6 +19,21 @@ function controllerPolicyValue(key) {
 	return value;
 }
 
+// CTL-224: a controller-policy STRING, read from the SAME file as the numeric keys above. The
+// compaction readback requirement is the one thing both harnesses must say IDENTICALLY (goal clause
+// i). It used to be two hand-written sentences, and CTL-214 corrected only this file's copy, leaving
+// claude designating four in-flight categories to pi's seven -- so the fix is not a corrected second
+// copy: the sentence lives in context-policy.json and both harnesses READ it. REFUSES on absence,
+// like `controllerPolicyValue`: a stale literal fallback is exactly the silent drift this prevents.
+function controllerText(key) {
+	const path = pathModule.join(pathModule.dirname(new URL(import.meta.url).pathname), "..", "context-policy.json");
+	const value = JSON.parse(fsModule.readFileSync(path, "utf8"))?.controller?.[key];
+	if (typeof value !== "string" || value.trim().length === 0) {
+		throw new Error(`context policy: controller.${key} must be a non-empty string (${path})`);
+	}
+	return value;
+}
+
 // All default policy values live here. PI_CTL_* variables may override them.
 export const CONFIG_DEFAULTS = Object.freeze({
 	pollMs: 1000,
@@ -2325,12 +2340,12 @@ export function createController(pi, injected = {}, overrides = {}) {
 		const goal = originalGoal(ctx);
 		return [
 			"Controller self-compaction readback requirements:",
-			// CTL-214: the IN-FLIGHT enumeration must be the SAME on both harnesses (clause i). claude's
-			// `summariser_note` says "every running job, worktree, host campaign and pending decision"; pi
-			// said "running dispatched work, pending wake-ups, active monitors, open decisions". A controller
-			// compacted on claude was told to preserve worktrees + host campaigns; resumed on pi it was told
-		// nothing about them -- so a clause-(ii) loss on a claude->pi resume. Both name the UNION now.
-			"Keep the session's ORIGINAL GOAL verbatim, byte-for-byte in its text, and preserve every identifier in the IN-FLIGHT list. Include every running job, worktree, host campaign and pending decision, plus running dispatched work, pending wake-ups and active monitors, each with the identifier a later reader needs; do not invent identifiers. If an item is uncertain, say so explicitly.",
+			// CTL-224: the requirement clause is READ, not restated. It lives in
+			// context-policy.json's `controller.compaction_readback_requirement` and is the SAME string
+			// claude's `summariser_note` renders -- `tests/test-pi-prime-parity.sh` asserts that by full
+			// equality, because a token scan passed a partial copy and so CTL-214 updated this file's
+			// copy while claude's kept naming four in-flight categories.
+			controllerText("compaction_readback_requirement"),
 			"IN-FLIGHT LIST: keep each active task or dispatched work item with its current status and identifiers; do not mark work complete unless the session says it is complete.",
 			"ORIGINAL GOAL (verbatim):",
 			goal,
