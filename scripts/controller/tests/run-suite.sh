@@ -97,7 +97,6 @@ files=(
   "$SCRIPT_DIR/test-resume-read.sh"
   "$SCRIPT_DIR/test-ctl-keepalive.sh"
   "$SCRIPT_DIR/test-pi-prime-parity.sh"
-  "$SCRIPT_DIR/../ctl-resume-prose.py"
   "$SCRIPT_DIR/test-ctl.sh"
   "$SCRIPT_DIR/test-ctl-pane.sh"
   "$SCRIPT_DIR/test-ctl-session-dir.sh"
@@ -115,7 +114,12 @@ files=(
   "$queue_test"
 )
 for file in "${files[@]}"; do bash -n "$file" || exit $?; done
-for file in "$SCRIPT_DIR/../dev_profile.py" "$SCRIPT_DIR/../pi-pidns-bash" "$SCRIPT_DIR/../pi-rpc-driver.py" "$SCRIPT_DIR/../pi-auth-reseed.py" "$SCRIPT_DIR/test_dev.py" "$SCRIPT_DIR/../ctl-compact.py" "$SCRIPT_DIR/../ctl-decisions.py" "$SCRIPT_DIR/../ctl-state-prune.py" "$SCRIPT_DIR/../ctl-persistence.py" "$SCRIPT_DIR/../ctl-session.py" "$SCRIPT_DIR/../ctl-prime.py" "$SCRIPT_DIR/../ctl-handoff.py" "$SCRIPT_DIR/../ctl-state-edit.py" "$SCRIPT_DIR/../ctl-state-rotate.py" "$SCRIPT_DIR/../ctl-hop-off.py" "$SCRIPT_DIR/mutate-sources.py"; do
+# CTL-198 (measured 2026-12-25): `ctl-resume-prose.py` sat in the SHELL array above, so `bash -n`
+# parsed a PYTHON file as shell and died "syntax error near unexpected token `(`" at its line 11
+# (docstring prose) -- `|| exit $?`, so run-suite.sh exited at the LINT gate with ZERO tests run.
+# A `.py` belongs in THIS loop (ast.parse), never in the bash -n array. This is the CTL-192 class
+# ("a red suite is not a suite verdict"): the failure was mechanical in the LINT, not any test.
+for file in "$SCRIPT_DIR/../ctl-resume-prose.py" "$SCRIPT_DIR/../dev_profile.py" "$SCRIPT_DIR/../pi-pidns-bash" "$SCRIPT_DIR/../pi-rpc-driver.py" "$SCRIPT_DIR/../pi-auth-reseed.py" "$SCRIPT_DIR/test_dev.py" "$SCRIPT_DIR/../ctl-compact.py" "$SCRIPT_DIR/../ctl-decisions.py" "$SCRIPT_DIR/../ctl-state-prune.py" "$SCRIPT_DIR/../ctl-persistence.py" "$SCRIPT_DIR/../ctl-session.py" "$SCRIPT_DIR/../ctl-prime.py" "$SCRIPT_DIR/../ctl-handoff.py" "$SCRIPT_DIR/../ctl-state-edit.py" "$SCRIPT_DIR/../ctl-state-rotate.py" "$SCRIPT_DIR/../ctl-hop-off.py" "$SCRIPT_DIR/mutate-sources.py"; do
   python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$file" || exit $?
 done
 for file in "$SCRIPT_DIR/../pi-ctl/core.mjs" "$SCRIPT_DIR/../pi-ctl/extension.mjs" "$SCRIPT_DIR/../pi-ctl/bridge.mjs" "$SCRIPT_DIR/../pi-ctl/test-core.mjs" "$SCRIPT_DIR/../pi-ctx-extension.js" "$SCRIPT_DIR/../pi-ctx-note-extension.js" "$SCRIPT_DIR/test-pi-ctx.mjs" "$SCRIPT_DIR/test-pi-ctx-note.mjs"; do
