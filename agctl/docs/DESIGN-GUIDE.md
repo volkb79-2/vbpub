@@ -150,10 +150,13 @@ no gain and invites a leak into a child.
 
 ## Shipped defaults, live overrides, and the legacy layer (DESIGN §5.1)
 
-`providers.defaults.toml`, `routes.defaults.toml` and `accounts.defaults.toml` are committed
-as the **product defaults** and ship as package data. The name is the contract: `*.sample`
-read as "copy this before you can start", while `.defaults.toml` says what the file is —
-shipped with the wheel, replaced on every release, overridden per file in `~/.config/agctl/`.
+`providers.defaults.toml`, `routes.defaults.toml`, `accounts.defaults.toml` and
+`models.defaults.toml` are committed as the **product defaults** and ship as package data. The
+name is the contract: `*.sample` read as "copy this before you can start", while
+`.defaults.toml` says what the file is — shipped with the wheel, replaced on every release,
+overridden per file in `~/.config/agctl/`. `models.defaults.toml` carries the per-model price
+table (DEC-016); it is resolved on demand and its legacy/shipped-default warning is emitted
+only when a `[[role_profile]]` actually resolves its price from it.
 
 `config.resolve` is the ONE place a named file is chosen, and its order is the decision:
 
@@ -338,11 +341,19 @@ successor.
 The strict `[context]` table contains only the sample-count defaults
 `min_growth_samples = 5`, `recent_requests = 30`, and `min_reset_samples = 3`. They choose how
 much evidence advice waits for; they do not declare a token threshold. Each `[[role_profile]]`
-names `id`, `role`, `model`, `effort`, `context_window`, `output_reserve`, `fresh`, `cache_read`,
-`output`, and `history_miss_fraction`; optional `cache_write` and `write_fraction` describe the
-cache-write tariff. A profile stores operator-supplied facts and is selected explicitly with
-`--profile`. It does not discover the current model or alter harness enforcement. JSON values
-explicitly supplied on `--config` take precedence over profile values.
+names `id`, `role`, `model`, `effort`, `context_window`, `output_reserve`, and
+`history_miss_fraction`; its prices resolve from the per-model table `models.toml`
+(`models.defaults.toml` shipped, `~/.config/agctl/models.toml` overriding it, resolved through
+the same four layers): `[model."<id>"]` carries `input`, `output`, `cache_read` (USD per million
+tokens) and an optional `factor` multiplying all rates (DEC-016), and
+`[provider."<p>".model."<id>"]` overrides factor and/or rates per provider. A profile names
+`provider = "<p>"` to select a provider override; a profile that repeats a price key for a
+model the table already prices refuses (one price for one model has one home), and an unknown
+model with neither a table entry nor explicit profile prices refuses naming the file, table and
+key. Optional `cache_write` and `write_fraction` describe the cache-write tariff. A profile
+stores operator-supplied facts and is selected explicitly with `--profile`. It does not discover
+the current model or alter harness enforcement. JSON values explicitly supplied on `--config`
+take precedence over profile values.
 
 Advice can report an urgent headroom condition without a calibrated economic model, but its
 economic recommendation remains advisory. Existing harness policy is the only hard limit.

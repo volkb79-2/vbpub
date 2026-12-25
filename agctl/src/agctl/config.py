@@ -72,26 +72,42 @@ CONTEXT_DEFAULTS = {
     "min_reset_samples": 3,
 }
 CONTEXT_KEYS = frozenset(CONTEXT_DEFAULTS)
+# The per-MODEL price table (DEC-016): `models.toml`, resolved through the one resolver like
+# the registries, plus optional inline `[model."<id>"]` / `[provider."<p>".model."<id>"]`
+# tables in `agctl.toml` that override it. Rates are USD per million tokens; `factor`
+# (default 1.0) multiplies ALL rates.
+MODELS_NAME = "models.toml"
+MODELS_SCHEMA_VERSION = 1
+MODEL_TABLE = "model"
+PROVIDER_TABLE = "provider"
+MODEL_PRICE_KEYS = frozenset({"input", "output", "cache_read", "cache_write", "write_fraction", "factor"})
+MODEL_PRICE_REQUIRED = frozenset({"input", "output", "cache_read"})
+# The price keys a `[[role_profile]]` could repeat from the model table. A profile that
+# declares any of them for a model that IS in the table refuses: one price for one model has
+# ONE home (DECISION-2026-12-PRODUCT-SHAPE §4b). `fresh` maps to the table's `input`.
+PROFILE_PRICE_KEYS = frozenset({"fresh", "cache_read", "output", "cache_write", "write_fraction"})
 ROLE_PROFILE_KEYS = frozenset(
     {
         "id",
         "role",
         "model",
+        "provider",
         "effort",
         "context_window",
         "output_reserve",
-        "fresh",
-        "cache_read",
-        "output",
-        "cache_write",
-        "write_fraction",
         "history_miss_fraction",
         "compact_hint_percent",
     }
-)
-# compact_hint_percent is optional: a profile that declares no hint is legal, and
-# `agctl context hint` then REFUSES rather than inventing a percentage.
-ROLE_PROFILE_REQUIRED = ROLE_PROFILE_KEYS - {"cache_write", "write_fraction", "compact_hint_percent"}
+) | PROFILE_PRICE_KEYS
+# compact_hint_percent and provider are optional: a profile that declares no hint is legal,
+# and `agctl context hint` then REFUSES rather than inventing a percentage.
+# Prices are NOT required on the profile: they resolve from the model table, and an
+# explicit price is accepted only for a model the table does not declare.
+ROLE_PROFILE_REQUIRED = ROLE_PROFILE_KEYS - {
+    "provider",
+    "compact_hint_percent",
+    *PROFILE_PRICE_KEYS,
+}
 
 
 class ConfigError(Exception):
@@ -122,8 +138,69 @@ class ContextSettings:
 
 
 @dataclass(frozen=True)
+class ModelPrice:
+    """One model's base prices (USD per million tokens) and a cost `factor`.
+
+    `input` is the table's spelling of `Pricing.fresh`. `factor` multiplies ALL rates
+    (DEC-016: eco is billed at 0.27x); `effective()` returns the dict `Pricing` consumes,
+    WITHOUT a `factor` key (Pricing is strict).
+    """
+
+    input: float
+    output: float
+    cache_read: float
+    cache_write: float | None = None
+    write_fraction: float | None = None
+    factor: float = 1.0
+
+    def effective(self) -> dict[str, float | None]:
+        """The three (or five) rates with `factor` applied, in the `Pricing` dict shape."""
+
+        def scaled(value: float | None) -> float | None:
+            return None if value is None else value * self.factor
+
+        pricing: dict[str, float | None] = {
+            "fresh": self.input * self.factor,
+            "cache_read": self.cache_read * self.factor,
+            "output": self.output * self.factor,
+        }
+        if self.cache_write is not None:
+            pricing["cache_write"] = scaled(self.cache_write)
+            pricing["write_fraction"] = self.write_fraction
+        elif self.write_fraction:
+            pricing["write_fraction"] = self.write_fraction
+        return pricing
+
+
+@dataclass(frozen=True)
+class ModelTable:
+    """The loaded model price table: model defaults + per-provider overrides.
+
+    Built from `models.toml` (layered through `resolve`) and then layered with any inline
+    `[model."<id>"]` / `[provider."<p>".model."<id>"]` tables in `agctl.toml`.
+    """
+
+    source: Path
+    models: Mapping[str, ModelPrice] = field(default_factory=dict)
+    providers: Mapping[str, Mapping[str, ModelPrice]] = field(default_factory=dict)
+    layer: str = LAYER_NONE
+
+    def resolve(self, model: str, provider: str | None = None) -> ModelPrice | None:
+        """The price for `model`, preferring a per-provider override when `provider` is named.
+
+        Returns None for an unknown model with no override: the caller decides whether that
+        is a refusal (a `[[role_profile]]` without explicit prices) or absent.
+        """
+
+        override = self.providers.get(provider or "", {}).get(model) if provider else None
+        if override is not None:
+            return override
+        return self.models.get(model)
+
+
+@dataclass(frozen=True)
 class RoleProfile:
-    """Explicit pricing and headroom facts for one role/model/effort tuple."""
+    """Headroom and identity facts for one role/model/effort tuple; price resolves from the table."""
 
     id: str
     role: str
@@ -131,33 +208,26 @@ class RoleProfile:
     effort: str
     context_window: int
     output_reserve: int
-    fresh: float
-    cache_read: float
-    output: float
     history_miss_fraction: float
-    cache_write: float | None = None
-    write_fraction: float = 0.0
+    price: ModelPrice
+    provider: str | None = None
     compact_hint_percent: int | None = None
 
     def advice_values(self) -> dict[str, object]:
-        """Return a new mapping suitable for the live advice configuration."""
+        """Return a new mapping suitable for the live advice configuration.
 
-        pricing: dict[str, float | None] = {
-            "fresh": self.fresh,
-            "cache_read": self.cache_read,
-            "output": self.output,
-        }
-        if self.cache_write is not None:
-            pricing["cache_write"] = self.cache_write
-            pricing["write_fraction"] = self.write_fraction
-        elif self.write_fraction:
-            pricing["write_fraction"] = self.write_fraction
+        The `pricing` dict is the EFFECTIVE (factor-applied) pricing in the shape
+        `Pricing(**pricing)` accepts; `factor` is deliberately not a key here because
+        `Pricing` is strict and rejects unknown fields.
+        """
+
         return {
-            "pricing": pricing,
+            "pricing": self.price.effective(),
             "context_window": self.context_window,
             "output_reserve": self.output_reserve,
             "history_miss_fraction": self.history_miss_fraction,
         }
+
 
 
 @dataclass(frozen=True)
@@ -181,6 +251,9 @@ class Config:
     repo: str | None = None
     context: ContextSettings = field(default_factory=ContextSettings)
     role_profiles: tuple[RoleProfile, ...] = ()
+    # The resolved model price table (DEC-016) when any role profile or inline `[model]`
+    # table needed it; None when no pricing was read at all.
+    model_prices: ModelTable | None = None
     # The AGC-12 selection policies, validated at load ([[selection]] in agctl.toml). Typed
     # loosely here and narrowed by `selection.build_policy`, because importing `selection`
     # at module scope would close a cycle through this module's own `ConfigError`.
@@ -407,7 +480,145 @@ def _context_settings(raw: object, path: Path) -> ContextSettings:
     return ContextSettings(**values)
 
 
-def _role_profile(raw: object, position: int, path: Path) -> RoleProfile:
+def _model_price_from(
+    raw: object,
+    base: "ModelPrice | None",
+    path: Path,
+    label: str,
+) -> ModelPrice:
+    """One `[model."<id>"]` table (or a per-provider override) layered over `base` when given."""
+
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path}: {label} must be a table")
+    unknown = sorted(set(raw) - MODEL_PRICE_KEYS)
+    if unknown:
+        raise ConfigError(f"{path}: {label} has unknown key(s): {', '.join(unknown)}")
+    table: dict[str, object] = {}
+    if base is not None:
+        table.update(
+            {
+                "input": base.input,
+                "output": base.output,
+                "cache_read": base.cache_read,
+                "factor": base.factor,
+            }
+        )
+        if base.cache_write is not None:
+            table["cache_write"] = base.cache_write
+            table["write_fraction"] = base.write_fraction
+    table.update(raw)
+    missing = sorted(MODEL_PRICE_REQUIRED - set(table))
+    if missing:
+        raise ConfigError(f"{path}: {label} is missing required key(s): {', '.join(missing)}")
+    input_rate = _number(table["input"], path, label, "input")
+    output_rate = _number(table["output"], path, label, "output")
+    cache_read = _number(table["cache_read"], path, label, "cache_read")
+    factor = _number(table.get("factor", 1.0), path, label, "factor")
+    if factor <= 0:
+        raise ConfigError(f"{path}: {label}.factor must be a positive number")
+    cache_write = None
+    if "cache_write" in table:
+        cache_write = _number(table["cache_write"], path, label, "cache_write")
+        if "write_fraction" not in table or table["write_fraction"] is None:
+            raise ConfigError(f"{path}: {label}.write_fraction is required when cache_write is set")
+    write_fraction = None
+    if "write_fraction" in table and table["write_fraction"] is not None:
+        write_fraction = _fraction(table["write_fraction"], path, label, "write_fraction")
+        if write_fraction > 0 and cache_write is None:
+            raise ConfigError(f"{path}: {label}.write_fraction requires cache_write")
+        if cache_write is None:
+            write_fraction = None
+    return ModelPrice(
+        input=input_rate,
+        output=output_rate,
+        cache_read=cache_read,
+        cache_write=cache_write,
+        write_fraction=write_fraction,
+        factor=factor,
+    )
+
+
+def _model_tables(
+    raw_models: object,
+    raw_providers: object,
+    path: Path,
+    models: Mapping[str, ModelPrice],
+    providers: Mapping[str, Mapping[str, ModelPrice]],
+) -> tuple[dict[str, ModelPrice], dict[str, dict[str, ModelPrice]]]:
+    """Layer `[model."<id>"]` and `[provider."<p>".model."<id>"]` tables over the given bases."""
+
+    merged_models = dict(models)
+    merged_providers = {name: dict(entries) for name, entries in providers.items()}
+    if raw_models is not None:
+        if not isinstance(raw_models, dict):
+            raise ConfigError(
+                f'{path}: [model] must be a table of [model."<id>"] entries, found '
+                f"{type(raw_models).__name__}"
+            )
+        for model_id, raw in raw_models.items():
+            if not isinstance(model_id, str) or not model_id.strip():
+                raise ConfigError(f"{path}: [model] entry id must be a non-empty string")
+            label = f'[model."{model_id}"]'
+            merged_models[model_id] = _model_price_from(raw, merged_models.get(model_id), path, label)
+    if raw_providers is not None:
+        if not isinstance(raw_providers, dict):
+            raise ConfigError(
+                f'{path}: [provider] must be a table of [provider."<p>".model."<id>"] entries, '
+                f"found {type(raw_providers).__name__}"
+            )
+        for provider_name, body in raw_providers.items():
+            if not isinstance(provider_name, str) or not provider_name.strip():
+                raise ConfigError(f"{path}: [provider] entry id must be a non-empty string")
+            if not isinstance(body, dict) or set(body) != {MODEL_TABLE}:
+                raise ConfigError(
+                    f'{path}: [provider."{provider_name}"] must contain only a '
+                    f'[provider."{provider_name}".model."<id>"] table'
+                )
+            body_models = body[MODEL_TABLE]
+            if not isinstance(body_models, dict):
+                raise ConfigError(
+                    f'{path}: [provider."{provider_name}".model] must be a table of '
+                    'model-id entries, found ' + type(body_models).__name__
+                )
+            entries = merged_providers.setdefault(provider_name, {})
+            for model_id, raw in body_models.items():
+                if not isinstance(model_id, str) or not model_id.strip():
+                    raise ConfigError(
+                        f'{path}: [provider."{provider_name}".model] entry id must be a non-empty string'
+                    )
+                label = f'[provider."{provider_name}".model."{model_id}"]'
+                base = merged_models.get(model_id) or entries.get(model_id)
+                entries[model_id] = _model_price_from(raw, base, path, label)
+    return merged_models, merged_providers
+
+
+def _load_models(source: Source) -> ModelTable:
+    """Read one resolved `models.toml` (layered: live > legacy > shipped default)."""
+
+    path = source.path
+    if source.layer == LAYER_NONE or not path.is_file():
+        return ModelTable(source=path)
+    try:
+        document = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise ConfigError(f"{path}: cannot be read as TOML ({error})") from None
+    unknown_top = sorted(set(document) - {"schema_version", MODEL_TABLE, PROVIDER_TABLE})
+    if unknown_top:
+        raise ConfigError(f"{path}: top level names unknown key(s): {', '.join(unknown_top)}")
+    version = document.get("schema_version")
+    if isinstance(version, bool) or not isinstance(version, int) or version != MODELS_SCHEMA_VERSION:
+        raise ConfigError(
+            f"{path}: schema_version must be {MODELS_SCHEMA_VERSION}, found {version!r}"
+        )
+    models, providers = _model_tables(
+        document.get(MODEL_TABLE), document.get(PROVIDER_TABLE), path, {}, {}
+    )
+    return ModelTable(source=path, models=models, providers=providers, layer=source.layer)
+
+
+def _role_profile(
+    raw: object, position: int, path: Path, models: ModelTable | None
+) -> tuple[RoleProfile, bool]:
     label = f"[[role_profile]] entry {position}"
     if not isinstance(raw, dict):
         raise ConfigError(f"{path}: {label} must be a table")
@@ -432,20 +643,62 @@ def _role_profile(raw: object, position: int, path: Path) -> RoleProfile:
     output_reserve = _positive_integer(raw["output_reserve"], path, label, "output_reserve")
     if output_reserve >= context_window:
         raise ConfigError(f"{path}: {label}.output_reserve must be less than context_window")
-    fresh = _number(raw["fresh"], path, label, "fresh")
-    cache_read = _number(raw["cache_read"], path, label, "cache_read")
-    output = _number(raw["output"], path, label, "output")
-    history_miss_fraction = _fraction(raw["history_miss_fraction"], path, label, "history_miss_fraction")
-    cache_write = None
-    if "cache_write" in raw:
-        cache_write = _number(raw["cache_write"], path, label, "cache_write")
-        if "write_fraction" not in raw:
-            raise ConfigError(f"{path}: {label}.write_fraction is required when cache_write is set")
-    write_fraction = 0.0
-    if "write_fraction" in raw:
-        write_fraction = _fraction(raw["write_fraction"], path, label, "write_fraction")
-        if write_fraction > 0 and cache_write is None:
-            raise ConfigError(f"{path}: {label}.write_fraction requires cache_write")
+    history_miss_fraction = _fraction(
+        raw["history_miss_fraction"], path, label, "history_miss_fraction"
+    )
+
+    provider = None
+    if "provider" in raw:
+        provider = _text(raw["provider"], path, label, "provider")
+
+    repeated = sorted(PROFILE_PRICE_KEYS & set(raw))
+    price = models.resolve(model, provider) if models is not None else None
+    if price is not None and repeated:
+        raise ConfigError(
+            f"{path}: {label} repeats price key(s) {', '.join(repeated)} for model {model!r}, "
+            f"which {models.source} prices in [model.\"{model}\"]; remove the price keys from "
+            "the profile — one price for one model has one home (override the model table, or "
+            "name a provider override there)"
+        )
+    from_table = price is not None
+    if price is None:
+        if not repeated:
+            source = models.source if models is not None else "(no models.toml layer was read)"
+            raise ConfigError(
+                f"{path}: {label} model {model!r} has no price: {source} declares no "
+                f'[model."{model}"] entry (and no per-provider override for it), and {label} '
+                f"gives no explicit price; add [model.\"{model}\"] to models.toml or explicit "
+                f"fresh/cache_read/output keys to {label}"
+            )
+        missing_prices = sorted({"fresh", "cache_read", "output"} - set(raw))
+        if missing_prices:
+            raise ConfigError(
+                f"{path}: {label} gives an explicit price for model {model!r}, which no "
+                f"models.toml table declares, but is missing required key(s): "
+                f"{', '.join(missing_prices)}"
+            )
+        fresh = _number(raw["fresh"], path, label, "fresh")
+        cache_read = _number(raw["cache_read"], path, label, "cache_read")
+        output = _number(raw["output"], path, label, "output")
+        cache_write = None
+        if "cache_write" in raw:
+            cache_write = _number(raw["cache_write"], path, label, "cache_write")
+            if "write_fraction" not in raw:
+                raise ConfigError(
+                    f"{path}: {label}.write_fraction is required when cache_write is set"
+                )
+        write_fraction = None
+        if "write_fraction" in raw:
+            write_fraction = _fraction(raw["write_fraction"], path, label, "write_fraction")
+            if write_fraction > 0 and cache_write is None:
+                raise ConfigError(f"{path}: {label}.write_fraction requires cache_write")
+        price = ModelPrice(
+            input=fresh,
+            output=output,
+            cache_read=cache_read,
+            cache_write=cache_write,
+            write_fraction=write_fraction,
+        )
 
     hint = None
     if "compact_hint_percent" in raw:
@@ -459,20 +712,20 @@ def _role_profile(raw: object, position: int, path: Path) -> RoleProfile:
                 f"above the usable window {context_window - output_reserve}"
             )
 
-    return RoleProfile(
-        id=profile_id,
-        role=role,
-        model=model,
-        effort=effort,
-        context_window=context_window,
-        output_reserve=output_reserve,
-        fresh=fresh,
-        cache_read=cache_read,
-        output=output,
-        history_miss_fraction=history_miss_fraction,
-        cache_write=cache_write,
-        write_fraction=write_fraction,
-        compact_hint_percent=hint,
+    return (
+        RoleProfile(
+            id=profile_id,
+            role=role,
+            model=model,
+            effort=effort,
+            context_window=context_window,
+            output_reserve=output_reserve,
+            history_miss_fraction=history_miss_fraction,
+            price=price,
+            provider=provider,
+            compact_hint_percent=hint,
+        ),
+        from_table,
     )
 
 
@@ -497,18 +750,55 @@ def _selection_table(raw: object, position: int, path: Path) -> object:
 
 def _read_toml(
     path: Path,
-) -> tuple[tuple[Path, ...], ContextSettings, tuple[RoleProfile, ...], tuple[object, ...]]:
-    """Read strict runs, context, role-profile and selection settings from one ``agctl.toml``."""
+    get_models: Callable[[], ModelTable] | None = None,
+) -> tuple[
+    tuple[Path, ...],
+    ContextSettings,
+    tuple[RoleProfile, ...],
+    tuple[object, ...],
+    ModelTable | None,
+    bool,
+]:
+    """Read strict runs, context, role-profile, model and selection settings from ``agctl.toml``.
+
+    `get_models` is called lazily: only a file that actually carries `[[role_profile]]` or
+    inline `[model]`/`[provider]` tables resolves `models.toml`, so a plain `agctl.toml`
+    never warns about a shipped default it did not use. The last flag is `used_table_price`
+    (a profile took its price from the model table rather than inline).
+    """
 
     if not path.is_file():
-        return (), ContextSettings(), (), ()
+        return (), ContextSettings(), (), (), None, False
     try:
         document = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise ConfigError(f"{path}: cannot be read as TOML ({error})") from None
-    unknown_top = sorted(set(document) - {"runs", "context", "role_profile", "selection"})
+    unknown_top = sorted(
+        set(document) - {"runs", "context", "role_profile", "selection", MODEL_TABLE, PROVIDER_TABLE}
+    )
     if unknown_top:
         raise ConfigError(f"{path}: top level names unknown key(s): {', '.join(unknown_top)}")
+
+    wants_models = any(
+        key in document for key in ("role_profile", MODEL_TABLE, PROVIDER_TABLE)
+    )
+    models = get_models() if (wants_models and get_models is not None) else None
+    # Inline `[model."<id>"]` / `[provider."<p>".model."<id>"]` tables layer OVER the resolved
+    # models.toml, so a profile resolves against the final merged price table.
+    if MODEL_TABLE in document or PROVIDER_TABLE in document:
+        merged_models, merged_providers = _model_tables(
+            document.get(MODEL_TABLE),
+            document.get(PROVIDER_TABLE),
+            path,
+            models.models if models is not None else {},
+            models.providers if models is not None else {},
+        )
+        models = ModelTable(
+            source=models.source if models is not None else path,
+            models=merged_models,
+            providers=merged_providers,
+            layer=models.layer if models is not None else LAYER_CONFIG,
+        )
 
     runs = document.get("runs")
     if runs is None:
@@ -532,7 +822,13 @@ def _read_toml(
     profiles_raw = document.get("role_profile", [])
     if not isinstance(profiles_raw, list):
         raise ConfigError(f"{path}: [[role_profile]] must be an array of tables")
-    profiles = tuple(_role_profile(item, index, path) for index, item in enumerate(profiles_raw, 1))
+    used_table_price = False
+    profiles_built: list[RoleProfile] = []
+    for index, item in enumerate(profiles_raw, 1):
+        profile, from_table = _role_profile(item, index, path, models)
+        profiles_built.append(profile)
+        used_table_price = used_table_price or from_table
+    profiles = tuple(profiles_built)
     profile_ids = [profile.id for profile in profiles]
     if len(profile_ids) != len(set(profile_ids)):
         duplicate = next(profile_id for profile_id in profile_ids if profile_ids.count(profile_id) > 1)
@@ -547,7 +843,7 @@ def _read_toml(
     if len(roles) != len(set(roles)):
         duplicate_role = next(role for role in roles if roles.count(role) > 1)
         raise ConfigError(f"{path}: [[selection]].role duplicates the policy role {duplicate_role!r}")
-    return legacy, context, profiles, selections
+    return legacy, context, profiles, selections, models, used_table_price
 
 
 def load(env: Mapping[str, str] | None = None, *, cwd: Path | None = None) -> Config:
@@ -582,7 +878,30 @@ def load(env: Mapping[str, str] | None = None, *, cwd: Path | None = None) -> Co
         # The caller named a file that has no other source: absence is a configuration
         # error, never silently "no settings".
         raise ConfigError(f"{TOML_VAR}={environment.get(TOML_VAR)}: file does not exist")
-    legacy, context, profiles, selections = _read_toml(toml_path)
+    # `models.toml` resolves through the SAME resolver when a profile or an inline model table
+    # needs it; its shipped-default/legacy warning is emitted only when a profile actually took
+    # its price from the table (a profile carrying explicit prices for an unlisted model does
+    # not use the table, so it gets no warning about one).
+    model_warnings: list[str] = []
+
+    def get_models() -> ModelTable:
+        source = resolve(
+            MODELS_NAME,
+            env=environment,
+            base=base,
+            home=home,
+            live=config_home,
+            required=False,
+            warn=model_warnings.append,
+        )
+        return _load_models(source)
+
+    legacy, context, profiles, selections, models, used_table_price = _read_toml(
+        toml_path, get_models
+    )
+    if used_table_price:
+        for warning in model_warnings:
+            warn_to_stderr(warning)
     toml_state = "loaded" if toml_path.is_file() else "absent"
 
     repo_state: Path | None = None
@@ -607,6 +926,7 @@ def load(env: Mapping[str, str] | None = None, *, cwd: Path | None = None) -> Co
         repo=repo,
         context=context,
         role_profiles=profiles,
+        model_prices=models,
         selection=selections,
         live_config_dir=config_home,
         toml_layer=toml_source.layer,
