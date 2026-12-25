@@ -51,7 +51,7 @@ wait_for_process_exit() {
 }
 
 HOME_ROOT=$ROOT/home
-LUNA_HOME=$HOME_ROOT/.codex2
+LUNA_HOME=$HOME_ROOT/.codex-github2
 REVIEW_HOME=$HOME_ROOT/.codex
 SHARED_SESSIONS=$REVIEW_HOME/sessions
 RUNS=$ROOT/runs
@@ -68,8 +68,8 @@ mkdir -p "$HOME_ROOT" "$LUNA_HOME" "$SHARED_SESSIONS" "$RUNS" "$CONTROLLER_ROOT"
 ln -s ../.codex/sessions "$LUNA_HOME/sessions"
 ln -s "$SHARED_SESSIONS" "$DEEPSEEK_VOLKER_HOME/sessions"
 printf 'never read\n' > "$HOME_ROOT/.codex/auth.json"
-printf 'never read\n' > "$HOME_ROOT/.codex2/auth.json"
-chmod 000 "$HOME_ROOT/.codex/auth.json" "$HOME_ROOT/.codex2/auth.json"
+printf 'never read\n' > "$HOME_ROOT/.codex-github2/auth.json"
+chmod 000 "$HOME_ROOT/.codex/auth.json" "$HOME_ROOT/.codex-github2/auth.json"
 
 cat > "$BIN/codex" <<'SH'
 #!/usr/bin/env bash
@@ -294,6 +294,8 @@ contains "$ROOT/github2.txt" 'unknown (no run recorded for this route)' \
 COLLISION_RUNS=$ROOT/collision-runs
 COLLISION_HOME=$ROOT/collision-home
 mkdir -p "$COLLISION_RUNS" "$COLLISION_HOME/sessions/trap"
+printf '{"fixture":"auth"}\n' > "$COLLISION_HOME/auth.json"
+
 printf 'luna\n' > "$COLLISION_RUNS/collision-run.route"
 printf 'abc\n' > "$COLLISION_RUNS/collision-run.thread"
 printf 'EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0\n' > "$COLLISION_RUNS/collision-run.done"
@@ -329,12 +331,18 @@ PY
 
 # Unreadable auth files are inert: the reader opens only the run's rollout.
 [[ $(stat -c '%a' "$HOME_ROOT/.codex/auth.json") == 0 ]] || fail 'auth fixture is not unreadable'
-[[ $(stat -c '%a' "$HOME_ROOT/.codex2/auth.json") == 0 ]] || fail 'Luna auth fixture is not unreadable'
+[[ $(stat -c '%a' "$HOME_ROOT/.codex-github2/auth.json") == 0 ]] || fail 'Luna auth fixture is not unreadable'
 
 # A 99% recorded weekly window is informational: the launch still proceeds.
 LIMIT_RUNS=$ROOT/limit-runs
 LIMIT_HOME=$ROOT/limit-home
 mkdir -p "$LIMIT_RUNS" "$LIMIT_HOME/sessions"
+# An account home MUST carry auth.json, because `h-codex-job.sh` REFUSES a subscription route whose
+# home is missing or authless at the point of resolution (a launch into such a home used to fail far
+# downstream as codex's opaque "not supported when using Codex with a ChatGPT account"). This fixture
+# models a REAL account home, so it must have the credential the guard looks for. The CONTENT is never
+# read by the fake codex: this arm is about the LIMIT reading, not authentication.
+printf '{"fixture":"auth"}\n' > "$LIMIT_HOME/auth.json"
 python3 - "$LIMIT_RUNS" "$LIMIT_HOME" "$(date +%s)" <<'PY'
 from pathlib import Path
 import json, sys
@@ -394,6 +402,8 @@ contains "$SOL_LIMIT_RUNS/limit-sol.route" 'sol' \
 PAST_RUNS=$ROOT/past-runs
 PAST_HOME=$ROOT/past-home
 mkdir -p "$PAST_RUNS" "$PAST_HOME/sessions"
+printf '{"fixture":"auth"}\n' > "$PAST_HOME/auth.json"
+
 python3 - "$PAST_RUNS" "$PAST_HOME" "$(date +%s)" <<'PY'
 from pathlib import Path
 import json, sys
@@ -425,6 +435,8 @@ wait_for_line "$ROOT/past.err" \
 # No recorded route is silent, not a guess, note, or refusal.
 UNKNOWN_RUNS=$ROOT/unknown-runs
 mkdir -p "$UNKNOWN_RUNS"
+mkdir -p "$ROOT/unknown-home"
+printf '{"fixture":"auth"}\n' > "$ROOT/unknown-home/auth.json"
 before=$(wc -l < "$FAKE_CODEX_LOG")
 PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/unknown-controller" CONTROLLER_REPO="$REPO" \
   CONTROLLER_RUNS_DIR="$UNKNOWN_RUNS" CODEX_ROUTE=luna CODEX_HOME_LUNA="$ROOT/unknown-home" \
@@ -622,7 +634,7 @@ PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/default-controller" C
   "$IMPL" "$ROOT" "$SCRIPT_DIR/../rules.md" default-luna > "$ROOT/default.out" 2>&1 \
   || fail 'Luna default-home launch failed'
 tail -n 1 "$FAKE_CODEX_LOG" > "$ROOT/default-codex.txt"
-contains "$ROOT/default-codex.txt" "HOME=$HOME_ROOT/.codex2" \
+contains "$ROOT/default-codex.txt" "HOME=$HOME_ROOT/.codex-github2" \
   'Luna default home is the CODEX_HOME_LUNA fallback'
 contains "$ROOT/default-codex.txt" "SQLITE=$HOME_ROOT/.codex/sqlite-shared" \
   'shared Codex session database keeps its existing default'
@@ -640,9 +652,9 @@ contains "$README_SOURCE" 'scripts/controller/ctl-limits.sh' 'README documents t
 contains "$README_SOURCE" 'attributes limits by the directory' \
   'README rejects session-directory attribution'
 # shellcheck disable=SC2016 # these are literal Markdown strings, not expansions
-contains "$README_SOURCE" 'default `$HOME/.codex2`' 'README documents the Luna default home'
+contains "$README_SOURCE" 'default `$HOME/.codex-github2`' 'README documents the Luna default home'
 # shellcheck disable=SC2016
-contains "$README_SOURCE" 'default `$HOME/.codex`' 'README documents the Sol review default home'
+contains "$README_SOURCE" 'default `$HOME/.codex-github2`' 'README documents the Sol review default home'
 contains "$README_SOURCE" 'The run proceeds until the' \
   'README states that recorded limits never block a launch'
 contains "$README_SOURCE" 'best-effort, detached background' \
@@ -663,7 +675,7 @@ contains "$README_SOURCE" 'A documented informational limitation: if the same th
   'README documents the same-thread route attribution limit'
 ENV_EXAMPLE=${ENV_EXAMPLE:-$SCRIPT_DIR/../.env.controller.local.example}
 # shellcheck disable=SC2016 # literal shell assignment in the example
-contains "$ENV_EXAMPLE" 'CODEX_HOME_LUNA="$HOME/.codex2"' \
+contains "$ENV_EXAMPLE" 'CODEX_HOME_LUNA="$HOME/.codex-github2"' \
   'the local environment example follows the Luna CODEX_HOME_LUNA default'
 CONFIGURATION_SOURCE=${CONFIGURATION_SOURCE:-$SCRIPT_DIR/../docs/CONFIGURATION.md}
 contains "$CONFIGURATION_SOURCE" "honoured by \`codex-impl.sh\` on Luna and an explicit Sol route" \

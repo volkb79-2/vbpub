@@ -279,13 +279,13 @@ od_start_kind=''
 od_recorded_account=''
 case $route in
   luna)
-    route_home=${CODEX_HOME_OVERRIDE:-${CODEX_HOME_LUNA:-"$HOME/.codex2"}}
+    route_home=${CODEX_HOME_OVERRIDE:-${CODEX_HOME_LUNA:-"$HOME/.codex-github2"}}
     default_model=gpt-6-luna
     default_effort=xhigh
     auto_default=0
     ;;
   sol)
-    route_home=${CODEX_HOME_OVERRIDE:-${CODEX_HOME_REVIEW:-"$HOME/.codex"}}
+    route_home=${CODEX_HOME_OVERRIDE:-${CODEX_HOME_REVIEW:-"$HOME/.codex-github2"}}
     default_model=gpt-6-sol
     default_effort=xhigh
     auto_default=0
@@ -492,6 +492,35 @@ else
 fi
 if [[ -n $od_start_kind ]]; then
   export CODEX_HOME=$route_home
+fi
+
+# FAIL LOUD, AT THE POINT OF RESOLUTION -- never a late, opaque refusal from codex itself.
+#
+# The `.codex` -> `.codex-volker`/`.codex-github2` naming migration moved every subscription's
+# `auth.json` OUT of `~/.codex`/`~/.codex2` into per-account homes. Nothing checked that the home a
+# route resolved to still CARRIED auth, so a codex launch into an authless home failed far downstream
+# as `not supported when using Codex with a ChatGPT account` -- an AUTH-TYPE refusal that reads like an
+# entitlement verdict, and the operator saw "model unavailable" for a home holding no credentials at
+# all. A home that cannot authenticate is a LAUNCHER error, and it is cheapest to say so here.
+#
+# Only the SUBSCRIPTION routes (luna, sol) are checked: an Open Design route authenticates from an
+# API key in the environment, not from a file in the home, so requiring auth.json there would refuse a
+# correct launch.
+if [[ -z $od_start_kind ]]; then
+  case $route in
+    luna|sol)
+      if [[ ! -d $route_home ]]; then
+        echo "codex route '$route' resolves to $route_home, which is not a directory: set CODEX_HOME_LUNA/CODEX_HOME_REVIEW to an account home that exists (a subscription home is ~/.codex-github2 or ~/.codex-volker)" >&2
+        exit 2
+      fi
+      if [[ ! -s $route_home/auth.json ]]; then
+        # Name the VARIABLE and the HOME, and suggest the account homes -- the two things a caller
+        # needs to fix it. `.codex` is now the log/data holder and carries no auth by design.
+        echo "codex route '$route' resolves to $route_home, which carries NO auth.json: that home cannot authenticate. Set CODEX_HOME_LUNA/CODEX_HOME_REVIEW to an account home (~/.codex-github2 for the github2 subscription, ~/.codex-volker for volker). NOTE ~/.codex is the log/data holder and has no auth by design" >&2
+        exit 2
+      fi
+      ;;
+  esac
 fi
 
 # Prove the installed CLI KNOWS the key before the launch: one probe with a value the

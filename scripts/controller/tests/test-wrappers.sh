@@ -23,6 +23,16 @@ contains() { grep -qF -- "$2" "$1" || fail "$3 (missing: $2)"; }
 not_contains() { ! grep -qF -- "$2" "$1" || fail "$3 (unexpected: $2)"; }
 
 mkdir -p "$ROOT/home" "$ROOT/bin" "$ROOT/controller" "$ROOT/repo" "$ROOT/venv/bin"
+# Subscription-route homes MUST exist and carry auth.json: `h-codex-job.sh` now REFUSES a luna/sol
+# home that is missing or authless at the point of resolution (a launch into one used to fail far
+# downstream as codex's opaque "not supported when using Codex with a ChatGPT account"). These are
+# fixtures for ROUTE RESOLUTION, so they model real account homes; the auth content is never read.
+mkdir -p "$ROOT/codex-luna" "$ROOT/home/.codex-github2" "$ROOT/home/.codex-volker" \
+  "$ROOT/codex-home-override-luna" "$ROOT/codex-home-override-sol" "$ROOT/codex-review"
+for h in "$ROOT/codex-luna" "$ROOT/home/.codex-github2" "$ROOT/home/.codex-volker" \
+         "$ROOT/codex-home-override-luna" "$ROOT/codex-home-override-sol" "$ROOT/codex-review"; do
+  printf '{"fixture":"auth"}\n' > "$h/auth.json"
+done
 cat > "$ROOT/bin/api-check" <<'SH'
 #!/usr/bin/env bash
 echo called >> "$API_LOG"
@@ -413,13 +423,13 @@ check_codex_route_homes_and_override() {
   }
 
   home_launch route-home-luna luna "$ROOT/route-home-luna.log" env
-  contains "$ROOT/route-home-luna.log" "HOME=$ROOT/home/.codex2" \
-    'the luna route defaults to the .codex2 home'
+  contains "$ROOT/route-home-luna.log" "HOME=$ROOT/home/.codex-github2" \
+    'the luna route defaults to the .codex-github2 home'
   contains "$ROOT/route-home-luna.log" 'project_doc_max_bytes=131072' \
     'a new Codex exec receives the approved project-document budget'
   home_launch route-home-sol sol "$ROOT/route-home-sol.log" env
-  contains "$ROOT/route-home-sol.log" "HOME=$ROOT/home/.codex" \
-    'the sol route defaults to the .codex home'
+  contains "$ROOT/route-home-sol.log" "HOME=$ROOT/home/.codex-github2" \
+    'the sol route defaults to the .codex-github2 home'
   home_launch route-home-luna-override luna "$ROOT/route-home-luna-override.log" \
     env CODEX_HOME_OVERRIDE="$ROOT/codex-home-override-luna"
   contains "$ROOT/route-home-luna-override.log" "HOME=$ROOT/codex-home-override-luna" \

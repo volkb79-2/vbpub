@@ -26,25 +26,25 @@
  },
  "accounts": {
   "codex:github2": {
-   "home": "~/.codex2",
+   "home": "~/.codex-github2",
    "plan": "plus",
    "login": "chatgpt",
    "entitled_models": [
     "gpt-6-astra",
     "gpt-6-sol",
     "gpt-6-luna",
-    "gpt-5.6-luna"
+    "gpt-5.6-luna",
+    "gpt-6.2-sol"
    ],
    "catalog_only_models": [
-    "gpt-6.2-sol",
     "gpt-6.2-astra",
     "gpt-6.1-terra",
     "gpt-6.1-sol"
    ],
-   "note": "entitled set == the TUI /model page; model/list returns more and inference refuses those with model_not_in_accessible_catalog"
+   "note": "entitled set == MEASURED 2026-12-25 by live probe against ~/.codex-github2: gpt-6.2-sol, gpt-6-sol and gpt-6-luna all ACCEPTED (the earlier catalog_only listing was wrong -- same probe that made the harness rename look like an entitlement problem)"
   },
   "codex:volker": {
-   "home": "~/.codex",
+   "home": "~/.codex-volker",
    "plan": "free",
    "login": "chatgpt",
    "entitled_models": [
@@ -59,7 +59,7 @@
     "gpt-6-astra",
     "gpt-6-sol"
    ],
-   "note": "operator: now logged in; /model shows only Luna models (free plan)"
+   "note": "operator: now logged in; /model shows only Luna models (free plan). RE-MEASURED 2026-12-25: gpt-6-luna ACCEPTED, gpt-6.2-sol and gpt-6-sol REFUSED."
   },
   "codex:opendesign-github2": {
    "home": "~/.codex-opendesign-github2",

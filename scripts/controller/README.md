@@ -482,7 +482,7 @@ rollout file does not identify the account that produced it. The reader uses a
 run's own `<run>.route` and `<run>.thread` records to select the newest matching
 run, then follows that thread's rollout through the configured home. It never
 attributes limits by the directory where a rollout happened to be found.
-`luna` uses `CODEX_HOME_LUNA` (default `$HOME/.codex2`); `codex-review.sh` keeps
+`luna` uses `CODEX_HOME_LUNA` (default `$HOME/.codex-github2`); `codex-review.sh` keeps
 its Sol default and uses `CODEX_HOME_REVIEW` (default `$HOME/.codex`). A reset
 in the past is reported as `window renewed: usage since then unknown`.
 
@@ -645,7 +645,7 @@ keys cannot be stored there by mistake.
 `CODEX_HOME_OVERRIDE` wins on Luna and an explicit `CODEX_ROUTE=sol`
 `codex-impl.sh` run. `codex-review.sh` deliberately chooses
 `CODEX_HOME_REVIEW` (default `$HOME/.codex`), which wins for reviews and keeps
-a caller's override from redirecting them. Luna defaults to `$HOME/.codex2`
+a caller's override from redirecting them. Luna defaults to `$HOME/.codex-github2`
 (or `CODEX_HOME_LUNA`); an explicit Sol `codex-impl.sh` run defaults to
 `$HOME/.codex` (or `CODEX_HOME_REVIEW`).
 

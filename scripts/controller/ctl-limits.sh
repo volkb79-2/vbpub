@@ -211,10 +211,10 @@ def epoch_value(value):
 
 luna_home = configured_path(
     "CODEX_HOME_OVERRIDE",
-    os.environ.get("CODEX_HOME_LUNA") or str(Path.home() / ".codex2"),
+    os.environ.get("CODEX_HOME_LUNA") or str(Path.home() / ".codex-github2"),
 )
 if "CODEX_HOME_OVERRIDE" not in os.environ:
-    luna_home = configured_path("CODEX_HOME_LUNA", str(Path.home() / ".codex2"))
+    luna_home = configured_path("CODEX_HOME_LUNA", str(Path.home() / ".codex-github2"))
 
 route_config = {
     "luna": ("luna", luna_home),
