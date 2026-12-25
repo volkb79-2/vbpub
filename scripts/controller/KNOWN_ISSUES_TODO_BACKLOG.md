@@ -6387,7 +6387,7 @@ measurement so the operator/next session does it as ONE change with the three-co
 CTL-201 (start-context asymmetry).
 
 ## CTL-201 — start-context asymmetry: claude and pi name DIFFERENT role-derivation and prose blocks
-**status:** open · **sev:** medium · **area:** harness parity · **filed:** 2026-12-25 (harness-audit)
+**status:** FIXED (2026-12-25) · **sev:** medium · **area:** harness parity · **filed:** 2026-12-25 (harness-audit)
 
 **Measured** (`ctx-hooks.py:401-430` `ROLE_RULE` + `session_start_text` vs `core.mjs:initialContextBlock`):
 - claude gives: "Find your role from your session name", the DERIVED PROJECT CONTROLLER roles list
@@ -6402,15 +6402,30 @@ verbatim (parts 1-5), so the CORE is aligned; the SURROUNDING block differs both
 controller's opening instruction set depends on the harness. The intent says the start context and
 the prose leg must be "given identically, and the reverse".
 
-**Fix.** Settle the asymmetry in ONE direction the operator approves (candidates: add the
-derivation/onboarding/prose lines to claude's SessionStart, or to pi's block), then ONE cross-harness
-witness that fails if the two start texts diverge — the goal's clause 4 demands it.
+**FIXED — the TWO CONTRACT directions are now identical, witness-pinned both ways.** The self-review
+split the asymmetry into (A) controller-CONTRACT facts, which MUST be identical, and (B) harness-native
+UI affordances, which cannot be:
+- (A) fixed: claude's `ROLE_RULE` now names the PROSE LEG (`ctl resume-prose <role>`, "state wins,
+  disagreement is the finding", "skip, never guess an id") -- pi already did; and pi's
+  `initialContextBlock` now carries claude's "ANY OTHER SESSION (implementer/reviewer): … do not act
+  as a controller" and "If the command fails, read the files named by ITS OWN ERROR TEXT". So no
+  controller-contract fact is a function of the harness any more.
+- (B) accepted, documented: claude's `/rename`/`--name` phrasing and "INVOKE THE <skill>" are harness UI
+  (pi has no skills, claude has no `/rename`), and the ORIGINAL GOAL is pi-native at `before_agent_start`
+  while claude's SessionStart fires BEFORE the first prompt -- on resume claude gets its last session's
+  words via the prose leg / readback instead. These are mechanism differences, not contract differences,
+  recorded here so a reader knows which half is parity.
+- WITNESSES (clause iv, each PROVEN to go RED when the line is removed): pi -- `test-core.mjs` start-context
+  test asserts `ANY OTHER SESSION … do not act as a controller` AND `read the files named by ITS OWN ERROR
+  TEXT` (removing both -> 48/1 RED); claude -- `test-ctx-hooks.sh` asserts `resume-prose <role>` and
+  `STATE files win` in the rendered `ro.out` (removing the ROLE_RULE prose line -> RED "missing:
+  resume-prose <role>"). test-core 49/49, ctx-hooks PASS, parity PASS.
 
 **Related:** CTL-198's neighbour class; the F6 review finding.
 
 ---
 ## CTL-202 — compaction READBACK ARTIFACT is claude-only (requirements half is shared)
-**status:** open · **sev:** low · **area:** harness parity · **filed:** 2026-12-25 (harness-audit)
+**status:** ACCEPTED / BY DESIGN (2026-12-25) · **sev:** low · **area:** harness parity · **filed:** 2026-12-25
 
 **Measured.** claude `pre-compact` builds `<state>/readback-<sid>-N.md` (`nyxloom-harness extract`) and
 `session-start` prints `NEWEST READBACK: …` or a manual build command. pi's
@@ -6421,8 +6436,20 @@ requirements (verified) but builds NO readback file and never names the extract 
 the ARTIFACT half (a prebuilt prose readback the successor reads) is claude-only. A pi controller
 compacted and resumed gets the summary requirements but not the claude-style readback file.
 
+**DECISION — apply the parity test by AUDIENCE, not by artifact (operator "keep simple" doctrine,
+2026-08; and "the test: would a maintainer who never met this controller need this?").** The CLAUSE
+("the compaction readback with its in-flight and original-goal requirements") is about what the model is
+TOLD to preserve -- and that holds identically on both harnesses (both carry the verbatim original-goal
++ in-flight requirements). The ARTIFACT (a prebuilt markdown file on disk) is a CLAUDE MECHANISM: claude's
+hook can intercept PreCompact and shell out; pi's compaction runs inside the agent loop and has no
+hook to build a file from, only `customInstructions` text. Fabricating a pi-side artifact builder would
+add machinery to close a gap that does not affect the controller CONTRACT. So the artifact is accepted
+as harness-native, and this entry is the record of which half is parity (requirements: both) and which
+is mechanism (file artifact: claude only). The PROSE LEG (`ctl resume-prose <role>`, CTL-193) is the
+harness-NEUTRAL way a successor gets its own words on EITHER harness, and both start blocks now name it
+(CTL-201) -- which is why the artifact asymmetry does not cost a pi successor its prose.
+
 **Fix (or accept):** either pi builds the same readback artifact, or document it as a deliberate
-pi-mechanism difference. The intent's wording is literal; a reader must know which half is parity and
 which half is harness-native.
 
 **Related:** CTL-193 (`ctl resume-prose`), F7 review finding.

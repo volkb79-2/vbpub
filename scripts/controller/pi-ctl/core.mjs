@@ -2100,6 +2100,14 @@ export function createController(pi, injected = {}, overrides = {}) {
 				"(operator turns, interview answers, compaction summaries); if it REFUSES for a role with no " +
 				"recorded session id, skip it and continue from the files -- never guess an id.",
 			handoverPointer(),
+			// HARNESS PARITY, the OTHER DIRECTION (CTL-201): claude's SessionStart tells a non-controller
+			// session NOT to act as one, and tells every session that a failed command's OWN error text names
+			// what is missing. pi gave neither, so an implementer/reviewer started on pi could read the
+			// controller slices and act as a controller. The same two sentences, verbatim, so the opening
+			// instruction set is not a function of the harness.
+			"ANY OTHER SESSION (implementer/reviewer): your brief and your own run records; do not act as a controller and " +
+				"do not run it.",
+			"If the command fails, read the files named by ITS OWN ERROR TEXT (they name what is missing) and run it again.",
 			// HARNESS PARITY, part 4: claude's SessionStart closes with this REALITY CHECK verbatim
 			// (`ctx-hooks.py:REALITY_CHECK`); pi had no equivalent at all. The words are the same on
 			// purpose -- two harnesses giving a controller different opening advice is precisely the
