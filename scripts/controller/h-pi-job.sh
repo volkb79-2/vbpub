@@ -1459,9 +1459,12 @@ PY
   # A controller.local.env may carry PI_MODEL for the Open Design route; leaving
   # it in place would hand DeepSeek's model id to the OpenAI provider. The
   # subscription's model therefore takes precedence over the ambient value, and
-  # only an explicit PI_COROUTE_MODEL overrides it.
+  # only an explicit PI_COROUTE_MODEL overrides it. Precedence, highest first:
+  # PI_COROUTE_MODEL (per-launch override), the agent dir's own settings.json
+  # defaultModel, then PI_SUB_MODEL from `.env.controller` (a REFUSAL when it is
+  # missing, never a literal model id in this script -- operator rule 2026-12-25).
   provider=${PI_CODEX_PROVIDER:-${pi_provider:-openai-codex}}
-  model=${PI_COROUTE_MODEL:-${pi_model:-gpt-6-luna}}
+  model=${PI_COROUTE_MODEL:-${pi_model:-${PI_SUB_MODEL:?PI_SUB_MODEL is not set: it comes from scripts/controller/.env.controller (the OpenAI subscription fallback model)}}}
   thinking=${PI_COROUTE_THINKING:?PI_COROUTE_THINKING is not configured (see .env.controller)}
   session_dir=$pi_agent_dir/sessions
   export PI_CODING_AGENT_DIR=$pi_agent_dir

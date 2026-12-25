@@ -441,6 +441,84 @@ check_codex_route_homes_and_override() {
 }
 check_codex_route_homes_and_override
 
+# CTL-231 (operator rule 2026-12-25: a model id lives in CONFIG only). The luna and
+# sol route models are read from `.env.controller`, so the expectation is read from
+# there too -- a literal here would go red on the next model rename. The witness
+# proves the configured value reaches the Codex argv, that a different configured
+# value is honoured (so a wrapper hardcoding the old id is caught), and that a
+# config MISSING the key REFUSES naming the variable instead of launching.
+check_codex_model_config() {
+  local config_luna config_sol mutilated rc=0
+  model_launch() {
+    local name=$1 route=$2 log=$3
+    shift 3
+    PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
+      CODEX_ROUTE="$route" CODEX_SQLITE_HOME="$ROOT/sqlite" CODEX_LOG="$log" \
+      "$@" "$CODEX_IMPL_SCRIPT" "$ROOT/worktree" "$ROOT/brief.md" "$name" \
+      > "$ROOT/$name.out" 2>&1 || {
+        cat "$ROOT/$name.out" >&2
+        fail "Codex model-config launch failed: $name"
+      }
+  }
+  config_luna=$(sed -n 's/^CODEX_MODEL_LUNA=//p' "$SCRIPT_DIR/../.env.controller")
+  config_sol=$(sed -n 's/^CODEX_MODEL_SOL=//p' "$SCRIPT_DIR/../.env.controller")
+  [[ -n $config_luna ]] || fail 'CODEX_MODEL_LUNA is absent from .env.controller: the luna route has no model'
+  [[ -n $config_sol ]] || fail 'CODEX_MODEL_SOL is absent from .env.controller: the sol route has no model'
+  contains "$ROOT/route-home-luna.log" "-m $config_luna " 'the luna route launches the configured CODEX_MODEL_LUNA'
+  contains "$ROOT/route-home-sol.log" "-m $config_sol " 'the sol route launches the configured CODEX_MODEL_SOL'
+  # DISCRIMINATION: a value the wrapper could not have invented proves the id in
+  # argv CAME from config; the arm above alone would pass on any matching literal.
+  model_launch route-home-luna-config luna "$ROOT/route-home-luna-config.log" \
+    env CODEX_MODEL_LUNA=config-witness-luna
+  contains "$ROOT/route-home-luna-config.log" '-m config-witness-luna ' \
+    'the luna model id comes FROM CONFIG, not from a literal in the wrapper'
+  model_launch route-home-sol-config sol "$ROOT/route-home-sol-config.log" \
+    env CODEX_MODEL_SOL=config-witness-sol
+  contains "$ROOT/route-home-sol-config.log" '-m config-witness-sol ' \
+    'the sol model id comes FROM CONFIG, not from a literal in the wrapper'
+  # MISSING KEY: a controller tree whose `.env.controller` lacks the line must
+  # refuse naming the missing variable, before codex runs. The tree mirrors the
+  # siblings a luna/sol preflight reads (the same shape the pi suite uses).
+  mutilated=$ROOT/codex-model-config-missing
+  rm -rf "$mutilated"; mkdir -p "$mutilated"
+  ln -s "$(cd -- "$SCRIPT_DIR/.." && pwd -P)/lib.sh" \
+    "$(cd -- "$SCRIPT_DIR/.." && pwd -P)/ctl-limits.sh" \
+    "$(cd -- "$SCRIPT_DIR/.." && pwd -P)/context-policy.json" \
+    "$(cd -- "$SCRIPT_DIR/.." && pwd -P)/implementer-prompt-rules.md" \
+    "$(cd -- "$SCRIPT_DIR/.." && pwd -P)/implementer-yield-block.md" "$mutilated"/
+  ln -s "$(cd -- "$SCRIPT_DIR/.." && pwd -P)/h-codex-job.sh" "$mutilated/codex-impl.sh"
+  grep -v '^CODEX_MODEL_LUNA=' "$SCRIPT_DIR/../.env.controller" > "$mutilated/.env.controller"
+  if PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
+    CODEX_ROUTE=luna CODEX_HOME_LUNA="$ROOT/codex-luna" CODEX_SQLITE_HOME="$ROOT/sqlite" \
+    CODEX_LOG="$ROOT/missing-luna-model.log" \
+    "$mutilated/codex-impl.sh" "$ROOT/worktree" "$ROOT/brief.md" missing-luna-model \
+    > "$ROOT/missing-luna-model.out" 2>&1; then
+    fail 'a luna launch with CODEX_MODEL_LUNA absent from config was accepted'
+  else
+    rc=$?
+  fi
+  [[ $rc == 1 ]] || fail "the missing CODEX_MODEL_LUNA refusal exited $rc, expected the :? abort (1)"
+  contains "$ROOT/missing-luna-model.out" 'CODEX_MODEL_LUNA is not set' \
+    'the missing luna model refusal names CODEX_MODEL_LUNA'
+  [[ ! -s $ROOT/missing-luna-model.log ]] || fail 'codex ran although CODEX_MODEL_LUNA was missing'
+  grep -v '^CODEX_MODEL_SOL=' "$SCRIPT_DIR/../.env.controller" > "$mutilated/.env.controller"
+  rc=0
+  if PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
+    CODEX_ROUTE=sol CODEX_HOME_REVIEW="$ROOT/codex-review" CODEX_SQLITE_HOME="$ROOT/sqlite" \
+    CODEX_LOG="$ROOT/missing-sol-model.log" \
+    "$mutilated/codex-impl.sh" "$ROOT/worktree" "$ROOT/brief.md" missing-sol-model \
+    > "$ROOT/missing-sol-model.out" 2>&1; then
+    fail 'a sol launch with CODEX_MODEL_SOL absent from config was accepted'
+  else
+    rc=$?
+  fi
+  [[ $rc == 1 ]] || fail "the missing CODEX_MODEL_SOL refusal exited $rc, expected the :? abort (1)"
+  contains "$ROOT/missing-sol-model.out" 'CODEX_MODEL_SOL is not set' \
+    'the missing sol model refusal names CODEX_MODEL_SOL'
+  [[ ! -s $ROOT/missing-sol-model.log ]] || fail 'codex ran although CODEX_MODEL_SOL was missing'
+}
+check_codex_model_config
+
 # An unknown `-c` key is SILENTLY IGNORED by codex 0.174.0, so an unsupported
 # project-document key would leave the bound unapplied with nothing to show. The
 # wrapper probes it and refuses to launch a CLI that does not name the key.

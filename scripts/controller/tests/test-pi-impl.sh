@@ -7,6 +7,7 @@ set -uo pipefail
 # same defect into the operator's shell, where it read as a product bug.
 unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CONTROLLER_HOSTS_FILE
 unset PI_ROUTE PI_MODEL PI_THINKING PI_SESSION_DIR OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2
+unset PI_SUB_MODEL PI_COROUTE_MODEL
 # The run mode (PI_RUN_MODE) must not be decided by an ambient value: every check
 # here names the contract it launches under.
 unset PI_RUN_MODE PI_REVIEW_WRAPPER
@@ -3966,7 +3967,13 @@ check_retry_limit_validation() {
 # NOT require an Open Design API key, and must refuse when the subscription is
 # not authenticated, before the run name is claimed.
 check_subscription_route() {
-  local run=sub-route
+  local run=sub-route run_config=sub-route-config run_override=sub-route-override config_sub mutilated rc=0
+  # CTL-231 (operator rule 2026-12-25: a model id lives in CONFIG only). With no
+  # settings.json in the agent dir and no PI_COROUTE_MODEL, the route falls back
+  # to PI_SUB_MODEL from `.env.controller`; the expectation is read from there so
+  # a model rename does not turn this arm red.
+  config_sub=$(sed -n 's/^PI_SUB_MODEL=//p' "$SCRIPT_DIR/../.env.controller")
+  [[ -n $config_sub ]] || fail 'PI_SUB_MODEL is absent from .env.controller: the subscription fallback has no model'
   mkdir -p "$HOME_ROOT/.pi-codex-volker"
   printf '{"openai-codex":{"type":"oauth","access":"x","refresh":"y","expires":0,"accountId":"acct"}}\n' \
     > "$HOME_ROOT/.pi-codex-volker/auth.json"
@@ -3978,15 +3985,58 @@ check_subscription_route() {
   local argv provider_arg
   argv=$(grep -- '^-p ' "$PI_ARGV_LOG" | tail -n 1)
   provider_arg=$(printf '%s\n' "$argv" | grep -oE -- '--model [^ ]+' | head -n 1)
-  [[ $provider_arg == '--model openai-codex/gpt-6-luna' ]] || {
+  [[ $provider_arg == "--model openai-codex/$config_sub" ]] || {
     printf 'argv=%s\n' "$argv" >&2
     cat "$ROOT/$run.launch.log" >&2
-    fail "subscription route did not reach openai-codex/gpt-6-luna (got: $provider_arg)"
+    fail "subscription route did not reach openai-codex/$config_sub (got: $provider_arg)"
   }
   grep -q 'AGENT_DIR=.*\.pi-codex-volker' "$PI_ENV_LOG" \
     || fail 'subscription route did not point pi at the subscription agent dir'
   grep -q 'VOLKER_PRESENT=yes' "$PI_ENV_LOG" && fail 'subscription route exported Open Design key VOLKER'
   grep -q 'GITHUB2_PRESENT=yes' "$PI_ENV_LOG" && fail 'subscription route exported Open Design key GITHUB2'
+  # DISCRIMINATION: a value the wrapper could not have invented proves the
+  # fallback id CAME from config, not from a literal still in the script.
+  rm -f "$PI_ARGV_LOG" "$PI_ENV_LOG"
+  PI_SUB_MODEL=config-witness-sub launch "$run_config" openai-codex-volker pi-success /dev/null \
+    || { cat "$ROOT/$run_config.launch.log" >&2; fail 'the configured PI_SUB_MODEL witness failed to launch'; }
+  argv=$(grep -- '^-p ' "$PI_ARGV_LOG" | tail -n 1)
+  provider_arg=$(printf '%s\n' "$argv" | grep -oE -- '--model [^ ]+' | head -n 1)
+  [[ $provider_arg == '--model openai-codex/config-witness-sub' ]] || {
+    printf 'argv=%s\n' "$argv" >&2
+    cat "$ROOT/$run_config.launch.log" >&2
+    fail "subscription fallback model did not come FROM CONFIG (got: $provider_arg)"
+  }
+  # A controller tree whose config lacks PI_SUB_MODEL must REFUSE naming the
+  # variable, not launch on a built-in literal.
+  mutilated=$ROOT/sub-model-config-missing
+  rm -rf "$mutilated"; mkdir -p "$mutilated"
+  ln -s "$(dirname -- "$SRC")"/* "$mutilated"/
+  grep -v '^PI_SUB_MODEL=' "$SCRIPT_DIR/../.env.controller" > "$mutilated/.env.controller"
+  rm -f "$mutilated/pi-shims"
+  cp -a -- "$SHIM_DIR" "$mutilated/pi-shims"
+  local before_launches
+  before_launches=$(pi_invocations)
+  if PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=openai-codex-volker \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=sub-model-missing-session FAKE_PI_RC=0 \
+    "$mutilated/$(basename -- "$SRC")" "$WORKTREE" "$PROMPT" sub-model-missing \
+    > "$ROOT/sub-model-missing.launch.log" 2>&1 < /dev/null; then
+    fail 'a subscription launch with PI_SUB_MODEL absent from config was accepted'
+  else
+    rc=$?
+  fi
+  [[ $rc == 1 ]] || fail "the missing PI_SUB_MODEL refusal exited $rc, expected the :? abort (1)"
+  contains "$ROOT/sub-model-missing.launch.log" 'PI_SUB_MODEL is not set' \
+    'the missing PI_SUB_MODEL refusal names PI_SUB_MODEL'
+  [[ $(pi_invocations) == "$before_launches" ]] || fail 'pi ran although PI_SUB_MODEL was missing'
+  # The PI_COROUTE_MODEL override beats config, and the agent dir settings beat it too.
+  rm -f "$PI_ARGV_LOG" "$PI_ENV_LOG"
+  PI_COROUTE_MODEL=coroute-explicit launch "$run_override" openai-codex-volker pi-success /dev/null \
+    || { cat "$ROOT/$run_override.launch.log" >&2; fail 'the PI_COROUTE_MODEL override witnessed failed to launch'; }
+  argv=$(grep -- '^-p ' "$PI_ARGV_LOG" | tail -n 1)
+  provider_arg=$(printf '%s\n' "$argv" | grep -oE -- '--model [^ ]+' | head -n 1)
+  [[ $provider_arg == '--model openai-codex/coroute-explicit' ]] \
+    || fail "PI_COROUTE_MODEL did not override the config fallback (got: $provider_arg)"
   # Refusal: an unauthenticated subscription must refuse before the claim, so
   # no run record is left behind.
   local refuse=sub-route-refused
@@ -4406,6 +4456,7 @@ check_job_status_validation() {
 if [[ -n ${PI_TEST_FOCUS:-} ]]; then
   case $PI_TEST_FOCUS in
     default-thinking) check_pi_default_thinking_high ;;
+    subscription-route) check_subscription_route ;;
     pidns-argv) check_pidns_launch_contract ;;
     pidns-python-stdin) check_pidns_python_stdin_isolated ;;
     pidns-startup-env) check_pidns_startup_environment_is_sanitized ;;

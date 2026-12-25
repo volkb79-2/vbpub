@@ -280,13 +280,13 @@ od_recorded_account=''
 case $route in
   luna)
     route_home=${CODEX_HOME_OVERRIDE:-${CODEX_HOME_LUNA:-"$HOME/.codex-github2"}}
-    default_model=gpt-6-luna
+    default_model=${CODEX_MODEL_LUNA:?CODEX_MODEL_LUNA is not set: it comes from scripts/controller/.env.controller (the luna route model id)}
     default_effort=xhigh
     auto_default=0
     ;;
   sol)
     route_home=${CODEX_HOME_OVERRIDE:-${CODEX_HOME_REVIEW:-"$HOME/.codex-github2"}}
-    default_model=gpt-6-sol
+    default_model=${CODEX_MODEL_SOL:?CODEX_MODEL_SOL is not set: it comes from scripts/controller/.env.controller (the sol route model id)}
     default_effort=xhigh
     auto_default=0
     ;;
