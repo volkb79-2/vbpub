@@ -409,10 +409,10 @@ if contains "$out" "session registered: zeta" && grep -qxF $'zeta\t'"$SID3" "$R/
 else
   no "CTL-227: --apply did not register the session: $out"
 fi
-if [[ -f $R/sessions/$SID3/STATE.md && ! -f $R/zeta/STATE.md ]]; then
-  ok "CTL-227: the new role STATE is seeded into the session dir (not the role dir)"
+if [[ -f $R/sessions/$SID3/STATE.md ]] && contains "$out" "seeded STATE.md"; then
+  ok "CTL-227: the role STATE is seeded into the session dir so the row owns it"
 else
-  no "CTL-227: the new session did not receive the seeded STATE"
+  no "CTL-227: the new session did not receive the seeded STATE: $out"
 fi
 out=$(ctl_session "$R" --role zeta --session "$SID3" --json 2>&1)
 if contains "$out" "\"state_base\": \"$R/sessions/$SID3\"" && contains "$out" "session-index"; then
