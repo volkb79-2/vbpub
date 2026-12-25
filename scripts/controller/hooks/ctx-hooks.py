@@ -707,13 +707,14 @@ def dir_belongs_to_role(directory: Path, role: str, state: Path) -> bool:
     return False
 
 
-def resolve_handoff(args: argparse.Namespace, state: Path | None, role: str | None = None,
-                     session: str | None = None) -> Path | None:
+def resolve_handoff(args: argparse.Namespace, state: Path | None, role: str | None = None) -> Path | None:
     """The handover file THIS session is entitled to read (AGC-41).
 
-    Explicit wins. Otherwise the path is DERIVED FROM THE ROLE, by the same rule
-    `plan_path` uses: EVERY role -- `main` included -- reads `<state>/<role>/HANDOFF.md`.
-    Before the `role == "main"` branch was removed, main's handover was the state ROOT
+    Explicit wins. Otherwise, when `sessions/index.tsv` registers a directory for THIS role that
+    HOLDS a `HANDOFF.md`, that directory's handover is returned (see below, CTL-200/205/206); the
+    role's own `<state>/<role>/HANDOFF.md` is the FALLBACK when no registered dir holds one. (The
+    older rule -- EVERY role, `main` included, reads `<state>/<role>/HANDOFF.md`) still describes
+    that fallback. Before the `role == "main"` branch was removed, main's handover was the state ROOT
     `<state>/HANDOFF.md`; that was the OLD layout the per-role migration superseded, and
     CTL-163 removes it so a `main` is a controller like any other. Before THIS function
     existed at all, the hook returned MAIN's path for EVERY session, so a fresh project
@@ -741,8 +742,9 @@ def resolve_handoff(args: argparse.Namespace, state: Path | None, role: str | No
     what harness ran the last session") fell to `<state>/<role>/HANDOFF.md` -- a file nobody writes --
     and was told "NO HANDOVER YET" while its handover sat in the registered dir. The rule is now the
     SAME key the writer and reader use: by ROLE, not by session id. `CTL_SESSION_DIR` (a launcher
-    export) wins first, matching the reader. The `session` argument is retained in the signature for
-    callers but no longer selects the file -- a session id is not how a role's handover is found.
+    export) is honoured only when it is the role's OWN registered index row (CTL-206 -- a foreign
+    export must not supply another role's handover). There is no `session` argument: a session id is
+    never how a role's handover is found (the role IS the key).
     """
     explicit = args.handoff_file or os.environ.get("CTX_HANDOFF_FILE")
     if explicit:
@@ -767,8 +769,9 @@ def resolve_handoff(args: argparse.Namespace, state: Path | None, role: str | No
     # on which harness ran the last session (CTL-200).
     #
     # ONE HANDOVER RULE, KEYED BY ROLE, WITH AN OWNERSHIP CHECK (CTL-200 + CTL-205 + CTL-206). A
-    # directory owns THIS role's handover iff (a) it BELONGS to this role -- it is one of the role's
-    # index rows, or its `<dir>/role` marker names the role -- AND (b) it HOLDS a HANDOFF.md. The
+    # directory owns THIS role's handover iff (a) it BELONGS to this role -- it IS one of the role's
+    # registered `sessions/index.tsv` rows (NOT a `<dir>/role` marker: pi stamps that into the exported
+    # dir, so a marker check trusts a foreign export) -- AND (b) it HOLDS a HANDOFF.md. The
     # ownership check is what makes the launcher's export safe: pi exports `CTL_SESSION_DIR` on EVERY
     # pane, and the old code trusted it unconditionally, so a stale/misdirected export could supply
     # ANOTHER role's handover (CTL-206, the CTL-187 class). `RESUME_HANDOFF_DIR` stays an explicit,
@@ -2423,7 +2426,7 @@ def run(mode: str, args: argparse.Namespace) -> int:
     # summariser note must say out loud rather than present as a real role. CTL-163 item 1: the
     # role can now be EMPTY, and empty is not `main`.
     role_name, role_source = resolve_plan_role(hook, state)
-    handoff = resolve_handoff(args, state, role_name, str(hook.get("session_id") or "") or None)
+    handoff = resolve_handoff(args, state, role_name)
     budget = args.budget_tokens or env_int("CTX_READBACK_BUDGET_TOKENS", READBACK_BUDGET_TOKENS)
     tail = args.tail_prose_tokens
     if tail is None:
