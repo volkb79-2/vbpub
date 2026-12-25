@@ -1257,7 +1257,14 @@ at most one hour each, cap lines at 2 KiB, and batch/rate-limit output. Monitor 
 are not persisted; a restart reports which ones ended and asks the controller to re-arm
 needed watchers. Stop affects only a child process started by that extension.
 
-Self-compaction starts only from `agent_end` at 150,000 context tokens by default. Its
+Self-compaction starts only from `agent_end` at the controller force line (`force_tokens`,
+300,000 in `context-policy.json`; DEC-015; `PI_CTL_COMPACT_AT` overrides per run), not
+at `compact_at_tokens` (150k), which is the keepalive watcher's idle-compact gate
+(`ctl-keepalive.sh`). At the same force line pi-ctl's `tool_call` guard lets
+`force_grace_calls` (15) tool calls pass, then blocks every call except the handover path
+(one bare `ctl compact ...` of this checkout, a read under the state dir or a
+controller-handover skill file, write/edit of the role's HANDOFF.md/STATE.md); ending
+the turn is not a tool call and is never blocked. Its
 instructions preserve the original goal, in-flight identifiers and up to 8 KiB of the
 role's `PI_CTL_PRIME` file; after completion the session runs
 `scripts/controller/resume-read.sh <role>`. Pi's automatic compaction hook accepts a
