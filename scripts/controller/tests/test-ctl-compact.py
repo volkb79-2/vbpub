@@ -527,15 +527,21 @@ def test_a_sectionless_over_cap_state_is_written_NOT_a_crash(compact, state_dir)
     """F7 (fresh review 2026-12-25, PRE-EXISTING): `starts[-1]` raised IndexError on a file over the
     cap with NO `## ` heading to rotate. The cap is ADVISORY (AGC-71/T2), and a file that cannot be
     reduced must be WRITTEN ANYWAY, never crash the append that is recording the controller's state.
-    Nothing can be rotated out of a file with no sections, so `rotated` stays 0."""
+    Nothing can be rotated out of a file with no sections, so `rotated` stays 0.
+
+    HA-45(b): the section appended here carries NO `## ` heading either -- an earlier version passed
+    "## the newest section", which made `starts` non-empty and `starts[-1]` valid even with the fix
+    reverted (a vacuous fixture). With a non-heading body `merged` has ZERO `## ` headings; the old
+    `newest = starts[-1]` raises IndexError before any write, and the fixed code returns rotated==0
+    and writes the body without creating an archive."""
     cap = compact.read_caps_cache["state"]
     (state_dir / "STATE.md").write_text("# title only\n\n" + ("x" * (cap + 2000)), encoding="utf-8")
     result = compact.append_state_section(
-        state_dir / "STATE.md", "## the newest section\n\nbody\n", state_dir / "STATE-archive.md"
+        state_dir / "STATE.md", "body without a heading\n", state_dir / "STATE-archive.md"
     )
     assert result["rotated"] == 0, "a file with no section has nothing older to rotate"
     live = (state_dir / "STATE.md").read_text(encoding="utf-8")
-    assert "## the newest section" in live, "the appended section must be recorded regardless"
+    assert "body without a heading" in live, "the appended body must be recorded regardless"
     assert not (state_dir / "STATE-archive.md").exists(), (
         "there was nothing to rotate, so no archive may be created with an empty pointer")
 
