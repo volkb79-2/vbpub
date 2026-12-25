@@ -1,0 +1,84 @@
+# Worker harnesses — how to launch, steer and read a worker you own
+
+Operator rule (2026-12-25, DEC-021): the **controller** stays on its own account (today
+`opendesign:github2`); **child agents** are started on another account (today `opendesign:volker`).
+A worker is launched so a human or controller can steer it mid-task — prefer a **tmux pane** (every
+harness here runs under tmux), not a headless print-mode run, so you can type into it and read it
+later.
+
+## 1. Launch a claude worker in its own window
+
+```
+scripts/controller/claude-window.sh --account opendesign:volker --new \
+  --name agent-<label> --cwd <worktree-or-repo>
+```
+
+It prints the pane id (`%NN`) on stdout; progress on stderr. Options (`--help`): `--resume <id>`,
+`--new` (default), `--account`. `remain-on-exit` is on: an exited session leaves a readable,
+respawnable pane.
+
+**Known false alarm (filed as a minor issue):** for an `opendesign:volker` pane the launcher can
+print `ERROR: the claude pane %NN did not show its prompt box within 30 s` while the pane DOES come
+up with its prompt box. Do not treat that line as failure: capture the pane
+(`tmux capture-pane -p -t %NN | tail -5`) and send once the prompt box is shown.
+
+## 2. Send a prompt / steer to ANY harness pane
+
+`scripts/controller/ctl-pane.sh` is the harness-neutral contract (AGC-19): one tmux mechanism for
+every harness, the pane ALWAYS named explicitly.
+
+```
+scripts/controller/ctl-pane.sh send <pane> <file>       # paste file text + Enter
+scripts/controller/ctl-pane.sh send-text <pane> '<text>' # short inline steer
+scripts/controller/ctl-pane.sh read <pane>              # visible screen, verbatim
+scripts/controller/ctl-pane.sh wait-idle <pane> [SECS]  # until the screen stops changing
+scripts/controller/ctl-pane.sh exists <pane>            # 0 if pane exists and is not dead
+```
+
+- A missing or dead pane exits 2 (loud, never a silent no-op).
+- `send` does NOT prove the harness SUBMITTED the text: after sending, `read` the pane and decide
+  yourself. A busy Codex pane can sit on a paste in its composer (20+ min measured); `codex-tmux.sh
+  --steer <pane> <file>` has the receipt-checking variant for codex.
+- `read` returns the visible screen, not scrollback (`tmux capture-pane -p -S -N -t %NN` for more).
+
+## 3. A pi controller
+
+```
+scripts/controller/pi-ctl-launch.sh --fresh <role>      # start/resume a pi sub-controller in tmux
+```
+
+Options (`--help`): `--print-command`, `--pane %N` (an existing DEAD pane), `--provider P
+--model M --thinking T` (route override), `--agent-dir PATH` (subscription account selector).
+For a pi worker driven by a launcher that supports RPC (`PI_TRANSPORT=rpc`, `pi-impl.sh`), steer with
+
+```
+scripts/controller/pi-run-ctl.sh <run> steer - <<'EOF'
+<text>
+EOF
+```
+
+`pi-run-ctl.sh <run> state|steer|abort|compact [text|-]`; see README.md "pi RPC" section.
+
+## 4. Headless jobs and reviews
+
+`scripts/controller/ctl -H <harness> job …` (harness `pi|codex|claude|opencode`) runs an
+implementation job to completion; `ctl -H <harness> review …` a review. `-H` is a ctl-level flag and
+MUST precede the verb. `-r|--role implementer|reviewer|series-reviewer` sets the cross-harness role
+(`job` defaults to implementer, `review` to reviewer). Headless runs are NOT steerable mid-task — use
+them for a finished task, a pane when you want to steer.
+
+## 5. Codex panes
+
+`scripts/controller/codex-tmux.sh` starts the Codex TUI in a tmux window and pastes the brief;
+`codex-tmux.sh --steer <pane> <file>` delivers into a running pane with a receipt.
+
+## 6. Accounts (today)
+
+- Controller: `opendesign:github2`. Children: `opendesign:volker` (DEC-021).
+- `claude-window.sh --account <label>` / `pi-ctl-launch.sh --agent-dir <path>` pick the account;
+  the harness HOME encodes the (provider, account) pair (memory `harness-home-encodes-provider-account`).
+- A worker launched from a controller pane inherits that pane's exported `CTX_ROLE` (today
+  `claude-window.sh` only derives a role from a `--name vbpub-<role>` name, and an explicit
+  `CTX_ROLE` always wins over it: `claude-window.sh:146-154`). Put the child in its own `--name`
+  (`agent-<label>`) so its window is recognisable, and note that its hook notes/state paths will
+  follow the inherited `CTX_ROLE` unless the launch env unsets or overrides it.

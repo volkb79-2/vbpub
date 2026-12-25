@@ -2130,6 +2130,9 @@ never the ambient home: the default-homed account is rate-limited and refuses `g
 
 ## Which launcher, which harness, which account
 
+How to launch a worker you can steer (tmux pane), steer ANY harness pane with `ctl-pane.sh`, and
+which account the controller vs its children use (DEC-021): `docs/WORKER-HARNESSES-HOWTO.md`.
+
 The per-harness capability comparison (what each harness can and cannot give a controller session:
 existing-shell start/resume, context figure, compaction receipt, live steering, account selection)
 lives in `mdt-cockpit/docs/AI-HARNESSES.md`, section "Controller lifecycle across harnesses".
