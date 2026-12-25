@@ -6309,3 +6309,89 @@ be rewritten by the refactor one day later. So CTL-161 closes with DETECTION (th
 `6620a97f3`); the recorder lands WITH CTL-163's derivation change, and the acceptance witness is
 already named there: a session with a recorded role must resolve to it even when both env carriers
 are absent.
+
+---
+## CTL-199 — pi cannot DERIVE a role; parity holds one way only (claude->pi is broken)
+**status:** open · **sev:** major · **area:** harness parity · **filed:** 2026-12-25 (harness-audit)
+
+**Measured.** `scripts/controller/pi-ctl/core.mjs:364`:
+`const name = requireName(overrides.name ?? env.PI_CTL_NAME, "PI_CTL_NAME")` — **throws** when
+`PI_CTL_NAME` is absent. `core.mjs` never reads `CTX_ROLE` and never reads
+`<state>/sessions/<CTL_SESSION_ID>/role`.
+
+**Failing state.** A pi session started with no `PI_CTL_NAME` — the exact shape claude handles
+through `resolve_plan_role`'s chain (`CTX_ROLE` -> `PI_CTL_NAME` -> recorded `<session>/role` ->
+unconfigured) — **cannot start at all**. Parity part 5 (`165adbb67`) lets pi WRITE the carrier claude
+reads; it does not let pi DERIVE from one. The goal's FIRST clause is "role derivation given
+identically both directions"; it holds pi->claude and NOT claude->pi. No test pins pi's derivation
+(test-core pins only that pi writes the file).
+
+**Fix.** Read `CTX_ROLE` then `<state>/sessions/<CTL_SESSION_ID>/role` before requiring
+`PI_CTL_NAME`, mirroring `resolve_plan_role`. Witness: a test-core arm that starts pi with ONLY a
+recorded role and asserts it derives the same role claude would, and throws only when NO carrier
+exists.
+
+**Related:** CTL-163 (the carrier), parity part 5 (`165adbb67`).
+
+---
+## CTL-200 — the handover resolvers use two DIFFERENT rules; a non-SID index row re-opens the divergence
+**status:** open · **sev:** medium · **area:** harness parity · **filed:** 2026-12-25 (harness-audit)
+
+**Measured.** After `fe092d2ff`, claude's `resolve_handoff` reads `sessions/index.tsv` and resolves
+the row's directory (absolute, or relative under `sessions/`) when it holds a `HANDOFF.md`. pi's
+`handoverPointer` (`core.mjs:1980-1990`) does NOT read the index: it uses the `sessions/<CTL_SESSION_ID>/HANDOFF.md`
+NAMING convention then `<role>/HANDOFF.md`.
+
+**Failing state.** For the COMMON estate shape (index dir name == session id, relative) the two now
+agree (verified). But an index row `role<TAB>/abs/outside/SID` (absolute) or a relative dir whose
+`.name` differs from the hook's session id -> claude resolves `/abs/outside/SID/HANDOFF.md`; pi
+resolves a non-existent path -> "NO HANDOVER YET". The divergence is RE-OPENED by any future index
+shape, because the two consumers use two different RULES (index-driven vs sid-naming), not one.
+
+**Fix.** One resolver, one rule: make `handoverPointer` read `sessions/index.tsv` (or share a helper).
+Witness: one fixture, three consumers (claude `resolve_handoff`, pi `handoverPointer`, reader
+`session_dir`) asserting ONE path for a relative AND an absolute row.
+
+**Related:** CTL-188/F2 (`fe092d2ff` fixed the behavioural case; this closes the structural gap).
+
+---
+## CTL-201 — start-context asymmetry: claude and pi name DIFFERENT role-derivation and prose blocks
+**status:** open · **sev:** medium · **area:** harness parity · **filed:** 2026-12-25 (harness-audit)
+
+**Measured** (`ctx-hooks.py:401-430` `ROLE_RULE` + `session_start_text` vs `core.mjs:initialContextBlock`):
+- claude gives: "Find your role from your session name", the DERIVED PROJECT CONTROLLER roles list
+  (`ctx-hooks.py:1612-1620`), "INVOKE THE `controller-onboarding` SKILL", "ANY OTHER SESSION …
+  do not act as a controller", "If the command fails, read the files by ITS OWN ERROR TEXT", and
+  the hop-off reminder after compaction (`hop_off_reminder`). pi's block has **none** of these.
+- pi gives: the ORIGINAL GOAL verbatim **at start** and the `ctl resume-prose <role>` start step.
+  claude's SessionStart names **neither** (the prose verb appears only in the onboarding SKILL text).
+
+**Failing state.** Both name `resume-read.sh <role>`, the handover line, and `REALITY_CHECK`
+verbatim (parts 1-5), so the CORE is aligned; the SURROUNDING block differs both ways, so a
+controller's opening instruction set depends on the harness. The intent says the start context and
+the prose leg must be "given identically, and the reverse".
+
+**Fix.** Settle the asymmetry in ONE direction the operator approves (candidates: add the
+derivation/onboarding/prose lines to claude's SessionStart, or to pi's block), then ONE cross-harness
+witness that fails if the two start texts diverge — the goal's clause 4 demands it.
+
+**Related:** CTL-198's neighbour class; the F6 review finding.
+
+---
+## CTL-202 — compaction READBACK ARTIFACT is claude-only (requirements half is shared)
+**status:** open · **sev:** low · **area:** harness parity · **filed:** 2026-12-25 (harness-audit)
+
+**Measured.** claude `pre-compact` builds `<state>/readback-<sid>-N.md` (`nyxloom-harness extract`) and
+`session-start` prints `NEWEST READBACK: …` or a manual build command. pi's
+`compactionInstructions` (`core.mjs:2018-2043`) carries the SAME in-flight + original-goal
+requirements (verified) but builds NO readback file and never names the extract command (0 hits).
+
+**Failing state.** The REQUIREMENTS half of the "compaction readback" clause holds on both harnesses;
+the ARTIFACT half (a prebuilt prose readback the successor reads) is claude-only. A pi controller
+compacted and resumed gets the summary requirements but not the claude-style readback file.
+
+**Fix (or accept):** either pi builds the same readback artifact, or document it as a deliberate
+pi-mechanism difference. The intent's wording is literal; a reader must know which half is parity and
+which half is harness-native.
+
+**Related:** CTL-193 (`ctl resume-prose`), F7 review finding.
