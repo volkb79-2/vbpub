@@ -361,7 +361,7 @@ depends_on = ["cli-extended", "augeaswrap"]
 
 [cleanup]
 release_tag_prefixes = ["*"]
-keep_release_tags = ["ciu-latest", "cmru-latest", "pwmcp-latest", "wp-aio-latest"]
+keep_release_tags = ["ciu-latest", "cmru-latest", "pwmcp-latest", "wp-aio-latest", "nginx-mariadb-latest"]
 ghcr_packages = ["*"]
 ghcr_delete_packages = ["modern-debian-tools-python-debug-vsc-devcontainer-dev"]
 
@@ -396,11 +396,12 @@ depends_on = ["cli-extended"]
 config = "wp-aio/cmru.toml"
 depends_on = ["cli-extended", "ciu"]
 
-# Generic hardened nginx + PHP-FPM + MariaDB consumer stack behind tls-edge,
-# registered so `cmru versions resolve nginx-mariadb` can maintain its image
-# version/digest record. The bundle + get.py installer is deferred (operator
-# 2026-12-25), so its build/push steps are placeholders; it declares no
-# first-party artifact edge yet (that arrives with the bundle).
+# Generic hardened nginx + PHP-FPM + MariaDB consumer stack behind tls-edge, as
+# a standalone CIU root released as an offline bundle plus get.py installer.
+# `depends_on` is release ORDER (S2.2a), and it declares BOTH edges for the same
+# reason as wp-aio: the bundle vendors the released ciu wheel and drives it as
+# the stack's own tooling, and it vendors cli-extended SEPARATELY because ciu's
+# METADATA requires it and imports it at module import time.
 [orchestration.project.nginx-mariadb]
 config = "tls-edge/consumer-examples/nginx-mariadb/cmru.toml"
-depends_on = []
+depends_on = ["cli-extended", "ciu"]

@@ -102,6 +102,16 @@ curl -fsS 'https://<domain>/?read=demo' | grep -c '^<tr>'
 docker ps --filter name=nginx-mariadb-          # db has no published port
 ```
 
+## Install from a release
+
+The stack is also published as an offline bundle per interpreter (`nginx-mariadb-v<ver>-py313.tar.xz`,
+`-py314`) with a generated `get.py` installer beside it: `get.py install --variant py313` creates
+`/srv/nginx-mariadb-instance` (or a user-scope root), the `bin/nginx-mariadb` launcher and a
+one-commit git identity in `stack/`, and `update`/`rollback` manage the instance afterwards. The
+installer asks one optional question: whether to install a weekly systemd timer that runs the
+installer `update` (default no). See [docs/INSTALL.md](docs/INSTALL.md) for the installed layout,
+the install command and the timer's units.
+
 ## Files
 
 | Path | Role |
@@ -117,9 +127,8 @@ docker ps --filter name=nginx-mariadb-          # db has no published port
 | `hooks/db_common.sh`, `hooks/init_db.sh`, `hooks/configure_site.sh` | the one-shot jobs |
 | `php/Dockerfile` | php-fpm base (cmru pin) + `pdo_mysql` |
 | `bootstrap.sh`, `bootstrap.env` | operator wrapper: `init`, `configure`, `up`, `status` |
-| `cmru.toml`, `versions/oci-images.json` | version targets and the resolved pins |
-| `tests/test_project.py` | offline render/contract guards |
-
-## Not included yet
-
-The `get.py` installer and release bundle publication are deferred.
+| `cmru.toml`, `versions/oci-images.json` | version targets, installer declaration and the resolved pins |
+| `bundle.toml`, `tools/bundle_wheels.py`, `tools/bundle_contract.py` | release bundle recipe and wheel staging |
+| `installer/adapter.py`, `get.py` | install-time adapter and the generated installer |
+| `docs/INSTALL.md` | install, operate and update an installed instance |
+| `tests/` | offline render, contract and installer tests |

@@ -291,7 +291,10 @@ its host port pair must be disjoint from `TLS_EDGE_PUBLIC_PORTS`, as in `pattern
 `consumer-examples/nginx-mariadb/` is a full nginx + PHP-FPM + private MariaDB stack that is its
 own CIU root: it consumes the same edge labels (generated from a per-instance prefix and the domain
 set supplied at `configure` time) and is driven by its own `bootstrap.sh`; see
-[its README](../consumer-examples/nginx-mariadb/README.md).
+[its README](../consumer-examples/nginx-mariadb/README.md). It also ships as its own offline bundle
+and installer (`tls-edge/consumer-examples/nginx-mariadb/get.py`, install root
+`/srv/nginx-mariadb-instance`), documented in
+[its INSTALL guide](../consumer-examples/nginx-mariadb/docs/INSTALL.md).
 
 ## 6. Update
 

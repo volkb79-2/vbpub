@@ -102,4 +102,7 @@ MariaDB as a standalone CIU root (its own `ciu.global.defaults.toml.j2`), driven
 `<container_prefix>-web` (unique per stack instance) and the OR-joined `Host(...)` rule built from the
 domain set the operator supplied at `configure` time. MariaDB lives on the stack's internal network
 only and is never public. The stack's own README documents the webroot (`vol-web-html`) and the
-secrets flow.
+secrets flow. It is also the second in-repository offline installer after `wp-aio`: a
+`nginx-mariadb-v<ver>-py313|py314.tar.xz` bundle plus a generated `tls-edge/consumer-examples/
+nginx-mariadb/get.py` (`bin/nginx-mariadb` launcher; optional weekly `auto_update_timer`), with
+its own [docs/INSTALL.md](nginx-mariadb/docs/INSTALL.md).
