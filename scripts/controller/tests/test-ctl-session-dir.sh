@@ -227,6 +227,53 @@ CTL_SESSION_ID='' CLAUDE_CODE_SESSION_ID='9dc103db-e2e-4b7f-8c1a-000000000001' \
 [[ ! -e $REC/.controller-state/sessions/pathrole/role ]] \
   || bad 'a role name the hook would refuse was recorded anyway'
 
+# --- CTL-227: a fresh session directory is REGISTERED in sessions/index.tsv at creation -----
+# Without this writer `ctl compact --self` resolved write_base to the ROLE dir for every new
+# session (BC079DDF had a role marker but no row; row 6 still named the previous session).
+# ONE ROW PER ROLE, NEWEST WINS: the new row replaces the old one and the reader's previous base
+# (role dir when no row holds STATE) is seeded into the new dir, so the new session OWNS it.
+REG=$ROOT/index
+mkdir -p -- "$REG/scripts/controller" "$REG/.controller-state/alpha" "$REG/.controller-state/sessions"
+cp -- "$UNDER_TEST" "$REG/scripts/controller/ctl-session-dir.sh"
+chmod +x "$REG/scripts/controller/ctl-session-dir.sh"
+printf 'ROLE-STATE-ALPHA\n' > "$REG/.controller-state/alpha/STATE.md"
+printf '## RESUME HERE #3\nROLE-HANDOFF-ALPHA\n' > "$REG/.controller-state/alpha/HANDOFF.md"
+printf 'beta\totherdir\n' > "$REG/.controller-state/sessions/index.tsv"
+sid_dir=$("$REG/scripts/controller/ctl-session-dir.sh" alpha --id sid1 2>&1)
+idx=$REG/.controller-state/sessions/index.tsv
+if [[ -f $idx ]] && grep -qxF $'alpha\tsid1' "$idx" && grep -qxF $'beta\totherdir' "$idx"; then
+  ok 'the session-index row is written at creation (role<TAB>leaf), other rows kept'
+else
+  bad "the session-index row was not written or clobbered another role: $(cat "$idx" 2>&1)"
+fi
+if [[ -f $sid_dir/STATE.md && -f $sid_dir/HANDOFF.md ]]; then
+  ok 'the previous base STATE/HANDOFF are seeded into the new session dir'
+else
+  bad 'the new session dir was not seeded with the previous base STATE/HANDOFF'
+fi
+before_idx=$(cat "$idx")
+"$REG/scripts/controller/ctl-session-dir.sh" alpha --id sid1 >/dev/null 2>&1
+[[ $(cat "$idx") == "$before_idx" ]] && ok 'a repeated call for the same leaf is idempotent' \
+  || bad 'a repeated call rewrote the index'
+"$REG/scripts/controller/ctl-session-dir.sh" alpha --id sid2 >/dev/null 2>&1
+rows_alpha=$(grep -c $'^alpha\t' "$idx")
+if [[ $rows_alpha == 1 ]] && grep -qxF $'alpha\tsid2' "$idx"; then
+  ok 'ONE row per role: a new session replaces the old row (newest wins)'
+else
+  bad "the index kept old rows or missed the new one (alpha rows=$rows_alpha): $(cat "$idx")"
+fi
+[[ -f $REG/.controller-state/sessions/sid2/STATE.md ]] \
+  && ok 'the replacement session is seeded from the session the reader served before' \
+  || bad 'the replacement session was not seeded from the previous registered session'
+# A dir created OUTSIDE the sessions root (deeper or elsewhere) is not registered.
+deep=$REG/.controller-state/sessions/nested/alpha
+out=$(CTL_SESSION_DIR="$deep" "$REG/scripts/controller/ctl-session-dir.sh" alpha 2>/dev/null) || true
+if grep -q $'alpha\tnested' "$idx"; then
+  bad 'a non-direct-child session dir was registered'
+else
+  ok 'a nested session dir is NOT registered (direct-child rule only)'
+fi
+
 # --- the real checkout is never touched ---------------------------------------------
 # An `A && ok || bad` chain is not if-then-else (SC2015): use a real branch, because
 # here the two outcomes are the two VERDICTS and running both would be nonsense.
