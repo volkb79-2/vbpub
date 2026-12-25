@@ -1081,4 +1081,34 @@ not_contains "$O" 'nf-1 entry text' 'CTL-156 newest-first: the OLDEST at the END
 grep -qF 'STATE -- served the NEWEST end (head)' "$O" \
   || fail 'CTL-156 newest-first: the header must say the NEWEST end is the TOP'
 
+# fixture 4: SAME-DATE sections (CTL-222). A controller compacts several times in ONE day, so every
+# `## ` heading can carry the SAME date; `ctl compact` APPENDS the newest. The direction heuristic
+# compared the DATE only, so equal dates fell through to `head` and a compaction's OWN section was
+# dropped from the successor's read -- MEASURED on this role's STATE.md 2026-12-25 (every heading
+# `2026-12-25`, the just-appended section in the omitted end). The fix: two-or-more sections with
+# equal stamps serve the END (the writer's append convention). This arm fails on the old `head`.
+ctl222_same_date() {
+  local d=$STATE/ctl222 sd=$STATE/ctl222/STATE.md
+  mkdir -p "$d"
+  {
+    # The MARKER sits at the END of each body so a TAIL slice (which keeps the last N bytes) still
+    # contains it; a marker at the section START would fall outside the tail window.
+    printf '## 2026-12-25 #A\n\n'
+    printf 'a%.0s' $(seq 1 3000); printf ' OLDEST-BODY-END\n\n'
+    printf '## 2026-12-25 #B\n\n'
+    printf 'b%.0s' $(seq 1 3000); printf ' SAME-DATE-NEWEST-BODY-END\n'
+  } > "$sd"
+  printf 'PRIME KEEP\n' > "$d/PRIME.md"
+  bytes=$(wc -c < "$sd")
+  SAME_DATE_CAP=$(( bytes / 2 - 50 ))
+}
+ctl222_same_date
+rr ctl222 RESUME_READ_CAP_STATE="$SAME_DATE_CAP"
+[[ $RC == 0 ]] || fail "ctl222 exited $RC"
+O=$ROOT/out
+contains "$O" 'SAME-DATE-NEWEST-BODY-END' 'CTL-222 same-date: the NEWEST (appended) section must be SERVED'
+not_contains "$O" 'OLDEST-BODY-END' 'CTL-222 same-date: the OLDEST body is the part that is cut'
+grep -qF 'STATE -- served the NEWEST end (tail)' "$O" \
+  || fail "CTL-222 same-date: equal-stamp sections must serve the NEWEST end, not the head: $(grep -m1 'STATE --' "$O")"
+
 echo 'PASS resume-read: slices per role, caps, MISSING, successor-newer rule, exit 2, read-only, --prime'

@@ -367,6 +367,21 @@ state_body_direction() {
     printf 'tail'
     return
   fi
+  # EQUAL stamps on two or more sections = SEVERAL COMPACTIONS IN ONE DAY, and the AUTOMATED writer
+  # (`ctl compact`'s `append_state_section`) APPENDS the newest. The date alone cannot tell, but the
+  # writer's convention can: the newest is at the END. Serving the HEAD here (what this function did
+  # -- its own comment said "all-equal stamps ... land there") silently DROPPED a compaction's own
+  # section from the successor's read. MEASURED 2026-12-25 on this role's STATE.md: every heading
+  # carried `2026-12-25`, so the direction fell to `head` and the section `ctl compact` had just
+  # appended sat in the omitted end. A SINGLE dated section keeps `head` below (one section served
+  # whole within cap is the same either way, and the standing-block carve-out still wins).
+  local dated_count
+  dated_count=$(printf '%s\n' "$stamps" | awk 'NF && $0 != "-" { n++ } END { print n+0 }')
+  if [[ $last == $first && $dated_count -ge 2 ]]; then
+    (( standing )) && { printf 'standing'; return; }
+    printf 'tail'
+    return
+  fi
   printf 'head'
 }
 
