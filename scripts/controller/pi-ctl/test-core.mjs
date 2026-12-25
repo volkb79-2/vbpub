@@ -258,6 +258,45 @@ test("requires a safe controller name and an absolute state root outside the rep
 	assert.equal(fs.statSync(path.join(f.root, "inbox", "receiver")).mode & 0o777, 0o700);
 });
 
+test("pi DERIVES a role from the recorded <session>/role like claude's resolve_plan_role (parity, both ways)", (t) => {
+	// CTL-199. The goal's FIRST clause is role derivation IDENTICALLY both ways. claude derives
+	// CTX_ROLE -> PI_CTL_NAME -> the RECORDED `<state>/sessions/<id>/role`; pi used to require
+	// PI_CTL_NAME and THROW otherwise, so a session started on claude (which records the carrier and
+	// need not export a name) could not be resumed on pi AT ALL -- parity one-way. Each case below mirrors
+	// one carrier of claude's chain, at the PRODUCTION seam (createController's own derivation).
+	const caseFor = (envExtra) => {
+		// Build the environment BY HAND, not via `fixture()`: `fixture()` eagerly builds a controller from
+		// PI_CTL_NAME at setup, so passing PI_CTL_NAME:"" would throw there before the derivation we are
+		// testing ever runs. The SUBJECT is createController's own derivation; the lock is injected.
+		const base = fixture();   // a valid baseline for repo/root/temp paths
+		t.after(base.cleanup);
+		const env = { ...base.env, PI_CTL_NAME: "", ...envExtra };
+		return createController(fakeApiNoop(), { env, cwd: base.repo, verifySessionLock: () => 12 }, { root: path.join(base.temp, "dr-root") });
+	};
+	// (a) a RECORDED role, NO PI_CTL_NAME: the claude-started shape. Written to the SAME file
+	// `ctl-session-dir.sh` / claude's hook read, under the SAME CTL_SESSION_DIR the launcher exports.
+	const recordedDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-dr-record-"));
+	fs.writeFileSync(path.join(recordedDir, "role"), "recorded-role\n");
+	t.after(() => fs.rmSync(recordedDir, { recursive: true, force: true }));
+	// The role is observable through the inbox dir it owns (built from `name`): a derived role creates
+	// its own inbox under PI_CTL_ROOT. Assert the inbox for the RECORDED role exists.
+	const c = caseFor({ PI_CTL_NAME: "", CTL_SESSION_DIR: recordedDir });
+	assert.ok(fs.existsSync(path.join(c.root, "inbox", "recorded-role")),
+		"pi must derive the role from <session>/role so a claude-started session resumes identically");
+	// (b) CTX_ROLE wins over the record (an explicit carrier decides, a stale record must not override).
+	const ctxC = caseFor({ PI_CTL_NAME: "", CTX_ROLE: "ctx-role", CTL_SESSION_DIR: recordedDir });
+	assert.ok(fs.existsSync(path.join(ctxC.root, "inbox", "ctx-role")),
+		"CTX_ROLE must win, exactly as claude's resolve_plan_role orders its carriers");
+	// (c) NO carrier at all still REFUSES (absent is not a guessed role, CTL-163) -- the guard is not
+	// weakened by the derivation chain. Built BY HAND so setup interpolation is not a factor.
+	const cf = fixture();
+	t.after(cf.cleanup);
+	assert.throws(() => createController(fakeApiNoop(),
+		{ env: { ...cf.env, PI_CTL_NAME: "" }, cwd: cf.repo, verifySessionLock: () => 12 },
+		{ root: path.join(cf.temp, "dr-root-c") }),
+		/PI_CTL_NAME/, "with no carrier at all pi must still refuse, never guess a role");
+});
+
 test("rejects symlinked state directories before changing the external target mode", (t) => {
 	const f = fixture();
 	t.after(f.cleanup);
