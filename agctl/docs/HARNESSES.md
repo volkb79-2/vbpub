@@ -53,19 +53,23 @@ validation and does not change those launchers or the shipped default route.
 | capability | Claude Code | pi | evidence |
 |---|---|---|---|
 | a live context gauge | harness `[context]` notes driven by the ladder | the same notes, from a pi extension | `ctx-hooks.py`, `pi-ctx-note-extension.js` |
-| **a compaction THRESHOLD it honours** | **NONE** — the ladder's first advice is `inform_tokens` **200k**, and no Claude-side file reads `compact_at_tokens` | `compact_at_tokens` **150k** via `pi-ctl` | `pi-ctl/core.mjs:62,484`; `grep` finds no other consumer |
-| self-compaction | the agent calls `ctl compact` at a boundary (ONE call, `--spec -`) | **the harness does it itself** at turn end | `pi-ctl/core.mjs:2451` `triggerSelfCompaction` on `pi.on("agent_end")` `:2708` |
+| **a compaction THRESHOLD it honours** | **NONE** — the ladder's first advice is `inform_tokens` **200k**, and no Claude-side file reads `compact_at_tokens` | `force_tokens` **300k** via `pi-ctl` (`compactAt`/`forceAt` = `controllerPolicyValue("force_tokens")`; `PI_CTL_COMPACT_AT` overrides per run). `compact_at_tokens` **150k** is now only the keepalive watcher's idle-compact gate (`ctl-keepalive.sh`), not a compaction trigger | `pi-ctl/core.mjs` `CONFIG_DEFAULTS.compactAt`; `context-policy.json` `controller` block; DEC-015 |
+| self-compaction | the agent calls `ctl compact` at a boundary (ONE call, `--spec -`) | **pi-ctl does it itself** at turn end (`agent_end`) once fill >= `compactAt` (the policy force line) | `pi-ctl/core.mjs` `triggerSelfCompaction` on `pi.on("agent_end")` |
 | voluntary yield | n/a — a controller compacts, it does not yield | the YIELD block + priming brief (`/E-021/`) | `implementer-yield-block.md` |
-| **harness AUTO-compaction** | **exists**: `autoCompactEnabled` (default true) + `autoCompactWindow`; **disabled in this estate 2026-12-18, restated 2026-12-25 (DEC-015)**, see §3 | its own `compactAt`, above | harness strings: "autoCompactEnabled setting + DISABLE_AUTO_COMPACT / DISABLE_COMPACT env" |
+| **harness AUTO-compaction** | **exists**: `autoCompactEnabled` (default true) + `autoCompactWindow`; **disabled in this estate 2026-12-18, restated 2026-12-25 (DEC-015)**, see §3 | **disabled in this estate 2026-12-25 (DEC-015)**: `~/.pi/agent/settings.json` `compaction.enabled false`; pi-ctl compacts at the policy force line at `agent_end`, above | harness strings: "autoCompactEnabled setting + DISABLE_AUTO_COMPACT / DISABLE_COMPACT env"; `~/.pi/agent/settings.json` |
 | **harness IDLE compaction** | **exists** (`idleCompaction`, default true) and fires at the WINDOW after **cache expiry**, never on opportunity | n/a | strings `tengu_idle_compact_fired`, `compacted_after_cache_expiry`; two real cases measured in `.claude/projects/` with NO user turn, ~3300 s and ~3107 s after turn end |
 | measured auto-compact trigger | preTokens **266,691-267,825** on a 300k window (~33k summary buffer); 580 boundaries, NONE below it | — | transcript scan 2026-12-18 |
-| **mechanical backstop at the limit** | **BUILT**: `stop` mode emits `{"decision":"block","reason":...}` naming `ctl compact --self … --spec -` when a top-level controller's turn ends at fill >= `force_tokens` (300k): once per fill band, suppressed by `stop_hook_active: true`, fail open (pre-tool-use deny after the 15-call grace remains the in-turn stop) | **TO BE BUILT**: pi `tool_call` block after the grace (the controller pi-ctl has no ladder today; only the headless `pi-ctx-extension.js` blocks) | `ctx-hooks.py` `stop` mode / `stop_block_decision`; DEC-015 |
+| **mechanical backstop at the limit** | **BUILT**: `stop` mode emits `{"decision":"block","reason":...}` naming `ctl compact --self … --spec -` when a top-level controller's turn ends at fill >= `force_tokens` (300k): once per fill band, suppressed by `stop_hook_active: true`, fail open (pre-tool-use deny after the 15-call grace remains the in-turn stop) | **BUILT**: `tool_call` guard at fill >= `force_tokens` (300k) lets `force_grace_calls` (15) calls pass, then blocks every call except the handover path (one bare `ctl compact ...` of this checkout, reads under the state dir / role HANDOFF/STATE/DECISIONS, controller-handover or controller-self-compact skill, write/edit of the role's HANDOFF.md/STATE.md); resets on `session_start`/`session_compact`/below force; fail open; ending the turn is never blocked (`agent_end` compacts) | `pi-ctl/core.mjs` `forceGuardDecision` / `forceBlockReason`; `pi-ctx-note-extension.js`; DEC-015 |
 | can an OUTSIDE process compact it? | no CLI subcommand; two routes only: `claude -p --resume <id> "/compact …"` (idle session), or type `/compact` into the pane | `ctx.compact()` in-process | `claude --help` Commands list |
 
-**The three numbers, never to be collapsed:** `compact_at_tokens` **150k** is pi's; the Claude
-ladder first advises a stop at `inform_tokens` **200k**; the harness acts by itself at the
-WINDOW (~267k effective here, and that is now DISABLED — §3). Policy says 150k, Claude hears
-200k, and the harness previously acted at 267k.
+**The numbers, never to be collapsed (DEC-015, 2026-12-25 — ONE policy):** both controllers
+share `force_tokens` **300k**; Claude's ladder first advises a stop at `inform_tokens` **200k**
+and urges at `urge_tokens` **250k**, and pi-ctl's notes carry the same ladder. At 300k both
+harnesses have a mechanical stop after a `force_grace_calls` **15** grace (Claude:
+PRE-TOOL-USE deny + Stop `decision:block`; pi: `tool_call` block, then `agent_end` compaction).
+`compact_at_tokens` **150k** is only the keepalive watcher's idle-compact gate, not a
+compaction trigger. Native auto-compaction is DISABLED in both harnesses (§3), so the harness
+no longer acts by itself at the ~267k WINDOW.
 
 ## 3. Auto-compaction is DISABLED in this estate (operator decision 2026-12-18; restated 2026-12-25, DEC-015)
 
