@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Create hand mutations in a disposable test tree."""
 from pathlib import Path
+import os
+import re
 import shutil
 import subprocess
 import sys
@@ -10,6 +12,159 @@ repo = Path(__file__).resolve().parents[3]
 root = Path(sys.argv[1]).resolve()
 controller = root / "mutants/scripts/controller"
 runner = root / "mutants/scripts/netcup/runner"
+
+# ---------------------------------------------------------------- mutation scope
+# DEC-011 / CTL-230: `CONTROLLER_MUTATION_SCOPE` (<paths|auto>) restricts staging to
+# mutants whose SOURCE is a changed file. Unset/empty/`all` keeps the full set.
+SCOPE_VARIABLE = "CONTROLLER_MUTATION_SCOPE"
+SCOPE_LEGAL = ("'auto' (git diff against local main; in a worktree merge-base HEAD main), "
+               "'all' (or unset: the full set), or a comma/colon/space-separated list "
+               "of changed repository paths")
+_scope_raw = os.environ.get(SCOPE_VARIABLE, "").strip()
+_scope_mode = "all"
+_scope_paths = set()
+
+
+def _repo_resolved() -> Path:
+    return repo.resolve()
+
+
+def _normalize_repo_path(path: str, *, resolve: bool = True) -> str | None:
+    full = Path(path)
+    if not full.is_absolute():
+        full = repo / full
+    if resolve:
+        full = full.resolve()
+    try:
+        return full.relative_to(_repo_resolved()).as_posix()
+    except ValueError:
+        return None
+
+
+if _scope_raw and _scope_raw != "all":
+    if _scope_raw == "auto":
+        _scope_mode = "auto"
+        if (repo / ".git").is_file():
+            baseline = subprocess.run(
+                ["git", "-C", str(repo), "merge-base", "HEAD", "main"],
+                capture_output=True, text=True)
+            if baseline.returncode != 0:
+                raise SystemExit(
+                    f"{SCOPE_VARIABLE}=auto: cannot find merge-base HEAD main: "
+                    f"{baseline.stderr.strip()}")
+            base_ref = baseline.stdout.strip()
+        else:
+            check = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "--verify", "main"],
+                capture_output=True, text=True)
+            if check.returncode != 0:
+                raise SystemExit(
+                    f"{SCOPE_VARIABLE}=auto: local 'main' does not exist: "
+                    f"{check.stderr.strip()}")
+            base_ref = "main"
+        diff = subprocess.run(
+            ["git", "-C", str(repo), "diff", "--name-only", base_ref],
+            capture_output=True, text=True)
+        if diff.returncode != 0:
+            raise SystemExit(
+                f"{SCOPE_VARIABLE}=auto: git diff against {base_ref} failed: "
+                f"{diff.stderr.strip()}")
+        for changed in diff.stdout.splitlines():
+            if changed.strip():
+                normalized = _normalize_repo_path(changed.strip())
+                if normalized is not None:
+                    _scope_paths.add(normalized)
+    else:
+        _scope_mode = "paths"
+        tokens = [token for token in re.split(r"[,:\s]+", _scope_raw) if token]
+        if not tokens:
+            raise SystemExit(f"{SCOPE_VARIABLE}={_scope_raw!r} is not valid: expected {SCOPE_LEGAL}")
+        for token in tokens:
+            candidate = Path(token)
+            full = candidate if candidate.is_absolute() else repo / candidate
+            if not full.exists() and not full.is_symlink():
+                raise SystemExit(
+                    f"{SCOPE_VARIABLE}={_scope_raw!r}: {token} is not a repository path: "
+                    f"expected {SCOPE_LEGAL}")
+            normalized = _normalize_repo_path(token)
+            if normalized is None:
+                raise SystemExit(
+                    f"{SCOPE_VARIABLE}={_scope_raw!r}: {token} is outside the repository: "
+                    f"expected {SCOPE_LEGAL}")
+            _scope_paths.add(normalized)
+
+
+def source_in_scope(source: str) -> bool:
+    if _scope_mode == "all":
+        return True
+    normalized = _normalize_repo_path(source)
+    if normalized is None:
+        return False
+    if normalized in _scope_paths:
+        return True
+    # A path-list entry naming a directory covers every source below it.
+    return any(normalized.startswith(entry + "/") for entry in _scope_directories)
+
+
+_scope_directories: set[str] = set()
+for _entry in list(_scope_paths):
+    _candidate = _repo_resolved() / _entry
+    if _candidate.is_dir():
+        _scope_directories.add(_entry)
+
+
+MANIFEST = root / "mutation-manifest.tsv"
+_manifest_rows: list[tuple[str, str, str]] = []
+_manifest_last_skipped: str | None = None
+
+
+def _manifest_source(source: str) -> str:
+    normalized = _normalize_repo_path(source)
+    return normalized if normalized is not None else source
+
+
+def _manifest_staged(staged: Path) -> str:
+    try:
+        return staged.resolve(strict=False).relative_to(root).as_posix()
+    except ValueError:
+        return staged.as_posix()
+
+
+def claim_mutant(source: str, staged: Path, *, directory: bool = False) -> bool:
+    """Record the mutant's manifest row and return whether it is in scope.
+
+    A variant-directory mutant records its directory (trailing slash) as the
+    staged key: the test harness addresses one or more files inside it.
+    """
+    in_scope = source_in_scope(source)
+    source_name = _manifest_source(source)
+    staged_name = _manifest_staged(staged)
+    if directory:
+        staged_name += "/"
+    _manifest_rows.append((staged_name, source_name,
+                           "in-scope" if in_scope else "skipped"))
+    if not in_scope:
+        # One line per out-of-scope SOURCE (variants sharing a source share the line).
+        global _manifest_last_skipped
+        if source_name != _manifest_last_skipped:
+            print(f"SKIPPED (out of scope: {source_name})")
+            _manifest_last_skipped = source_name
+    else:
+        _manifest_last_skipped = None
+    return in_scope
+
+
+# Older name kept for the helper signature; returns True when out of scope.
+def out_of_scope(source: str, staged: Path, *, directory: bool = False) -> bool:
+    return not claim_mutant(source, staged, directory=directory)
+
+
+def write_manifest() -> None:
+    with open(MANIFEST, "w", encoding="utf-8") as handle:
+        for staged, source, status in _manifest_rows:
+            handle.write(f"{staged}\t{source}\t{status}\n")
+
+
 controller.mkdir(parents=True)
 runner.mkdir(parents=True)
 shutil.copy2(repo / "scripts/controller/lib.sh", controller / "lib.sh")
@@ -59,11 +214,13 @@ for _sibling in (
 
 def account_helper_mutant(name: str, before: str, after: str) -> Path:
     source = repo / "scripts/controller/opendesign-accounts.py"
+    variant = controller / name
+    if not claim_mutant("scripts/controller/opendesign-accounts.py", variant, directory=True):
+        return variant
     original = source.read_text(encoding="utf-8")
     count = original.count(before)
     if count != 1:
         raise SystemExit(f"{source}: expected one mutation target, found {count}: {before!r}")
-    variant = controller / name
     variant.mkdir(parents=True)
     for filename in ("lib.sh", "codex-impl.sh", "pi-impl.sh", "resume-usage-limited.sh", "finisher-generic.md",
                      "continue-empty-completion.md", "implementer-prompt-rules.md",
@@ -84,11 +241,13 @@ def wrapper_mutant(source: str, name: str, before: str, after: str) -> Path:
     directory" -- a kill that proves nothing about the change it carries. Stage
     the whole sibling set the launch reads, exactly as the account mutants do.
     """
+    variant = controller / name.removesuffix(".sh")
+    if not claim_mutant(source, variant, directory=True):
+        return variant / name
     original = (repo / source).read_text(encoding="utf-8")
     count = original.count(before)
     if count != 1:
         raise SystemExit(f"{source}: expected one mutation target, found {count}: {before!r}")
-    variant = controller / name.removesuffix(".sh")
     variant.mkdir(parents=True, exist_ok=True)
     # ctl-limits.sh is resolved as $SCRIPT_DIR/ctl-limits.sh by codex-impl.sh, so
     # a variant without it loses the weekly information line and the limits check
@@ -104,7 +263,11 @@ def wrapper_mutant(source: str, name: str, before: str, after: str) -> Path:
     return target
 
 
-def mutant(source: str, name: str, before: str, after: str, destination: Path = controller) -> Path:
+def mutant(source: str, name: str, before: str, after: str, destination: Path = controller,
+           *, record: bool = True) -> Path:
+    target = (controller / "hooks" / name) if "/hooks/" in source else destination / name
+    if record and not claim_mutant(source, target):
+        return target
     original = (repo / source).read_text(encoding="utf-8")
     count = original.count(before)
     if count != 1:
@@ -145,13 +308,15 @@ mutant("scripts/controller/hooks/ctx-hooks.py", "compact-receipt-any-source",
 
 def pi_ctl_mutant(name: str, before: str, after: str) -> Path:
     source = repo / "scripts/controller/pi-ctl/core.mjs"
+    target = controller / f"pi-ctl-{name}" / "core.mjs"
+    if not claim_mutant("scripts/controller/pi-ctl/core.mjs", target):
+        return target
     original = source.read_text(encoding="utf-8")
     count = original.count(before)
     if count != 1:
         raise SystemExit(f"{source}: expected one mutation target, found {count}: {before!r}")
     variant = controller / f"pi-ctl-{name}"
     variant.mkdir(parents=True)
-    target = variant / "core.mjs"
     target.write_text(original.replace(before, after, 1), encoding="utf-8")
     target.chmod(0o644)
     return target
@@ -161,6 +326,9 @@ def pi_ctl_bridge_mutant(name: str, before: str, after: str) -> Path:
     # bridge.mjs imports ./core.mjs, so a bridge mutant needs the unmutated core
     # beside it; the test entry selects the bridge module explicitly.
     source = repo / "scripts/controller/pi-ctl/bridge.mjs"
+    target = controller / f"pi-ctl-{name}" / "bridge.mjs"
+    if not claim_mutant("scripts/controller/pi-ctl/bridge.mjs", target):
+        return target
     original = source.read_text(encoding="utf-8")
     count = original.count(before)
     if count != 1:
@@ -169,7 +337,6 @@ def pi_ctl_bridge_mutant(name: str, before: str, after: str) -> Path:
     variant.mkdir(parents=True)
     shutil.copy2(repo / "scripts/controller/pi-ctl/core.mjs", variant / "core.mjs")
     (variant / "core.mjs").chmod(0o644)
-    target = variant / "bridge.mjs"
     target.write_text(original.replace(before, after, 1), encoding="utf-8")
     target.chmod(0o644)
     return target
@@ -233,10 +400,12 @@ def pi_review_mutant(name: str, before: str, after: str) -> Path:
     "$SCRIPT_DIR/pi-impl.sh", so a copy without them would fail for every check
     and be "killed" by a missing file instead of by the mutation."""
     source = repo / "scripts/controller/pi-review.sh"
+    variant = controller / name
+    if not claim_mutant("scripts/controller/pi-review.sh", variant, directory=True):
+        return variant / "pi-review.sh"
     original = source.read_text(encoding="utf-8")
     if original.count(before) != 1:
         raise SystemExit(f"{source}: expected one mutation target, found {original.count(before)}: {before!r}")
-    variant = controller / name
     variant.mkdir(parents=True)
     for filename in ("lib.sh", "pi-impl.sh", "pi-live.py", "opendesign-accounts.py",
                      "continue-empty-completion.md", "review-prompt-rules.md",
@@ -277,6 +446,8 @@ pi_review_mutant("pi-review-diff-only",
 # must kill it -- a role is a prompt, never a sandbox (AGC-10).
 def pi_review_argv_mutant(name: str, before: str, after: str) -> Path:
     variant = controller / name
+    if not claim_mutant("scripts/controller/pi-review-argv", variant, directory=True):
+        return variant / "pi-review.sh"
     variant.mkdir(parents=True)
     for filename in ("lib.sh", "pi-impl.sh", "pi-live.py", "opendesign-accounts.py",
                      "continue-empty-completion.md", "pi-review.sh",
@@ -305,6 +476,8 @@ def pi_review_lib_mutant(name: str, before: str, after: str) -> Path:
     Addressing `lib.sh` in the repo root would mutate every lane's shared
     helper, which is the opposite of a per-mutant directory."""
     variant = controller / name
+    if not claim_mutant("scripts/controller/lib.sh", variant, directory=True):
+        return variant / "pi-review.sh"
     variant.mkdir(parents=True)
     for filename in ("pi-review.sh", "pi-impl.sh", "pi-live.py", "opendesign-accounts.py",
                      "continue-empty-completion.md", "review-prompt-rules.md",
@@ -534,19 +707,23 @@ mutant("scripts/controller/hx.sh", "hx-identity.sh",
 # non-empty value (including `0`) read as ON.
 def remote_gate_with_lib_mutant(name: str, before: str, after: str) -> Path:
     variant = controller / name
+    if not claim_mutant("scripts/controller/lib.sh", variant, directory=True):
+        return variant / "remote-gate.sh"
     variant.mkdir(parents=True, exist_ok=True)
     shutil.copy2(repo / "scripts/controller/remote-gate.sh", variant / "remote-gate.sh")
     copy_config(variant)
-    mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
+    mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant, record=False)
     return variant / "remote-gate.sh"
 
 
 def hx_with_lib_mutant(name: str, before: str, after: str) -> Path:
     variant = controller / name
+    if not claim_mutant("scripts/controller/lib.sh", variant, directory=True):
+        return variant / "hx.sh"
     variant.mkdir(parents=True, exist_ok=True)
     shutil.copy2(repo / "scripts/controller/hx.sh", variant / "hx.sh")
     copy_config(variant)
-    mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
+    mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant, record=False)
     return variant / "hx.sh"
 
 
@@ -707,6 +884,8 @@ def codex_wrapper_with_lib_mutant(name: str, before: str, after: str) -> Path:
     lib.sh from its own directory, so a lib mutation must ship beside it or the
     real library is loaded and the mutation is never exercised."""
     variant = controller / name
+    if not claim_mutant("scripts/controller/lib.sh", variant, directory=True):
+        return variant / "codex-impl.sh"
     variant.mkdir(parents=True, exist_ok=True)
     for sibling in ("codex-impl.sh", "opendesign-accounts.py", "opendesign-models.py"):
         source = repo / "scripts/controller" / sibling
@@ -716,7 +895,7 @@ def codex_wrapper_with_lib_mutant(name: str, before: str, after: str) -> Path:
     shutil.copy2(repo / "scripts/controller/implementer-prompt-rules.md", variant / "implementer-prompt-rules.md")
     shutil.copy2(repo / "scripts/controller/implementer-yield-block.md", variant / "implementer-yield-block.md")
     copy_config(variant)
-    mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
+    mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant, record=False)
     return variant / "codex-impl.sh"
 
 
@@ -1086,10 +1265,12 @@ for _name, _before, _after in (
 
 def gate_with_lib_mutant(name: str, before: str, after: str) -> Path:
     variant = controller / name
+    if not claim_mutant("scripts/controller/lib.sh", variant, directory=True):
+        return variant / "gate-run.sh"
     variant.mkdir(parents=True, exist_ok=True)
     shutil.copy2(repo / "scripts/controller/gate-run.sh", variant / "gate-run.sh")
     copy_config(variant)
-    mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
+    mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant, record=False)
     return variant / "gate-run.sh"
 
 
@@ -1280,14 +1461,15 @@ mutant("scripts/controller/resume-read.sh", "resume-read-main-prime-sessiondir.s
 # own directory -- a lone mutated file cannot run at all (measured: it died on FileNotFoundError
 # before reaching any assertion), and a mutant that dies before its witness proves nothing.
 ctl_session_dir = controller / "ctl-session-main-prime-shared-glob"
-ctl_session_dir.mkdir(parents=True, exist_ok=True)
-for sibling in sorted((repo / "scripts/controller").glob("*.sh")):
-    shutil.copy2(sibling, ctl_session_dir / sibling.name)
-for sibling in sorted((repo / "scripts/controller").glob("ctl-*.py")):
-    shutil.copy2(sibling, ctl_session_dir / sibling.name)
-copy_config(ctl_session_dir)
 ctl_session_target = ctl_session_dir / "ctl-session.py"
-ctl_session_original = (repo / "scripts/controller/ctl-session.py").read_text()
+_ctl_session_in_scope = claim_mutant("scripts/controller/ctl-session.py", ctl_session_target, directory=True)
+if _ctl_session_in_scope:
+    ctl_session_dir.mkdir(parents=True, exist_ok=True)
+    for sibling in sorted((repo / "scripts/controller").glob("*.sh")):
+        shutil.copy2(sibling, ctl_session_dir / sibling.name)
+    for sibling in sorted((repo / "scripts/controller").glob("ctl-*.py")):
+        shutil.copy2(sibling, ctl_session_dir / sibling.name)
+    copy_config(ctl_session_dir)
 # The mutant reverts ONLY main's route to the pre-CTL-188 shape (glob the shared file), leaving the
 # other roles alone -- otherwise every project role loses its own prime and the mutant dies on an
 # EARLIER, unrelated assertion (measured: "the own prime did not win in the report", case 5 on
@@ -1310,9 +1492,11 @@ ctl_session_after = '''    own_prime = [root / role / "PRIME.md"] if (root / rol
 # `assert` below fail at STAGING time, which is a `SystemExit` that would abort the whole mutation
 # suite before ANY mutant ran. The own-prime half keeps its own value: it still reverts main's route
 # to the shared glob and is still killed by the CTL-188(b) report arm.
-assert ctl_session_before in ctl_session_original
-mutated = ctl_session_original.replace(ctl_session_before, ctl_session_after, 1)
-ctl_session_target.write_text(mutated, encoding="utf-8")
+if _ctl_session_in_scope:
+    ctl_session_original = (repo / "scripts/controller/ctl-session.py").read_text()
+    assert ctl_session_before in ctl_session_original
+    mutated = ctl_session_original.replace(ctl_session_before, ctl_session_after, 1)
+    ctl_session_target.write_text(mutated, encoding="utf-8")
 # CTL-106: an EXPLICITLY EMPTY caller PI_EXTRA_ARGS must survive controller.local.env.
 # The loader preserves a NON-EMPTY caller value itself, so this line is the whole
 # guarantee for the empty case -- and for a review launch a leak is a widening.
@@ -1411,13 +1595,15 @@ mutant("scripts/controller/pi-impl.sh", "pi-run-name-claim.sh",
 # launch at the level the configuration names.
 def pi_wrapper_with_config_mutant(name: str, before: str, after: str) -> Path:
     variant = controller / name
+    if not claim_mutant("scripts/controller/.env.controller", variant, directory=True):
+        return variant / "pi-impl.sh"
     variant.mkdir(parents=True, exist_ok=True)
     for sibling in ("pi-impl.sh", "lib.sh", "continue-empty-completion.md",
                     "opendesign-accounts.py", "pi-live.py",
                     "implementer-prompt-rules.md", "implementer-yield-block.md",
                     "review-prompt-rules.md", "pi-review-argv", "context-policy.json"):
         shutil.copy2(repo / "scripts/controller" / sibling, variant / sibling)
-    mutant("scripts/controller/.env.controller", ".env.controller", before, after, variant)
+    mutant("scripts/controller/.env.controller", ".env.controller", before, after, variant, record=False)
     return variant / "pi-impl.sh"
 
 
@@ -1441,13 +1627,15 @@ pi_wrapper_with_config_mutant(
 # archiving them.
 def pi_wrapper_with_lib_mutant(name: str, before: str, after: str) -> Path:
     variant = controller / name
+    if not claim_mutant("scripts/controller/lib.sh", variant, directory=True):
+        return variant / "pi-impl.sh"
     variant.mkdir(parents=True, exist_ok=True)
     for sibling in ("pi-impl.sh", "continue-empty-completion.md", "opendesign-accounts.py", "pi-live.py",
                     "implementer-prompt-rules.md", "implementer-yield-block.md", "review-prompt-rules.md",
                     "pi-review-argv"):
         shutil.copy2(repo / "scripts/controller" / sibling, variant / sibling)
     copy_config(variant)
-    mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
+    mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant, record=False)
     return variant / "pi-impl.sh"
 
 
@@ -2360,11 +2548,13 @@ def queue_with_lib_variant(name: str, before: str, after: str) -> Path:
     variant = root / f"mutants-{name}"
     controller_dir = variant / "scripts/controller"
     runner_dir = variant / "scripts/netcup/runner"
+    if not claim_mutant("scripts/controller/lib.sh", variant, directory=True):
+        return runner_dir / "host-sat-queue.sh"
     controller_dir.mkdir(parents=True)
     runner_dir.mkdir(parents=True)
     queue = runner_dir / "host-sat-queue.sh"
     shutil.copy2(queue_source, queue)
-    mutant("scripts/controller/lib.sh", "lib.sh", before, after, controller_dir)
+    mutant("scripts/controller/lib.sh", "lib.sh", before, after, controller_dir, record=False)
     return queue
 
 
@@ -2415,13 +2605,15 @@ mutant("scripts/controller/remote-gate.sh", "remote-gate-oom-any-cgroup-event.sh
 # variant directory carrying both (the queue_with_lib_variant pattern), not a lone file.
 def resume_socket_variant() -> Path:
     variant = root / "mutants-resume-socket-ignored" / "scripts/controller"
+    if not claim_mutant("scripts/controller/resume-lib.sh", variant, directory=True):
+        return variant / "compact-resume.sh"
     variant.mkdir(parents=True)
     shutil.copy2(repo / "scripts/controller/compact-resume.sh", variant / "compact-resume.sh")
     shutil.copy2(repo / "scripts/controller/lib.sh", variant / "lib.sh")
     copy_config(variant)
     mutant("scripts/controller/resume-lib.sh", "resume-lib.sh",
            '    command tmux -S "$socket" "$@"',
-           '    command tmux "$@"; : ignored -S seam', variant)
+           '    command tmux "$@"; : ignored -S seam', variant, record=False)
     return variant / "compact-resume.sh"
 
 
@@ -2540,11 +2732,13 @@ mutant("scripts/controller/chain-run.sh", "chain-run-unset-env-name.sh",
 # ctl-doctor.sh: one hand mutant per check; the lib.sh read-only/configured-path mutants ship beside their own doctor copy.
 def doctor_with_lib_mutant(name: str, before: str, after: str) -> Path:
     variant = controller / name
+    if not claim_mutant("scripts/controller/lib.sh", variant, directory=True):
+        return variant / "ctl-doctor.sh"
     variant.mkdir(parents=True, exist_ok=True)
     shutil.copy2(repo / "scripts/controller/ctl-doctor.sh", variant / "ctl-doctor.sh")
     shutil.copy2(repo / "scripts/controller/ctl-hygiene.sh", variant / "ctl-hygiene.sh")
     copy_config(variant)
-    mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
+    mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant, record=False)
     return variant / "ctl-doctor.sh"
 
 
@@ -2784,3 +2978,5 @@ pi_ctl_bridge_mutant(
     "\treturn envInteger(env, ACK_TIMEOUT_ENV, ACK_TIMEOUT_DEFAULT_SECONDS, { min: 1, max: 604_800 }) * 1000;",
     "\treturn ACK_TIMEOUT_DEFAULT_SECONDS * 1000;",
 )
+
+write_manifest()
