@@ -268,10 +268,14 @@ else
 fi
 rm -f "$R/main/PRIME.md" "$R/PROGRAM-2026-11-24/PRIME-main-controller.md"
 out=$(ctl_session "$R" --role main)
-if contains "$out" "NONE" || contains "$out" "MISSING"; then
-  ok "CTL-186(c): with neither prime, the report says NONE rather than naming a missing path"
+# Assert the PRIME LINE specifically, not a bare `MISSING`: `MISSING` also appears in the PLAN line
+# of EVERY report (`PLAN: MISSING at …`), so `contains MISSING` was GREEN REGARDLESS of the PRIME row
+# it was written to pin (measured 2026-12-25 by review -- the arm was vacuous). The exact absent-prime
+# text is `PRIME: NONE (own or shared) -- render one with …`.
+if contains "$out" "PRIME: NONE (own or shared)"; then
+  ok "CTL-186(c): with neither prime, the PRIME line says NONE rather than naming a missing path"
 else
-  no "CTL-186(c): an absent prime was not reported as NONE: $out"
+  no "CTL-186(c): the PRIME line was not 'NONE (own or shared)': $out"
 fi
 rm -rf -- "$R" 2>/dev/null
 
@@ -283,11 +287,17 @@ rm -rf -- "$R" 2>/dev/null
 # names `<root>/main/PRIME.md` when the session dir has one that the reader will NOT serve; (b) the
 # stale-shared fallback names the CONFIGURED programme dir, not the alphabetically-first glob.
 R=$(root)
-# `ctl_session` SCRUBS ambient carriers (CTL-170), so the CONFIGURED programme dir here is the
-# SHIPPED default (`.env.controller`'s `RESUME_READ_PROGRAM`), not an env var this test exports --
-# the fixture must therefore hold that dir plus one the glob would pick FIRST alphabetically.
-PROGRAM_DEFAULT=$(awk -F= '$1 == "RESUME_READ_PROGRAM" { print $2; exit }' "$SCRIPT_DIR/../.env.controller")
-mkdir -p "$R/main" "$R/sessions/s1" "$R/PROGRAM-000-ELSEWHERE" "$R/$PROGRAM_DEFAULT"
+# `ctl_session` SCRUBS ambient carriers (CTL-170), and PROGRAM retirement removed the CONFIGURED
+# programme dir (`RESUME_READ_PROGRAM`) entirely (2026-12-24), so there is no configured dir to read
+# from `.env.controller`. The two arms below therefore use FIXED LITERAL programme-directory NAMES,
+# not the (now empty, comment-only) `RESUME_READ_PROGRAM` value: an empty variable turned the
+# assertion path into `$R//PRIME-main-controller.md`, a double slash that is NEVER printed, so the arm
+# was GREEN ON THE BUG it was written to forbid (measured 2026-12-25 by review: the pre-change
+# configured-dir code printed `PROGRAM-2026-11-24/PRIME-main-controller.md` and the arm still passed).
+# Both directories are REAL files on disk, so "neither is named" is a real absence assertion.
+PROGRAM_CONFIGURED=PROGRAM-CONFIGURED-2026
+PROGRAM_GLOB_FIRST=PROGRAM-000-ELSEWHERE
+mkdir -p "$R/main" "$R/sessions/s1" "$R/$PROGRAM_GLOB_FIRST" "$R/$PROGRAM_CONFIGURED"
 printf 'state\n' > "$R/main/STATE.md"
 printf 'main prime\n' > "$R/main/PRIME.md"
 printf 'session prime the reader DOES NOT serve\n' > "$R/sessions/s1/PRIME.md"
@@ -299,12 +309,12 @@ else
   no "CTL-188(a): the report did not name main's own prime: $out"
 fi
 rm -f "$R/main/PRIME.md"
-printf 'AAA\n' > "$R/PROGRAM-000-ELSEWHERE/PRIME-main-controller.md"
-printf 'ZZZ\n' > "$R/$PROGRAM_DEFAULT/PRIME-main-controller.md"
+printf 'AAA\n' > "$R/$PROGRAM_GLOB_FIRST/PRIME-main-controller.md"
+printf 'ZZZ\n' > "$R/$PROGRAM_CONFIGURED/PRIME-main-controller.md"
 out=$(ctl_session "$R" --role main)
 # INVERTED (2026-12-24): with no own prime there is NO fallback to name, so the report must name
 # NEITHER programme dir. Both exist on disk above, so this is a real absence assertion.
-if ! contains "$out" "$R/$PROGRAM_DEFAULT/PRIME-main-controller.md" && ! contains "$out" "$R/PROGRAM-000-ELSEWHERE/PRIME-main-controller.md"; then
+if ! contains "$out" "$R/$PROGRAM_CONFIGURED/PRIME-main-controller.md" && ! contains "$out" "$R/$PROGRAM_GLOB_FIRST/PRIME-main-controller.md"; then
   ok "CTL-188(b): no programme directory is named any more (the fallback is retired)"
 else
   no "CTL-188(b): the report still named a retired programme prime: $out"
@@ -313,12 +323,12 @@ fi
 # own prime present both versions name the same file, and with only one programme dir the glob picks
 # the right one by luck). So the missing-half arm is the one that separates them: no own prime on the
 # session-dir path AND an alphabetically-first programme dir that is NOT the configured one.
-printf 'AAA shared\n' > "$R/PROGRAM-000-ELSEWHERE/PRIME-main-controller.md"
+printf 'AAA shared\n' > "$R/$PROGRAM_GLOB_FIRST/PRIME-main-controller.md"
 out=$(ctl_session "$R" --role main)
 # INVERTED (2026-12-24): the glob-vs-configured discrimination is moot once no fallback is read at
 # all -- the same requirement now, asserted on the arm that used to separate two WRONG answers, so
 # neither the glob-first dir nor the configured one can reappear unnoticed.
-if ! contains "$out" "$R/PROGRAM-000-ELSEWHERE/PRIME-main-controller.md" && ! contains "$out" "$R/$PROGRAM_DEFAULT/PRIME-main-controller.md"; then
+if ! contains "$out" "$R/$PROGRAM_GLOB_FIRST/PRIME-main-controller.md" && ! contains "$out" "$R/$PROGRAM_CONFIGURED/PRIME-main-controller.md"; then
   ok "CTL-188(b2): neither the glob-first nor the configured programme dir is named"
 else
   no "CTL-188(b2): a programme dir came back: $out"
