@@ -181,7 +181,10 @@ def test_the_state_receipt_reports_both_caps_and_never_refuses(compact, state_di
     decisions.write_text("## DEC-001 - a rule\nstatus: binding\n", encoding="utf-8")
     archive = state_dir / "STATE-archive.md"
     state = state_dir / "STATE.md"
-    padding = "C" * 13400
+    # DEC-018: the front-matter block is ~300 B that every STATE now carries BEYOND the cap
+    # arithmetic (the cap is advisory, DEC-001/DEC-002); stay inside the declared cap by padding
+    # to it, then assert the same both-caps verdict as before.
+    padding = "C" * (14000 - 700 - 400)   # leaves room for the existing fixture + the ~346 B block
     result = compact.append_state_section(state, "## newest\n\n" + padding + "\n", archive, decisions)
     assert result["bytes"] <= 14000, result
     assert result["cap"] == 14000 and result["effective_cap"] == 13424, result
@@ -453,8 +456,12 @@ def test_rotation_carries_the_PREAMBLE_into_the_live_file(compact, state_dir):
         "a rotation must carry the preamble VERBATIM into the live file (CTL-225); it went with the "
         f"rotated sections instead. live head: {live[:200]!r}"
     )
-    assert live.lstrip().startswith("# vbpub-ROLE STATE"), (
-        f"the preamble must stay at the TOP of the live file, not be reordered: {live[:120]!r}"
+    # DEC-018: the front-matter block is the file's FIRST bytes; the preamble stays at the TOP of
+    # the body, above the pointer and above the sections it introduces.
+    prefix = compact.render_state_front_matter("ascending", 1)
+    assert live.startswith(prefix + "\n"), f"the block must be the first bytes: {live[:120]!r}"
+    assert live[len(prefix) + 1:].lstrip().startswith("# vbpub-ROLE STATE"), (
+        f"the preamble must stay at the TOP of the body, not be reordered: {live[:320]!r}"
     )
     # and it is NOT duplicated into the archive: a rotation writes what it keeps OR archives what it
     # does not, never both (the sibling verb's own rule).
@@ -487,9 +494,10 @@ def test_the_WRITER_stamps_a_monotonic_seq_on_every_section_it_writes(compact, s
     """
     archive = state_dir / "STATE-archive.md"
     state = state_dir / "STATE.md"
-    # A pre-existing hand-authored section that already declares a seq, to prove the writer
+    # A pre-existing DECLARED file whose section already carries seq 3, to prove the writer
     # continues the sequence rather than restarting at 1 and creating a duplicate.
-    state.write_text("# state\n\n## handled by hand seq 3\n\nolder prose\n", encoding="utf-8")
+    state.write_text(compact.render_state_front_matter("ascending", 3)
+                     + "# state\n\n## handled by hand seq 3\n\nolder prose\n", encoding="utf-8")
     written_seqs = []
     for name in ("first appended", "second appended", "third appended"):
         result = compact.append_state_section(state, f"## {name}\n\nbody of {name}\n", archive)
@@ -569,7 +577,8 @@ def test_a_second_rotation_does_not_STACK_a_second_pointer(compact, state_dir):
     assert effective is not None, "the fixture needs the reader's effective cap to size sections"
     padding = "P" * (effective // 3)
     preamble = "# vbpub-ROLE STATE (fixture)\n\nRole: preamble must survive every rotation.\n"
-    (state_dir / "STATE.md").write_text(preamble, encoding="utf-8")
+    (state_dir / "STATE.md").write_text(
+        compact.render_state_front_matter("ascending", 0) + preamble, encoding="utf-8")
     archive = state_dir / "STATE-archive.md"
     # Enough passes that the accumulate bug would pass the cap several times over; `effective // 3`
     # per section means the second section already forces the first rotation (pass 2), so passes
@@ -597,8 +606,11 @@ def test_a_second_rotation_does_not_STACK_a_second_pointer(compact, state_dir):
         f"the live file must stay under the {effective} B cap it measured at every rotation; it "
         f"ended at {len(live.encode())} B -- rotation stalled and stopped reducing it"
     )
-    # the title and role paragraph are still carried, above the single pointer
-    assert live.lstrip().startswith("# vbpub-ROLE STATE"), live[:120]
+    # the title and role paragraph are still carried, above the single pointer, AND the block
+    # (re-emitted every pass) stays the file's FIRST bytes (R9, DEC-018)
+    assert live.startswith(compact.render_state_front_matter("ascending", 20) + "\n"), live[:200]
+    assert live.lstrip().startswith("# ── STATE front-matter"), live[:200]
+    assert live.index("# vbpub-ROLE STATE") < live.index("## pass 20"), live[:400]
     assert "Role: preamble must survive every rotation." in live
     # (c) the pointer is NOT archived on any pass: it is bookkeeping, not state.
     archived = archive.read_text(encoding="utf-8") if archive.exists() else ""
@@ -2592,7 +2604,9 @@ def test_self_folds_BEFORE_it_writes_anything_and_the_fold_is_the_rotation(tmp_p
     assert "KEEPME" in live, "the kept section did not survive the fold"
     assert "OLDONE" not in live and "OLDTWO" not in live
     assert "OLDONE" in archive and "OLDTWO" in archive
-    assert live.startswith("# Sections above this line were rotated")
+    # DEC-018: the front-matter block is the file's FIRST bytes; the rotation pointer follows it.
+    assert live.startswith(compact.render_state_front_matter("ascending", 1) + "\n")
+    assert live.split("\n", 6)[-1].startswith("# Sections above this line were rotated")
     backup = Path(result["fold"]["backup"])
     assert backup.read_text(encoding="utf-8") == before_state
     assert launched
