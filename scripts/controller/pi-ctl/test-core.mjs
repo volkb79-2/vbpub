@@ -1152,6 +1152,15 @@ test("self-compaction runs only at agent_end and carries the goal, in-flight ids
 	assert.match(compactOptions.customInstructions, /wake-/);
 	assert.match(compactOptions.customInstructions, /T4 queue and report to main/);
 	assert.match(compactOptions.customInstructions, new RegExp(f.prime.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+	// CTL-214(a) witness (clause iv): the in-flight enumeration must be the UNION of what EITHER
+	// harness names. claude's `summariser_note` says "every running job, worktree, host campaign, pending
+	// decision"; pi originally said only "running dispatched work, pending wake-ups, active monitors". A
+	// controller compacted on claude was told to preserve worktrees and host campaigns; resumed on pi it
+	// was told nothing about them. Assert BOTH categories appear, so dropping either flips this RED.
+	for (const word of ["worktree", "host campaign", "pending decision", "pending wake-up", "active monitor"]) {
+		assert.match(compactOptions.customInstructions, new RegExp(word.replace(/ /g, " ")),
+			`the in-flight enumeration must name "${word}" (the union of both harnesses' lists, CTL-214a)`);
+	}
 	tokens = 500;
 	await compactOptions.onComplete({});
 	assert.equal(f.calls.length, 1);
