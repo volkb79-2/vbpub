@@ -1373,8 +1373,12 @@ mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-synthetic-fill.py",
        '            if fill <= 0 or (isinstance(model, str) and model.startswith("<synthetic")):',
        '            if False:')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-force-drop.py",
-       '        drop_force_files(state, safe_id(hook.get("session_id")))\n        # Every source',
-       '        pass\n        # Every source')
+       '        # transcript, whose backward scan stops at the compact_boundary).\n'
+       '        drop_force_files(state, safe_id(hook.get("session_id")))\n'
+       '        # CTL-227: the launch path unsets CLAUDE_CODE_SESSION_ID, so this hook is where the',
+       '        # transcript, whose backward scan stops at the compact_boundary).\n'
+       '        pass\n'
+       '        # CTL-227: the launch path unsets CLAUDE_CODE_SESSION_ID, so this hook is where the')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-precompact-force-drop.py",
        '        # The grace counter belongs to the fill band that is ending: drop it now, so a\n        # stale count is gone even if the SessionStart hook is skipped or arrives late\n        # (review M2).\n        drop_force_files(state, safe_id(hook.get("session_id")))',
        '        # (review M2)\n        pass')
