@@ -59,7 +59,12 @@ export const CONFIG_DEFAULTS = Object.freeze({
 	monitorReadyTimeoutMs: 10_000,
 	jobStartTimeoutMs: 30_000,
 	startupTimeoutSeconds: 30,
-	compactAt: controllerPolicyValue("compact_at_tokens"),
+	// DEC-015 ("One policy: disable native, pi-ctl at force"): the controller force line is the
+	// compaction trigger too. `compact_at_tokens` (150k) is the keepalive watcher's idle-compact
+	// gate (`ctl-keepalive.sh`), NOT the pi controller trigger any more.
+	compactAt: controllerPolicyValue("force_tokens"),
+	forceAt: controllerPolicyValue("force_tokens"),
+	forceGraceCalls: controllerPolicyValue("force_grace_calls"),
 	compactPrimeMaxBytes: 8192,
 	compactMaxFailures: 3,
 	compactBackoffMs: 60_000,
@@ -332,6 +337,107 @@ function shellQuote(value) {
 // Fail open on every error (a broken guard must not stop a controller), matching the hook.
 export const TMUX_GUARD_SCRIPT = fileURLToPath(new URL("../hooks/ctx-hooks.py", import.meta.url));
 
+// This checkout's scripts/controller directory: the forced-yield compaction allow-list is anchored to
+// its own `ctl`/`ctl-compact.py`, the same identity rule ctx-hooks.py's launch_ok uses (a copy under
+// the state dir or another checkout is refused).
+export const CONTROLLER_DIR = pathModule.resolve(pathModule.dirname(pathModule.dirname(fileURLToPath(import.meta.url))));
+
+// DEC-015 ("One policy: disable native, pi-ctl at force"): the forced-compaction guard mirrors
+// Claude's pre-tool-use deny (ctx-hooks.py force_decision/is_handover_call) in a deliberately SMALL
+// form. These are the minimal shell helpers needed to recognise one `ctl compact ...` command; the
+// chain-operator split follows ctx-hooks.py (CHAIN_RE/command_before_heredoc_body) so a heredoc spec
+// body is data and a chained second command is refused.
+const FORCE_CHAIN_RE = /[;|`\n\r]|&&|\$\(|<\(|>\(/;
+const FORCE_HEREDOC_RE = /<<(-?)(['"\\]?)([A-Za-z_][A-Za-z0-9_]*)\2/;
+const FORCE_CTL_GLOBAL_FLAGS = ["-H", "--harness", "-r", "--role"];
+const FORCE_LAUNCH_PREFIXES = ["setsid", "nohup", "bash"];
+const FORCE_READ_FILES = new Set(["HANDOFF.md", "STATE.md", "DECISIONS.md"]);
+const FORCE_WRITE_FILES = new Set(["HANDOFF.md", "STATE.md"]);
+const FORCE_SKILL_DIRS = new Set(["controller-handover", "controller-self-compact"]);
+
+function commandBeforeHeredocBody(text) {
+	const match = FORCE_HEREDOC_RE.exec(text);
+	if (match === null || !text.includes("\n")) return text;
+	const start = text.indexOf("\n", match.index + match[0].length);
+	if (start < 0) return null;
+	const dash = match[1] === "-";
+	const quoted = match[2].length > 0;
+	const lines = text.slice(start + 1).split("\n");
+	for (let number = 0; number < lines.length; number++) {
+		const line = dash ? lines[number].replace(/^\t+/, "") : lines[number];
+		if (line !== match[3]) continue;
+		const body = lines.slice(0, number).join("\n");
+		if (!quoted && (body.includes("$") || body.includes("`"))) return null;
+		const rest = lines.slice(number + 1).join("\n");
+		if (FORCE_HEREDOC_RE.test(rest)) return null;
+		return text.slice(0, start + 1) + rest;
+	}
+	return null;
+}
+
+function shellWords(text) {
+	const words = [];
+	let current = "";
+	let quote = null;
+	let started = false;
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i];
+		if (quote !== null) {
+			if (c === quote) quote = null;
+			else if (quote === '"' && c === "\\" && i + 1 < text.length && "\"\\$`".includes(text[i + 1])) current += text[++i];
+			else current += c;
+			continue;
+		}
+		if (c === "'" || c === '"') { quote = c; started = true; continue; }
+		if (c === "\\" && i + 1 < text.length) { current += text[++i]; started = true; continue; }
+		if (/\s/.test(c)) {
+			if (started) { words.push(current); current = ""; started = false; }
+			continue;
+		}
+		current += c;
+		started = true;
+	}
+	if (quote !== null) return null;
+	if (started) words.push(current);
+	return words;
+}
+
+// True only for one bare command of THIS checkout's `ctl compact ...` (or `ctl-compact.py ...`).
+// `ctl` carries other verbs, so only the `compact` verb word after ctl's global flags is accepted;
+// no chained command, no second command after `&`, no redirect other than the safe fd duplications.
+function isCompactionCommand(command, { base, controllerDir, fs, path }) {
+	if (typeof command !== "string") return false;
+	let text = commandBeforeHeredocBody(command.trim());
+	if (text === null) return false;
+	text = text.trim();
+	if (text.endsWith("&")) text = text.slice(0, -1).trimEnd();
+	const withoutSafeAmps = text.replace(/[0-9]*>&[0-9]+/g, "").replace(/&>>?/g, "");
+	if (withoutSafeAmps.includes("&")) return false;
+	if (FORCE_CHAIN_RE.test(text)) return false;
+	const words = shellWords(text);
+	if (words === null) return false;
+	let index = 0;
+	while (index < words.length && FORCE_LAUNCH_PREFIXES.includes(words[index])) index++;
+	if (index >= words.length) return false;
+	const resolveLocal = (candidate) => {
+		try { return fs.realpathSync(path.resolve(base, candidate)); } catch { return path.resolve(base, candidate); }
+	};
+	const allowed = new Set([
+		resolveLocal(path.join(controllerDir, "ctl")),
+		resolveLocal(path.join(controllerDir, "ctl-compact.py")),
+	]);
+	const resolved = resolveLocal(words[index]);
+	if (!allowed.has(resolved)) return false;
+	if (path.basename(resolved) === "ctl-compact.py") return true;
+	let position = index + 1;
+	while (position < words.length) {
+		if (words[position] === "--") { position++; break; }
+		if (!FORCE_CTL_GLOBAL_FLAGS.includes(words[position])) break;
+		position += 2;
+	}
+	return position < words.length && words[position] === "compact";
+}
+
 export function tmuxGuardReason(command, options = {}) {
 	const {
 		python = "python3",
@@ -481,7 +587,9 @@ export function createController(pi, injected = {}, overrides = {}) {
 		sendLimit: envInteger(env, "PI_CTL_SEND_LIMIT", CONFIG_DEFAULTS.sendLimit, { min: 1, max: 1000 }),
 		inboundLimit: envInteger(env, "PI_CTL_INBOUND_LIMIT", CONFIG_DEFAULTS.inboundLimit, { min: 1, max: 1000 }),
 		loopWindowMs: envInteger(env, "PI_CTL_LOOP_WINDOW_SECONDS", CONFIG_DEFAULTS.loopWindowMs / 1000, { min: 1, max: 86_400 }) * 1000,
-		compactAt: envInteger(env, "PI_CTL_COMPACT_AT", controllerPolicyValue("compact_at_tokens"), { min: 1, max: 2_000_000 }),
+		compactAt: envInteger(env, "PI_CTL_COMPACT_AT", controllerPolicyValue("force_tokens"), { min: 1, max: 2_000_000 }),
+		forceAt: controllerPolicyValue("force_tokens"),
+		forceGraceCalls: controllerPolicyValue("force_grace_calls"),
 		compactBackoffMs: envInteger(env, "PI_CTL_COMPACT_BACKOFF_SECONDS", CONFIG_DEFAULTS.compactBackoffMs / 1000, { min: 1, max: 3600 }) * 1000,
 		eventLimit: CONFIG_DEFAULTS.eventLimit,
 	};
@@ -2015,6 +2123,22 @@ export function createController(pi, injected = {}, overrides = {}) {
 		} catch (error) {
 			log("role_record_error", { role: name, reason: String(error?.message ?? error) });
 		}
+		// CTL-227: also REGISTER the session dir in sessions/index.tsv (ownership by registration,
+		// CTL-206) through the ONE writer, ctl-compact.py:register_session. The role marker alone
+		// is NOT ownership, so without this row a pi session's `ctl compact` wrote the role dir.
+		// Fail-open: only a direct child of <state>/sessions and a plain role register; anything
+		// else (or any error) is a no-op, exactly as for a fresh, unregistered pi export.
+		try {
+			const stateRoot = env.CTL_STATE_ROOT && env.CTL_STATE_ROOT.length > 0
+				? env.CTL_STATE_ROOT
+				: pathModule.join(env.PI_CTL_REPO_ROOT || env.REPO_ROOT || process.cwd(), ".controller-state");
+			const writer = pathModule.join(pathModule.dirname(new URL(import.meta.url).pathname), "..", "ctl-compact.py");
+			const script = "import importlib.util,sys; s=importlib.util.spec_from_file_location('ctl_compact_helpers', sys.argv[1]); m=importlib.util.module_from_spec(s); sys.modules['ctl_compact_helpers']=m; s.loader.exec_module(m); r=m.register_session(sys.argv[2], sys.argv[3], sys.argv[4]); sys.exit(0 if r.get('ok') else 3)";
+			const result = spawnSync(env.PYTHON ?? "python3", ["-c", script, writer, stateRoot, name, dir], { encoding: "utf8", timeout: 5000, env });
+			if (result?.status !== 0) log("role_register_skipped", { role: name, status: result?.status ?? null });
+		} catch (error) {
+			log("role_register_error", { role: name, reason: String(error?.message ?? error) });
+		}
 	}
 
 	function handoverPointer() {
@@ -2448,6 +2572,122 @@ export function createController(pi, injected = {}, overrides = {}) {
 		log("compaction_complete", { tokens: tokens ?? null, backoffUntil: state.backoffUntil });
 	}
 
+	// DEC-015 forced-yield guard (mirror of ctx-hooks.py pre-tool-use). In-process counter: resets on
+	// session_start, session_compact and whenever the fill drops below the force line.
+	let forceBandCalls = 0;
+	let forceBandLogged = false;
+
+	function resetForceBand() {
+		forceBandCalls = 0;
+		forceBandLogged = false;
+	}
+
+	function forceStateRoot() {
+		return env.CTL_STATE_ROOT && env.CTL_STATE_ROOT.length > 0
+			? env.CTL_STATE_ROOT
+			: pathModule.join(env.REPO_ROOT || process.cwd(), ".controller-state");
+	}
+
+	function forceRoleDirs(stateRoot) {
+		const dirs = [];
+		if (typeof env.CTL_SESSION_DIR === "string" && env.CTL_SESSION_DIR.length > 0 && pathModule.isAbsolute(env.CTL_SESSION_DIR)) {
+			dirs.push(env.CTL_SESSION_DIR);
+		}
+		dirs.push(pathModule.join(stateRoot, name));
+		try {
+			for (const line of fs.readFileSync(pathModule.join(stateRoot, "sessions", "index.tsv"), "utf8").split("\n")) {
+				const tab = line.indexOf("\t");
+				if (tab <= 0) continue;
+				const registered = line.slice(0, tab).trim();
+				const directory = line.slice(tab + 1).trim();
+				if (registered !== name || directory.length === 0) continue;
+				dirs.push(pathModule.isAbsolute(directory) ? directory : pathModule.join(stateRoot, "sessions", directory));
+			}
+		} catch { /* no index: role dir + CTL_SESSION_DIR only */ }
+		return dirs;
+	}
+
+	function realOrLexical(candidate) {
+		try { return fs.realpathSync(candidate); } catch { return pathModule.resolve(candidate); }
+	}
+
+	function isUnderPath(target, root) {
+		const relative = pathModule.relative(root, target);
+		return relative === "" || (!relative.startsWith(`..${pathModule.sep}`) && relative !== ".." && !pathModule.isAbsolute(relative));
+	}
+
+	function isForceAllowed(event, ctx) {
+		const input = event?.input;
+		if (!input || typeof input !== "object") return false;
+		const toolName = String(event.toolName ?? "").toLowerCase();
+		const base = typeof ctx?.cwd === "string" && ctx.cwd.length > 0 ? ctx.cwd : cwd;
+		if (toolName === "bash") {
+			return isCompactionCommand(input.command, { base, controllerDir: CONTROLLER_DIR, fs, path: pathModule });
+		}
+		if (typeof input.path !== "string" || input.path.length === 0) return false;
+		const target = realOrLexical(pathModule.resolve(base, input.path));
+		const stateRoot = realOrLexical(forceStateRoot());
+		if (toolName === "read") {
+			if (isUnderPath(target, stateRoot)) return true;
+			const parts = target.split(pathModule.sep);
+			for (let i = 0; i < parts.length - 1; i++) {
+				if (parts[i] === "skills" && FORCE_SKILL_DIRS.has(parts[i + 1])) return true;
+			}
+			for (const dir of forceRoleDirs(forceStateRoot())) {
+				if (isUnderPath(target, realOrLexical(dir)) && FORCE_READ_FILES.has(pathModule.basename(target))) return true;
+			}
+			return false;
+		}
+		if (toolName === "write" || toolName === "edit") {
+			if (!FORCE_WRITE_FILES.has(pathModule.basename(target))) return false;
+			for (const dir of forceRoleDirs(forceStateRoot())) {
+				if (isUnderPath(target, realOrLexical(dir))) return true;
+			}
+			return false;
+		}
+		return false;
+	}
+
+	function forceBlockReason(tokens, used) {
+		const grace = config.forceGraceCalls;
+		return (
+			`FORCED COMPACT (pi): the context is ${Math.floor(tokens / 1000)}k (force ${Math.floor(config.forceAt / 1000)}k) and the ` +
+			`${grace}-call grace is used (${used} calls counted in this band), so this tool call is denied. ` +
+			"The operator policy is native auto-compaction DISABLED; pi-ctl is the mechanical stop and compacts at agent_end " +
+			`(${Math.floor(config.compactAt / 1000)}k). Do this now and nothing else: write your handover files ` +
+			"(the role's HANDOFF.md and STATE.md in its registered session directory or role directory; the controller-handover / controller-self-compact " +
+			"skills are readable for what belongs in them), then END THE TURN. Ending the turn is not a tool call and is never " +
+			"blocked: agent_end runs the self-compaction, and the resume prompt calls resume-read.sh <role>. " +
+			"Allowed calls: one bash `ctl compact ...` of this checkout (the atomic verb), read under the state dir or a " +
+			"controller-handover skill file, write/edit of the role's HANDOFF.md/STATE.md. Every other call is denied until " +
+			"the context is below the force line or the compaction has run."
+		);
+	}
+
+	function forceGuardDecision(event, ctx) {
+		try {
+			const usage = ctx && typeof ctx.getContextUsage === "function" ? ctx.getContextUsage() : undefined;
+			const tokens = Number.isFinite(usage?.tokens) ? usage.tokens : null;
+			if (tokens === null) return undefined;
+			if (tokens < config.forceAt) {
+				resetForceBand();
+				return undefined;
+			}
+			if (isForceAllowed(event, ctx)) return undefined;
+			if (!forceBandLogged) {
+				forceBandLogged = true;
+				log("force_band_enter", { tokens, force: config.forceAt, grace: config.forceGraceCalls });
+			}
+			forceBandCalls += 1;
+			if (forceBandCalls <= config.forceGraceCalls) return undefined;
+			log("force_block", { tool: event?.toolName ?? null, tokens, used: forceBandCalls, grace: config.forceGraceCalls });
+			return forceBlockReason(tokens, forceBandCalls);
+		} catch (error) {
+			try { log("force_guard_error", { reason: String(error?.message ?? error) }); } catch { /* fail open */ }
+			return undefined;
+		}
+	}
+
 	function triggerSelfCompaction(ctx) {
 		if (stopped) return;
 		const tokens = ctx?.getContextUsage?.()?.tokens ?? null;
@@ -2634,7 +2874,9 @@ export function createController(pi, injected = {}, overrides = {}) {
 	};
 	pi.registerTool(stopMonitorTool);
 
-	pi.on("tool_call", (event) => {
+	pi.on("tool_call", (event, ctx) => {
+		const forceReason = forceGuardDecision(event, ctx);
+		if (forceReason) return { block: true, reason: forceReason };
 		if (event?.toolName !== "bash") return undefined;
 		const command = event.input?.command;
 		if (typeof command !== "string" || !/\btmux\b/.test(command)) return undefined;
@@ -2649,6 +2891,7 @@ export function createController(pi, injected = {}, overrides = {}) {
 	pi.on("session_start", async (event, ctx) => {
 		stopped = false;
 		currentContext = ctx;
+		resetForceBand();
 		startReason = typeof event?.reason === "string" ? event.reason : null;
 		cachedOriginalGoal = null;
 		primeContextPending = !hasSavedInitialContext(ctx);
@@ -2723,6 +2966,7 @@ export function createController(pi, injected = {}, overrides = {}) {
 	});
 	pi.on("session_compact", (event) => {
 		if (stopped) return;
+		resetForceBand();
 		log("compaction_event", { result: "completed", reason: event?.reason ?? "unknown" });
 	});
 	pi.on("session_compact_failed", (event) => {

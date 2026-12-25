@@ -48,7 +48,7 @@ listed, the controller/agctl tooling is the project you own.
 - A verification claim is a HYPOTHESIS until it has been run. Cite the command and its output.
 - "Pushed" is never a status word: quote `git ls-remote origin refs/heads/main` and
   `git merge-base --is-ancestor <sha> origin/main`.
-- Before a compaction, `ctl compact` writes handover + state + prompt in ONE call. Never hand-shave
+- Before a compaction, `ctl compact --self --keep ... --spec -` writes the fold, handover, state, prompt (and optional decision archives) in ONE call; `--no-resume` saves without resuming. Never hand-shave
   bytes: move content out with a verb (`ctl persistence --move`, `ctl state prune`).
 - Keep the tree clean. Never `git stash` in the shared checkout.
 

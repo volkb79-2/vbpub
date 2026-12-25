@@ -240,6 +240,26 @@ cmp -s "$ROOT/receipt-first.json" "$RECEIPT" || fail 'agent role compaction wrot
 CTX_SESSION_KIND=spawned run "$ROOT/receipt-spawned-kind.out" session-start "$MAIN_JSON" \
   --state-dir "$STATE" --extract "$BIN/fake-extract"
 cmp -s "$ROOT/receipt-first.json" "$RECEIPT" || fail 'spawned session kind wrote a receipt'
+# CTL-227: SessionStart REFRESHES a role session's sessions/index.tsv row and seeds STATE from the
+# role dir (the Claude launch unsets CLAUDE_CODE_SESSION_ID, so the hook is where session_id and
+# role meet). Fixture ONLY under $ROOT.
+IDX_STATE=$ROOT/state-index227
+mkdir -p "$IDX_STATE/idxrole" "$IDX_STATE/sessions/idx-sid"
+printf 'ROLE-DIR-STATE-227\n' > "$IDX_STATE/idxrole/STATE.md"
+CTX_ROLE=idxrole PI_CTL_NAME='' run "$ROOT/idx227.out" session-start \
+  '{"session_id":"idx-sid","source":"startup","cwd":"'"$ROOT"'"}' \
+  --state-dir "$IDX_STATE" --extract "$BIN/fake-extract"
+if grep -qxF $'idxrole\tidx-sid' "$IDX_STATE/sessions/index.tsv" 2>/dev/null; then
+  pass 'CTL-227: SessionStart writes the session-index row'
+else
+  fail 'CTL-227: SessionStart did not write the session-index row'
+fi
+if [[ -f $IDX_STATE/sessions/idx-sid/STATE.md ]]; then
+  pass 'CTL-227: the role-dir STATE is seeded into the session dir'
+else
+  fail 'CTL-227: the session dir was not seeded with STATE'
+fi
+
 printf 'blocked\n' > "$ROOT/controller-home-file"
 before_output=$ROOT/receipt-unwritable.out
 CONTROLLER_HOME=$ROOT/controller-home-file hook session-start "$MAIN_JSON" --state-dir "$STATE" --extract "$BIN/fake-extract" \
@@ -478,20 +498,21 @@ assert "Context pressure is rising" in ctl_low and "from 200k on, plan a volunta
 assert "compact-resume.sh" not in ctl_low and "FORCED" not in ctl_low and "STOP voluntarily" not in ctl_low, ctl_low
 # 200k INFORM: a voluntary stop for compaction at the next semantic boundary, not yet forced
 assert "[controller] Past 200k:" in ctl_inform and "reach a voluntary stop for compaction" in ctl_inform, ctl_inform
-assert "good compaction point" in ctl_inform and "ctl compact --pane" in ctl_inform, ctl_inform
+assert "good compaction point" in ctl_inform and "ctl compact --self" in ctl_inform, ctl_inform
 assert "FORCED" not in ctl_inform and "second reminder" not in ctl_inform, ctl_inform
 # 250k: the same reminder with a stronger urge, and it names the forced yield
 assert "[controller] Past 250k (second reminder, more urgent)" in ctl_urge and "STOP voluntarily" in ctl_urge, ctl_urge
-assert "At 300k a yield is FORCED" in ctl_urge and "ctl compact --pane" in ctl_urge, ctl_urge
-# 300k: the forced yield, with the grace and what is still allowed
-assert "FORCED YIELD: past 300k. 5 more tool calls pass, then every tool call is DENIED" in ctl_force, ctl_force
+assert "At 300k a yield is FORCED" in ctl_urge and "ctl compact --self" in ctl_urge, ctl_urge
+# 300k: the forced yield, with the grace and what is still allowed (grace from the policy file)
+assert module.controller_limits()[3] == 15, module.controller_limits()
+assert "FORCED YIELD: past 300k. 15 more tool calls pass, then every tool call is DENIED" in ctl_force, ctl_force
 assert "the `ctl compact` call" in ctl_force and "Write/Edit under the state directory" in ctl_force, ctl_force
 # AGC-46: THE WITNESS. The note a session READS at 200k+ must name the ATOMIC verb and its ONE-call
 # form, and must NOT instruct the old helper launch: the path an agent follows is the path the note
 # prints, and the note that printed `launch scripts/controller/compact-resume.sh` produced four
 # separate writes (measured twice by the operator). The helper stays named only as the FALLBACK.
 for text in (ctl_inform, ctl_urge, ctl_force):
-    assert "ctl compact --pane" in text and "--spec -" in text, text
+    assert "ctl compact --self" in text and "--keep" in text and "--spec -" in text, text
     assert "ONE call" in text, text
     assert "launch scripts/controller/compact-resume.sh" not in text, text
 assert "FALLBACK" in ctl_inform and "compact-resume.sh" in ctl_inform, ctl_inform
@@ -509,7 +530,7 @@ assert "Weigh" not in agent_low, agent_low
 assert "FORCED YIELD" in note(260_000, "c", "controller", limits=(100_000, 150_000, 250_000, 2))
 assert "2 more tool calls pass" in note(260_000, "c", "controller", limits=(100_000, 150_000, 250_000, 2))
 assert "FORCED YIELD" not in note(300_000, "c", "controller", limits=(200_000, 250_000, 350_000, 5))
-assert module.controller_limits() == (200_000, 250_000, 300_000, 5)
+assert module.controller_limits() == (200_000, 250_000, 300_000, 15)
 os.environ.update(CTX_INFORM_AT="150000", CTX_URGE_AT="x", CTX_FORCE_AT="-5", CTX_FORCE_GRACE="0")
 assert module.controller_limits() == (150_000, 250_000, 300_000, 0)   # bad values keep the default; grace 0 is legal
 # nit2: the three thresholds are kept in order (inform <= urge <= force), so an inverted pair
@@ -570,7 +591,7 @@ notes 199999 claude-opus-5-5
 not_contains 'voluntary stop for compaction at the next' 'one token below 200000 is still the low wording' "$ROOT/n.out"
 notes 200000 claude-opus-5-5
 contains "$ROOT/n.out" 'reach a voluntary stop for compaction at the next semantic boundary' 'exactly 200000 INFORMs the controller'
-contains "$ROOT/n.out" 'ctl compact --pane' 'the INFORM note names the atomic verb in its ONE-call form'
+contains "$ROOT/n.out" 'ctl compact --self' 'the INFORM note names the atomic verb in its ONE-call form'
 not_contains 'launch scripts/controller/compact-resume.sh' 'the INFORM note does not instruct the old helper launch' "$ROOT/n.out"
 not_contains 'FORCED' 'the INFORM note does not force' "$ROOT/n.out"
 notes 249999 claude-opus-5-5
@@ -580,7 +601,7 @@ contains "$ROOT/n.out" 'second reminder, more urgent' 'exactly 250000 is the str
 notes 299999 claude-opus-5-5
 not_contains 'FORCED YIELD' 'one token below 300000 is not forced' "$ROOT/n.out"
 notes 300000 claude-opus-5-5
-contains "$ROOT/n.out" 'FORCED YIELD: past 300k. 5 more tool calls pass' 'exactly 300000 announces the forced yield and the grace'
+contains "$ROOT/n.out" 'FORCED YIELD: past 300k. 15 more tool calls pass' 'exactly 300000 announces the forced yield and the grace'
 notes 651000 claude-opus-5-5
 contains "$ROOT/n.out" 'FORCED YIELD' 'far past 300k stays in the forced wording (no 500k/650k tier)'
 not_contains 'set READY' 'the old handover wording is gone' "$ROOT/n.out"
@@ -1032,6 +1053,70 @@ payload = json.load(open(sys.argv[1], encoding="utf-8"))
 assert "ctx" in payload["systemMessage"], payload
 PY
 
+# 12a. the Stop backstop (DEC-015): a top-level controller at fill >= force (300000) gets
+#      {"decision":"block","reason": ...} naming `ctl compact --self ... --spec -`, once per
+#      fill band, never when the harness says stop_hook_active, never for an agent/spawned
+#      session, and fail open on a bad transcript.
+STOPD=$ROOT/state-stop
+mkdir -p "$STOPD"
+python3 "$ROOT/mk.py" "$ROOT/stop-hi.jsonl" 300000
+python3 "$ROOT/mk.py" "$ROOT/stop-lo.jsonl" 299999
+stop_call() { # stop_call <out> <sid> <transcript> [hook json extra] [ctl args...]
+  local out=$1 sid=$2 transcript=$3 extra=${4:-}
+  shift 3
+  (( $# )) && shift
+  run "$out" stop '{"session_id":"'"$sid"'","transcript_path":"'"$transcript"'","cwd":"'"$ROOT"'"'"$extra"'}' \
+    --state-dir "$STOPD" "$@"
+}
+stop_payload() { python3 - "$1" <<'PY'
+import json, sys
+payload = json.load(open(sys.argv[1], encoding="utf-8"))
+print(payload.get("decision") or "none")
+assert "systemMessage" in payload or payload.get("decision") == "block", payload
+PY
+}
+# below the force threshold: the plain systemMessage, never a decision
+stop_call "$ROOT/stop-lo.out" stop-lo "$ROOT/stop-lo.jsonl"
+[[ $(stop_payload "$ROOT/stop-lo.out") == none ]] || fail 'a Stop below 300k blocked'
+contains "$ROOT/stop-lo.out" 'ctx 299k' 'below the force threshold the Stop marker still carries the fill'
+# at the force threshold: decision:block, the reason names the atomic self-compact call
+stop_call "$ROOT/stop-hi1.out" stop-hi1 "$ROOT/stop-hi.jsonl"
+[[ $(stop_payload "$ROOT/stop-hi1.out") == block ]] || fail 'a Stop at 300k did not block'
+contains "$ROOT/stop-hi1.out" 'ctl compact --self' 'the stop-block reason names ctl compact --self'
+contains "$ROOT/stop-hi1.out" '--spec -' 'the stop-block reason names the one-call --spec payload'
+contains "$ROOT/stop-hi1.out" '--keep' 'the stop-block reason names the required --keep selector'
+# the same band again: the once-per-band marker stops a loop
+stop_call "$ROOT/stop-hi2.out" stop-hi1 "$ROOT/stop-hi.jsonl"
+[[ $(stop_payload "$ROOT/stop-hi2.out") == none ]] || fail 'a second Stop in the same band blocked again'
+contains "$ROOT/stop-hi2.out" 'ctx 300k' 'the second Stop in a band prints the plain marker'
+# a Stop covered by the harness's own stop_hook_active guard never blocks
+stop_call "$ROOT/stop-act.out" stop-act "$ROOT/stop-hi.jsonl" ',"stop_hook_active":true'
+[[ $(stop_payload "$ROOT/stop-act.out") == none ]] || fail 'stop_hook_active:true still blocked'
+# a fresh band: falling below the threshold clears the marker, so a later Stop at 300k blocks again
+stop_call "$ROOT/stop-band.out" stop-hi1 "$ROOT/stop-lo.jsonl"
+[[ $(stop_payload "$ROOT/stop-band.out") == none ]] || fail 'a Stop below 300k blocked'
+stop_call "$ROOT/stop-hi3.out" stop-hi1 "$ROOT/stop-hi.jsonl"
+[[ $(stop_payload "$ROOT/stop-hi3.out") == block ]] || fail 'the stop-block marker did not reset below the force threshold'
+# not for an agent or a spawned session
+CTX_HOOK_ROLE=agent stop_call "$ROOT/stop-agent.out" stop-agent "$ROOT/stop-hi.jsonl"
+[[ $(stop_payload "$ROOT/stop-agent.out") == none ]] || fail 'an agent session was stop-blocked'
+stop_call "$ROOT/stop-sub.out" stop-sub "$ROOT/stop-hi.jsonl" ',"agent_id":"child1"'
+[[ $(stop_payload "$ROOT/stop-sub.out") == none ]] || fail 'a subagent Stop was blocked'
+stop_call "$ROOT/stop-spawned.out" stop-spawned "$ROOT/stop-hi.jsonl" '' --session-kind spawned
+[[ $(stop_payload "$ROOT/stop-spawned.out") == none ]] || fail 'a spawned session was stop-blocked'
+# fail open: an unreadable transcript answers the plain marker and exits 0
+stop_call "$ROOT/stop-bad.out" stop-bad "$ROOT/no-such-transcript.jsonl"
+[[ $(stop_payload "$ROOT/stop-bad.out") == none ]] || fail 'a bad transcript was stop-blocked'
+contains "$ROOT/stop-bad.out" 'ctx ?' 'a bad transcript still prints the unknown-fill marker'
+contains "$STOPD/hooks/hook-log.jsonl" '"ev": "stop-block"' 'a stop-block is logged'
+# pre-compact and session-start drop the stop marker with the grace count (a new band begins)
+printf '{"blocked": true, "at": 300000}' > "$STOPD/hooks/stopblock-stop-band-main.json"
+run "$ROOT/stop-pc.out" pre-compact '{"session_id":"stop-band","transcript_path":"'"$TRANSCRIPT"'","cwd":"'"$ROOT"'","trigger":"auto"}' --state-dir "$STOPD" --extract "$BIN/fake-extract"
+[[ ! -e $STOPD/hooks/stopblock-stop-band-main.json ]] || fail 'pre-compact did not drop the stop-block marker'
+printf '{"blocked": true, "at": 300000}' > "$STOPD/hooks/stopblock-stop-band-main.json"
+run "$ROOT/stop-ss.out" session-start '{"session_id":"stop-band","transcript_path":"'"$TRANSCRIPT"'","cwd":"'"$ROOT"'","source":"startup"}' --state-dir "$STOPD" --extract "$BIN/fake-extract"
+[[ ! -e $STOPD/hooks/stopblock-stop-band-main.json ]] || fail 'session-start did not drop the stop-block marker'
+
 # 12b. the estate digest (AGC-52 step 3): a SESSION subscription delivered batched on the
 #      existing PostToolUse path. The collector runs at most once per bucket; the FIRST
 #      successful collection is a silent baseline (the hook's other witnesses stay silent);
@@ -1437,8 +1522,9 @@ contains "$FAKE_EXTRACT_LOG" '--tail-prose-tokens 7000' \
   'the prose tail follows the policy file, not a literal in the hook'
 [[ ! -e $ROOT/elsewhere/.controller-state ]] || fail 'the hook wrote under the cwd'
 
-# 18. pre-tool-use, the forced yield: 5 grace calls from 300k, then every call is denied except the
-#     handover itself (Write/Edit under the state dir or plan.yaml, the atomic `ctl compact` call).
+# 18. pre-tool-use, the forced yield: 15 grace calls from 300k (controller.force_grace_calls,
+#     DEC-015), then every call is denied except the handover itself (Write/Edit under the state
+#     dir or plan.yaml, the atomic `ctl compact` call).
 PT=$ROOT/state-pt
 mkdir -p "$PT"
 python3 "$ROOT/mk.py" "$ROOT/pt-hi.jsonl" 300000
@@ -1455,7 +1541,7 @@ import json, sys
 out = json.load(open(sys.argv[1], encoding="utf-8"))["hookSpecificOutput"]
 assert out["hookEventName"] == "PreToolUse" and out["permissionDecision"] == "deny", out
 text = out["permissionDecisionReason"]
-for needle in ("FORCED YIELD", "300k", "5-call grace", "COMPOSE the handover TEXT", "scripts/controller/compact-resume.sh",
+for needle in ("FORCED YIELD", "300k", "15-call grace", "COMPOSE the handover TEXT", "scripts/controller/compact-resume.sh",
                "DETACHED", "end the turn"):
     assert needle in text, (needle, text)
 PY
@@ -1471,12 +1557,12 @@ is_denied_with() {
 is_allowed() { [[ ! -s $ROOT/pt.out ]]; }
 pt "$ROOT/pt-lo.jsonl" s1 Bash '{"command":"ls"}'
 is_allowed || fail 'a call below 300k was not passed silently'
-for i in 1 2 3 4 5; do
+for i in $(seq 1 15); do
   pt "$ROOT/pt-hi.jsonl" s1 Bash '{"command":"ls"}'
   is_allowed || fail "grace call $i at 300k was denied"
 done
 pt "$ROOT/pt-hi.jsonl" s1 Bash '{"command":"ls"}'
-is_denied || fail 'the 6th call at 300k was not denied with the yield instruction'
+is_denied || fail 'the 16th call at 300k was not denied with the yield instruction'
 pt "$ROOT/pt-hi.jsonl" s1 Read '{"file_path":"/etc/hostname"}'
 is_denied || fail 'a Read after the grace was not denied'
 contains "$PT/hooks/hook-log.jsonl" '"ev": "force-deny"' 'a deny is logged'
@@ -1576,7 +1662,7 @@ done
 pt "$ROOT/pt-hi.jsonl" s1 Bash '{"command":"ls"}'
 is_denied_with "$LAUNCH_SCRIPT" "$PT/compact-guidance.txt" "under the state dir" "ONE payload" \
   || fail 'the deny reason does not carry the launch template of H1'
-contains "$ROOT/pt.out" "ctl compact --pane" 'the deny reason names the ATOMIC verb, not only the superseded helper'
+contains "$ROOT/pt.out" "ctl compact --self" 'the deny reason names the ATOMIC verb, not only the superseded helper'
 contains "$ROOT/pt.out" "--spec -" 'the deny reason carries the ONE-call form'
 contains "$ROOT/pt.out" "FALLBACK" 'the deny reason keeps the helper as the FALLBACK, not as the instruction'
 # --- CTL-140: a message that RECOMMENDS a command must be shown to pass its OWN gate ---------------
@@ -1593,7 +1679,8 @@ contains "$ROOT/pt.out" 'are bare file names' 'the verb writes them, not the age
 contains "$ROOT/pt.out" 'nothing needs to exist beforehand' 'the two names are OUTPUT targets'
 contains "$ROOT/pt.out" 'you create NO file' 'the payload is STDIN; the agent writes no file'
 contains "$ROOT/pt.out" 'DO NOT WRITE' 'the compose-the-text instruction contradicts a file write'
-contains "$ROOT/pt.out" 'REPLACED and anything you leave' 'STATE is replaced whole, so omission is loss'
+contains "$ROOT/pt.out" 'NEW state section to APPEND' 'STATE section is appended; prior sections stay'
+contains "$ROOT/pt.out" 'rotation happens only at the FOLD' 'rotation is the fold only (--keep)'; not_contains 'REPLACED and anything you leave' 'the stale REPLACED wording is gone' "$ROOT/pt.out"
 contains "$ROOT/pt.out" 'NEXT number' 'a re-applied block number is refused; the message says so'
 # The scratchpad is NAMED when the harness supplies it, so the permission is usable.
 scratch_pt() { # scratch_pt [scratchpad json value]: deny reason in $ROOT/pt.out for a denied call
@@ -1658,10 +1745,11 @@ is_denied_command() { # is_denied_command <label> <command>: a deny, never allow
 # A handover body as a real one looks: a control operator, a pipe, a substitution and a backtick.
 # shellcheck disable=SC2016 # FIXTURE text on purpose: a real handover quotes these, unexpanded.
 HB='## RESUME HERE #4'$'\n''run `date -u`; git log | head -3; $(id)'
-verb_spec="$COMPACT_VERB compact --pane %13 --state-dir $PT --guidance compact-guidance.txt --prompt compact-prompt.txt --spec -"
+verb_spec="$COMPACT_VERB compact --self --pane %13 --state-dir $PT --role demo --keep 'marker-prefix:## <heading>' --guidance compact-guidance.txt --prompt compact-prompt.txt --spec -"
 is_allowed_command 'a --spec file on STDIN' "$verb_spec < $PT/spec.md"
 is_allowed_command 'a QUOTED heredoc whose body is a handover' "$verb_spec <<'SPEC'"$'\n'"=== HANDOVER ==="$'\n'"$HB"$'\n''SPEC'
 is_allowed_command 'setsid nohup with one trailing & on its own line' "setsid nohup $verb_spec <<'SPEC'"$'\n''body'$'\n''SPEC'$'\n''&'
+is_allowed_command 'the --no-resume save-only form' "$verb_spec --no-resume <<'SPEC'"$'\n'"=== HANDOVER ==="$'\n'"$HB"$'\n''SPEC'
 is_allowed_command 'the ctl-compact.py backend spelled directly' "$COMPACT_VERB-compact.py --pane %13 --state-dir $PT --spec -"
 # CTL-140, the counterfactual: the message's OWN printed verb, in the form a real handover uses, must
 # pass the allow-list that the message's deny applies. If it did not, the advice would be refused by
@@ -1671,7 +1759,7 @@ is_allowed_command 'the PRINTED --spec - form, with NO pre-created output files'
 # `ctl` takes GLOBAL flags BEFORE the verb (`ctl -H claude compact …` is in ctl's own usage line),
 # so the allow-list must skip them to the verb word rather than require the verb in position 1: a
 # deny that also refuses a legitimate spelling of the command it exists to permit protects nothing.
-is_allowed_command 'the -H spelling of the verb' "$COMPACT_VERB -H claude compact --pane %13 --state-dir $PT --guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC'"$'\n''body'$'\n''SPEC'
+is_allowed_command 'the -H spelling of the verb' "$COMPACT_VERB -H claude compact --self --pane %13 --state-dir $PT --role demo --keep 'marker-prefix:## <heading>' --guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC'"$'\n''body'$'\n''SPEC'
 is_allowed_command 'the -r spelling of the verb' "$COMPACT_VERB -r implementer compact --pane %13 --state-dir $PT --spec -"
 is_allowed_command 'a -- separator before the verb' "$COMPACT_VERB -- compact --pane %13 --state-dir $PT --spec -"
 # The other direction, and the one that matters most: what the hook STEERS AWAY FROM. A raw Bash
@@ -1702,6 +1790,8 @@ is_denied || fail 'a Read of a sibling of the state directory was allowed'
 # Skill: the controller-handover skill is what the deny tells the session to load.
 pt "$ROOT/pt-hi.jsonl" s1 Skill '{"skill":"controller-handover"}'
 is_allowed || fail 'the controller-handover skill was denied (H1)'
+pt "$ROOT/pt-hi.jsonl" s1 Skill '{"skill":"controller-self-compact"}'
+is_allowed || fail 'the controller-self-compact skill was denied (H1)'
 pt "$ROOT/pt-hi.jsonl" s1 Skill '{"skill":"assay-cli"}'
 is_denied || fail 'an unrelated skill was allowed'
 # Write/Edit under the hook input's scratchpad_dir (real hook input carries it).
@@ -1735,9 +1825,9 @@ is_allowed || fail 'stdio that is not hook JSON must deny nothing (the fail-open
 [[ ! -s $ROOT/pt-garbage.out ]] || fail 'a null tool_input was denied (the fail-open must hold)'
 [[ ! -s $ROOT/pt-garbage2.out ]] || fail 'garbage stdin was denied (the fail-open must hold)'
 
-# allowed calls are not counted: 3 handover writes, then 5 plain calls still pass and the 6th is denied
+# allowed calls are not counted: 3 handover writes, then 15 plain calls still pass and the 16th is denied
 for i in 1 2 3; do pt "$ROOT/pt-hi.jsonl" s2 Write '{"file_path":"'"$PT"'/HANDOFF.md","content":"x"}'; done
-for i in 1 2 3 4 5; do
+for i in $(seq 1 15); do
   pt "$ROOT/pt-hi.jsonl" s2 Bash '{"command":"ls"}'
   is_allowed || fail "plain call $i after handover writes was denied"
 done
@@ -1748,14 +1838,14 @@ pt "$ROOT/pt-hi.jsonl" s3 Bash '{"command":"ls"}'
 pt "$ROOT/pt-hi.jsonl" s3 Bash '{"command":"ls"}'
 PT_POST='{"session_id":"s3","transcript_path":"'"$ROOT/pt-hi.jsonl"'","cwd":"'"$ROOT"'","tool_name":"Bash"}'
 run "$ROOT/pt-post1.out" post-tool-use "$PT_POST" --state-dir "$PT"
-# L4: the 300k step note prints what is LEFT (2 of the 5 grace calls are used), like the countdown,
+# L4: the 300k step note prints what is LEFT (2 of the 15 grace calls are used), like the countdown,
 # not the full grace.
-contains "$ROOT/pt-post1.out" 'FORCED YIELD: past 300k. 3 more tool calls pass' 'the 300k note announces the grace that is left'
+contains "$ROOT/pt-post1.out" 'FORCED YIELD: past 300k. 13 more tool calls pass' 'the 300k note announces the grace that is left'
 run "$ROOT/pt-post2.out" post-tool-use "$PT_POST" --state-dir "$PT"
-contains "$ROOT/pt-post2.out" '3 grace tool calls left' 'every call past 300k counts the grace down'
+contains "$ROOT/pt-post2.out" '13 grace tool calls left' 'every call past 300k counts the grace down'
 pt "$ROOT/pt-lo.jsonl" s3 Bash '{"command":"ls"}'
 [[ ! -e $PT/hooks/force-s3-main.json ]] || fail 'the force count survived a compaction'
-for i in 1 2 3 4 5; do pt "$ROOT/pt-hi.jsonl" s3 Bash '{"command":"ls"}'; is_allowed || fail "grace call $i after a reset was denied"; done
+for i in $(seq 1 15); do pt "$ROOT/pt-hi.jsonl" s3 Bash '{"command":"ls"}'; is_allowed || fail "grace call $i after a reset was denied"; done
 # not for agents, not without a readable fill, grace 0 and a moved threshold
 for i in 1 2 3 4 5 6 7; do
   CTX_HOOK_ROLE=agent pt "$ROOT/pt-hi.jsonl" s4 Bash '{"command":"ls"}'
@@ -1874,7 +1964,7 @@ forceb_call() { # forceb_call <command>: one pre-tool-use in its own state dir
     | python3 "$HOOKS" pre-tool-use --state-dir "$FORCEB" > "$ROOT/forceb.out" 2>&1 \
     || fail 'a pre-tool-use call failed the hook'
 }
-for i in 1 2 3 4 5 6; do forceb_call "ls # CANARY-fb-$i"; done
+for i in $(seq 1 16); do forceb_call "ls # CANARY-fb-$i"; done
 contains "$ROOT/forceb.out" '"permissionDecision": "deny"' 'the forced-yield deny did not fire'
 python3 - "$FORCEB/hooks/hook-log.jsonl" <<'PY' || fail 'the forced-yield deny recorded no content-free blocked call'
 import json, sys
@@ -1907,9 +1997,9 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 assert module.last_assistant(sys.argv[2]) == (None, None), module.last_assistant(sys.argv[2])
 PY
-# the grace is exhausted (used 9 > 5): the ONLY thing that lets this call pass is the boundary
+# the grace is exhausted (used 20 > 15): the ONLY thing that lets this call pass is the boundary
 # stop in last_assistant, which makes the fill unknown -> fail open.
-printf '{"used": 9, "at": 320000}' > "$PT/hooks/force-sC-main.json"
+printf '{"used": 20, "at": 320000}' > "$PT/hooks/force-sC-main.json"
 run "$ROOT/pt-c1.out" pre-tool-use '{"session_id":"sC","transcript_path":"'"$ROOT/pt-compacted.jsonl"'","cwd":"'"$ROOT"'","tool_name":"Bash","tool_input":{"command":"scripts/controller/resume-read.sh main"}}' --state-dir "$PT"
 [[ ! -s $ROOT/pt-c1.out ]] || fail 'the first call after a compaction was denied on the pre-compaction fill (M2)'
 [[ -e $PT/hooks/force-sC-main.json ]] || fail 'an unknown fill must not consume or clear the grace count'

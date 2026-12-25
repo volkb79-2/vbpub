@@ -14,6 +14,13 @@ separate `fresh`, `cache_read`, and `output` prices. `cache_write`, when present
 price, not a surcharge. A cache-write fraction is only applied to cold tokens when the scenario
 explicitly gives it. No provider price is discovered or refreshed by agctl.
 
+Default model prices ship in `agctl/src/agctl/models.defaults.toml` (`[model."<id>"]` with
+`input`/`output`/`cache_read` and an optional `factor`, plus `[provider."<p>".model."<id>"]`
+overrides; override in `~/.config/agctl/models.toml`). A `[[role_profile]]` names its model and
+does not repeat a price; `factor` multiplies ALL rates and is applied when the effective
+`pricing` dict is produced, so the model's price is what the model reports (DEC-016; the
+deepseek eco entry carries `factor = 0.27`: 0.30/1.20/0.006 become 0.081/0.324/0.00162).
+
 For live advice, the history price per token is
 
 ```

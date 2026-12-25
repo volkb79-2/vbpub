@@ -130,3 +130,14 @@ unreachable, and `AGC-82` measured that nobody can say which holdings survive a 
 are symptoms of the same absence: no component owns the session.** A tool that hands out a handle is a
 tool that can answer "is this still alive, and may I trust the answer" — and the supervisor that
 `AGC-82(b)` asks for can only exist once something owns what it supervises.
+
+## Appendix (added 2026-12-25, recovered from the old agctl controller state)
+
+- **Tuple + naming rule provenance:** the earlier 2026-12-05 AGC-6 interview answers — the
+  `(harness, provider/account, model, effort)` tuple, adapters for harnesses, `xxx.sample.toml`
+  committed / `xxx.toml` gitignored, OpenRouter is a provider, resume with cache read, cold fallback
+  explicit — are recorded verbatim in `.controller-state/rollback/OPERATOR-ANSWERS-2026-12-05.md`
+  (another role's state file; not a live write target for this decision). `DECISION-account-vocabulary.md`
+  carries the 2026-12-18 provider/account/harness vocabulary.
+- **`agctl` never creates harness credential dirs**; the future capability that helps set up the
+  per-provider config dirs from one default harness install is its own ticket (see §3).

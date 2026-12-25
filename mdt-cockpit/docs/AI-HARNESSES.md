@@ -70,14 +70,14 @@ route serves are `deepseek-v4.1-flash-eco-1214` (the shipped default), `deepseek
 `deepseek-v4-pro` and `deepseek-v4-flash`. It used to
 be an Anthropic tier word mapped through `ANTHROPIC_DEFAULT_SONNET_MODEL`/`_OPUS_`/`_HAIKU_MODEL`;
 those aliases are **retired**. They made a session print `sonnet[1m]` while running
-`deepseek-v4.1-flash-eco-1214`, and the printed tier then disagreed with `modelSettings` and
-`autoCompactWindow`, which the harness keys by the REAL id. A tier word on `--model` is refused
+`deepseek-v4.1-flash-eco-1214`, and the printed tier then disagreed with the harness's
+`modelSettings`, which it keys by the REAL id. A tier word on `--model` is refused
 by name now, because with no alias it would reach the gateway as an Anthropic id the route does
 not serve. Effort travels as `--effort` (or `--effort low|high|max|xhigh` per invocation) and
-reaches the gateway as Anthropic's thinking/effort fields. The settings file sets
-`autoCompactWindow` to 300000: Claude Code assumes a 1M-token window for a model it does not
-know, while the gateway's budget for these models is 328000 — so the trigger must sit BELOW the
-budget, or the summarising request itself is over it. A session with no pin anywhere is refused
+reaches the gateway as Anthropic's thinking/effort fields. The settings file disables automatic
+compaction (`"autoCompactEnabled": false`) and carries **no** `autoCompactWindow` value: auto-compact
+is disabled in this estate (see [Disable auto-compact in each harness](#disable-auto-compact-in-each-harness)
+below), so no window number is shipped. A session with no pin anywhere is refused
 at launch rather than left to invent `claude-sonnet-5-5` and fail on the route.
 
 Overrides that must survive a route change are refused rather than ignored: `ANTHROPIC_API_KEY`
@@ -89,6 +89,33 @@ three for the process it starts. `CLAUDE_OD_SETTINGS` selects another settings f
 
 Anthropic's token-count endpoint is not implemented by the gateway; Claude Code proceeds without
 it, so the context estimate comes from the request payloads themselves.
+
+## Disable auto-compact in each harness
+
+Manual setup step, like the route keys above (operator decision 2026-12-25): automatic
+compaction is disabled in **every** harness config. The estate's context doctrine is that the
+agent compacts itself at a semantic boundary with a written handover (self-compaction); an
+auto-compaction that fires between two tool calls would summarise the session with nothing
+written down (the hazard atomic self-compaction exists to prevent). This is a per-user settings
+edit the image does not own for the global harness homes (the shipped `claude-od.d/settings.json`
+template already sets it for `claude-od`).
+
+| Harness | Setting | Where | How |
+|---|---|---|---|
+| **Claude Code** | `"autoCompactEnabled": false`, and **no** `autoCompactWindow` value (top-level or per-model) | `~/.claude/settings.json`; for `claude-od` also `~/.config/claude-od/settings.json` (copy of the shipped `claude-od.d/settings.json`) | put the key in the top-level object; remove every `autoCompactWindow` (top-level `800000`, `modelSettings.<model>.autoCompactWindow`, and any per-model `400000` workaround — that was temporary, operator 2026-12-25) |
+| **Pi** | `"compaction": { "enabled": false }` | `~/.pi/agent/settings.json` | pi's own settings; manual `/compact` still works with `enabled: false` |
+| **Codex** | UNVERIFIED — no auto-compact key is set in either `~/.codex-opendesign-{github2,volker}/config.toml`. `model_auto_compact_token_limit` is documented upstream but UNTESTED here | — | — |
+
+**Behaviour on reaching limits (auto-compact off):** the controller pressure ladder is the only
+stop in Claude Code: 200k INFORM (advisory: reach a voluntary stop for compaction), 250k URGE,
+300k FORCE (a `PreToolUse` deny after a 15-call grace, `context-policy.json`'s
+`controller.force_grace_calls`), plus the Stop hook's `decision:block` backstop when a turn ends
+at >= 300k (once per fill band; `stop_hook_active` suppresses it). A session that ignores the
+ladder hits the provider's context-limit error at the 328k window. **Claude Code reads its
+settings at process START**, so a changed settings file only affects sessions started afterwards
+(`/compact` does not reload it). For Pi the ladder is a plan item (`tool_call` block after grace
+to be built); Codex is UNVERIFIED. The harness-by-harness comparison lives in
+`agctl/docs/HARNESSES.md` §2–§3.
 
 ## Codex
 

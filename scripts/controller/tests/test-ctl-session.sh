@@ -398,5 +398,39 @@ else
 fi
 rm -rf -- "$R" 2>/dev/null
 
+# --- 16. CTL-227: `--apply` REGISTERS the new session dir in sessions/index.tsv -------------
+# Without the row the new session was unowned (role marker only), so `ctl compact --self` wrote
+# the ROLE dir. The new session must own the seeded STATE (write_base = the session dir).
+R=$(root)
+SID3=66666666-6666-6666-6666-666666666666
+out=$(ctl_session "$R" --role zeta --session "$SID3" --apply)
+if contains "$out" "session registered: zeta" && grep -qxF $'zeta\t'"$SID3" "$R/sessions/index.tsv" 2>/dev/null; then
+  ok "CTL-227: --apply registers the new session dir in sessions/index.tsv"
+else
+  no "CTL-227: --apply did not register the session: $out"
+fi
+if [[ -f $R/sessions/$SID3/STATE.md ]] && contains "$out" "seeded STATE.md"; then
+  ok "CTL-227: the role STATE is seeded into the session dir so the row owns it"
+else
+  no "CTL-227: the new session did not receive the seeded STATE: $out"
+fi
+out=$(ctl_session "$R" --role zeta --session "$SID3" --json 2>&1)
+if contains "$out" "\"state_base\": \"$R/sessions/$SID3\"" && contains "$out" "session-index"; then
+  ok "CTL-227: the report's state_base is the registered session dir"
+else
+  no "CTL-227: state_base did not resolve to the session dir: $out"
+fi
+# An UNREGISTERED session dir stays refused (CTL-206 control: a bare marker, no row, no ownership).
+R2=$(root)
+mkdir -p "$R2/eta" "$R2/sessions/unreg"
+printf 'eta state\n' > "$R2/eta/STATE.md"
+printf 'eta\n' > "$R2/sessions/unreg/role"
+out=$(CTL_SESSION_DIR="$R2/sessions/unreg" ctl_session "$R2" --role eta 2>&1)
+if contains "$out" "$R2/eta" && ! contains "$out" "$R2/sessions/unreg"; then
+  ok "CTL-206 control: an unregistered session dir stays unowned (role dir wins)"
+else
+  no "CTL-206 control: an unregistered dir became the base: $out"
+fi
+
 printf 'ctl-session: %d PASS, %d FAIL\n' "$pass" "$fail"
 [[ $fail -eq 0 ]]
