@@ -38,8 +38,8 @@ THE MODEL IS A REAL ID, NOT A TIER
   The settings file pins ANTHROPIC_MODEL to the route's own id, so the id a session RUNS and
   the id it PRINTS are the same one. The Anthropic tier words are retired and REFUSED on
   --model, because on this route they would reach the gateway as Anthropic ids it does not
-  serve. Ids: deepseek-v4.1-flash-eco-1214 (default), deepseek-v4.1-flash, deepseek-v4-pro,
-  deepseek-v4-flash.
+  serve. The pinned id is env.ANTHROPIC_MODEL of the settings file; the Open Design harness
+  guide (mdt-cockpit docs/AI-HARNESSES.md) lists the other real ids the route serves.
 
 GOOD TO KNOW
   Sessions are NOT redirected (no CLAUDE_CONFIG_DIR): this route shares ~/.claude with every
@@ -85,9 +85,36 @@ fi
 
 # The route's model is a REAL id, pinned by ANTHROPIC_MODEL in the settings file's env
 # block. The tier aliases (ANTHROPIC_DEFAULT_SONNET_MODEL and friends) are RETIRED: they
-# made a session PRINT `sonnet[1m]` while running `deepseek-v4.1-flash-eco-1214`, and the
-# displayed tier then went stale against modelSettings/autoCompactWindow, which are keyed
-# by the real id (CTL-122, lab-measured 2026-12-14).
+# made a session PRINT `sonnet[1m]` while running a DeepSeek real id, and the displayed
+# tier then went stale against modelSettings/autoCompactWindow, which are keyed by the
+# real id (CTL-122, lab-measured 2026-12-14).
+#
+# The settings file is also where the launcher LEARNS the pinned id: no model id is
+# restated in this script (operator rule 2026-12-25 -- model ids live in config only).
+# A refusal names the pinned id read from the file, or says none is pinned; the other
+# ids the route serves are documented in the Open Design harness guide
+# (mdt-cockpit docs/AI-HARNESSES.md), never hard-coded here.
+settings_model=$("$python_bin" -I - "$settings" <<'READMODEL'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as stream:
+        document = json.load(stream)
+except (OSError, UnicodeError, ValueError):
+    sys.exit(0)
+value = document.get("env", {}).get("ANTHROPIC_MODEL") if isinstance(document, dict) else None
+if isinstance(value, str) and value.strip():
+    print(value)
+READMODEL
+)
+model_hint() {
+  if [[ -n $settings_model ]]; then
+    printf 'claude-od: (%s pins ANTHROPIC_MODEL=%s; other real ids the route serves are in the Open Design harness guide, mdt-cockpit docs/AI-HARNESSES.md)\n' \
+      "$settings" "$settings_model" >&2
+  else
+    printf 'claude-od: (%s sets no env.ANTHROPIC_MODEL; pin the route id there; the ids the route serves are in mdt-cockpit docs/AI-HARNESSES.md)\n' \
+      "$settings" >&2
+  fi
+}
 #
 # A tier word on argv is REFUSED BY NAME here. With the aliases gone it would reach the
 # gateway as a literal Anthropic id and come back as "the selected model may not exist" -
@@ -109,7 +136,7 @@ case $tier_word in
   sonnet*|opus*|haiku*)
     printf 'claude-od: refusing --model %q\n' "$tier_word" >&2
     printf 'claude-od: the tier aliases are retired; this route takes a real model id\n' >&2
-    printf 'claude-od: (deepseek-v4.1-flash-eco-1214, deepseek-v4.1-flash, deepseek-v4-pro, deepseek-v4-flash)\n' >&2
+    model_hint
     printf 'claude-od: a tier word reaches the gateway as an Anthropic id it does not serve\n' >&2
     exit 2
     ;;
@@ -177,23 +204,11 @@ fi
 # HERE by name. ANTHROPIC_MODEL in the caller's environment outranks the settings file, so
 # either one is enough; a real id on --model is checked above and also counts.
 if [[ -z $tier_word ]]; then
-  settings_model=$("$python_bin" -I - "$settings" <<'READMODEL'
-import json, sys
-try:
-    with open(sys.argv[1], encoding="utf-8") as stream:
-        document = json.load(stream)
-except (OSError, UnicodeError, ValueError):
-    sys.exit(0)
-value = document.get("env", {}).get("ANTHROPIC_MODEL") if isinstance(document, dict) else None
-if isinstance(value, str) and value.strip():
-    print(value)
-READMODEL
-)
   if [[ -z ${ANTHROPIC_MODEL-} && -z $settings_model ]]; then
     printf 'claude-od: no model is pinned\n' >&2
     printf 'claude-od: %s has no env.ANTHROPIC_MODEL and the environment sets none\n' "$settings" >&2
     printf 'claude-od: pin a real route id (the tier aliases are retired)\n' >&2
-    printf 'claude-od: (deepseek-v4.1-flash-eco-1214, deepseek-v4.1-flash, deepseek-v4-pro, deepseek-v4-flash)\n' >&2
+    model_hint
     exit 2
   fi
 fi
