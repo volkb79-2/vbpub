@@ -466,4 +466,115 @@ QUEUE_SECOND_FD=
 [[ $pending_exclusive_rc == 0 ]] || fail 'pending exclusive scheduling did not finish cleanly'
 contains "$ROOT/pending-exclusive.out" 'SUMMARY: PASS checks=3 reported=3 killed=3 elapsed_seconds='
 
-echo 'PASS mutation runner: bounded outcomes, per-check limits, assertion-only kills, survivors, result guards, queues and final counts'
+# DEC-011 / CTL-230: mutation scope witnesses.
+# 1. the runner skips a manifest row marked skipped: exact line, own count, not in checks=
+mutation_runner_init "$ROOT/scope-skip" || fail 'valid width 1 was refused for scope-skip case'
+printf 'mutants/scripts/controller/local-only.sh\tscripts/controller/changed.sh\tskipped\n' > "$ROOT/scope-skip/mutation-manifest.tsv"
+{
+  expect_killed local-only env MUTANT_SCRIPT="$ROOT/scope-skip/mutants/scripts/controller/local-only.sh" bash -c 'exit 9'
+  expect_killed in-scope-check bash -c 'exit 3'
+  if mutation_runner_finish; then scope_skip_rc=0; else scope_skip_rc=$?; fi
+} > "$ROOT/scope-skip.out" 2>&1
+[[ $scope_skip_rc == 0 ]] || fail 'a suite with an out-of-scope skip did not PASS'
+contains "$ROOT/scope-skip.out" 'SKIPPED (out of scope: scripts/controller/changed.sh)'
+contains "$ROOT/scope-skip.out" 'SUMMARY: PASS checks=1 reported=1 killed=1 elapsed_seconds='
+contains "$ROOT/scope-skip.out" 'skipped=1'
+not_contains "$ROOT/scope-skip.out" 'KILLED: local-only'
+[[ ! -e $ROOT/scope-skip/mutation-started/local-only ]] || fail 'a skipped check was started'
+
+# 2. mutate-sources.py scope predicate in committed fixture repositories.
+scope_fixture_root=$ROOT/scope-fixture
+mkdir -p "$scope_fixture_root"
+for fixture in main-branch worktree-fixture; do
+  mkdir -p "$scope_fixture_root/$fixture/scripts/controller/tests" "$scope_fixture_root/$fixture/scripts/netcup"
+  cp -a "$SCRIPT_DIR/../." "$scope_fixture_root/$fixture/scripts/controller/"
+  cp -a "$SCRIPT_DIR/../../netcup/runner" "$scope_fixture_root/$fixture/scripts/netcup/runner"
+  git -C "$scope_fixture_root/$fixture" init -q -b main .
+  git -C "$scope_fixture_root/$fixture" config user.email fixture@example.invalid
+  git -C "$scope_fixture_root/$fixture" config user.name fixture
+  git -C "$scope_fixture_root/$fixture" add -A
+  git -C "$scope_fixture_root/$fixture" commit -qm base
+done
+fixture_script=scripts/controller/tests/mutate-sources.py
+# (a) auto on a branch: only the changed file's mutants are in scope.
+git -C "$scope_fixture_root/main-branch" checkout -qb feat
+printf '\n# scope witness\n' >> "$scope_fixture_root/main-branch/scripts/controller/chain-run.sh"
+git -C "$scope_fixture_root/main-branch" commit -qam change
+out=$ROOT/scope-auto
+mkdir -p "$out"
+CONTROLLER_MUTATION_SCOPE=auto python3 "$scope_fixture_root/main-branch/$fixture_script" "$out" > "$ROOT/scope-auto.out" 2>&1 \
+  || fail 'auto scope staging failed'
+grep -q $'\tin-scope$' "$out/mutation-manifest.tsv" || fail 'auto scope selected no mutant'
+contains "$ROOT/scope-auto.out" 'SKIPPED (out of scope: scripts/controller/h-claude-compact.sh)'
+awk -F'\t' -v f='scripts/controller/chain-run.sh' '$2==f && $3!="in-scope"{exit 1}' "$out/mutation-manifest.tsv" \
+  || fail 'auto scope skipped a mutant on the changed file'
+awk -F'\t' -v f='scripts/controller/h-claude-compact.sh' '$2==f && $3=="in-scope"{exit 1}' "$out/mutation-manifest.tsv" \
+  || fail 'auto scope included a mutant on an unchanged file'
+
+# (b) worktree baseline: main advances past the branch point; only the branch diff counts.
+git -C "$scope_fixture_root/worktree-fixture" checkout -qb feat
+printf '\n# branch change\n' >> "$scope_fixture_root/worktree-fixture/scripts/controller/chain-run.sh"
+git -C "$scope_fixture_root/worktree-fixture" commit -qam branch-change
+git -C "$scope_fixture_root/worktree-fixture" checkout -q main
+printf '\n# main-only change\n' >> "$scope_fixture_root/worktree-fixture/scripts/controller/hx.sh"
+git -C "$scope_fixture_root/worktree-fixture" commit -qam main-change
+git -C "$scope_fixture_root/worktree-fixture" worktree add -q "$scope_fixture_root/worktree-fixture-wt" feat
+wt=$scope_fixture_root/worktree-fixture-wt
+out=$ROOT/scope-worktree
+mkdir -p "$out"
+CONTROLLER_MUTATION_SCOPE=auto python3 "$wt/$fixture_script" "$out" > "$ROOT/scope-worktree.out" 2>&1 \
+  || fail 'auto scope staging failed in a worktree'
+# the branch change is in scope; the main-only change is NOT (merge-base baseline).
+awk -F'\t' -v f='scripts/controller/chain-run.sh' '$2==f && $3=="in-scope"{found=1} END{exit !found}' "$out/mutation-manifest.tsv" \
+  || fail 'worktree auto scope missed the branch changed file'
+awk -F'\t' -v f='scripts/controller/hx.sh' '$2==f && $3=="in-scope"{exit 1}' "$out/mutation-manifest.tsv" \
+  || fail 'worktree auto scope used bare main instead of merge-base'
+
+# (c) unscoped staging registers the full manifest set.
+out=$ROOT/scope-all
+mkdir -p "$out"
+python3 "$SCRIPT_DIR/mutate-sources.py" "$out" > "$ROOT/scope-all.out" 2>&1 || fail 'unscoped staging failed'
+[[ $(grep -c $'\tin-scope$' "$out/mutation-manifest.tsv") == $(wc -l < "$out/mutation-manifest.tsv") ]] \
+  || fail 'unscoped manifest has skipped rows'
+[[ $(grep -c '^SKIPPED' "$ROOT/scope-all.out") == 0 ]] || fail 'unscoped staging printed a skip'
+
+# 3. coverage guard RED proof: a changed production file with no mutant fails naming the file.
+guard_fixture=$ROOT/guard-fixture
+mkdir -p "$guard_fixture/scripts/controller/tests" "$guard_fixture/scripts/netcup"
+cp -a "$SCRIPT_DIR/../." "$guard_fixture/scripts/controller/"
+cp -a "$SCRIPT_DIR/../../netcup/runner" "$guard_fixture/scripts/netcup/runner"
+git -C "$guard_fixture" init -q -b main .
+git -C "$guard_fixture" config user.email fixture@example.invalid
+git -C "$guard_fixture" config user.name fixture
+git -C "$guard_fixture" add -A
+git -C "$guard_fixture" commit -qm base
+git -C "$guard_fixture" checkout -qb feat
+printf '\n# no mutant owns this file\n' >> "$guard_fixture/scripts/controller/claude-window.sh"
+git -C "$guard_fixture" commit -qam uncovered
+if CONTROLLER_MUTATION_SCOPE=auto bash "$guard_fixture/scripts/controller/tests/test-suite-coverage.sh" > "$ROOT/guard-red.out" 2>&1; then
+  fail 'coverage guard passed a changed production file with no mutant'
+fi
+contains "$ROOT/guard-red.out" 'changed production file has no mutant: scripts/controller/claude-window.sh'
+
+# manifest row whose source does not resolve fails the guard too (a manifest-salting stub).
+guard_manifest_fixture=$ROOT/guard-manifest-fixture
+mkdir -p "$guard_manifest_fixture/scripts/controller/tests" "$guard_manifest_fixture/scripts/netcup"
+cp -a "$SCRIPT_DIR/../." "$guard_manifest_fixture/scripts/controller/"
+cp -a "$SCRIPT_DIR/../../netcup/runner" "$guard_manifest_fixture/scripts/netcup/runner"
+cat > "$guard_manifest_fixture/scripts/controller/tests/mutate-sources.py" <<'PYEOF'
+#!/usr/bin/env python3
+from pathlib import Path
+import sys
+root = Path(sys.argv[1]).resolve()
+staged = root / "mutants/scripts/controller/fake.sh"
+staged.parent.mkdir(parents=True, exist_ok=True)
+staged.write_text("exit 1\n", encoding="utf-8")
+(root / "mutation-manifest.tsv").write_text(
+    "mutants/scripts/controller/fake.sh\tscripts/controller/does-not-exist.sh\tin-scope\n", encoding="utf-8")
+PYEOF
+if CONTROLLER_MUTATION_SCOPE=all bash "$guard_manifest_fixture/scripts/controller/tests/test-suite-coverage.sh" > "$ROOT/guard-manifest-red.out" 2>&1; then
+  fail 'coverage guard passed a manifest source that does not resolve'
+fi
+contains "$ROOT/guard-manifest-red.out" 'manifest mutant source does not resolve: scripts/controller/does-not-exist.sh'
+
+echo 'PASS mutation runner: bounded outcomes, per-check limits, assertion-only kills, survivors, result guards, queues, final counts and mutation scope'
