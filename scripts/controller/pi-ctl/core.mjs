@@ -387,10 +387,20 @@ export function createController(pi, injected = {}, overrides = {}) {
 			const v = plain(value);
 			return v.startsWith("vbpub-") ? plain(v.slice("vbpub-".length)) : v;
 		};
+		// PLAN_MAIN_NAMES (CTL-213): claude's `resolve_plan_role` (ctx-hooks.py:617) checks these
+		// spellings for BOTH CTX_ROLE and PI_CTL_NAME *before* stripping `vbpub-`, so
+		// `vbpub-main-controller` resolves to `main` there. pi only did the generic strip, which turned
+		// it into `main-controller` -- a role that does not exist -- so the SAME carrier derived two
+		// different roles by harness (clause i's FIRST item). The list is claude's own table, shared.
+		const MAIN_NAMES = new Set(["main", "vbpub-main-controller"]);
 		const override = plain(overrides.name ?? "");
 		if (override) return override;
+		const rawCtx = (env.CTX_ROLE ?? "").trim();
+		if (rawCtx && MAIN_NAMES.has(rawCtx) && isValidName(rawCtx)) return "main";
 		const fromCtx = plain(env.CTX_ROLE);
 		if (fromCtx) return fromCtx;
+		const rawName = (env.PI_CTL_NAME ?? "").trim();
+		if (rawName && MAIN_NAMES.has(rawName) && isValidName(rawName)) return "main";
 		const fromName = stripAlias(env.PI_CTL_NAME);
 		if (fromName) return fromName;
 		// the RECORDED ROLE: <state>/sessions/<id>/role (or CTL_SESSION_DIR/role when exported).
@@ -2170,9 +2180,45 @@ export function createController(pi, injected = {}, overrides = {}) {
 			"Then check reality before acting (git log and worktrees of your scope, running jobs without a .done marker, " +
 				"your runs' .done files, host campaigns, ListAgents), re-arm ONE Monitor, continue, and write your state file " +
 				"at the next boundary.",
+			...readbackPointerLines(),
 			"ORIGINAL GOAL (first prompt, verbatim):",
 			originalGoal(ctx),
 		].join("\n\n");
+	}
+
+	// CTL-214 (clause ii): claude's SessionStart prints `NEWEST READBACK: <path> ...` from the marker
+	// `<state>/hooks/readback-state-<sid>.json` its PreCompact hook wrote; pi printed NOTHING, so a
+	// controller compacted on claude and resumed on pi was never pointed at the readback that already
+	// exists -- the clause-(ii) "resumed on a different harness loses nothing" failure. pi reads the
+	// SAME marker (one content source) and names the newest readback the same way. Claude's rationale
+	// that pi "has no hook to build a file from" is FALSE (core.mjs:2582 has session_before_compact
+	// + automaticCompactionResult); the artifact IS buildable on pi, and this at least consumes claude's.
+	function readbackPointerLines() {
+		const stateRoot = env.CTL_STATE_ROOT && env.CTL_STATE_ROOT.length > 0
+			? env.CTL_STATE_ROOT
+			: pathModule.join(env.REPO_ROOT || process.cwd(), ".controller-state");
+		const sid = env.CTL_SESSION_ID;
+		if (typeof sid !== "string" || sid.length === 0) return [];
+		let markerPath = null;
+		for (const p of [pathModule.join(stateRoot, "hooks", `readback-state-${sid}.json`),
+			pathModule.join(stateRoot, `readback-state-${sid}.json`)]) {
+			try { if (fs.statSync(p).isFile()) { markerPath = p; break; } } catch { /* try next */ }
+		}
+		let newest = null;
+		if (markerPath !== null) {
+			try {
+				const marker = JSON.parse(fs.readFileSync(markerPath, "utf8"));
+				if (marker && marker.ok === true && typeof marker.path === "string") {
+					const candidate = marker.path;
+					try { if (fs.statSync(candidate).isFile()) newest = candidate; } catch { /* absent */ }
+				}
+			} catch { /* unreadable marker: no pointer, like claude */ }
+		}
+		if (newest === null) return [];
+		let size = 0;
+		try { size = fs.statSync(newest).size; } catch { size = 0; }
+		return [`NEWEST READBACK: ${newest} (${size} bytes, about ${Math.max(1, Math.floor(size / 4))} estimated tokens). ` +
+			"Read it IN FULL after the list above."];
 	}
 
 	function primeRulesExcerpt() {
@@ -2211,7 +2257,12 @@ export function createController(pi, injected = {}, overrides = {}) {
 		const goal = originalGoal(ctx);
 		return [
 			"Controller self-compaction readback requirements:",
-			"Keep the session's ORIGINAL GOAL verbatim, byte-for-byte in its text, and preserve every identifier in the IN-FLIGHT list. Include running dispatched work, pending wake-ups, active monitors, open decisions and their identifiers; do not invent identifiers. If an item is uncertain, say so explicitly.",
+			// CTL-214: the IN-FLIGHT enumeration must be the SAME on both harnesses (clause i). claude's
+			// `summariser_note` says "every running job, worktree, host campaign and pending decision"; pi
+			// said "running dispatched work, pending wake-ups, active monitors, open decisions". A controller
+			// compacted on claude was told to preserve worktrees + host campaigns; resumed on pi it was told
+		// nothing about them -- so a clause-(ii) loss on a claude->pi resume. Both name the UNION now.
+			"Keep the session's ORIGINAL GOAL verbatim, byte-for-byte in its text, and preserve every identifier in the IN-FLIGHT list. Include every running job, worktree, host campaign and pending decision, plus running dispatched work, pending wake-ups and active monitors, each with the identifier a later reader needs; do not invent identifiers. If an item is uncertain, say so explicitly.",
 			"IN-FLIGHT LIST: keep each active task or dispatched work item with its current status and identifiers; do not mark work complete unless the session says it is complete.",
 			"ORIGINAL GOAL (verbatim):",
 			goal,

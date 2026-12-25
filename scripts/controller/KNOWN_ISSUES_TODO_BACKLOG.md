@@ -6454,7 +6454,12 @@ compacted and resumed gets the summary requirements but not the claude-style rea
 TOLD to preserve -- and that holds identically on both harnesses (both carry the verbatim original-goal
 + in-flight requirements). The ARTIFACT (a prebuilt markdown file on disk) is a CLAUDE MECHANISM: claude's
 hook can intercept PreCompact and shell out; pi's compaction runs inside the agent loop and has no
-hook to build a file from, only `customInstructions` text. Fabricating a pi-side artifact builder would
+hook to build a file from, only `customInstructions` text. **[CORRECTED 2026-12-25 by CTL-214: THIS
+GROUND IS MEASURED FALSE -- `core.mjs:2582` IS `pi.on("session_before_compact", ...)` returning
+`{ compaction }`, the pre-compaction intercept pi already uses, so the artifact IS buildable on pi. The
+acceptance of the artifact half stands as a SCOPING choice, not as proof it cannot be built; CTL-214
+closes the requirement half (same in-flight list + pi now names the readback) and leaves the full pi
+artifact builder as a follow-up.]** Fabricating a pi-side artifact builder would
 add machinery to close a gap that does not affect the controller CONTRACT. So the artifact is accepted
 as harness-native, and this entry is the record of which half is parity (requirements: both) and which
 is mechanism (file artifact: claude only). The PROSE LEG (`ctl resume-prose <role>`, CTL-193) is the
@@ -6704,3 +6709,44 @@ precedence" in claude ONLY -> RED `"...must be IDENTICAL on both harnesses (CTL-
 test-core 49/49. This is the structural equivalence pin the earlier presence-asserts lacked.
 
 **Related:** CTL-201 (the sentences this pins), the memory lesson `parity-witness-pins-content-not-token`.
+
+---
+## CTL-213 — pi lacked PLAN_MAIN_NAMES: the `vbpub-main-controller` carrier derived `main` on claude, `main-controller` on pi
+**status:** FIXED (2026-12-25) · **sev:** should-fix (latent) · **area:** harness parity · **filed:** 2026-12-25 (re-review a7759c9b) · **fixed:** (this commit)
+
+**Measured.** `ctx-hooks.py:617` `resolve_plan_role` checks `PLAN_MAIN_NAMES` ("main",
+"vbpub-main-controller") for BOTH CTX_ROLE and PI_CTL_NAME BEFORE stripping `vbpub-`. `core.mjs:392`
+had no such check, so `PI_CTL_NAME=vbpub-main-controller` -> claude `role='main'` (serves main/HANDOFF),
+pi `resume-read.sh main-controller` (role does not exist, NO HANDOVER). Same carrier, two roles, by
+harness. LATENT: today's launchers cannot emit it (`pi-ctl-launch.sh:368` refuses a `vbpub-`-prefixed
+role; `ctl new` exports plain CTX_ROLE), but claude's own table deliberately supports the alias.
+
+**FIXED.** pi checks the same `MAIN_NAMES` set for CTX_ROLE and PI_CTL_NAME before the generic strip.
+Witness: `test-core.mjs` derivation test arm (d) -- BOTH carriers "vbpub-main-controller" must derive
+`main`; PROVEN RED on the neutered set (AssertionError naming the CTX_ROLE carrier). test-core 49/49.
+
+---
+## CTL-214 — compaction READBACK not given identically: different in-flight list, and pi never names the readback; CTL-202's rationale was FALSE
+**status:** FIXED (2026-12-25) · **sev:** important · **area:** harness parity · **filed:** 2026-12-25 (re-review a7759c9b) · **fixed:** (this commit)
+
+**Measured.** Requirement (i) names "the compaction readback with its in-flight and original-goal
+requirements". The original-goal half is identical. The IN-FLIGHT half is not: claude `summariser_note`
+(`ctx-hooks.py:1568`) says "every running job, worktree, host campaign and pending decision"; pi
+`compactionInstructions` (`core.mjs:2213`) said "running dispatched work, pending wake-ups, active
+monitors, open decisions". And claude's SessionStart prints `NEWEST READBACK: <path>`; pi's start block
+had NO readback line (0 hits). So a controller compacted on claude was told to preserve worktrees and
+host campaigns; resumed on pi it was told nothing about them, and never pointed at the readback that
+already exists -- a concrete clause-(ii) "resumed on a different harness loses nothing" failure.
+**CTL-202's stated ground -- "pi's compaction runs inside the agent loop and has no hook to build a
+file from" -- is MEASURED FALSE:** `core.mjs:2582` is `pi.on("session_before_compact", ...)` returning
+`{ compaction }` (the pre-compaction intercept pi already uses), so the artifact IS buildable on pi.
+
+**FIXED (both halves).** (a) pi's in-flight enumeration now names the UNION of what either said -- every
+running job, worktree, host campaign and pending decision, plus running dispatched work, pending
+wake-ups and active monitors -- so neither harness loses a category. (b) pi's start block reads claude's
+SAME marker `<state>/hooks/readback-state-<sid>.json` and prints `NEWEST READBACK: <path>` identically.
+Witness: `test-core.mjs` arm (h) -- with a real marker, pi must name that readback path; PROVEN RED
+(`NO READBACK LINE`). test-core 49/49. (The full pi-side artifact BUILDER remains a follow-up, now that
+its stated impossibility is corrected.)
+
+**Related:** CTL-202 (whose rationale this corrects), CTL-211 (the start-block equivalence witness).
