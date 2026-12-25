@@ -1,8 +1,16 @@
 # Synthetic profile for the committed event fixture; replace with verified provider facts.
+# Prices come from the shipped `models.defaults.toml` (DEC-016): the profile references the
+# model id and never repeats a price. `illustrative-deepseek` is not in the table, so this
+# fixture declares its own inline `[model."illustrative-deepseek"]` price table.
 [context]
 min_growth_samples = 5
 recent_requests = 30
 min_reset_samples = 3
+
+[model."illustrative-deepseek"]
+input = 0.30
+output = 1.20
+cache_read = 0.006
 
 [[role_profile]]
 id = "impl-example"
@@ -11,8 +19,5 @@ model = "illustrative-deepseek"
 effort = "high"
 context_window = 320000
 output_reserve = 8000
-fresh = 0.30
-cache_read = 0.006
-output = 1.20
 history_miss_fraction = 0
 compact_hint_percent = 60
