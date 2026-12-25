@@ -6436,3 +6436,36 @@ literal -> `-missing-key-refuses` RED; ignoring the env var -> `-env-wins` RED; 
 
 **Related:** CTL-198 (the lint-gate exit that masked it), CTL-192 (a check that never runs is a check
 that cannot fail).
+
+---
+## CTL-204 — a mutant that cannot fire is a permanent green: the shared-glob mutant globbed the wrong main name
+**status:** FIXED · **sev:** medium · **area:** mutation testing · **filed:** 2026-12-25 (harness-audit) · **fixed:** 723f2d607
+
+**Measured.** The clean suite on `cd065c876` reached the mutation stage (the first time past CTL-203)
+and reported `SURVIVED: ctl-session-main-prime-shared-glob`, then `FAIL: 300 registered checks were not
+started after a survivor was observed`.
+
+**Mechanism.** The mutant reverts main's prime route to
+`sorted(root.glob(f"PROGRAM-*/PRIME-{role}.md"))` — for `role=main` the glob is `PROGRAM-*/PRIME-main.md`.
+But the REAL pre-CTL-188 name is `MAIN_PRIME = "PRIME-main-controller.md"` (`ctl-session.py:51`); only
+the OTHER roles use `PRIME-{role}.md`. The fixture writes `PRIME-main-controller.md`, so the mutant's
+glob matched NO file and returned `[]` — behaviourally identical to the correct empty own-prime. The
+mutant could not change behaviour, so no arm could kill it.
+
+**Reproduction.** Stage the mutants (`python3 tests/mutate-sources.py <ROOT>`), then run the mutant's
+`expect_killed` command directly (`env CTL_SESSION_SCRIPT=…/ctl-session-main-prime-shared-glob/ctl-session.py
+bash tests/test-ctl-session.sh`): it exits 0 (PASSES). Correcting the glob to
+`PROGRAM-*/PRIME-main-controller.md` makes the same command exit 1 — killed on CTL-188(b), CTL-188(b2),
+CTL-186(b).
+
+**Why it was invisible.** PRE-EXISTING (wrong glob + fixture name both present at `4bbd8e2c8~1`), and
+MASKED one layer deeper: the `eea8a8905` suite died at test-config-centralized (CTL-203) after 1096 lines
+and never reached the mutation stage. One red suite was stacked behind another. A green `killed=669` was
+never actually measured for this mutant; it survived every time the lane ran.
+
+**Fix.** `ctl_session_after` globs the real main name. The rule: a mutant whose mutation cannot change a
+byte of behaviour is a permanent green (like the CTL-192 dead-mutant class), NOT a witness. A survivor is
+the runner telling you the mutant OR the arm is wrong — never assume the arm.
+
+**Related:** CTL-192 (unjudged mutants), CTL-203 (the check this was stacked behind), CTL-203's rule (a
+gate that never runs certifies nothing).
