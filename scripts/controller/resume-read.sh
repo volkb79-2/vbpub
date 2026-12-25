@@ -377,7 +377,7 @@ state_body_direction() {
   # whole within cap is the same either way, and the standing-block carve-out still wins).
   local dated_count
   dated_count=$(printf '%s\n' "$stamps" | awk 'NF && $0 != "-" { n++ } END { print n+0 }')
-  if [[ $last == $first && $dated_count -ge 2 ]]; then
+  if [[ $last == "$first" && $dated_count -ge 2 ]]; then
     (( standing )) && { printf 'standing'; return; }
     printf 'tail'
     return
