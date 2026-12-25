@@ -1,0 +1,115 @@
+# nginx-mariadb — a generic hardened nginx + PHP-FPM + MariaDB stack for tls-edge
+
+A standalone CIU root serving a hardened **nginx** front end, a **PHP-FPM**
+application and a private **MariaDB** database, published only through the
+host-side `tls-edge` (Traefik). It is a consumer example and a starting point:
+the domain set, the webroot content and the database passwords are supplied by
+the operator and are never committed.
+
+- **Public**: only `web` (nginx) joins the external `ingress_public` network and
+  carries Traefik labels. The edge terminates TLS and routes the configured host
+  names to nginx on container port 8080.
+- **Private**: MariaDB is reachable only on the stack's internal (`internal:
+  true`) Docker network. It publishes no host port and never joins the ingress
+  network. PHP-FPM is reachable only from nginx on the same private network.
+- **Hardening**: the web, php and job containers run non-root with
+  `cap_drop: ALL` and `no-new-privileges`, read-only root filesystems and small
+  tmpfs mounts; the database drops all capabilities except the five its entrypoint
+  needs. Only the two database passwords exist as secrets, generated once by CIU
+  into the ignored `.ciu/secrets` store and consumed through `/run/secrets/*`.
+- **Images**: the nginx, mariadb and php-fpm pins come from
+  `versions/oci-images.json`, written by `cmru versions resolve` with the
+  14-day age window; the PHP image is built from `php/Dockerfile` (the official
+  image does not bundle `pdo_mysql`).
+
+## Quick start
+
+Prerequisites: a running `tls-edge` owning the `ingress_public` network, the
+domains' DNS pointing at this host, and `ciu` on `PATH` (or
+`NGINX_MARIADB_CIU=/path/to/ciu`). Work from this directory.
+
+```sh
+ciu env generate                     # once per checkout: writes ignored ciu.env
+./bootstrap.sh init                  # private bring-up; builds the local php image
+./bootstrap.sh configure --domain a.example --domain www.a.example
+./bootstrap.sh status
+```
+
+`configure` validates the domain set as bare DNS names (the first one is the
+canonical domain the page lists), runs CIU mode `configure` with **no edge
+surface**, waits for the seed job's receipt, records the applied set under
+`.ciu/nginx-mariadb/run/domains.env`, and only then publishes with a normal
+`ciu up` whose router rule covers exactly that set. `./bootstrap.sh up` re-ups
+with the recorded set; it refuses if the last configure receipt is not `ok`.
+
+A bare `ciu up --dir .` publishes the fallback host `nginx-mariadb.<PUBLIC_FQDN>`
+only (no configured set).
+
+## Webroot: where content goes
+
+CIU creates the webroot hostdir `.` as `vol-web-html` beside this file
+(`vol-<service>-<purpose>`; mounted at `/usr/share/nginx/html` for nginx and
+`/var/www/html` for PHP, read-only) and owns it as `CONTAINER_UID:DOCKER_GID`
+(mode 0775). Its absolute host path is what the compose template emits
+(no path is hardcoded).
+
+**To serve your own site, put the files in `vol-web-html/`** — `index.php` and
+`index.html` are served by nginx, `index.php` runs through PHP-FPM. The
+`configure` step seeds a demo page (`index.php` + `site-config.json`) and a
+demo table there; the page mirrors the request's `Host` header and reads the
+demo rows when you click "Read demo rows". Removing `index.php` and adding your
+own content replaces it. Content changes need no restart.
+
+The webroot directory is gitignored (`vol-*/`).
+
+## Modes
+
+| Mode | What it renders | Public? |
+|---|---|---|
+| `init` | base stack + `ciu.compose.init.yml.j2` receipt job (db user connect proof) | no |
+| `configure` | base stack + `ciu.compose.configure.yml.j2` seed job (demo table + page) | no |
+| `normal` | base stack only, edge labels and `ingress_public` | yes |
+
+Modes come from `ciu.global.defaults.toml.j2` (`[deploy.modes.*]`); the base
+template branches on `ciu.mode.name`, so `init`/`configure` carry no label and
+no ingress network (Compose cannot unpublish from an overlay — the mode decides
+the block).
+
+## Secrets
+
+`db_password` and `db_root_password` are `GEN_LOCAL` secrets materialized once
+by CIU at `.ciu/secrets/nginx_mariadb/*` (mode 0440). MariaDB reads them through
+`MARIADB_PASSWORD_FILE` / `MARIADB_ROOT_PASSWORD_FILE` and the PHP page and jobs
+through `/run/secrets/*`; the values never enter a container environment. To
+rotate, remove the two files and re-create the stack (`ciu clean`, then `init`
+and `configure` again) — the database volume keeps the old credentials.
+
+## Verified externally (how to check)
+
+```sh
+curl -fsS https://<domain>/ | grep -o '<title>.*</title>'
+curl -fsS 'https://<domain>/?read=demo' | grep -c '<tr>'
+docker ps --filter name=nginx-mariadb-          # db has no published port
+```
+
+## Files
+
+| Path | Role |
+|---|---|
+| `ciu.global.defaults.toml.j2` | root marker: deploy identity, modes, governance, standalone root |
+| `ciu.defaults.toml.j2` | stack config: image pins, ports, limits, secrets, hostdir, configfile |
+| `ciu.compose.yml.j2` | base compose: db, php, web (mode-aware edge surface) |
+| `ciu.compose.init.yml.j2` / `ciu.compose.configure.yml.j2` | one-shot overlay jobs |
+| `templates/nginx-site.conf.j2` | rendered nginx server config (configfile S5.3a) |
+| `templates/site-index.php` | the demo page installed into the webroot |
+| `hooks/validate_public_host.py` | `pre_compose` hook: refuses invalid public hosts |
+| `hooks/domain_set.py` | host-side `--domain` validation for `configure` |
+| `hooks/db_common.sh`, `hooks/init_db.sh`, `hooks/configure_site.sh` | the one-shot jobs |
+| `php/Dockerfile` | php-fpm base (cmru pin) + `pdo_mysql` |
+| `bootstrap.sh`, `bootstrap.env` | operator wrapper: `init`, `configure`, `up`, `status` |
+| `cmru.toml`, `versions/oci-images.json` | version targets and the resolved pins |
+| `tests/test_project.py` | offline render/contract guards |
+
+## Not included yet
+
+The `get.py` installer and release bundle publication are deferred.

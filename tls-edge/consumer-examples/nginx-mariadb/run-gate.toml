@@ -1,0 +1,16 @@
+# Offline project validation for the nginx-mariadb consumer example: its own
+# render/contract tests, run in tester-unified with no Docker and no network.
+# The lane installs ciu from the worktree (the estate's in-repo consumer rule)
+# and generates an offline CIU identity for a throwaway copy of the root, so
+# the tests read the templates exactly as `ciu up` would render them.
+schema_version = 1
+
+[lanes.suite]
+kind = "command"
+environment = "tester-unified"
+argv = [
+    "bash", "-c",
+    "cd {worktree}/tls-edge/consumer-examples/nginx-mariadb && export PYTHONPATH={worktree}/ciu/src && \"$TESTER_VENV/bin/python\" -m pip install --no-deps -q -e {worktree}/ciu && \"$TESTER_VENV/bin/python\" -m pytest tests -q -p no:cacheprovider",
+]
+budget = "5m"
+stall_timeout = "5m"

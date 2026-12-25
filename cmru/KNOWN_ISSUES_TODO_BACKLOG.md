@@ -14,6 +14,7 @@
 
 | ID | Status | Fix commit |
 | --- | --- | --- |
+| KI-258 | OPEN (filed 2026-12-25 by the nginx-mariadb consumer while declaring major-line `[versions.targets."oci.*"]` constraints): a constraint such as `>=8.5.0,<9.0.0-0` tracks its own line forever and never surfaces that a NEWER major line exists upstream. `cmru versions preview`/`resolve` chooses the highest age-eligible version WITHIN the constraint and stays silent about an upstream major outside it (`oci.php-fpm` declared `>=8.5.0,<9.0.0-0` resolves 8.5.12 while 8.6.x was visible in the registry listing). A consumer declaring the "current major line" therefore never learns the line moved. Requested: an INFO (not an error) on `preview`/`resolve` naming a newer major (or any newer compatible-line) version observed upstream outside the constraint, with the declared constraint — same channel as the existing age-window warnings. The declaration stays a constraint; the report is the nudge | — |
 | KI-254 | OPEN (filed 2026-12-22 by the cmru controller after a peer hit it): a READ-ONLY `cmru release --dry-run` takes the EXCLUSIVE release lock and refuses with "Another cmru release transaction is already running", so a precondition probe cannot run while any release is live. `cmru/src/cmru/cli.py:7871` opens `release_lock` unconditionally and the `if not vargs.dry_run:` guard is INSIDE that block (~:7845), while `transaction.py:449-465` takes `LOCK_EX|LOCK_NB`. The lock exists to serialize MUTATING transactions and a dry-run race nothing it protects. Remedy: move the planning path above `release_lock` (minimal), or use `LOCK_SH` for dry-run (weak -- still blocked by a live LOCK_EX). Not fixed here: attempt 6 was in flight; fix paired with KI-253's follow-up, both `cmru/src` and both owe an R2) | — |
 | KI-253 | **HALF FIXED at `ae320a297`** (config half; structural half OPEN). Filed 2026-12-22 from 8.2.2 attempt 5: cmru's `runner.no_progress_timeout_seconds` killed a HEALTHY assay lane at 1800 s of console silence at 86-92% CPU. assay captures the lane with `stdout=subprocess.PIPE` (`assay/runner.py:451`) so its output never reaches the watchdog, and `--progress-heartbeat` is "a pure time-based tick" (`assay/cli.py:721`) that reads identically over a DEAD child; the `progress_paths` seam exists and is passed empty (`runner.py:493`). FIXED HALF: `[steps.run-tests] no_progress_timeout_seconds = 3300` in cmru.toml (config only, `cmru/src` untouched) -- **8.2.2 then shipped 5/5 lanes PASS**. PROOF: attempt 6's baseline finished at **1187 s** vs attempt 5 dying at 1800 s mid-baseline, so the old bound sat under a healthy 19.8-min run. STILL OPEN: make the watchdog see real progress. Falsified en route: pytest does NOT buffer under a non-TTY pipe (679 B at 1.0 s) | `ae320a297` |
 | KI-245 | FIXED IN THIS BRANCH (filed 2026-12-16 from the same campaign's attempt 3: both local shards ended `shard_outcome=failed` with FOUR surviving mutants, all in `cmru/src/cmru/rollout.py` — `:71 boolop-swap And->Or`, `:124 boolop-swap Or->And`, `:158 compare-swap NotEq->Eq`, `:257 boolop-swap Or->And`. Each escaped for a structural reason a naive replacement test would repeat: a precedence flip `(A and B) or C` whose existing negative controls all falsify the third term; a `or`->`and` chain that only refuses when all three faults coincide AND whose only passing test is satisfied by a downstream guard; an inverted skip whose existing assertion is identical down both branches; and an f-string swap where only the message's second line was ever matched. `cmru/tests/test_rollout_operator_pins.py` pins all nine cases by calling the seam directly, and every mutant was applied in place and measured to fail its pins. Detail section has the per-site escape analysis) | `fcfa409e8` |
@@ -6314,3 +6315,39 @@ the build step. Positive control: today's `cmru build` fails with exit 3 at `run
 **Operator-facing consequence.** Until this lands, "build a dev wheel and deploy it" — the operator's
 own ask that CTL-158 targets — has no documented command that completes; the wheel must be built with
 `cmru handler wheel-build` by hand.
+
+## KI-258 - a major-line `versions.targets."oci.*"` constraint hides newer upstream major lines
+
+**Status:** OPEN (enhancement / info report). Filed 2026-12-25 by the nginx-mariadb consumer while
+declaring the current major line as a cmru constraint.
+
+**SYMPTOM.** A constraint naming the current major line (`>=8.5.0,<9.0.0-0`) tracks that line
+forever. `cmru versions preview`/`resolve` picks the highest age-eligible version WITHIN the
+constraint and emits nothing about a newer upstream major outside it. On 2026-12-25 the PHP target
+`oci.php-fpm` (`>=8.5.0,<9.0.0-0`, image `docker.io/library/php`, tag `{version}-fpm-alpine`)
+resolved `8.5.12`; the registry listing cmru itself scanned carried 8.6.0/8.6.1 as well (inside the
+14-day age window that day, so not eligible yet, but a future 8.6.x would never be selected either).
+The consumer who wrote the constraint to mean "the current major line" is never told the line moved.
+
+**WHY IT MATTERS.** The operator rule (2026-12-25) is: declare the major line, let cmru choose the
+version, do not hand-search Docker Hub. With no upstream-major report a line declared once stays
+silent on later lines — a project can sit a major behind without any signal from the tool that owns
+version selection.
+
+**REQUESTED BEHAVIOUR.** When a target's constraint is a range on a major line and the registry
+listing shows a newer stable version outside the constraint (a higher major, or a higher minor past
+the declared ceiling), `cmru versions preview` and `resolve` emit an INFO-level note naming that
+version and the declared constraint — alongside the existing age-window warnings, on stderr/console
+and in the JSON report. It is a NUDGE, not a failure: the resolved version and exit status stay as
+they are (the declaration is a constraint; the report only says a newer line exists).
+`--quiet` suppresses it like other INFO; an age-ineligible newer version is reported as
+"visible, not yet eligible" so the operator race against the 14-day window is visible rather than
+silent.
+
+**ACCEPTANCE.** A target constrained `>=8.5.0,<9.0.0-0` whose registry listing carries an eligible
+8.6.x resolves 8.5.x unchanged AND prints/exposes the 8.6.x note with the constraint; the same with
+an age-ineligible 8.6.x says so; a target already on the newest major emits no note; no existing
+exit code changes.
+
+**NOT FIXED HERE.** `cmru/src` is untouched by the nginx-mariadb consumer (the product change is
+cmru's own, with code + tests + spec/docs in lockstep).

@@ -65,7 +65,7 @@ registry = ["ghcr.io"]
 # CMRU requires cli-extended at runtime and a published Run-Gate release for its gate.
 # Run-Gate's full R2 qualification requires the released CGProfile observer.
 # project_order must be a topological order of every level; the preflight enforces it.
-project_order = ["cli-extended", "augeaswrap", "tnt", "cgprofile", "run-gate-project", "cmru", "ciu", "assay", "fleetd", "topos", "nyxloom", "pwmcp", "iobench", "vmscreen", "vm-lab", "rigor-record", "test-policy", "agctl", "tls-edge", "iogovmon", "mdt-cockpit", "mdt-vsc-companion", "tester-base", "tester-unified", "tester-unified-go", "tester-unified-rust", "hostobs", "wordpress-salvage", "wp-aio"]
+project_order = ["cli-extended", "augeaswrap", "tnt", "cgprofile", "run-gate-project", "cmru", "ciu", "assay", "fleetd", "topos", "nyxloom", "pwmcp", "iobench", "vmscreen", "vm-lab", "rigor-record", "test-policy", "agctl", "tls-edge", "iogovmon", "mdt-cockpit", "mdt-vsc-companion", "tester-base", "tester-unified", "tester-unified-go", "tester-unified-rust", "hostobs", "wordpress-salvage", "wp-aio", "nginx-mariadb"]
 default_steps = ["run-tests", "build", "push"]
 execution_mode = "project-first"
 # Repository credentials live in gitignored root cmru.secret.toml. A project may
@@ -395,3 +395,12 @@ depends_on = ["cli-extended"]
 [orchestration.project.wp-aio]
 config = "wp-aio/cmru.toml"
 depends_on = ["cli-extended", "ciu"]
+
+# Generic hardened nginx + PHP-FPM + MariaDB consumer stack behind tls-edge,
+# registered so `cmru versions resolve nginx-mariadb` can maintain its image
+# version/digest record. The bundle + get.py installer is deferred (operator
+# 2026-12-25), so its build/push steps are placeholders; it declares no
+# first-party artifact edge yet (that arrives with the bundle).
+[orchestration.project.nginx-mariadb]
+config = "tls-edge/consumer-examples/nginx-mariadb/cmru.toml"
+depends_on = []

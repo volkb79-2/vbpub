@@ -1,0 +1,50 @@
+# CIU-249 mode `init`: private bring-up proof, merged as a Compose overlay on
+# top of the base render (`ciu up --mode init`).
+#
+# The base render in `init` carries no traefik label and no ingress network, so
+# nothing is public while the database initializes. The only thing here is the
+# receipt job: it proves the APPLICATION user can connect to the database over
+# the private network. It intentionally runs the mariadb image (not the built
+# php image): CIU-117 instance-scopes project-built images in the BASE render
+# only, so a mode overlay must never name the built image.
+{% set physical_root = env.PHYSICAL_REPO_ROOT if (env.PHYSICAL_REPO_ROOT is defined and env.PHYSICAL_REPO_ROOT) else env.REPO_ROOT %}
+{% set state_dir = physical_root ~ '/.ciu/nginx-mariadb/run' %}
+services:
+  db-init:
+    image: {{ nginx_mariadb.db.image }}
+    container_name: {{ nginx_mariadb.container_prefix }}-db-init
+    hostname: {{ nginx_mariadb.container_prefix }}-db-init
+    restart: "no"
+    user: "{{ auto_generated.uid }}:{{ auto_generated.docker_gid }}"
+    entrypoint: ["/bin/sh", "/nginx-mariadb/hooks/init_db.sh"]
+    depends_on:
+      db:
+        condition: service_healthy
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16M,mode=1777,noexec
+    environment:
+      DB_HOST: db
+      DB_PORT: "3306"
+      DB_NAME: {{ nginx_mariadb.db_name }}
+      DB_USER: {{ nginx_mariadb.db_user }}
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      NGINX_MARIADB_STATE_DIR: "/nginx-mariadb-state"
+    secrets:
+      - db_password
+    volumes:
+      - "{{ physical_root }}/hooks:/nginx-mariadb/hooks:ro"
+      - "{{ state_dir }}:/nginx-mariadb-state"
+    networks:
+      - private
+    mem_limit: {{ nginx_mariadb.job.mem_limit }}
+    memswap_limit: {{ nginx_mariadb.job.mem_swap_limit }}
+    cpus: {{ nginx_mariadb.job.cpus }}
+    logging:
+      driver: json-file
+      options:
+        max-size: "{{ nginx_mariadb.logging.max_size }}"
+        max-file: "{{ nginx_mariadb.logging.max_file }}"
