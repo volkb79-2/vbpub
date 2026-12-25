@@ -6402,3 +6402,37 @@ pi-mechanism difference. The intent's wording is literal; a reader must know whi
 which half is harness-native.
 
 **Related:** CTL-193 (`ctl resume-prose`), F7 review finding.
+
+---
+## CTL-203 — a config default hid behind the lint gate: `CTL_EXTRACT_BIN` was inline and every suite certified a tree it never reached
+**status:** FIXED · **sev:** medium · **area:** controller config / suite integrity · **filed:** 2026-12-25 (harness-audit) · **fixed:** cd065c876
+
+**Measured.** The suite on `eea8a8905` exited 1 at the last-but-one check:
+`FAIL config-centralized: 1 finding(s) … ctl-resume-prose.py:45: CTL_EXTRACT_BIN nyxloom-harness`.
+That is `EXTRACT = os.environ.get("CTL_EXTRACT_BIN", "nyxloom-harness")` — an env-name default with
+a literal fallback, which `test-config-centralized.sh` classifies as configuration that belongs in
+`.env.controller`. It shipped WITH the verb in `2a3cde046` (CTL-193).
+
+**Why it was silent for so long (the CTL-198 lesion, measured).** `run-suite.sh` listed
+`ctl-resume-prose.py` in its SHELL `bash -n` array. `bash -n` on a `.py` dies "syntax error near
+token `(`", and the array's `|| exit $?` ended the suite at the LINT GATE with ZERO tests. So
+`test-config-centralized.sh` — which runs near the end — NEVER EXECUTED while that listing stood.
+Every green suite before `4bbd8e2c8` (the CTL-198 fix that moved the file to the `ast.parse` loop)
+certified a tree whose config check it never reached. This is the gate-green-does-not-transfer
+class at the suite level: a lint exit is not a test verdict, and it hid a REAL finding behind it.
+
+**Fix (cd065c876).** Move the default to `.env.controller` (`CTL_EXTRACT_BIN=nyxloom-harness`) and
+read it in-code via `resolve_extract()`: a real environment variable WINS, else the committed file,
+else a REFUSAL naming the file — never a literal. This is the operator's 2026-12-05 rule ("NO script
+invents a default of its own") applied as the ctl-compact `read_caps` / ctl-decisions
+`read_decision_cap` pattern. `ctl` execs `.py` backends without loading `.env.controller`, so the
+verb reads the file itself.
+
+**Witness** (`test-ctl-resume-prose.py`, three directions): `extract-from-config` (file supplies
+`nyxloom-harness`), `extract-env-wins` (a real `CTL_EXTRACT_BIN` overrides it), `extract-missing-key-refuses`
+(a keyless defaults file REFUSES, not guesses). PROVEN to discriminate: reverting to the inline
+literal -> `-missing-key-refuses` RED; ignoring the env var -> `-env-wins` RED; a wrong file value ->
+`-from-config` RED + 11 downstream serve arms.
+
+**Related:** CTL-198 (the lint-gate exit that masked it), CTL-192 (a check that never runs is a check
+that cannot fail).
