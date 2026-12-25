@@ -6341,8 +6341,8 @@ exists.
 **Related:** CTL-163 (the carrier), parity part 5 (`165adbb67`).
 
 ---
-## CTL-200 — the handover resolves through THREE gates, not one; `main` is the outlier and a topic dir with HANDOFF-no-STATE diverges
-**status:** open · **sev:** medium · **area:** harness parity · **filed:** 2026-12-25 (harness-audit), re-measured 2026-12-25 (sharper)
+## CTL-200 — the handover resolved through THREE gates; now ONE (role-keyed) -- FIXED, harness switch loses nothing
+**status:** FIXED · **sev:** medium · **area:** harness parity · **filed:** 2026-12-25 (harness-audit) · **fixed:** 694f8ad3e
 
 **Measured (all three consumers, live tree 2026-12-25).** A role's session directory is chosen by a
 DIFFERENT predicate in three places:
@@ -6380,6 +6380,8 @@ reader `session_dir` land on ONE path each.
 need a single witness-first change (the goal demands the cross-harness test, not a byte patch), and the
 reader's TOPIC gate interacts with STATE/DECISIONS migration (a judgement call). Filed with the exact
 measurement so the operator/next session does it as ONE change with the three-consumer witness.
+
+**RESOLVED (694f8ad3e).** The two resolvers that diverged from the writer/reader key were made role-keyed like the writer (`ctl-compact session_dirs`) and reader (`resume-read session_dir`): claude's `candidate.name == session_id` gate removed, pi's sid-naming replaced by an index read (role row), both honouring `CTL_SESSION_DIR` first. MEASURED live violation: on a HARNESS SWITCH (sid != registered dir name) both fell to the absent `<role>/HANDOFF.md`; now both land on the registered dir. Witnesses that FAIL on the old code: pi test-core (role-row neutered -> RED 48/1), claude test-pi-prime-parity (sid-gate restored -> RED). The reader's TOPIC `base` gate on STATE.md remains (correct for the STATE/DECISIONS slice); it diverges from a HANDOFF slice only for a topic dir with STATE=Y HANDOFF=N, a shape that does not exist today and is now consistent with the role-keyed HANDOFF rule.
 
 **Related:** CTL-188/F2 (`fe092d2ff` aligned the behaviour; this closes the structural three-gate gap),
 CTL-201 (start-context asymmetry).
