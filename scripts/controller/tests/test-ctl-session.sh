@@ -224,17 +224,33 @@ done
 
 [[ $fail -eq 0 ]] || exit 1
 
-# --- 13. CTL_SESSION_DIR IS HONOURED (pi panes have no index row; the reader honours it) -------
+# --- 13. CTL_SESSION_DIR IS HONOURED ONLY WHEN IT IS THE ROLE'S REGISTERED ROW (CTL-206, 4th consumer) --
+# The report used to honour the export UNCONDITIONALLY, citing "the reader honours it before the index".
+# CTL-205/206 made the READER refuse an export that is not one of the role's own `sessions/index.tsv`
+# rows, because `pi-ctl-launch.sh:340` exports a fresh UNREGISTERED `sessions/<id>` on every pi pane.
+# Two arms, because each fails on a different wrong implementation: (a) the export IS the role's
+# registered row -> honoured, named CTL_SESSION_DIR; (b) the export is NOT registered -> refused, the
+# role's own directory wins -- the exact case the old unconditional honour got wrong (measured on a
+# fixture: reader opened `sessions/reg-5678/HANDOFF.md` #3 while the report said `state_base=ext-1234`).
 R=$(root)
-mkdir -p "$R/alpha" "$R/sessions/pi-dir"
+mkdir -p "$R/alpha" "$R/sessions/pi-row" "$R/sessions/stray-export"
 printf 'a\n' > "$R/alpha/STATE.md"
-printf 'pi state\n' > "$R/sessions/pi-dir/STATE.md"
-out=$(CTL_SESSION_DIR="$R/sessions/pi-dir" env -u CTX_ROLE -u PI_CTL_NAME \
+printf 'pi state\n' > "$R/sessions/pi-row/STATE.md"
+printf 'stray\n' > "$R/sessions/stray-export/STATE.md"
+printf 'alpha\tpi-row\n' > "$R/sessions/index.tsv"
+out=$(CTL_SESSION_DIR="$R/sessions/pi-row" env -u CTX_ROLE -u PI_CTL_NAME \
   python3 "$UNDER_TEST" --state-dir "$R" --role alpha 2>&1)
-if contains "$out" "$R/sessions/pi-dir" && contains "$out" "CTL_SESSION_DIR"; then
-  ok "CTL_SESSION_DIR is the base (the reader honours it before the index)"
+if contains "$out" "$R/sessions/pi-row" && contains "$out" "CTL_SESSION_DIR"; then
+  ok "CTL_SESSION_DIR is the base when it IS the role's registered index row (CTL-206)"
 else
-  no "CTL_SESSION_DIR was not honoured: $out"
+  no "a registered CTL_SESSION_DIR was not honoured: $out"
+fi
+out=$(CTL_SESSION_DIR="$R/sessions/stray-export" env -u CTX_ROLE -u PI_CTL_NAME \
+  python3 "$UNDER_TEST" --state-dir "$R" --role alpha 2>&1)
+if contains "$out" "$R/alpha" && ! contains "$out" "$R/sessions/stray-export"; then
+  ok "an UNREGISTERED CTL_SESSION_DIR is refused; the role's own dir wins (CTL-206, as the reader does)"
+else
+  no "an unregistered CTL_SESSION_DIR was honoured (the reader would refuse it): $out"
 fi
 rm -rf -- "$R" 2>/dev/null
 

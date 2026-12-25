@@ -6421,6 +6421,18 @@ UI affordances, which cannot be:
   `STATE files win` in the rendered `ro.out` (removing the ROLE_RULE prose line -> RED "missing:
   resume-prose <role>"). test-core 49/49, ctx-hooks PASS, parity PASS.
 
+**SECOND GAP (found by the fresh review of the arc, 2026-12-25 — the first fix's own witnesses could
+not catch it).** The first CTL-201 commit closed the VERB asymmetry (both now NAME the prose leg) but not
+the CONSTRAINT-content asymmetry: claude's line said the prose is SUPPLEMENTARY — "the STATE files win,
+and where prose and state DISAGREE that disagreement is the finding to report" — while pi's named the
+verb and ONLY "if it REFUSES … skip it". A pi controller could therefore treat the prose as authoritative
+where a claude one would not: the SAME contract, different guidance by harness, which is exactly clause
+(i). **FIXED:** `core.mjs:initialContextBlock` now carries the identical constraints; `test-core.mjs` adds
+three assertions (`supplementary to the slices, never a replacement` / `STATE files win` /
+`DISAGREE…is the finding`) that go RED if any sentence is dropped. Lesson: asserting the VERB is named on
+both sides does not assert both are told the SAME thing about it — pin the CONTENT, not just the token.
+**fixed:** (this commit — hash cited in HANDOFF; the pi constraint witness is the authority).
+
 **Related:** CTL-198's neighbour class; the F6 review finding.
 
 ---
@@ -6571,6 +6583,18 @@ branch was removed). Witnesses, each PROVEN to go RED on the old code: pi `test-
 (`CTL_SESSION_DIR=<foreign>` that holds a HANDOFF -> `ownerOf` neutered -> RED, names the foreign file);
 claude + reader in `test-pi-prime-parity.sh` arm 6b (neuter `dir_belongs_to_role`/`_owns` -> both name
 `foreignh/HANDOFF.md` #9; real code -> `regdir/HANDOFF.md` #7). test-core 49/49, parity PASS.
+
+**FOURTH CONSUMER (found by the fresh review of the arc, 2026-12-25 — the CTL-206 commit fixed three).**
+`ctl-session.py:resolve()` honoured `CTL_SESSION_DIR` UNCONDITIONALLY (the old CTL-170 rule), bolted
+on top of `role_base` (which does NOT honour the export). MEASURED on a real fixture: an UNREGISTERED
+`sessions/ext-1234` export made `resume-read.sh` open the role's REGISTERED `sessions/reg-5678/HANDOFF.md`
+#3 while `ctl-session.py --json` reported `state_base=.../sessions/ext-1234` — the report named a
+foreign base the reader refuses, i.e. the CTL-206 leak alive in the one consumer the commit missed.
+Its own stale witness (`test-ctl-session.sh` test 13, "the reader honours it before the index") PINNED
+the wrong behaviour and its rationale went false at CTL-205. **FIXED:** the override now honours the
+export only when it IS the role's registered `sessions/index.tsv` row (the SAME predicate as `_owns`).
+The witness is REWRITTEN into two arms — (a) registered export -> honoured; (b) UNREGISTERED export ->
+refused, role dir wins — and arm (b) is PROVEN RED on the old unconditional code. ctl-session 28/28.
 
 ---
 ## CTL-207 — pi and claude disagree when the registered HANDOFF has NO '## RESUME HERE #N' block
