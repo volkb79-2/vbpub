@@ -43,6 +43,9 @@ _DOMAIN_LITERAL = re.compile(
     r"(?<![A-Za-z0-9.-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:de|com|net|org|io|test|example)\b"
 )
 _ALLOWED_DOMAIN_SUFFIXES = (".example", ".test")
+# Image-registry host names, not site identities: `docker.io/library/nginx` is
+# an image reference the versions record names, never a domain this stack serves.
+_REGISTRY_HOSTS = frozenset({"docker.io"})
 
 
 def _is_credential_name(name: str) -> bool:
@@ -84,6 +87,8 @@ def test_no_committed_domain():
         for match in _DOMAIN_LITERAL.finditer(path.read_text(encoding="utf-8")):
             token = match.group(0).rstrip(".")
             if token.lower().endswith(_ALLOWED_DOMAIN_SUFFIXES):
+                continue
+            if token.lower() in _REGISTRY_HOSTS:
                 continue
             findings.append(f"{path.name}:{token}")
     assert findings == [], "a concrete domain is committed: " + ", ".join(findings)
