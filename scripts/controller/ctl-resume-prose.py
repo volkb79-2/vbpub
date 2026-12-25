@@ -42,7 +42,17 @@ STATE_ROOT = Path(os.environ.get("CTL_STATE_ROOT") or (Path.cwd() / ".controller
 INDEX = STATE_ROOT / "sessions" / "index.tsv"
 PI_STORE = Path(os.environ.get("PI_CTL_SESSION_DIR") or (Path.home() / ".pi/agent/sessions"))
 CLAUDE_STORE = Path.home() / ".claude/projects"
-EXTRACT = os.environ.get("CTL_EXTRACT_BIN", "nyxloom-harness")
+# The extract executable is CONFIGURATION, not a literal here: its default lives in
+# `.env.controller` (`CTL_EXTRACT_BIN=nyxloom-harness`), because a literal in this file is a
+# SECOND home for a config value and `tests/test-config-centralized.sh` fails on it (the operator
+# directive, 2026-12-05: "ALL config needs to be externalized and centralized ... NO script
+# invents a default of its own"). `ctl` runs this backend through `exec python3` and does NOT
+# load `.env.controller` into the environment for it, so the key is read from the committed
+# defaults directly -- the same rule ctl-compact's `read_caps` and ctl-decisions'
+# `read_decision_cap` use. A real environment variable still WINS (that is how a host overrides
+# a key), so an explicit caller setting is always honoured.
+DEFAULTS = Path(__file__).resolve().parent / ".env.controller"
+EXTRACT_KEY = "CTL_EXTRACT_BIN"
 
 # A bounded default: the operator asked for "a few kb", and 1000 words measured ~3.5 KB
 # region on this harness. Overridable, because the right size depends on how much the
@@ -61,6 +71,32 @@ def _fail(message: str, remedy: str) -> int:
     print(f"ctl resume-prose: {message}", file=sys.stderr)
     print(f"  remedy: {remedy}", file=sys.stderr)
     return 2
+
+
+def resolve_extract() -> str:
+    """The extract executable: a real env var, else the committed default, never a literal here.
+
+    Precedence mirrors `controller_load_config` in lib.sh (a real environment variable wins over
+    the committed file), which lib.sh documents and which this verb cannot reach directly because
+    the `ctl` dispatcher execs this backend WITHOUT loading the config into its environment. The
+    parsing rule is `^KEY=value$` on a stripped line (the shape `.env.controller` itself uses); a
+    key this file does not carry is a REFUSAL naming the file, not a silent guess, because a
+    literal default is exactly what `test-config-centralized.sh` forbids.
+    """
+    explicit = os.environ.get(EXTRACT_KEY)
+    if explicit:
+        return explicit
+    try:
+        lines = DEFAULTS.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        raise Refusal(f"cannot read the controller defaults {DEFAULTS}: {error}") from error
+    for line in lines:
+        stripped = line.strip()
+        key, sep, value = stripped.partition("=")
+        if sep and key == EXTRACT_KEY and value.strip():
+            return value.strip()
+    raise Refusal(f"{DEFAULTS} does not define {EXTRACT_KEY}; it is not guessed here "
+                  "(no controller script invents a config default)")
 
 
 def recorded_id(role: str) -> str:
@@ -145,14 +181,18 @@ def serve(role: str, words: int, fmt: str | None, transcript: Path | None,
             )
     else:
         resolved_fmt, path = fmt or "claude-code", transcript
-    if shutil.which(EXTRACT) is None:
+    try:
+        extract = resolve_extract()
+    except Refusal as refusal:
+        return _fail(str(refusal), f"add {EXTRACT_KEY} to {DEFAULTS}, or export it")
+    if shutil.which(extract) is None:
         return _fail(
-            f"{EXTRACT} is not on PATH",
-            "install nyxloom-harness, or set CTL_EXTRACT_BIN to its path",
+            f"{extract} is not on PATH",
+            f"install {extract}, or set {EXTRACT_KEY} to its path in {DEFAULTS}",
         )
     def run(limit: int) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [EXTRACT, "extract", str(path), "--format", resolved_fmt,
+            [extract, "extract", str(path), "--format", resolved_fmt,
              "--prose-only", "--max-words", str(limit)],
             capture_output=True, text=True, timeout=120,
         )
@@ -195,7 +235,7 @@ def serve(role: str, words: int, fmt: str | None, transcript: Path | None,
     body = result.stdout
     if result.returncode != 0:
         return _fail(
-            f"{EXTRACT} extract exited {result.returncode} for {path}",
+            f"{extract} extract exited {result.returncode} for {path}",
             (result.stderr.strip().splitlines() or ["no stderr"])[0],
         )
     if not body.strip():
