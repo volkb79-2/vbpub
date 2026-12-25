@@ -201,16 +201,31 @@ def move_state_section(text: str, heading: str, archive_name: str, stamp: str) -
 
     The heading STAYS in the live file, above the pointer, so a successor can see that the section
     existed and where it went — the shape `ctl state prune --replace-pointer` already uses.
+
+    DEC-018: the front-matter block is the file's FIRST bytes and is RE-EMITTED by this verb from
+    the ordering the file declares (state-seq preserved — a move removes no section's seq and adds
+    none); content offsets are computed on the BODY, so the block is never mistaken for preamble.
     """
-    start, end, moved = state_section_span(text, heading)
+    fm = ctl_compact.state_front_matter(text, "STATE.md")
+    if fm["present"]:
+        ctl_compact.refuse_mixed_seqs(text, fm["order_raw"], "STATE.md")
+    body = ctl_compact.body_without_front_matter(text, fm)
+    start, end, moved = state_section_span(body, heading)
     wanted = heading.strip()
     if wanted.startswith("## "):
         wanted = wanted[3:].strip()
     pointer = (f"## {wanted}\n\nPointer: moved to {archive_name} by ctl persistence at {stamp} "
                f"({len(moved.encode())} B, exact text there; resume-read.sh does not read that "
                "archive - open it for this section)")
-    rest = text[end:]
-    return text[:start] + pointer_replacement(pointer, rest) + rest, moved, pointer
+    rest = body[end:]
+    new_body = body[:start] + pointer_replacement(pointer, rest) + rest
+    if not fm["present"]:
+        return new_body, moved, pointer
+    seq_for_block = max(fm["seq"] or 0, ctl_compact.highest_state_seq(new_body))
+    block = ctl_compact.render_state_front_matter(
+        fm["order_raw"], seq_for_block,
+        fm.get("layout") if fm.get("layout") in ctl_compact.STATE_LAYOUT_VALUES else "log")
+    return block + "\n" + new_body, moved, pointer
 
 
 def parse_selector(selector: str) -> tuple[str, str]:

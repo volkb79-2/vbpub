@@ -198,14 +198,25 @@ def plan_state_prune(state_file: Path, selectors: list[str], cap: int,
     if not current:
         raise Refusal(f"STATE file is empty: {state_file}")
     replacement_by_selector = _replacement_map(selectors, replacements or [])
-    sections = section_spans(current)
+    # DEC-018: the front-matter block is the file's FIRST bytes, is NOT preamble or a section, and is
+    # re-emitted FIRST by this verb (state-seq preserved: a prune removes sections, creates none).
+    fm = ctl_compact.state_front_matter(current, state_file)
+    added_front_matter = False
+    if fm["present"]:
+        order = fm["order_raw"]
+        ctl_compact.refuse_mixed_seqs(current, order, state_file)
+    else:
+        order = ctl_compact.infer_state_order(current)
+        added_front_matter = True
+    body = ctl_compact.body_without_front_matter(current, fm)
+    sections = section_spans(body)
     selected: list[dict[str, Any]] = []
     selector_sections: list[tuple[str, dict[str, Any]]] = []
 
     # Resolve ALL selectors before building output. No path below this point writes until the full
     # plan, including every safety refusal, has been established.
     for selector in selectors:
-        part = _selector_match(current, sections, selector)
+        part = _selector_match(body, sections, selector)
         if any(part["start"] == old["start"] for old in selected):
             raise Refusal(f"multiple selectors identify the same section at {selector!r}")
         selected.append(part)
@@ -216,7 +227,12 @@ def plan_state_prune(state_file: Path, selectors: list[str], cap: int,
         if following["start"] < previous["end"]:
             raise Refusal("selectors overlap; each removal must identify one separate part")
 
-    newest_start = sections[-1]["start"] if sections else None
+    # DEC-018 (R8-analogue): newest by the DECLARED order -- the highest `seq N` heading, else the
+    # END for ascending / the START for descending -- never `sections[-1]` by position alone.
+    newest_start = ctl_compact.newest_section_start(
+        ctl_compact.section_seq_list(body), order) if sections else -1
+    if newest_start == -1:
+        newest_start = None
     decisions_file = state_file.with_name("DECISIONS.md")
     removed_receipts: list[str] = []
     output_parts: list[str] = []
@@ -228,8 +244,8 @@ def plan_state_prune(state_file: Path, selectors: list[str], cap: int,
     removed_sections: list[str] = []
     cursor = 0
     for selector, part in sorted(selector_sections, key=lambda pair: pair[1]["start"]):
-        output_parts.append(current[cursor:part["start"]])
-        body = part["text"]
+        output_parts.append(body[cursor:part["start"]])
+        part_text = part["text"]
         if part.get("pointer_line"):
             pointer = replacement_by_selector.get(selector)
             if pointer is None:
@@ -240,16 +256,16 @@ def plan_state_prune(state_file: Path, selectors: list[str], cap: int,
                               "rotated to ' and name its target")
             output_parts.append(pointer)
             removed_receipts.append(
-                f"replaced: {selector} — removed {len(body.encode('utf-8'))} B, kept pointer "
+                f"replaced: {selector} — removed {len(part_text.encode('utf-8'))} B, kept pointer "
                 f"{len(pointer.encode('utf-8'))} B: {pointer}"
             )
             cursor = part["end"]
             continue
-        if ROTATION_POINTER_RE.search(body):
+        if ROTATION_POINTER_RE.search(part_text):
             raise Refusal(f"selector {selector!r} would remove the STATE rotation pointer line")
 
         pointer = replacement_by_selector.get(selector)
-        warning = decision_warning(body, decisions_file)
+        warning = decision_warning(part_text, decisions_file)
         if warning and pointer is None:
             raise Refusal(f"selector {selector!r} would remove the only live copy of a binding decision; "
                           f"supply --replace-pointer {selector!r} <DECISIONS.md or tracked-doc pointer>")
@@ -257,13 +273,13 @@ def plan_state_prune(state_file: Path, selectors: list[str], cap: int,
             raise Refusal(f"selector {selector!r} would remove the newest section; supply "
                           f"--replace-pointer {selector!r} <pointer>")
 
-        removed_bytes = len(body.encode("utf-8"))
+        removed_bytes = len(part_text.encode("utf-8"))
         if pointer is None:
-            removed_sections.append(body)
+            removed_sections.append(part_text)
             removed_receipts.append(f"removed: {selector} — {removed_bytes} B")
         else:
-            heading = _section_heading(body)
-            newline = "\r\n" if "\r\n" in body else "\n"
+            heading = _section_heading(part_text)
+            newline = "\r\n" if "\r\n" in part_text else "\n"
             replacement = heading + newline + newline + f"Pointer: {pointer}" + newline
             output_parts.append(replacement)
             removed_receipts.append(
@@ -271,8 +287,19 @@ def plan_state_prune(state_file: Path, selectors: list[str], cap: int,
                 f"{len(replacement.encode('utf-8'))} B: Pointer: {pointer}"
             )
         cursor = part["end"]
-    output_parts.append(current[cursor:])
-    after_text = "".join(output_parts)
+    output_parts.append(body[cursor:])
+    after_body = "".join(output_parts)
+    # DEC-018: re-emit the block from the result (state-seq preserved: the max of the declared
+    # value and the highest heading seq actually left in the file). A prune that leaves the seqs
+    # non-monotonic in the declared order (removing a middle section from a stamped file) names
+    # the offending seqs -- but a prune REMOVES, so a gap in seqs is legal; monotonicity still
+    # holds (the remaining seqs stay in order). The check is against the DECLARED order.
+    seq_for_block = max(fm["seq"] or 0 if fm["present"] else 0,
+                        ctl_compact.highest_state_seq(after_body))
+    block = ctl_compact.render_state_front_matter(
+        order, seq_for_block, fm.get("layout") if fm.get("layout") in ctl_compact.STATE_LAYOUT_VALUES
+        else "log")
+    after_text = block + "\n" + after_body
 
     before_stats = _stats(current)
     after_stats = _stats(after_text)
@@ -320,12 +347,16 @@ def plan_state_prune(state_file: Path, selectors: list[str], cap: int,
         *removed_receipts,
         (f"archive: {archive} — {len(archive_new.encode('utf-8'))} B after appending "
          f"{len(removed_sections)} whole section(s)") if removed_sections else "archive: nothing to archive",
+        *(["front-matter added: state-order: " + order + ", state-seq: " + str(seq_for_block)]
+          if added_front_matter else []),
         over_line,
         f"plan: {plan_id}",
     ])
     return {"state_file": state_file, "after_text": after_text, "receipt": receipt, "archive_path": archive,
             "archive_text": archive_new if removed_sections else None,
-            "plan_id": plan_id, "before": before_stats, "after": after_stats, "over": over}
+            "plan_id": plan_id, "before": before_stats, "after": after_stats, "over": over,
+            "front_matter_added": added_front_matter, "state_order": order,
+            "state_seq": seq_for_block}
 
 
 def prune_state(state_file: Path, selectors: list[str], cap: int,
