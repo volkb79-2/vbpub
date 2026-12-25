@@ -88,9 +88,15 @@ grep -qF 'absolute path' <<<"$out" || fail "the refusal must say PI_CTL_PRIME mu
 #    2026-12-25: 5 of 6 indexed roles have a session HANDOFF.md and NO role HANDOFF.md, so the old
 #    role-only `resolve_handoff` told 5 of 6 claude sessions "NO HANDOVER YET" while a pi resume of
 #    the SAME id found the file -- the resolution depended on the harness, which the goal forbids.
-HSTATE="$TMP/hstate"; mkdir -p "$HSTATE/sessions/regdir" "$HSTATE/sessrole"
+HSTATE="$TMP/hstate"; mkdir -p "$HSTATE/sessions/regdir" "$HSTATE/sessrole" "$HSTATE/regrole"
 printf '## RESUME HERE #7\nREGISTERED-SESSION-HANDOVER-MARKER\n' > "$HSTATE/sessions/regdir/HANDOFF.md"
 printf 'regrole\tregdir\n' > "$HSTATE/sessions/index.tsv"
+# A role-dir STATE.md so `resume-read.sh` treats regrole as a real role (it refuses a role with no
+# STATE.md); the HANDOVER slice still resolves by the HANDOFF predicate, which is what this asserts.
+printf 'state\n' > "$HSTATE/regrole/STATE.md"
+# An EMPTY exported CTL_SESSION_DIR, the live pi-pane shape (pi-ctl-launch exports
+# sessions/vbpub-<role>, which holds NO HANDOFF): the reader MUST skip it and read the registered dir.
+mkdir -p "$HSTATE/sessions/emptydir"
 # No `<role>/HANDOFF.md` for regrole on purpose: the session-dir file is the ONLY one, so a resolver
 # that returns the role path returns a NON-EXISTENT file and this arm catches it.
 handoff_resolution=$(python3 -I - "$SCRIPT_DIR" "$HSTATE" <<'PY'
@@ -140,6 +146,18 @@ PY
 [[ "$switched" == "$HSTATE/sessions/regdir/HANDOFF.md" ]] \
   || fail "a HARNESS SWITCH must still resolve the registered session HANDOFF by ROLE (got: $switched)"
 
-echo "PASS pi prime parity (own PRIME wins | no PROGRAM default | both launchers identical | explicit | refusal | handover by role + harness switch)"
+# THE READER IS THE THIRD CONSUMER, AND IT MUST NAME THE SAME FILE (CTL-205). The READER is what a pi
+# session actually runs (the start block only POINTS at the file; the reader PRINTS the block). The
+# live pi-pane shape exports an EMPTY CTL_SESSION_DIR (sessions/vbpub-<role>, no HANDOFF.md); the
+# reader used to honour that export blindly and print `MISSING`, while a claude pane (no export)
+# printed the real #7 -- the SAME role+state resolved differently BY HARNESS. It must now SKIP the
+# empty export and read the registered dir, matching claude's resolve_handoff. This arm FAILS if the
+# reader honours the export unconditionally again.
+reader_out=$(env CTL_SESSION_DIR="$HSTATE/sessions/emptydir" RESUME_READ_STATE="$HSTATE" \
+  bash "$SCRIPT_DIR/../resume-read.sh" regrole 2>&1) || fail "resume-read.sh regrole exited nonzero"
+echo "$reader_out" | grep -qF "$HSTATE/sessions/regdir/HANDOFF.md" \
+  || fail "the READER must name the registered session HANDOFF for regrole with an empty export (CTL-205); got: $(echo "$reader_out" | grep -E 'HANDOFF.md|MISSING' | head -1)"
+
+echo "PASS pi prime parity (own PRIME wins | no PROGRAM default | both launchers identical | explicit | refusal | handover by role + harness switch | reader agrees)"
 
 

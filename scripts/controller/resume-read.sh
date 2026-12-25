@@ -170,6 +170,36 @@ session_dir() {
   case $dir in /*) printf '%s\n' "$dir" ;; *) printf '%s/sessions/%s\n' "$state" "$dir" ;; esac
 }
 
+# handoff_base <role> <state>: the directory whose HANDOFF.md the reader serves (CTL-205).
+# ONE predicate for the HANDOVER slice across ALL consumers (claude's resolve_handoff, pi's
+# handoverPointer, and this reader): a directory owns the handover iff it HOLDS a HANDOFF.md. The
+# export and the index row are CANDIDATES, not authorities -- each is honoured only when it actually
+# has the file (the resolvers already guard on is_file; this reader used to honour CTL_SESSION_DIR
+# blindly, and `pi-ctl-launch.sh` exports an empty sessions/vbpub-<role> dir that holds NO HANDOFF, so
+# a pi pane's reader printed `MISSING` while a claude pane (no export) printed the real #101 -- the
+# SAME role resolved differently BY HARNESS, the clause this goal forbids. MEASURED 2026-12-25.). The
+# ORDER mirrors session_dir(): the launcher export first, then the role row, then the role directory
+# (the fallback, which may itself carry a HANDOFF for an un-migrated role). STATE/DECISIONS keep their
+# own STATE.md-gated `base` -- only the HANDOVER slice uses this predicate, because a migrated role's
+# STATE and a session dir's HANDOFF can legitimately identify different directories.
+handoff_base() {
+  local role=$1 state=$2 dir sdir
+  if [[ -n ${RESUME_HANDOFF_DIR:-} ]]; then printf '%s\n' "$RESUME_HANDOFF_DIR"; return; fi
+  if [[ -n ${CTL_SESSION_DIR:-} && -e ${CTL_SESSION_DIR}/HANDOFF.md ]]; then printf '%s\n' "$CTL_SESSION_DIR"; return; fi
+  if [[ -n ${RESUME_SESSION_DIR:-} && -e ${RESUME_SESSION_DIR}/HANDOFF.md ]]; then printf '%s\n' "$RESUME_SESSION_DIR"; return; fi
+  # Resolve the ROLE ROW directly, NOT via session_dir(): session_dir re-honours CTL_SESSION_DIR
+  # unconditionally and would hand back the same empty export this function just rejected.
+  local index=$state/sessions/index.tsv
+  if [[ -r $index ]]; then
+    dir=$(awk -F '\t' -v r="$role" '$1 == r { print $2; exit }' "$index")
+    if [[ -n $dir ]]; then
+      case $dir in /*) sdir=$dir ;; *) sdir=$state/sessions/$dir ;; esac
+      if [[ -e $sdir/HANDOFF.md ]]; then printf '%s\n' "$sdir"; return; fi
+    fi
+  fi
+  printf '%s\n' "$state/$role"
+}
+
 state_dir() {
   if [[ -n ${RESUME_READ_STATE:-} ]]; then printf '%s\n' "$RESUME_READ_STATE"; return; fi
   local dir=$PWD
@@ -524,7 +554,7 @@ read_main() {
   # `<state>/main/HANDOFF.md`. The old root `<state>/HANDOFF.md` is the frozen pre-migration lineage
   # and is MIGRATED (preserve-first), never read as a live role's handover.
   local main_dir
-  main_dir=$(session_dir main "$state")
+  main_dir=$(handoff_base main "$state")
   if [[ -n $main_dir && -e $main_dir/HANDOFF.md ]]; then
     resume_block "$main_dir/HANDOFF.md"
   else
@@ -591,8 +621,14 @@ read_topic() {
   if [[ -e $base/DECISIONS.md ]]; then
     whole_file "$base/DECISIONS.md" "DECISIONS (binding; valid until revoked or changed)" "$CAP_DECISION_FILE"
   fi
-  resume_block "$base/HANDOFF.md"
-  successor=$base/HANDOVER.md
+  # The HANDOVER slice resolves its OWN directory by the HANDOFF predicate (CTL-205), NOT the
+  # STATE.md-gated `base` above: a session dir can own a role's HANDOFF without owning its STATE
+  # (main's own live shape: sessions/01a264ab has HANDOFF=Y STATE=N), and the reader must then read
+  # the handover the SAME consumers (claude resolve_handoff, pi handoverPointer) name.
+  local hbase
+  hbase=$(handoff_base "$topic" "$state")
+  resume_block "$hbase/HANDOFF.md"
+  successor=$hbase/HANDOVER.md
   [[ -e $successor ]] || successor=$state/handovers/vbpub-$topic-successor.md
   if [[ ! -e $successor ]]; then missing "$successor" "successor handover"
   elif [[ ! -e $state/$topic/STATE.md || $successor -nt $state/$topic/STATE.md ]]; then
