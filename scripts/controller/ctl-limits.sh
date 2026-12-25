@@ -220,12 +220,16 @@ route_config = {
     "luna": ("luna", luna_home),
     "sol": (
         "sol/review",
+        # IMPORTANT 5 (fresh review 2026-12-25): this default was `~/.codex`, the AUTHLESS log/data
+        # home. The launcher (h-codex-job.sh:288) defaults the sol route to `~/.codex-github2`, and
+        # the fail-loud guard REFUSES `~/.codex` outright -- so the limits reader attributed Sol
+        # usage to a home that can no longer launch Sol. Keep this equal to the launcher's default.
         configured_path(
             "CODEX_HOME_OVERRIDE",
-            os.environ.get("CODEX_HOME_REVIEW") or str(Path.home() / ".codex"),
+            os.environ.get("CODEX_HOME_REVIEW") or str(Path.home() / ".codex-github2"),
         )
         if "CODEX_HOME_OVERRIDE" in os.environ
-        else configured_path("CODEX_HOME_REVIEW", str(Path.home() / ".codex")),
+        else configured_path("CODEX_HOME_REVIEW", str(Path.home() / ".codex-github2")),
     ),
     "deepseek-volker": (
         "deepseek-volker",

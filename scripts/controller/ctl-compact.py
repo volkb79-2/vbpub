@@ -80,10 +80,27 @@ STATE_SEQ_RE = re.compile(r"\s+seq\s+(\d+)\s*$")
 # would carry the previous pointer forever -- the accumulation this regex exists to strip. Keep the
 # wording in step with that f-string (an ANCHORED `match()` is NOT enough: the pointer sits BELOW
 # the title on every real file, so it is stripped with `subn`, wherever in the preamble it lands).
+#
+# B1 (fresh review, 2026-12-25 -- MY OWN F1 FIX REINTRODUCED THE CTL-225 LOSS). The first version
+# of this pattern was `re.DOTALL` with two unbounded `.*?` fields, and under DOTALL `.*?` matches
+# ACROSS NEWLINES. So the span ran from ANY "Sections above this line" down to ANY "…capped at N B"
+# and consumed every line in between. `ctl state rotate` writes its own pointer in the SAME leading
+# position (`ctl-state-rotate.py:90`), and `ctl compact --self` runs that verb as its fold before
+# appending here -- so a file carries: rotate-pointer, then the title + `Role:` authority paragraph,
+# then compact-pointer. On the next pass the strip ate BOTH pointers AND the title/authority text
+# between them, writing it to NEITHER the live file NOR the archive. MEASURED: title SURVIVED False,
+# `Role:` paragraph SURVIVED False, residual `'## newest\nx\n'` -- reachable in ordinary production
+# use. That is precisely the data loss CTL-225 exists to prevent.
+#
+# THE FIX: ONE line, anchored at BOTH ends, no cross-line wildcards (`[^\n]*` cannot span a newline
+# even without DOTALL, and `re.MULTILINE` lets `^`/`$` mean line bounds). The trailing `\n\n` is
+# ACCEPTED, not demanded: a revision of the writer's wording must not silently make the strip inert
+# (the old pattern matched 0 hits on the rotate verb's wording and on a pointer not followed by a
+# blank line, so those files accumulated a pointer per pass).
 ROTATION_POINTER_RE = re.compile(
-    r"# Sections above this line were rotated to .*? by ctl compact at "
-    r".*? \(exact text, in order; the live file is capped at \d+ B\)\.\n\n",
-    re.DOTALL,
+    r"^# Sections above this line were rotated to [^\n]*? by ctl compact at "
+    r"[^\n]*? \(exact text, in order; the live file is capped at \d+ B\)\.(?:\n\n|\n)",
+    re.MULTILINE,
 )
 
 
