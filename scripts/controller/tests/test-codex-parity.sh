@@ -36,6 +36,10 @@ LIB=${LIB_SCRIPT:-$SCRIPT_DIR/../lib.sh}
 [[ -r $YIELD_BLOCK ]] || fail "the implementer yield block is missing: $YIELD_BLOCK"
 
 mkdir -p "$ROOT/bin" "$ROOT/controller/runs" "$ROOT/repo" "$ROOT/worktree"
+# `h-codex-job.sh` REFUSES a luna/sol route whose home is absent or authless (the .codex2 retirement).
+# This is a fixture for ROUTE PARITY, so it models a real account home; the auth content is never read.
+mkdir -p "$ROOT/codex-luna"
+printf '{"fixture":"auth"}\n' > "$ROOT/codex-luna/auth.json"
 git -C "$ROOT/worktree" init -q
 git -C "$ROOT/worktree" -c user.email=t@t -c user.name=t commit -q --allow-empty -m seed
 printf 'BRIEF-BODY\n' > "$ROOT/brief.md"
