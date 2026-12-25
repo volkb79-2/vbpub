@@ -6,8 +6,12 @@
 //   [ctx] pane %87 · 77k/328k (23.6%) · every 15 calls / 10k step
 //
 // When it speaks: every PI_CTX_EVERY_CALLS tool calls (default 15), and whenever the session
-// crosses a PI_CTX_STEP_TOKENS boundary (default 10000 tokens). Above the compaction hint the note
-// says to consider /compact -- the decision stays with the session. The hint is
+// crosses a PI_CTX_STEP_TOKENS boundary (default 10000 tokens). From the policy's controller ladder
+// the note carries the DEC-015 texts (inform_tokens advisory, urge_tokens urgent, force_tokens
+// "self-compact now: write the handover and end the turn; the compaction runs at agent_end" --
+// pi-ctl compacts at agent_end because native auto-compaction is disabled). Below inform_tokens the
+// note keeps the percent hint to consider /compact. The decision stays advisory; the mechanical
+// stop is pi-ctl's tool_call guard. The hint is
 // PI_CTX_COMPACT_HINT, else AGCTL_CTX_COMPACT_HINT (agctl's context-economy value when it exports
 // one), else the policy's compact_hint_percent. A value below the note's floor is
 // REFUSED at load, never silently clamped. Non-interactive runs print `pane n/a` and, when PI_CTX_RUN is set, the run name:
@@ -31,7 +35,8 @@ function controllerPolicy() {
     policyPath = join(dirname(fileURLToPath(import.meta.url)), "context-policy.json");
   }
   const policy = JSON.parse(readFileSync(policyPath, "utf8")).controller;
-  for (const key of ["note_every_calls", "note_step_tokens", "compact_hint_percent"]) {
+  for (const key of ["note_every_calls", "note_step_tokens", "compact_hint_percent",
+    "inform_tokens", "urge_tokens", "force_tokens", "force_grace_calls"]) {
     if (!Number.isInteger(policy[key]) || policy[key] <= 0) {
       throw new Error(`context policy: controller.${key} must be a positive integer`);
     }
@@ -86,7 +91,28 @@ export default function (pi) {
       `every ${everyCalls} calls / ${stepTokens / 1000}k step (hint ${hintSource} ${hintAt}%)`,
     ];
     if (run) parts.push(`run ${run}`);
-    if (pct !== "?" && Number(pct) >= hintAt) parts.push("consider /compact");
+    // DEC-015 ("One policy: disable native, pi-ctl at force"): the controller pressure ladder is
+    // advisory here (the mechanical stop is pi-ctl's tool_call guard and its agent_end compaction).
+    // Below inform_tokens the note keeps its percent hint; from inform_tokens on it carries the
+    // ladder text derived from context-policy.json's controller block.
+    if (tokens !== null && tokens >= policy.force_tokens) {
+      parts.push(
+        `FORCE at ${policy.force_tokens / 1000}k: self-compact now: write the handover and end the turn; ` +
+        `the compaction runs at agent_end (native auto-compaction is disabled; ${policy.force_grace_calls} grace tool calls, then pi-ctl blocks every call except the handover and the ctl compact call)`,
+      );
+    } else if (tokens !== null && tokens >= policy.urge_tokens) {
+      parts.push(
+        `urgent (${policy.urge_tokens / 1000}k): at the next semantic boundary STOP voluntarily and compact: ` +
+        `write the handover (controller-handover skill) and finish-up; force at ${policy.force_tokens / 1000}k`,
+      );
+    } else if (tokens !== null && tokens >= policy.inform_tokens) {
+      parts.push(
+        `advisory (${policy.inform_tokens / 1000}k): plan a voluntary stop for compaction at the next semantic boundary and ` +
+        `write the handover (controller-handover skill); urge at ${policy.urge_tokens / 1000}k, force at ${policy.force_tokens / 1000}k`,
+      );
+    } else if (pct !== "?" && Number(pct) >= hintAt) {
+      parts.push("consider /compact");
+    }
     const text = `[ctx] ${parts.join(" · ")}`;
     const patch = { content: [...event.content, { type: "text", text }] };
     if (event.structuredContent !== undefined) patch.structuredContent = event.structuredContent;
