@@ -239,6 +239,15 @@ def handoff_base(state_dir: Path, role: str, *, honour_exports: bool = False) ->
     """
     root = state_root(state_dir)
     if honour_exports:
+        # RESUME_HANDOFF_DIR FIRST (CTL-220): it is the EXPLICIT view override, the highest-precedence
+        # carrier the reader applies (resume-read.sh:210) and the old `ctl-session.handoff_base_for`
+        # honoured before the rows. It is existence-gated here, like claude (ctx-hooks.py:791) and pi,
+        # NOT served blindly -- an override naming a dir with no HANDOFF.md falls through to the rows.
+        explicit = (os.environ.get("RESUME_HANDOFF_DIR") or "").strip()
+        if explicit:
+            directory = Path(explicit).expanduser()
+            if (directory / "HANDOFF.md").is_file():
+                return directory, "resume_handoff_dir"
         for var in ("CTL_SESSION_DIR", "RESUME_SESSION_DIR"):
             value = (os.environ.get(var) or "").strip()
             if not value:

@@ -207,7 +207,12 @@ _owns() {
 
 handoff_base() {
   local role=$1 state=$2 dir sdir
-  if [[ -n ${RESUME_HANDOFF_DIR:-} ]]; then printf '%s\n' "$RESUME_HANDOFF_DIR"; return; fi
+  # EXPLICIT AND IT WINS -- but existence-gated (CTL-221): a RESUME_HANDOFF_DIR naming a dir with
+  # NO HANDOFF.md is SERVED BLINDLY here (MISSING header) while claude (ctx-hooks.py:791), pi
+  # (core.mjs:2073) and the writer (ctl-compact.handoff_base) all SKIP it and fall through to the
+  # role row -- four consumers, two rules on one env. The reader now SKIPS a non-file override too,
+  # so all four agree: an override selects a handover only when a handover is there.
+  if [[ -n ${RESUME_HANDOFF_DIR:-} && -e ${RESUME_HANDOFF_DIR}/HANDOFF.md ]]; then printf '%s\n' "$RESUME_HANDOFF_DIR"; return; fi
   # The export and the index row are CANDIDATES (each honoured only when it actually holds a
   # HANDOFF.md), and the export is honoured ONLY when it BELONGS to this role (_owns): pi exports
   # CTL_SESSION_DIR on EVERY pane, so a stale/misdirected export must not supply another role's
@@ -634,7 +639,30 @@ read_topic() {
   # the session has no such file (e.g. before the first migration).
   local base=$state/$topic
   local sdir
-  sdir=$(session_dir "$topic" "$state")
+  # STATE/DECISIONS take the SAME ownership-gated predicate the HANDOVER slice already uses
+  # (CTL-219). `session_dir` honoured CTL_SESSION_DIR UNCONDITIONALLY, and the pi launcher exports a
+  # fresh, UNREGISTERED dir on every pane (`pi-ctl-launch.sh:342`), so a pi pane that exported an
+  # empty dir skipped the role's own registered state row and served `<role>/STATE.md` instead:
+  # MEASURED 2026-12-25 on live `cmru`, the reader served `.controller-state/cmru/STATE.md` (144,558 B)
+  # on a pi pane and `sessions/1b51f133.../STATE.md` (7,836 B) on a claude pane -- the same role, two
+  # files BY HARNESS, the exact CTL-205/206 class that was closed for the HANDOVER but left open here.
+  # Order mirrors `handoff_base`: the export only when it BELONGS to this role (_owns), else the role's
+  # own registered index row that holds a STATE.md, else the role directory.
+  if [[ -n ${CTL_SESSION_DIR:-} && -e ${CTL_SESSION_DIR}/STATE.md ]] && _owns "${CTL_SESSION_DIR}" "$topic" "$state"; then
+    sdir=$CTL_SESSION_DIR
+  elif [[ -n ${RESUME_SESSION_DIR:-} && -e ${RESUME_SESSION_DIR}/STATE.md ]] && _owns "${RESUME_SESSION_DIR}" "$topic" "$state"; then
+    sdir=$RESUME_SESSION_DIR
+  else
+    local index=$state/sessions/index.tsv reg_role reg_dir row
+    sdir=
+    if [[ -r $index ]]; then
+      while IFS=$'\t' read -r reg_role reg_dir; do
+        [[ $reg_role == "$topic" && -n $reg_dir ]] || continue
+        case $reg_dir in /*) row=$reg_dir ;; *) row=$state/sessions/$reg_dir ;; esac
+        [[ -e $row/STATE.md ]] && { sdir=$row; break; }
+      done < "$index"
+    fi
+  fi
   if [[ -n $sdir && -e $sdir/STATE.md ]]; then base=$sdir; fi
   # The decision cap belongs in the budget ONLY when the slice is printed. Counting it
   # unconditionally scaled every other slice down by its share (STATE 15000 -> 13032 on a

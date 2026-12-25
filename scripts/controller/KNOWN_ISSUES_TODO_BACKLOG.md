@@ -6821,3 +6821,41 @@ the recorded carrier, which CTL-213's arm did not cover.
 PROVEN RED-on-neuter (reverting to the raw string → RED, 48/1). (CTL-216 — the ctl-session override arms —
 is FOLDED into CTL-215, whose shared `handoff_base(... honour_exports=True)` import now gives the report the
 reader's full predicate including `RESUME_HANDOFF_DIR` and the ownership-gated exports, so no separate entry.)
+
+## CTL-219 — the reader's STATE/DECISIONS base was export-dependent (the CTL-205/206 class, unfixed for STATE)
+**status:** FIXED (2026-12-25) · **sev:** BLOCKER · **area:** harness parity (reader) · **filed:** 2026-12-25 (fourth re-review a0e6a34a, blocker 1) · **fixed:** (this commit)
+
+**Measured (live estate, 2026-12-25).** `read_topic` used export-blind `session_dir()` for its STATE `base`
+(`resume-read.sh:637` -> `:164`), so a pi pane that exported an UNREGISTERED dir skipped the role's own
+registered `sessions/index.tsv` row. MEASURED on `cmru`: the same role served `.controller-state/cmru/STATE.md`
+(**144,558 B**) on a pi pane (empty export) and `sessions/1b51f133…/STATE.md` (**7,836 B**) on a claude pane --
+two files for ONE role, by HARNESS. This is the exact CTL-205/206 defect that was fixed for the HANDOVER slice
+but left open for STATE/DECISIONS.
+
+**FIX.** `read_topic`'s STATE base now takes the SAME ownership-gated predicate as `handoff_base`: the
+`CTL_SESSION_DIR`/`RESUME_SESSION_DIR` export honoured ONLY when `_owns` it AND it holds a STATE.md, else the
+role's own registered row that holds a STATE.md, else the role directory.
+
+**WITNESS (clause iv, PROVEN RED-on-neuter).** test-resume-read.sh arms: registered row served; an UNREGISTERED
+export carrying its own STATE.md REFUSED; a REGISTERED export served. Neuter (bypass ownership -> blind
+`session_dir`) -> RED *"an unregistered export does not shadow the registered row (missing: REGISTERED-CORE-STATE)"*.
+
+## CTL-220 — `ctl-session`'s report dropped the `RESUME_HANDOFF_DIR` arm (a regression CTL-215 introduced)
+**status:** FIXED (2026-12-25) · **sev:** important · **area:** harness parity (report) · **filed:** 2026-12-25 (fourth re-review a0e6a34a, item 3; regression) · **fixed:** (this commit)
+
+**Measured.** CTL-215 made `ctl-session.geometry()` import the shared `ctl-compact.handoff_base(honour_exports=True)`,
+but that function's override loop handled only `CTL_SESSION_DIR`/`RESUME_SESSION_DIR` and DROPPED `RESUME_HANDOFF_DIR`
+(which the old `handoff_base_for` honoured before the rows). So the report regressed: the reader serves the override
+(`resume-read.sh:210`) while the report named the row. FIXED: the shared function honours `RESUME_HANDOFF_DIR` FIRST
+(existence-gated), so the reader and report agree. WITNESS test-ctl-session.sh: real report names `overdir`; neutered
+(arm removed) -> the report does NOT name `overdir` (RED) -- proven by direct probe.
+
+## CTL-221 — `RESUME_HANDOFF_DIR` with no HANDOFF.md: the reader served it blind, three other consumers skip it
+**status:** FIXED (2026-12-25) · **sev:** important · **area:** harness parity (fourth-consumer) · **filed:** 2026-12-25 (fourth re-review a0e6a34a, item 2) · **fixed:** (this commit)
+
+**Measured.** An `RESUME_HANDOFF_DIR` naming a dir with NO `HANDOFF.md`: the reader served it blindly
+(`resume-read.sh:210` -> MISSING header), while claude (`ctx-hooks.py:791`), pi (`core.mjs:2076`) and the writer
+(`ctl-compact.handoff_base`) all SKIP it and fall through to the role row. Four consumers, two rules. FIXED: the
+reader now existence-gates the override too, so all four agree -- an override selects a handover only when one is
+there. WITNESS test-resume-read.sh: override with no HANDOFF.md falls through to the role handover (not served as
+MISSING); an override WITH a HANDOFF.md IS served. PROVEN RED-on-neuter (blind override -> *"missing: core/HANDOFF.md"*).
