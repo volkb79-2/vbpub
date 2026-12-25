@@ -601,6 +601,57 @@ def test_a_second_rotation_does_not_STACK_a_second_pointer(compact, state_dir):
     )
 
 
+def test_the_rotation_pointer_STRIP_never_spans_the_title(compact):
+    """B1 (fresh review, 2026-12-25): MY OWN F1 FIX REINTRODUCED THE CTL-225 DATA LOSS.
+
+    Pinned at the REGEX CONTRACT, because that is where the defect provably lives. The first F1
+    pattern was `re.DOTALL` with two unbounded `.*?` fields, which match ACROSS NEWLINES, so a strip
+    ran from ANY "Sections above this line" down to ANY "...capped at N B" and consumed every line
+    between -- the title and the `Role:` authority paragraph included. Measured on this input with
+    the pre-fix pattern: title SURVIVED False, `Role:` SURVIVED False, residual `'## newest\n x\n'`.
+    That is the CTL-225 loss the commit set out to cure, so the shape must be pinned by a test.
+
+    The arrangement is reachable: `ctl state rotate` writes ITS pointer in the same leading position
+    (`ctl-state-rotate.py:90`), and `ctl compact --self` runs that verb as its fold before appending
+    here, so a file can carry rotate-pointer, then title + authority, then compact-pointer.
+
+    DISCRIMINATION (proven by running it against `git show b3907c876~1`): the pre-fix pattern FAILS
+    the survival assertions below; the fixed one passes. A witness that cannot tell them apart is a
+    permanent green, which is the very defect class this suite exists to prevent.
+    """
+    compact.ROTATION_POINTER_RE  # the pattern under test
+    rotate_pointer = (
+        "# Sections above this line were rotated to STATE-archive.md by ctl state rotate at "
+        "2026-12-25T00:00Z (exact text, in order; the live file keeps the sections the controller "
+        "named).\n\n"
+    )
+    title = "# vbpub-ROLE STATE (fixture)\n\nRole: the role authority paragraph must survive.\n\n"
+    compact_pointer = (
+        "# Sections above this line were rotated to STATE-archive.md by ctl compact at "
+        "2026-12-25T01:00Z (exact text, in order; the live file is capped at 13424 B).\n\n"
+    )
+    document = rotate_pointer + title + compact_pointer + "## newest\n\nx\n"
+    stripped = compact.ROTATION_POINTER_RE.sub("", document)
+    assert "# vbpub-ROLE STATE (fixture)" in stripped, (
+        "the FILE TITLE was deleted: the pointer strip spans newlines and ate the text between two "
+        f"pointers. residual: {stripped[:140]!r}"
+    )
+    assert "the role authority paragraph must survive" in stripped, (
+        "the `Role:` AUTHORITY paragraph was deleted -- the CTL-225 loss, reintroduced. residual: "
+        f"{stripped[:140]!r}"
+    )
+    assert "## newest" in stripped, "the strip must not touch a section below the last pointer"
+    # ONE compact pointer is removed (the rotate pointer is the OTHER verb's and stays), so the file
+    # does not accumulate OUR pointer across passes.
+    assert stripped.count("by ctl compact at") == 0, (
+        "the compact pointer was not stripped; rotation would stack one per pass"
+    )
+    assert stripped.count("by ctl state rotate at") == 1, (
+        "the strip removed the ROTATE verb's pointer too -- that is another verb's bookkeeping, and "
+        "eating it is how the title went with it"
+    )
+
+
 def test_rotation_removes_only_as_many_sections_as_the_cap_requires(compact, state_dir):
     """A5's "unsound rotation" clause, reproduced 2026-12-18.
 
