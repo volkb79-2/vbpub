@@ -839,7 +839,13 @@ PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONT
   > "$ROOT/manual-resume.out" 2>&1 || fail 'manual DeepSeek resume failed'
 [[ $(cat "$ROOT/controller/runs/manual-resume.route") == deepseek-volker ]] || fail 'manual resume did not retain its recorded account'
 contains "$ROOT/manual-resume.log" "HOME=$VOLKER_HOME" 'manual resume uses the original account home'
-contains "$ROOT/manual-resume.log" 'resume -m deepseek-v4.1-flash-eco' 'manual DeepSeek resume passes the original thread'
+# The model id is CONFIG (operator rule 2026-12-25): h-codex-job.sh launches the configured
+# `CODEX_OPENDESIGN_MODEL`, and a literal here would either be vacuous (the new id CONTAINS the
+# old one, so `grep 'deepseek-v4.1-flash-eco'` matches inside `...-1214` with a trailing space
+# dropped by the quote) or go red on the next rename. Assert the argparse token is the config's.
+config_model=$(sed -n 's/^CODEX_OPENDESIGN_MODEL=//p' "$SCRIPT_DIR/../.env.controller")
+[[ -n $config_model ]] || fail 'CODEX_OPENDESIGN_MODEL is absent from .env.controller: the manual-resume arm has no model to assert'
+contains "$ROOT/manual-resume.log" "resume -m $config_model " 'manual DeepSeek resume passes the original thread with the configured model'
 python3 - "$MANUAL_STATE" <<'PY' || fail 'manual resume did not keep the thread account mapping'
 import json, sys
 state = json.load(open(sys.argv[1], encoding="utf-8"))
