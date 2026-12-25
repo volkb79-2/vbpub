@@ -6880,3 +6880,27 @@ append convention) when TWO OR MORE dated sections share the stamp; a SINGLE dat
 **WITNESS (clause iv, PROVEN RED-on-neuter).** test-resume-read.sh fixture 4 (`ctl222`): two `## 2026-12-25`
 sections over cap, the appended one must be SERVED ("the NEWEST end (tail)"). Neuter (revert to `head`)
 -> RED *"the NEWEST (appended) section must be SERVED"*. All three earlier CTL-156 fixtures stay green.
+
+## CTL-223 — STATE ordering is INFERRED from heading dates; a file authored in mixed order fools the reader
+**status:** OPEN (design follow-up) · **sev:** medium · **area:** reader/writer contract · **filed:** 2026-12-25 (operator asked "can we fix this structurally? a DB?") · **fixed:** —
+
+**Mechanism (measured this turn).** `state_body_direction` (resume-read.sh) infers "which end is newest" from
+the DATE text of the first and last `## ` heading. That inference is fragile in exactly the ways a controller
+actually writes: CTL-222 = same-date sections (fixed: tie-break to the writer's END convention); and now a MIXED
+file -- a section PREPENDED newest-first above a newest-first log while the automated writer APPENDS -- makes the
+heuristic see first-date > last-date and mislabel the file. The root cause is structural: the WRITER
+(`ctl compact` append) and the READER (date heuristic) encode TWO IMPLICIT ORDERINGS of one text file, and
+neither is declared IN the file.
+
+**The operator's structural question, answered from the evidence.** A DB would remove this class outright: order
+becomes a COLUMN (a monotonic sequence), not a heuristic over heading text, so no authoring choice can fool it.
+The smaller step that gets most of it WITHOUT a DB: the writer emits a machine-readable ordering marker the
+reader reads directly instead of inferring -- e.g. `ctl compact` stamps each section with a monotonic `seq:` line
+and the reader serves the highest seq (ordering is stated, not guessed). Only the fallback (a hand-curated file
+with no seq) needs the date heuristic. This is the "ONE rule, stated in the data" fix; file it before the next
+mixed-order loss.
+
+**Interim mitigation for a controller NOW:** author one direction and stick to it. `ctl compact` appends, so
+`resume-read.sh` is correct for an append-only (chronological) file; if you PREPEND by hand you must keep the
+whole file newest-first. Mixing the two is the one shape the current heuristic cannot resolve -- and CTL-223 is
+the fix, not a doc note.
