@@ -1111,4 +1111,136 @@ not_contains "$O" 'OLDEST-BODY-END' 'CTL-222 same-date: the OLDEST body is the p
 grep -qF 'STATE -- served the NEWEST end (tail)' "$O" \
   || fail "CTL-222 same-date: equal-stamp sections must serve the NEWEST end, not the head: $(grep -m1 'STATE --' "$O")"
 
-echo 'PASS resume-read: slices per role, caps, MISSING, successor-newer rule, exit 2, read-only, --prime'
+# CTL-223: A DECLARED ORDER BEATS THE DATE HEURISTIC. The fixture is the case that MADE the heuristic
+# fail: every heading carries the SAME date (so the date comparison cannot choose), but the sections
+# declare monotonic `seq` markers in ascending file order -- exactly what `ctl compact` now writes.
+# A file whose seq markers DESCEND is a legitimately newest-first authored file, and the reader must
+# serve its HEAD. Neither case may be answered by the date, because the dates are identical.
+ctl223_seq() {
+  local d=$STATE/ctl223 sd=$STATE/ctl223/STATE.md
+  mkdir -p "$d"
+  {
+    # Marker at the BODY END again: a tail slice keeps the last N bytes, so a start-of-section
+    # marker would fall outside the window and the assertion would pass for the wrong reason.
+    printf '## 2026-12-25 same date, no tie-break available seq 1\n\n'
+    printf 'a%.0s' $(seq 1 3000); printf ' SEQ-ONE-OLDEST-BODY-END\n\n'
+    printf '## 2026-12-25 same date, no tie-break available seq 2\n\n'
+    printf 'b%.0s' $(seq 1 3000); printf ' SEQ-TWO-NEWEST-BODY-END\n'
+  } > "$sd"
+  printf 'PRIME KEEP\n' > "$d/PRIME.md"
+  bytes=$(wc -c < "$sd")
+  SEQ_CAP=$(( bytes / 2 - 50 ))
+}
+ctl223_seq
+rr ctl223 RESUME_READ_CAP_STATE="$SEQ_CAP"
+[[ $RC == 0 ]] || fail "ctl223 exited $RC"
+O=$ROOT/out
+# The date is IDENTICAL on both headings, so this assertion can only pass by reading the seq.
+contains "$O" 'SEQ-TWO-NEWEST-BODY-END' 'CTL-223 declared ascending seq: the NEWEST section must be SERVED'
+not_contains "$O" 'SEQ-ONE-OLDEST-BODY-END' 'CTL-223 declared ascending seq: the OLDEST body is the part cut'
+grep -qF 'STATE -- served the NEWEST end (tail)' "$O" \
+  || fail "CTL-223: an ascending declared seq must serve the NEWEST end: $(grep -m1 'STATE --' "$O")"
+
+# ...AND A DESCENDING DECLARATION SERVES THE HEAD, same identical dates. A reader that ignored the
+# direction and served the tail (or kept the date heuristic, which sees ties and also chooses tail)
+# would serve the OLDEST section here, so this arm fails on either regression.
+ctl223_desc() {
+  local d=$STATE/ctl223d sd=$STATE/ctl223d/STATE.md
+  mkdir -p "$d"
+  {
+    # HEAD slice keeps the FIRST N bytes, so here the marker must sit near the section START --
+    # the mirror of the ascending fixture, where a TAIL slice needed it at the END.
+    printf '## 2026-12-25 newest-first by declaration seq 2\n\nDESC-TWO-NEWEST-TOP-MARKER\n\n'
+    printf 'c%.0s' $(seq 1 3000); printf '\n\n'
+    printf '## 2026-12-25 newest-first by declaration seq 1\n\nDESC-ONE-OLDEST-MARKER\n\n'
+    printf 'd%.0s' $(seq 1 3000); printf '\n'
+  } > "$sd"
+  printf 'PRIME KEEP\n' > "$d/PRIME.md"
+  bytes=$(wc -c < "$sd")
+  DESC_CAP=$(( bytes / 2 - 50 ))
+}
+ctl223_desc
+rr ctl223d RESUME_READ_CAP_STATE="$DESC_CAP"
+[[ $RC == 0 ]] || fail "ctl223d exited $RC"
+O=$ROOT/out
+contains "$O" 'DESC-TWO-NEWEST-TOP-MARKER' 'CTL-223 declared descending seq: the newest (TOP) section must be SERVED'
+not_contains "$O" 'DESC-ONE-OLDEST-MARKER' 'CTL-223 declared descending seq: the oldest body is the part cut'
+grep -qF 'STATE -- served the NEWEST end (head)' "$O" \
+  || fail "CTL-223: a descending declared seq must serve the HEAD: $(grep -m1 'STATE --' "$O")"
+
+# AND THE HAND-CURATED FALLBACK IS UNCHANGED: the CTL-156/CTL-222 fixtures above carry NO seq marker,
+# so they exercised the date heuristics throughout this file and would have failed had the marker
+# became mandatory. That is the deliberate split -- declared where declared, inferred otherwise.
+
+# CTL-223 F3 (fresh review 2026-12-25): ONE MARKER MUST NOT FLIP A HAND-CURATED FILE.
+#
+# `/compact` stamps ONE section per run. Before this fix a single marker made the ascending test
+# trivially true -- no comparison ever ran, so any file that had been compacted once answered
+# `tail`, bypassing the date heuristics entirely and cutting the standing GOAL block off a
+# hand-curated file (measured on live text: core/rollback/wp-aio `standing -> tail`, ciu/edge/
+# platform/truenas `head -> tail`). This arm takes the CTL-156 standing fixture and appends EXACTLY
+# ONE seq-stamped section, the way a single `/compact` would -- a count of one, not the ascending
+# pair the arms above deliberately use. With the fix the reader falls through to the date heuristics
+# and serves `standing`; without it, `tail`, and the two `contains` assertions below go red together.
+ctl223_single_marker() {
+  local dir=$STATE/ctl223one
+  mkdir -p "$dir"
+  {
+    printf '## GOAL STATUS\n\nSINGLE-MARKER-STANDING-GOAL must survive one compact\n\n'
+    local n body
+    for n in 1 2 3 4 5; do
+      body=$(printf 'log-%d entry text of moderate length, repeated to fill the cap. ' "$n" | awk '{for(i=0;i<14;i++) printf "%s", $0}')
+      # EXACTLY ONE of these headings carries a marker -- the `n == 3` one -- so the fixture has a
+      # seq_count of 1, which is the whole point: it must NOT be read as a direction.
+      local mark=""; (( n == 3 )) && mark=" seq 7"
+      printf '## 2026-12-%02dT10:00Z — LOG ENTRY %02d%s\n\n%s\n\n' "$n" "$n" "$mark" "$body"
+    done
+  } > "$dir/STATE.md"
+  printf 'PRIME KEEP\n' > "$dir/PRIME.md"
+  bytes=$(wc -c < "$dir/STATE.md")
+  SINGLE_CAP=$(( bytes / 3 ))
+}
+ctl223_single_marker
+rr ctl223one RESUME_READ_CAP_STATE="$SINGLE_CAP"
+[[ $RC == 0 ]] || fail "ctl223one exited $RC"
+O=$ROOT/out
+contains "$O" 'SINGLE-MARKER-STANDING-GOAL' 'CTL-223 F3: a hand-curated state with markers must still serve its standing block'
+grep -qE 'served ((the )?NEWEST end \(|the standing header)' "$O" \
+  || fail "CTL-223 F3: the slice must state which end it served: $(grep -m1 'STATE --' "$O")"
+not_contains "$O" 'served the NEWEST end (tail)' 'CTL-223 F3: a single marker must NOT flip a standing file to tail'
+
+# CTL-223 F3, THE SECOND HALF -- and it is why the FIRST half's `seq_count >= 2` threshold was NOT
+# enough. `/compact` stamps ONE section per run, so a `>= 2` guard only DEFERS the loss: after the
+# SECOND compaction the markers ascend, the marker branch fires, and the file flips to `tail`
+# again -- dropping the same standing block, now with no threshold left to save it. MEASURED on live
+# text before this fix: `core`, `rollback`, `wp-aio` all read `standing -> tail` at two markers. The
+# root cause is PRECEDENCE, not a count: a standing block is the file stating its own shape, and the
+# `standing` direction serves BOTH ends, so it is correct for an ascending log, a descending one and
+# a same-date one alike. It must therefore be decided BEFORE the marker is consulted. This arm is
+# the second compaction: TWO ascending markers, and the standing block must still be served.
+ctl223_single_marker_two_passes() {
+  local dir=$STATE/ctl223two
+  mkdir -p "$dir"
+  {
+    printf '## GOAL STATUS\n\nTWO-MARKER-STANDING-GOAL must survive a second compaction\n\n'
+    local n body
+    for n in 1 2 3 4 5; do
+      body=$(printf 'log-%d entry text of moderate length, repeated to fill the cap. ' "$n" | awk '{for(i=0;i<14;i++) printf "%s", $0}')
+      local mark=""; (( n == 4 )) && mark=" seq 8"; (( n == 5 )) && mark=" seq 9"
+      printf '## 2026-12-%02dT10:00Z — LOG ENTRY %02d%s\n\n%s\n\n' "$n" "$n" "$mark" "$body"
+    done
+  } > "$dir/STATE.md"
+  printf 'PRIME KEEP\n' > "$dir/PRIME.md"
+  bytes=$(wc -c < "$dir/STATE.md")
+  TWO_CAP=$(( bytes / 3 ))
+}
+ctl223_single_marker_two_passes
+rr ctl223two RESUME_READ_CAP_STATE="$TWO_CAP"
+[[ $RC == 0 ]] || fail "ctl223two exited $RC"
+O=$ROOT/out
+contains "$O" 'TWO-MARKER-STANDING-GOAL' 'CTL-223 F3b: TWO ascending markers must still serve the standing block (precedence, not a count)'
+contains "$O" 'LOG ENTRY 05' 'CTL-223 F3b: the newest log end is served too -- standing serves BOTH ends'
+grep -qF 'served the standing' "$O" \
+  || fail "CTL-223 F3b: a standing file with markers must be served standing, not tail: $(grep -m1 'STATE --' "$O")"
+
+echo 'PASS resume-read: slices per role, caps, MISSING, successor-newer rule, exit 2, read-only, --prime, CTL-223 declared seq order'
