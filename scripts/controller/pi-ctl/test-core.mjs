@@ -317,7 +317,7 @@ test("pi's handoverPointer resolves BY ROLE like claude's resolve_handoff -- a h
 		"## RESUME HERE #7\nREGISTERED-SESSION-HANDOVER-MARKER\n");
 	// role row: the role is `regrole`, its registered dir is `regdir` (relative under sessions/).
 	fs.writeFileSync(path.join(stateRoot, "sessions", "index.tsv"), "regrole\tregdir\n");
-	const pointer = async (sessionId) => {
+	const pointer = async (sessionId, extraEnv = {}) => {
 		const handlers = new Map();
 		const pi = { on(e, fn) { handlers.set(e, fn); }, registerTool() {}, appendEntry() {}, sendMessage() {} };
 		const env = {
@@ -326,6 +326,7 @@ test("pi's handoverPointer resolves BY ROLE like claude's resolve_handoff -- a h
 			CTL_SESSION_ID: sessionId,
 			HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "",
 			REPO_ROOT: repo,
+			...extraEnv,
 		};
 		createController(pi, { env, cwd: repo, verifySessionLock: () => 12 }, { root: path.join(temp, "root") });
 		const ctx = { sessionManager: { getEntries: () => [] }, getContextUsage: () => undefined };
@@ -343,6 +344,27 @@ test("pi's handoverPointer resolves BY ROLE like claude's resolve_handoff -- a h
 	// sid-naming rule broke; it MUST still name the registered dir, keyed by ROLE.
 	assert.ok((await pointer("11111111-2222-3333-4444-555555555555")).includes(want),
 		`a harness switch must still resolve the role's registered HANDOFF (lose nothing): want ${want}`);
+	// (c) CTL-206: a FOREIGN, unregistered CTL_SESSION_DIR that HOLDS a HANDOFF.md must NOT be served
+	// as this role's -- ownership (an index row or a <dir>/role marker), not a trusted export. The old
+	// code read the first candidate with ANY text and named it, so a stale/misdirected export leaked
+	// another role's handover. This FAILS on that code (it names foreignh/HANDOFF.md).
+	const foreign = path.join(stateRoot, "sessions", "foreignh");
+	fs.mkdirSync(foreign, { recursive: true });
+	fs.writeFileSync(path.join(foreign, "HANDOFF.md"), "## RESUME HERE #9\nFOREIGN-HANDOVER-MARKER\n");
+	const foreignPointer = await pointer("11111111-2222-3333-4444-555555555555", { CTL_SESSION_DIR: foreign });
+	assert.ok(foreignPointer.includes(want) && !foreignPointer.includes(foreign),
+		`a foreign unregistered CTL_SESSION_DIR must never supply this role's handover (CTL-206): got ${foreignPointer}`);
+	// (d) CTL-207: a registered HANDOFF with NO '## RESUME HERE #N' block yet must STILL be the file
+	// named (presence, not block-validity). The old gate (`numbers.length === 0 -> continue`) skipped
+	// it and named <role>/HANDOFF.md -- a different, usually absent file. So: give regdir a blockless
+	// HANDOFF temporarily and assert pi names it (not the role path).
+	const regdirH = path.join(stateRoot, "sessions", "regdir", "HANDOFF.md");
+	const saved = fs.readFileSync(regdirH, "utf8");
+	fs.writeFileSync(regdirH, "NO-BLOCK-HANDOFF-MARKER (written, first block not yet compacted)\n");
+	const blocklessPointer = await pointer("11111111-2222-3333-4444-555555555555");
+	fs.writeFileSync(regdirH, saved);
+	assert.ok(blocklessPointer.includes(regdirH),
+		`pi must name a registered blockless HANDOFF by presence, not block-validity (CTL-207): got ${blocklessPointer}`);
 });
 
 test("rejects symlinked state directories before changing the external target mode", (t) => {

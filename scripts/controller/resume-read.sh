@@ -170,23 +170,56 @@ session_dir() {
   case $dir in /*) printf '%s\n' "$dir" ;; *) printf '%s/sessions/%s\n' "$state" "$dir" ;; esac
 }
 
-# handoff_base <role> <state>: the directory whose HANDOFF.md the reader serves (CTL-205).
+# handoff_base <role> <state>: the directory whose HANDOFF.md the reader serves (CTL-205/206/207).
 # ONE predicate for the HANDOVER slice across ALL consumers (claude's resolve_handoff, pi's
-# handoverPointer, and this reader): a directory owns the handover iff it HOLDS a HANDOFF.md. The
-# export and the index row are CANDIDATES, not authorities -- each is honoured only when it actually
-# has the file (the resolvers already guard on is_file; this reader used to honour CTL_SESSION_DIR
-# blindly, and `pi-ctl-launch.sh` exports an empty sessions/vbpub-<role> dir that holds NO HANDOFF, so
-# a pi pane's reader printed `MISSING` while a claude pane (no export) printed the real #101 -- the
-# SAME role resolved differently BY HARNESS, the clause this goal forbids. MEASURED 2026-12-25.). The
-# ORDER mirrors session_dir(): the launcher export first, then the role row, then the role directory
-# (the fallback, which may itself carry a HANDOFF for an un-migrated role). STATE/DECISIONS keep their
-# own STATE.md-gated `base` -- only the HANDOVER slice uses this predicate, because a migrated role's
-# STATE and a session dir's HANDOFF can legitimately identify different directories.
+# handoverPointer, and this reader): a directory owns the handover iff it BELONGS to the role (an
+# _owns check -- one of the role's index rows, or a `<dir>/role` marker naming the role) AND it HOLDS
+# a HANDOFF.md. Both halves matter: the export and the index row are CANDIDATES, not authorities --
+# each is honoured only when it actually has the file AND the dir is the role's (this reader used to
+# honour CTL_SESSION_DIR blindly, and `pi-ctl-launch.sh` exports an empty sessions/vbpub-<role> dir
+# that holds NO HANDOFF, so a pi pane printed `MISSING` while a claude pane printed the real #101 --
+# the SAME role resolved differently BY HARNESS, the clause this goal forbids, MEASURED 2026-12-25).
+# The ORDER mirrors session_dir(): the launcher export first (ownership-checked), then the role row,
+# then the role directory (the fallback, which may itself carry a HANDOFF for an un-migrated role).
+# STATE/DECISIONS keep their own STATE.md-gated `base` -- only the HANDOVER slice uses this predicate,
+# because a migrated role's STATE and a session dir's HANDOFF can legitimately identify different dirs.
+# _owns <dir> <role> <state>: TRUE iff <dir> IS one of <role>'s registered `sessions/index.tsv` rows --
+# OWNERSHIP BY REGISTRATION, never by a `<dir>/role` marker (pi's record_role stamps the marker into
+# WHATEVER CTL_SESSION_DIR was exported, so a marker check trusts a foreign export; MEASURED
+# 2026-12-25) and never by the export itself. Any OTHER dir -- a stale/misdirected export, a foreign
+# pane's dir -- is not owned, so it can never supply another role's handover (CTL-206, CTL-187 class).
+_owns() {
+  # OWNERSHIP IS REGISTRATION, never a `<dir>/role` marker: pi's recordRoleForSession writes the
+  # marker into WHATEVER CTL_SESSION_DIR was exported, so a foreign/stale export gets this role's
+  # marker stamped into it and a marker-based check would trust the dir it must refuse (MEASURED
+  # 2026-12-25). `sessions/index.tsv` is the authoritative row (CTL-187's precedent).
+  local d=$1 r=$2 st=$3 reg_role reg_dir row real realreg idx=$3/sessions/index.tsv
+  real=$(realpath -m -- "$d" 2>/dev/null || printf '%s' "$d")
+  [[ -r $idx ]] || return 1
+  while IFS=$'\t' read -r reg_role reg_dir; do
+    [[ $reg_role == "$r" && -n $reg_dir ]] || continue
+    case $reg_dir in /*) row=$reg_dir ;; *) row=$st/sessions/$reg_dir ;; esac
+    realreg=$(realpath -m -- "$row" 2>/dev/null || printf '%s' "$row")
+    [[ $realreg == "$real" ]] && return 0
+  done < "$idx"
+  return 1
+}
+
 handoff_base() {
   local role=$1 state=$2 dir sdir
   if [[ -n ${RESUME_HANDOFF_DIR:-} ]]; then printf '%s\n' "$RESUME_HANDOFF_DIR"; return; fi
-  if [[ -n ${CTL_SESSION_DIR:-} && -e ${CTL_SESSION_DIR}/HANDOFF.md ]]; then printf '%s\n' "$CTL_SESSION_DIR"; return; fi
-  if [[ -n ${RESUME_SESSION_DIR:-} && -e ${RESUME_SESSION_DIR}/HANDOFF.md ]]; then printf '%s\n' "$RESUME_SESSION_DIR"; return; fi
+  # The export and the index row are CANDIDATES (each honoured only when it actually holds a
+  # HANDOFF.md), and the export is honoured ONLY when it BELONGS to this role (_owns): pi exports
+  # CTL_SESSION_DIR on EVERY pane, so a stale/misdirected export must not supply another role's
+  # handover (CTL-206). Presence, NOT a RESUME-block validity, selects the file, so claude/pi/reader
+  # agree before the first block exists (CTL-207). The role row itself is OWNER by definition, so it
+  # needs no _owns call.
+  if [[ -n ${CTL_SESSION_DIR:-} && -e ${CTL_SESSION_DIR}/HANDOFF.md ]] && _owns "${CTL_SESSION_DIR}" "$role" "$state"; then
+    printf '%s\n' "$CTL_SESSION_DIR"; return
+  fi
+  if [[ -n ${RESUME_SESSION_DIR:-} && -e ${RESUME_SESSION_DIR}/HANDOFF.md ]] && _owns "${RESUME_SESSION_DIR}" "$role" "$state"; then
+    printf '%s\n' "$RESUME_SESSION_DIR"; return
+  fi
   # Resolve the ROLE ROW directly, NOT via session_dir(): session_dir re-honours CTL_SESSION_DIR
   # unconditionally and would hand back the same empty export this function just rejected.
   local index=$state/sessions/index.tsv
