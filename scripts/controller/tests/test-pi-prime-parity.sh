@@ -53,11 +53,17 @@ for script in "$LAUNCH" "$MIRROR"; do
     && fail "$(basename "$script"): the PROGRAM default is still the PI_CTL_PRIME fallback"
 done
 
-# 3. THE TWO LAUNCHERS MUST RESOLVE IDENTICALLY (the parity claim itself). A divergence here is
-#    how one harness silently starts from different rules than the other.
-extract_block() { sed -n '/HARNESS PARITY/,/must be an absolute path/p' "$1"; }
-diff <(extract_block "$LAUNCH") <(extract_block "$MIRROR") >/dev/null \
-  || fail "pi-ctl-launch.sh and h-pi-controller.sh resolve the prime DIFFERENTLY (parity broken)"
+# 3. THE LOAD-BEARING PI-vs-CLAUDE COMPARISON IS BEHAVIOURAL, NOT A SOURCE DIFF (measurement
+#    2026-12-25: `h-pi-controller.sh` is a SYMLINK to `pi-ctl-launch.sh`, so the old
+#    `diff <(extract_block LAUNCH) <(extract_block MIRROR)` compared ONE FILE TO ITSELF and COULD NOT
+#    FAIL -- the "parity claim itself" was vacuous, the exact defect this arm exists to forbid). The
+#    launcher pair really is one resolver (the symlink proves it more strongly than a diff), so this
+#    arm is removed as a false witness and the REAL cross-harness witness is arm 6 below: claude's
+#    `resolve_handoff` and pi's `handoverPointer` must both resolve a registered session's HANDOFF to
+#    the SAME file. What is worth asserting HERE is that the launcher still carries the parity block
+#    at all (a future edit could delete it while the symlink masks it):
+grep -q 'HARNESS PARITY' "$LAUNCH" \
+  || fail "pi-ctl-launch.sh no longer carries its HARNESS PARITY block (the prime resolution regressed)"
 
 # 4. AN EXPLICIT PI_CTL_PRIME is honoured EXACTLY, whatever the role has. A caller that names a
 #    file must not be second-guessed.
