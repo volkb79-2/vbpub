@@ -1,0 +1,135 @@
+# nginx-mariadb release contract -- parsed ONLY by cmru.
+#
+# The project is a generic, hardened nginx + PHP-FPM + MariaDB consumer stack
+# for the host-side tls-edge. It is its own CIU root (ciu.global.defaults.toml.j2
+# beside this file), so it runs from the checkout with `ciu up --dir .`.
+#
+# The installer/get.py side is deferred (operator 2026-12-25): this document
+# declares the release shape and the versions policy now so the project is
+# cmru-managed from the start; the build/push steps become the bundle + get.py
+# flow when the installer lands.
+schema_version = 1
+
+[runtime]
+# CIU and the stack ship shell, Jinja templates, hooks and one small Dockerfile:
+# no Python package of its own.
+kind = "none"
+
+[env]
+NGINX_MARIADB_RELEASE_NOTES = "## nginx-mariadb\n\nGeneric hardened nginx + PHP-FPM + MariaDB stack for the host-side tls-edge, as its own CIU root. Installer and `get.py` publication are deferred; the source tree is run directly with `ciu up --dir`."
+
+[project]
+id = "nginx-mariadb"
+description = "Generic hardened nginx + PHP-FPM + MariaDB stack behind tls-edge."
+template_revision = 1
+prefix = "nginx-mariadb-v"
+artifacts = ["bundle"]
+
+[project.version]
+strategy = "file:VERSION"
+bump = "conventional"
+
+[project.release]
+git_tag = true
+build_step = "build"
+artifact_dirs = ["dist"]
+
+[steps.run-tests]
+quiet = true
+commands = [
+  { label = "nginx-mariadb: offline render + contract tests", argv = ["python3", "-m", "pytest", "tests", "-q"], cwd = "." },
+]
+
+[steps.build]
+quiet = true
+commands = [
+  # Placeholder until the bundle + get.py installer lands (operator deferred it).
+  { label = "nginx-mariadb: build placeholder (installer deferred)", argv = ["python3", "-c", "print('nginx-mariadb: bundle build not implemented yet (installer deferred)')"], cwd = "." },
+]
+
+[steps.push]
+quiet = true
+commands = [
+  # Placeholder until the bundle + get.py installer lands (operator deferred it).
+  { label = "nginx-mariadb: push placeholder (installer deferred)", argv = ["python3", "-c", "print('nginx-mariadb: bundle push not implemented yet (installer deferred)')"], cwd = "." },
+]
+
+# The three upstream OCI images the stack runs. The concrete version and digest
+# are chosen by `cmru versions resolve nginx-mariadb` (14-day age window from
+# the estate default); the stack pins are asserted against versions/oci-images.json
+# by tests/test_project.py. Each constraint names the current MAJOR release line
+# (not a patch picked by hand), so a re-resolve may move within the line.
+# The upper bound `<X.0.0-0` excludes prereleases and variant tags of the
+# ceiling version (cmru's SemVer subset sorts a prerelease below its release:
+# `<9.0.0` would admit `9.0.0-alpha`).
+[versions.targets."oci.nginx"]
+mode = "single"
+constraint = ">=1.31.0,<2.0.0-0"
+
+[versions.targets."oci.nginx".oci]
+image = "docker.io/library/nginx"
+tag = "{version}-alpine"
+
+[versions.targets."oci.nginx".resolved]
+version = "1.31.10"
+resolved_at = "2026-12-25T20:17:49Z"
+age_cutoff = "2026-12-11T20:17:49Z"
+age_window_days = 14
+resolved_regime = "released"
+
+[versions.targets."oci.nginx".resolved.sources.oci]
+version = "1.31.10"
+released_at = "2026-11-25T08:08:08Z"
+age_source = "oci-image-created-fallback"
+tag = "1.31.10-alpine"
+digest = "sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae"
+
+[versions.targets."oci.mariadb"]
+mode = "single"
+constraint = ">=12.3.0,<13.0.0-0"
+
+[versions.targets."oci.mariadb".oci]
+image = "docker.io/library/mariadb"
+tag = "{version}"
+
+[versions.targets."oci.mariadb".resolved]
+version = "12.3.3"
+resolved_at = "2026-12-25T20:17:49Z"
+age_cutoff = "2026-12-11T20:17:49Z"
+age_window_days = 14
+resolved_regime = "released"
+
+[versions.targets."oci.mariadb".resolved.sources.oci]
+version = "12.3.3"
+released_at = "2026-11-20T03:39:52Z"
+age_source = "oci-image-created-fallback"
+tag = "12.3.3"
+digest = "sha256:4aaf88b3106382c8c18e49f0cec60267be618fc22f858c4503afb2a2555afed3"
+
+# PHP 8 line. `>=8.5.0` (not `>=8.6.0`): on 2026-12-25 cmru preview found the
+# 8.6 releases (8.6.0/8.6.1, 2026-12-16/19) inside the 14-day age window
+# (cutoff 2026-12-11), so the line starts at 8.5 and picks the highest
+# age-eligible 8.x now -- 8.6 follows automatically once it ages in.
+# The `-fpm-alpine` suffix is literal after {version}, so variant tags
+# (`8.6.1-fpm-alpine3.25`) cannot match the template.
+[versions.targets."oci.php-fpm"]
+mode = "single"
+constraint = ">=8.5.0,<9.0.0-0"
+
+[versions.targets."oci.php-fpm".oci]
+image = "docker.io/library/php"
+tag = "{version}-fpm-alpine"
+
+[versions.targets."oci.php-fpm".resolved]
+version = "8.5.12"
+resolved_at = "2026-12-25T20:17:49Z"
+age_cutoff = "2026-12-11T20:17:49Z"
+age_window_days = 14
+resolved_regime = "released"
+
+[versions.targets."oci.php-fpm".resolved.sources.oci]
+version = "8.5.12"
+released_at = "2026-11-10T07:25:57Z"
+age_source = "oci-image-created-fallback"
+tag = "8.5.12-fpm-alpine"
+digest = "sha256:951fb5b1780219b81d5daffa4cebef8e0077c537f3893d9790a5dfcd66ca334d"

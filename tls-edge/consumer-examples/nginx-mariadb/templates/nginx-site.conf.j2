@@ -1,0 +1,48 @@
+# Rendered by CIU (S5.3a) to .ciu/rendered/web/etc/nginx/conf.d/default.conf and
+# bind-mounted read-only over /etc/nginx/conf.d. nginx listens on an unprivileged
+# port as CONTAINER_UID, so no capability is needed; the edge forwards here.
+server {
+    listen 8080 default_server;
+    server_name _;
+
+    root /var/www/html;
+    index index.php index.html;
+
+    server_tokens off;
+    charset utf-8;
+
+    access_log /dev/stdout main;
+    error_log /dev/stderr warn;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header X-Permitted-Cross-Domain-Policies "none" always;
+    add_header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" always;
+
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+
+    location ~ /\.(?!well-known) {
+        deny all;
+    }
+
+    location ~ \.php$ {
+        try_files $uri =404;
+        fastcgi_split_path_info ^(.+\.php)(/.+)$;
+        fastcgi_pass php:9000;
+        fastcgi_index index.php;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param PATH_INFO $fastcgi_path_info;
+        fastcgi_hide_header X-Powered-By;
+        fastcgi_read_timeout 30s;
+    }
+}

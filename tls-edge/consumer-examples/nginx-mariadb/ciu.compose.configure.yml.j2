@@ -1,0 +1,63 @@
+# CIU-249 mode `configure`: ONE-SHOT seeding job, merged as a Compose overlay on
+# top of the base render (`ciu up --mode configure`).
+#
+# Like `init`, this mode publishes NOTHING: the base render carries no traefik
+# label and no ingress network unless the mode is `normal`. `bootstrap.sh
+# configure` publishes afterwards with the normal `ciu up`, once the receipt
+# says ok.
+#
+# The job seeds the demo table with the APPLICATION user, installs the demo
+# page into the webroot and records the configured domain set beside it. It
+# runs the mariadb image (sh + mariadb client), NOT the built php image:
+# CIU-117 instance-scopes project-built images in the BASE render only.
+{% set physical_root = env.PHYSICAL_REPO_ROOT if (env.PHYSICAL_REPO_ROOT is defined and env.PHYSICAL_REPO_ROOT) else env.REPO_ROOT %}
+{% set state_dir = physical_root ~ '/.ciu/nginx-mariadb/run' %}
+{% set domains = [] %}
+{% for entry in (env.NGINX_MARIADB_DOMAINS if env.NGINX_MARIADB_DOMAINS is defined else '').replace(',', ' ').split() %}
+{% set _ = domains.append(entry) %}
+{% endfor %}
+{% set canonical = env.NGINX_MARIADB_CANONICAL_HOST if (env.NGINX_MARIADB_CANONICAL_HOST is defined and env.NGINX_MARIADB_CANONICAL_HOST) else nginx_mariadb.public_host %}
+services:
+  site-configure:
+    image: {{ nginx_mariadb.db.image }}
+    container_name: {{ nginx_mariadb.container_prefix }}-site-configure
+    hostname: {{ nginx_mariadb.container_prefix }}-site-configure
+    restart: "no"
+    user: "{{ auto_generated.uid }}:{{ auto_generated.docker_gid }}"
+    entrypoint: ["/bin/sh", "/nginx-mariadb/hooks/configure_site.sh"]
+    depends_on:
+      db:
+        condition: service_healthy
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16M,mode=1777,noexec
+    environment:
+      DB_HOST: db
+      DB_PORT: "3306"
+      DB_NAME: {{ nginx_mariadb.db_name }}
+      DB_USER: {{ nginx_mariadb.db_user }}
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      NGINX_MARIADB_DOMAINS: "{{ domains|join(' ') }}"
+      NGINX_MARIADB_CANONICAL_HOST: "{{ canonical }}"
+      NGINX_MARIADB_STATE_DIR: "/nginx-mariadb-state"
+      NGINX_MARIADB_WEBROOT: "/var/www/html"
+    secrets:
+      - db_password
+    volumes:
+      - "{{ nginx_mariadb.web.hostdir.html }}:/var/www/html"
+      - "{{ physical_root }}/hooks:/nginx-mariadb/hooks:ro"
+      - "{{ physical_root }}/templates:/nginx-mariadb/templates:ro"
+      - "{{ state_dir }}:/nginx-mariadb-state"
+    networks:
+      - private
+    mem_limit: {{ nginx_mariadb.job.mem_limit }}
+    memswap_limit: {{ nginx_mariadb.job.mem_swap_limit }}
+    cpus: {{ nginx_mariadb.job.cpus }}
+    logging:
+      driver: json-file
+      options:
+        max-size: "{{ nginx_mariadb.logging.max_size }}"
+        max-file: "{{ nginx_mariadb.logging.max_file }}"

@@ -1,0 +1,83 @@
+# Generic hardened nginx + PHP-FPM + MariaDB stack. Site content and the public
+# domain set are supplied by the operator; no site identity is committed here.
+[nginx_mariadb]
+name = "nginx_mariadb"
+container_prefix = "{% if deploy is defined %}{{ deploy.project_name }}-{{ deploy.environment_tag }}{% else %}nginx-mariadb{% endif %}"
+# Fallback host only: a configured domain set (NGINX_MARIADB_PUBLIC_HOSTS, exported
+# by `bootstrap.sh configure`/`up` from the checkout's ignored .ciu/ state) REPLACES
+# this host rather than extending it. Empty means "public_host only".
+public_host = "nginx-mariadb.{{ env.PUBLIC_FQDN }}"
+public_hosts = "{{ env.get('NGINX_MARIADB_PUBLIC_HOSTS', '') }}"
+ingress_network = "ingress_public"
+db_name = "demo"
+db_user = "demo_app"
+
+# Image pins match versions/oci-images.json, written by
+# `cmru versions resolve --config cmru.orchestration.toml nginx-mariadb`
+# (14-day age window; tests/test_project.py asserts the match).
+[nginx_mariadb.web]
+name = "web"
+image = "nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae"
+# nginx listens on an unprivileged port so the worker runs as CONTAINER_UID with no
+# capabilities; the edge forwards to this port.
+port = 8080
+mem_limit = "128m"
+mem_swap_limit = "256m"
+cpus = "0.5"
+
+# The one webroot directory the operator can drop content into. CIU creates it
+# (mode 0775, owner CONTAINER_UID:DOCKER_GID) and exposes its absolute physical path
+# as `nginx_mariadb.web.hostdir.html`; the stack mounts it at /usr/share/nginx/html
+# (nginx, read-only) and /var/www/html (PHP, read-only at runtime).
+[nginx_mariadb.web.hostdir]
+html = ""
+
+[nginx_mariadb.php]
+name = "php"
+# Built from php/Dockerfile (official php-fpm image + pdo_mysql). The tag is mutable
+# on purpose: CIU-117 instance-scopes built images on a linked worktree.
+image = "nginx-mariadb-php:v1"
+mem_limit = "256m"
+mem_swap_limit = "512m"
+cpus = "1"
+
+[nginx_mariadb.db]
+name = "db"
+image = "mariadb:12.3.3@sha256:4aaf88b3106382c8c18e49f0cec60267be618fc22f858c4503afb2a2555afed3"
+mem_limit = "512m"
+mem_swap_limit = "1g"
+cpus = "1"
+
+# The one-shot jobs of the `init`/`configure` modes run the same php image (it
+# carries the php CLI and pdo_mysql).
+[nginx_mariadb.job]
+name = "job"
+mem_limit = "256m"
+mem_swap_limit = "512m"
+cpus = "1"
+
+[nginx_mariadb.secrets]
+# Generated once by CIU (GEN_LOCAL) into the gitignored .ciu/secrets store, mode 0440
+# owner CONTAINER_UID:DOCKER_GID. Both consumers use the *_FILE form, so the values
+# never enter a container environment or `docker inspect`.
+db_password = { directive = "GEN_LOCAL:nginx_mariadb/db_password", mode = "0440" }
+db_root_password = { directive = "GEN_LOCAL:nginx_mariadb/db_root_password", mode = "0440" }
+
+[nginx_mariadb.health]
+interval = "20s"
+timeout = "10s"
+retries = 6
+start_period = "30s"
+
+[nginx_mariadb.logging]
+max_size = "10m"
+max_file = "3"
+
+[nginx_mariadb.hooks]
+pre_compose = ["hooks/validate_public_host.py"]
+
+# Rendered configfile (S5.3a): its parent directory is bind-mounted read-only over
+# /etc/nginx/conf.d, which holds only this one file in the image.
+[nginx_mariadb.web.configfile.site]
+template = "templates/nginx-site.conf.j2"
+target = "/etc/nginx/conf.d/default.conf"

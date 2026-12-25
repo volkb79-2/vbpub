@@ -1,0 +1,183 @@
+# Generic hardened nginx + PHP-FPM + MariaDB stack. MariaDB is reachable only on
+# the stack's private (internal) network; only `web` joins the external ingress
+# network where the host-side tls-edge discovers its labels.
+#
+# CIU-249: ONLY the steady state (`normal`) publishes. `init` and `configure`
+# render the SAME stack with NO edge surface -- no label and no ingress network --
+# so the stack is never public while it is unseeded or half-seeded.
+{% set mode_name = ciu.mode.name if (ciu is defined and ciu.mode is defined) else 'normal' %}
+{% set publishing = mode_name == 'normal' %}
+# A configured domain set (`bootstrap.sh configure`/`up` exports
+# NGINX_MARIADB_PUBLIC_HOSTS into this render) REPLACES the stack's fallback
+# host rather than extending it. With no configured set only the fallback host
+# is published.
+{% set declared_hosts = nginx_mariadb.public_hosts if nginx_mariadb.public_hosts is defined else '' %}
+{% set declared = [] %}
+{% for entry in declared_hosts.replace(',', ' ').split() %}
+{% if entry and entry not in declared %}{% set _ = declared.append(entry) %}{% endif %}
+{% endfor %}
+# Traefik's `Host` takes EXACTLY ONE parameter, and a rule it cannot parse
+# DISCARDS THE WHOLE ROUTER. A multi-domain set OR-joins single-parameter
+# Hosts and a single domain stays exactly `Host(`x`)`.
+{% set hosts_all = declared if declared else [nginx_mariadb.public_host] %}
+{% set terms = [] %}
+{% for host in hosts_all %}{% set _ = terms.append("Host(`" ~ host ~ "`)") %}{% endfor %}
+{% set host_rule = terms | join(" || ") %}
+services:
+  db:
+    image: {{ nginx_mariadb.db.image }}
+    container_name: {{ nginx_mariadb.container_prefix }}-db
+    hostname: {{ nginx_mariadb.container_prefix }}-db
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /run/mysqld:size=16M,mode=0755
+      - /tmp:size=64M,mode=1777,noexec
+    environment:
+      MARIADB_DATABASE: {{ nginx_mariadb.db_name }}
+      MARIADB_USER: {{ nginx_mariadb.db_user }}
+      MARIADB_PASSWORD_FILE: /run/secrets/db_password
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/db_root_password
+    secrets:
+      - db_password
+      - db_root_password
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: {{ nginx_mariadb.health.interval }}
+      timeout: {{ nginx_mariadb.health.timeout }}
+      retries: {{ nginx_mariadb.health.retries }}
+      start_period: {{ nginx_mariadb.health.start_period }}
+    networks:
+      - private
+    mem_limit: {{ nginx_mariadb.db.mem_limit }}
+    memswap_limit: {{ nginx_mariadb.db.mem_swap_limit }}
+    cpus: {{ nginx_mariadb.db.cpus }}
+    logging:
+      driver: json-file
+      options:
+        max-size: "{{ nginx_mariadb.logging.max_size }}"
+        max-file: "{{ nginx_mariadb.logging.max_file }}"
+
+  php:
+    image: {{ nginx_mariadb.php.image }}
+    container_name: {{ nginx_mariadb.container_prefix }}-php
+    hostname: {{ nginx_mariadb.container_prefix }}-php
+    restart: unless-stopped
+    user: "{{ auto_generated.uid }}:{{ auto_generated.docker_gid }}"
+    depends_on:
+      db:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=32M,mode=1777,noexec
+      - /run:size=8M,mode=0755
+      - /var/log:size=8M,mode=0755
+    environment:
+      DB_HOST: db
+      DB_PORT: "3306"
+      DB_NAME: {{ nginx_mariadb.db_name }}
+      DB_USER: {{ nginx_mariadb.db_user }}
+      DB_PASSWORD_FILE: /run/secrets/db_password
+    secrets:
+      - db_password
+    volumes:
+      - "{{ nginx_mariadb.web.hostdir.html }}:/var/www/html:ro"
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 9000) ? 0 : 1);"]
+      interval: {{ nginx_mariadb.health.interval }}
+      timeout: {{ nginx_mariadb.health.timeout }}
+      retries: {{ nginx_mariadb.health.retries }}
+      start_period: {{ nginx_mariadb.health.start_period }}
+    networks:
+      - private
+    mem_limit: {{ nginx_mariadb.php.mem_limit }}
+    memswap_limit: {{ nginx_mariadb.php.mem_swap_limit }}
+    cpus: {{ nginx_mariadb.php.cpus }}
+    logging:
+      driver: json-file
+      options:
+        max-size: "{{ nginx_mariadb.logging.max_size }}"
+        max-file: "{{ nginx_mariadb.logging.max_file }}"
+
+  web:
+    image: {{ nginx_mariadb.web.image }}
+    container_name: {{ nginx_mariadb.container_prefix }}-web
+    hostname: {{ nginx_mariadb.container_prefix }}-web
+    restart: unless-stopped
+    user: "{{ auto_generated.uid }}:{{ auto_generated.docker_gid }}"
+    depends_on:
+      php:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /run:size=8M,mode=0777
+      - /var/cache/nginx:size=8M,mode=0777
+      - /var/log/nginx:size=8M,mode=0777
+    volumes:
+      - "{{ nginx_mariadb.web.hostdir.html }}:/var/www/html:ro"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:{{ nginx_mariadb.web.port }}/healthz"]
+      interval: {{ nginx_mariadb.health.interval }}
+      timeout: {{ nginx_mariadb.health.timeout }}
+      retries: {{ nginx_mariadb.health.retries }}
+      start_period: {{ nginx_mariadb.health.start_period }}
+    networks:
+{% if publishing %}
+      - private
+      - ingress_public
+{% else %}
+      - private
+{% endif %}
+    mem_limit: {{ nginx_mariadb.web.mem_limit }}
+    memswap_limit: {{ nginx_mariadb.web.mem_swap_limit }}
+    cpus: {{ nginx_mariadb.web.cpus }}
+{% if publishing %}
+# Router AND service names are derived from the per-instance identity
+# (`container_prefix`), never a literal: router/service names are global on the
+# edge host, and two instances sharing one name make traefik drop the router.
+#
+# There is deliberately NO `tls`/`certresolver` label here, and it must not be
+# added: the `websecure` entrypoint carries the certResolver default, and a
+# router-level `tls` block REPLACES that default, dropping the resolver.
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: "{{ nginx_mariadb.ingress_network }}"
+      traefik.http.routers.{{ nginx_mariadb.container_prefix }}-web.rule: "{{ host_rule }}"
+      traefik.http.routers.{{ nginx_mariadb.container_prefix }}-web.entrypoints: "websecure"
+      traefik.http.services.{{ nginx_mariadb.container_prefix }}-web.loadbalancer.server.port: "{{ nginx_mariadb.web.port }}"
+{% endif %}
+    logging:
+      driver: json-file
+      options:
+        max-size: "{{ nginx_mariadb.logging.max_size }}"
+        max-file: "{{ nginx_mariadb.logging.max_file }}"
+
+volumes:
+  db_data:
+
+networks:
+  private:
+    driver: bridge
+    internal: true
+  ingress_public:
+    external: true
+    name: {{ nginx_mariadb.ingress_network }}

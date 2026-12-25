@@ -1,0 +1,54 @@
+# nginx-mariadb -- independent CIU root for one hardened nginx + PHP-FPM + MariaDB stack.
+# Public TLS terminates at the host-side edge (tls-edge); this root owns no certificates
+# and does not auto-join the shared edge network.
+
+[deploy]
+# CIU-249: the operational mode is WHICH TEMPLATE SET a stack renders. `default_mode`
+# is named explicitly so a bare `ciu up` is a declared choice, not an accident.
+default_mode = "normal"
+
+project_name = "nginx-mariadb"
+environment_tag = "$INSTANCE_ID"
+network_name = "$DOCKER_NETWORK_INTERNAL"
+log_level = "INFO"
+
+[deploy.env.shared]
+CONTAINER_UID = "$CONTAINER_UID"
+CONTAINER_GID = "$DOCKER_GID"
+DOCKER_GID = "$DOCKER_GID"
+
+# The steady state: the base compose template only, published through the edge.
+[deploy.modes.normal]
+compose_templates = []
+
+# Private bring-up: the base render carries NO edge label and NO ingress network, so
+# the database initializes and the app user is checked while nothing is reachable from
+# the internet. The one-shot proves the app user can connect and writes a receipt.
+[deploy.modes.init]
+compose_templates = ["ciu.compose.init.yml.j2"]
+repeat = "allow"
+
+# Repeatable: seed the demo table with the app user, install the demo page into the
+# webroot, then `bootstrap.sh configure` publishes at the configured domain set.
+# As private as `init`: a publication issued before this one-shot proved itself would
+# expose an unseeded or half-seeded site.
+[deploy.modes.configure]
+compose_templates = ["ciu.compose.configure.yml.j2"]
+repeat = "allow"
+
+[deploy.phases.phase_1]
+name = "nginx-mariadb"
+services = [
+  { path = ".", name = "nginx-mariadb", enabled = true },
+]
+
+[governance]
+enabled = true
+cgroup_parent = "$CGROUP_PARENT_DEV_BACKGROUND"
+mem_limit = "2g"
+
+[ciu]
+standalone_root = true
+require_certs = false
+require_fqdn = false
+auto_connect_network = false

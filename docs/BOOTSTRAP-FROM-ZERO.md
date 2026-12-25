@@ -33,9 +33,9 @@ builder. No published vbpub image is needed.
 The checked-in level view must match the graph:
 
 ```project-order
-L0: cli-extended, assay, test-policy, iogovmon, tester-base, hostobs
+L0: cli-extended, assay, test-policy, iogovmon, tester-base, hostobs, nginx-mariadb
 L1: augeaswrap, tnt, ciu, fleetd, nyxloom, pwmcp, iobench, vmscreen, rigor-record, agctl, tls-edge, tester-unified, tester-unified-go, tester-unified-rust, wordpress-salvage
-L2: cgprofile, topos, vm-lab
+L2: cgprofile, topos, vm-lab, wp-aio
 L3: run-gate-project
 L4: cmru
 L5: mdt-cockpit
