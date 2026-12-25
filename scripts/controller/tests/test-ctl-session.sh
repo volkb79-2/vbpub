@@ -351,5 +351,25 @@ else
 fi
 rm -rf -- "$R" 2>/dev/null
 
+# --- 15. CTL-212: the HANDOVER base is the READER's (HANDOFF-gated), not the STATE base ----------
+# The report set handoff_base = state_base for every role and re-derived it ONLY for `main`, but the
+# two are DIFFERENT predicates (CTL-205): state_base is STATE.md-gated, the reader's handoff_base is
+# HANDOFF.md-gated and falls back to <role>. So for a registered row that holds a HANDOFF but NO
+# STATE (main's OWN live shape: sessions/01a264ab STATE=N HANDOFF=Y), the report said the handover
+# was absent while the reader printed it -- and the onboarding skill tells the model to TRUST the
+# report for exactly that. This arm FAILS on the old `handoff_base = base` code.
+R=$(root)
+mkdir -p "$R/splitrole" "$R/sessions/splitrow"
+printf 'state\n' > "$R/splitrole/STATE.md"
+printf '## RESUME HERE #4\nSPLIT-ROW-HANDOVER\n' > "$R/sessions/splitrow/HANDOFF.md"
+printf 'splitrole\tsplitrow\n' > "$R/sessions/index.tsv"
+out=$(env -u CTX_ROLE -u PI_CTL_NAME -u CTL_SESSION_DIR python3 "$UNDER_TEST" --state-dir "$R" --role splitrole 2>&1)
+if contains "$out" "$R/sessions/splitrow/HANDOFF.md" && contains "$out" 'HANDOFF'; then
+  ok "CTL-212: the report names the READER's HANDOVER (the row holding it), not the STATE base"
+else
+  no "CTL-212: the report named the wrong handover (or none) for a split STATE/HANDOFF role: $out"
+fi
+rm -rf -- "$R" 2>/dev/null
+
 printf 'ctl-session: %d PASS, %d FAIL\n' "$pass" "$fail"
 [[ $fail -eq 0 ]]
