@@ -6859,3 +6859,24 @@ but that function's override loop handled only `CTL_SESSION_DIR`/`RESUME_SESSION
 reader now existence-gates the override too, so all four agree -- an override selects a handover only when one is
 there. WITNESS test-resume-read.sh: override with no HANDOFF.md falls through to the role handover (not served as
 MISSING); an override WITH a HANDOFF.md IS served. PROVEN RED-on-neuter (blind override -> *"missing: core/HANDOFF.md"*).
+
+## CTL-222 — a STATE with MULTIPLE SAME-DATE sections served the HEAD, dropping `ctl compact`'s just-APPENDED section
+**status:** FIXED (2026-12-25) · **sev:** important (a compaction's own output invisible) · **area:** reader direction heuristic · **filed:** 2026-12-25 (operator "fix obvious deficiencies") · **fixed:** (this commit)
+
+**Measured (live, 2026-12-25).** `state_body_direction` (`resume-read.sh`) compared the DATE of the first
+and last `## ` heading and, when they were EQUAL, fell through to `head` — its own comment said "all-equal
+stamps (nothing to choose from) both land there". But equal stamps mean SEVERAL COMPACTIONS IN ONE DAY
+(a normal cadence), and `ctl compact`'s `append_state_section` **APPENDS** the newest section at the END.
+So on a day the controller compacted more than once, the reader served the OLDEST end and a compaction's
+own just-written section sat in the OMITTED end — invisible to its successor. MEASURED on this role's
+`STATE.md`: every heading carried `2026-12-25`, the reader served the head, and the 2nd reviewer's section
+`ctl handoff` had just appended was not in the read. This is the CTL-156 direction class, in the one case
+the three existing CTL-156 fixtures (all DISTINCT dates) never exercised.
+
+**FIX.** `state_body_direction` now breaks the equal-stamp case toward the END (the automated writer's
+append convention) when TWO OR MORE dated sections share the stamp; a SINGLE dated section still serves
+`head` (served whole within cap either way), and the standing-block carve-out still wins first.
+
+**WITNESS (clause iv, PROVEN RED-on-neuter).** test-resume-read.sh fixture 4 (`ctl222`): two `## 2026-12-25`
+sections over cap, the appended one must be SERVED ("the NEWEST end (tail)"). Neuter (revert to `head`)
+-> RED *"the NEWEST (appended) section must be SERVED"*. All three earlier CTL-156 fixtures stay green.
