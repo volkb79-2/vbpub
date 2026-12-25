@@ -9,6 +9,9 @@ unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CO
 # PI_CTL_CORE_MODULE and PI_CTL_BRIDGE_MODULE are mutation-test seams, never
 # suite-wide configuration.
 unset PI_CTL_CORE_MODULE PI_CTL_BRIDGE_MODULE
+# DEC-011: the suite default is UNSCOPED -- CONTROLLER_MUTATION_SCOPE is deliberately
+# NOT unset here; a per-build controller sets it, the gate must always keep the full set.
+# Do not add it to the unset list above.
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd -P)
 command -v flock >/dev/null 2>&1 || {

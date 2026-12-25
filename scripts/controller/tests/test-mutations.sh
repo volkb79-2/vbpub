@@ -78,7 +78,7 @@ expect_killed resume-lib-socket-ignored \
   env COMPACT_RESUME_SCRIPT="$ROOT/mutants-resume-socket-ignored/scripts/controller/compact-resume.sh" \
     bash "$SCRIPT_DIR/test-compact-resume.sh"
 expect_killed compact-receipt-any-source \
-  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/compact-receipt-any-source" \
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/hooks/compact-receipt-any-source" \
     bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 
 for pi_review_mutant in \
@@ -642,31 +642,31 @@ expect_killed build-readback-budget-minimum \
 expect_killed ctx-hooks-readback-budget-literal \
   env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/hooks/ctx-hooks-readback-budget-literal.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 expect_killed ctx-hooks-unknown-tail-option \
-  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-unknown-tail-option.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/hooks/ctx-hooks-unknown-tail-option.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 expect_killed ctx-hooks-error-uses-help-tail \
-  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-error-uses-help-tail.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/hooks/ctx-hooks-error-uses-help-tail.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 expect_killed ctx-hooks-since-marker \
-  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-since-marker.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/hooks/ctx-hooks-since-marker.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 expect_killed ctx-hooks-number-next \
-  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-number-next.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/hooks/ctx-hooks-number-next.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 expect_killed ctx-hooks-subagent-own \
-  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-subagent-own.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/hooks/ctx-hooks-subagent-own.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 expect_killed ctx-hooks-failure-record \
-  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-failure-record.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/hooks/ctx-hooks-failure-record.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 expect_killed ctx-hooks-pressure-rearm \
-  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-pressure-rearm.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/hooks/ctx-hooks-pressure-rearm.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 expect_killed ctx-hooks-hard-timeout \
-  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-hard-timeout.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/hooks/ctx-hooks-hard-timeout.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 expect_killed ctx-hooks-kind-wording \
-  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-kind-wording.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/hooks/ctx-hooks-kind-wording.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 expect_killed ctx-hooks-pattern-leak \
-  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-pattern-leak.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/hooks/ctx-hooks-pattern-leak.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 expect_killed ctx-hooks-spawned-goal \
-  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-spawned-goal.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/hooks/ctx-hooks-spawned-goal.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 expect_killed ctx-hooks-subagent-skip \
-  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-subagent-skip.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/hooks/ctx-hooks-subagent-skip.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 expect_killed ctx-hooks-crash-log \
-  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-crash-log.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/hooks/ctx-hooks-crash-log.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 for ctx_mutant in subagent-path stale-check stale-age urge-wording agent-soft \
                   role-env read-order-newest merges-window state-walkup role-env-skip sid-state \
                   pressure-dir state-fallback force-at force-grace force-below force-agent allow-chain allow-root \
@@ -674,7 +674,7 @@ for ctx_mutant in subagent-path stale-check stale-age urge-wording agent-soft \
                   amp-chain script-path compact-boundary synthetic-fill force-drop grace-left limits-order \
                   precompact-force-drop; do
   expect_killed "ctx-hooks-$ctx_mutant" \
-    env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-$ctx_mutant.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
+    env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/hooks/ctx-hooks-$ctx_mutant.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 done
 expect_killed resume-read-no-budget \
   env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-no-budget.sh" bash "$SCRIPT_DIR/test-resume-read.sh"

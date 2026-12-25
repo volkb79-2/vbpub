@@ -80,9 +80,10 @@ mutation_runner_init() {
   MUTATION_RUNNER_REGISTERED=$root/mutation-registered
   MUTATION_RUNNER_STARTED=$root/mutation-started
   MUTATION_RUNNER_PENDING_DIR=$root/mutation-pending
+  MUTATION_RUNNER_SKIPPED_DIR=$root/mutation-skipped
   MUTATION_RUNNER_STOP=$root/mutation-survivor-seen
   if ! mkdir -p -- "$MUTATION_RUNNER_RESULTS" "$MUTATION_RUNNER_REGISTERED" \
-    "$MUTATION_RUNNER_STARTED" "$MUTATION_RUNNER_PENDING_DIR"; then
+    "$MUTATION_RUNNER_STARTED" "$MUTATION_RUNNER_PENDING_DIR" "$MUTATION_RUNNER_SKIPPED_DIR"; then
     printf 'ERROR: cannot create mutation runner state under %s\n' "$root" >&2
     return 1
   fi
@@ -111,6 +112,7 @@ mutation_runner_init() {
   MUTATION_RUNNER_KILLED_COUNT=0
   MUTATION_RUNNER_REAPED_COUNT=0
   MUTATION_RUNNER_FAILURE_COUNT=0
+  MUTATION_RUNNER_SKIPPED_COUNT=0
   MUTATION_RUNNER_SURVIVOR_OBSERVED=0
   MUTATION_RUNNER_STARTED_SECONDS=$SECONDS
 }
@@ -589,11 +591,70 @@ mutation_runner_should_stop() {
   (( MUTATION_RUNNER_SURVIVOR_OBSERVED != 0 ))
 }
 
+# DEC-011 / CTL-230: the mutation manifest ($root/mutation-manifest.tsv) lists every
+# mutant staged or skipped by mutate-sources.py.  A check whose argv names a manifest
+# row whose status is `skipped` is not registered: it prints
+# 'SKIPPED (out of scope: <source>)', increments the skip count and is audited apart
+# from checks=.  Unset/`all` scope leaves every row in-scope, so nothing skips.
+mutation_runner_manifest_skip_source() {
+  local wanted=$1 manifest=$MUTATION_RUNNER_ROOT/mutation-manifest.tsv row staged source status
+  [[ -f $manifest ]] || return 1
+  while IFS=$'\t' read -r staged source status; do
+    [[ $status == skipped ]] || continue
+    if [[ $staged == */ ]]; then
+      [[ $wanted == "${staged%/}/"* ]] && { printf '%s' "$source"; return 0; }
+    else
+      [[ $wanted == "$staged" ]] && { printf '%s' "$source"; return 0; }
+    fi
+  done < "$manifest"
+  return 1
+}
+
+mutation_runner_manifest_check_skip() {
+  local label=$1 argument word relative source
+  shift
+  for argument in "$@"; do
+    word=$argument
+    case $word in
+      *=*) word=${word#*=} ;;
+    esac
+    [[ $word == "$MUTATION_RUNNER_ROOT/"* ]] || continue
+    relative=${word#"$MUTATION_RUNNER_ROOT/"}
+    if source=$(mutation_runner_manifest_skip_source "$relative"); then
+      mutation_runner_skip "$label" "$source"
+      return 0
+    fi
+  done
+  return 1
+}
+
+mutation_runner_skip() {
+  local label=${1-<missing-label>} file=${2-}
+  if [[ ! $label =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+    mutation_runner_fail '<runner>' "invalid check label: $label"
+    return 0
+  fi
+  if [[ -e $MUTATION_RUNNER_REGISTERED/$label || -e $MUTATION_RUNNER_SKIPPED_DIR/$label ]]; then
+    mutation_runner_fail "$label" 'duplicate check label would share a log and result path'
+    return 0
+  fi
+  if ! printf '%s\n' "$file" > "$MUTATION_RUNNER_SKIPPED_DIR/$label"; then
+    mutation_runner_fail "$label" 'could not record skipped check label'
+    return 0
+  fi
+  MUTATION_RUNNER_SKIPPED_COUNT=$((MUTATION_RUNNER_SKIPPED_COUNT + 1))
+  printf 'SKIPPED (out of scope: %s)\n' "$file"
+  return 0
+}
+
 mutation_runner_register_check() {
   local label=${1-} memory_limit_kb=${2-} kill_policy=${3-} minimum_exclusive=${4-0}
   local group argv_file
   if (( $# < 5 )); then
     mutation_runner_fail "${label:-<missing-label>}" 'check has no command'
+    return 0
+  fi
+  if mutation_runner_manifest_check_skip "$label" "${@:2}"; then
     return 0
   fi
   shift 4
@@ -803,13 +864,13 @@ mutation_runner_finish() {
   mutation_runner_print_failures
   local elapsed=$((SECONDS - MUTATION_RUNNER_STARTED_SECONDS))
   if (( MUTATION_RUNNER_FAILURE_COUNT > 0 )); then
-    printf 'SUMMARY: FAIL checks=%s reported=%s killed=%s elapsed_seconds=%s\n' \
+    printf 'SUMMARY: FAIL checks=%s reported=%s killed=%s elapsed_seconds=%s skipped=%s\n' \
       "$MUTATION_RUNNER_REGISTERED_COUNT" "$reported" \
-      "$MUTATION_RUNNER_KILLED_COUNT" "$elapsed"
+      "$MUTATION_RUNNER_KILLED_COUNT" "$elapsed" "$MUTATION_RUNNER_SKIPPED_COUNT"
     return 1
   fi
-  printf 'SUMMARY: PASS checks=%s reported=%s killed=%s elapsed_seconds=%s\n' \
+  printf 'SUMMARY: PASS checks=%s reported=%s killed=%s elapsed_seconds=%s skipped=%s\n' \
     "$MUTATION_RUNNER_REGISTERED_COUNT" "$reported" \
-    "$MUTATION_RUNNER_KILLED_COUNT" "$elapsed"
+    "$MUTATION_RUNNER_KILLED_COUNT" "$elapsed" "$MUTATION_RUNNER_SKIPPED_COUNT"
   return 0
 }
