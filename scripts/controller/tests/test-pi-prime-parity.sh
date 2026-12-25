@@ -74,4 +74,45 @@ out=$(PI_CTL_PRIME='relative/PRIME.md' PI_CTL_BIN=/bin/true PI_CTL_PROVIDER=open
 [[ $rc -ne 0 ]] || fail "a relative PI_CTL_PRIME must be refused"
 grep -qF 'absolute path' <<<"$out" || fail "the refusal must say PI_CTL_PRIME must be an absolute path (got: $out)"
 
-echo "PASS pi prime parity (own PRIME wins | no PROGRAM default | both launchers identical | explicit | refusal)"
+# 6. HANDOVER RESOLUTION IS THE SAME ON BOTH HARNESSES (parity part 3, the claude half). claude's
+#    SessionStart hook resolves its handover through `resolve_handoff`; pi through `handoverPointer`;
+#    the reader through `session_dir()`. All three must land on the SAME file: for a role whose
+#    `sessions/index.tsv` row registers a directory that HOLDS a HANDOFF.md, that file is the target
+#    -- NOT `<state>/<role>/HANDOFF.md`, which nobody writes for a migrated role. Measured
+#    2026-12-25: 5 of 6 indexed roles have a session HANDOFF.md and NO role HANDOFF.md, so the old
+#    role-only `resolve_handoff` told 5 of 6 claude sessions "NO HANDOVER YET" while a pi resume of
+#    the SAME id found the file -- the resolution depended on the harness, which the goal forbids.
+HSTATE="$TMP/hstate"; mkdir -p "$HSTATE/sessions/regdir" "$HSTATE/sessrole"
+printf '## RESUME HERE #7\nREGISTERED-SESSION-HANDOVER-MARKER\n' > "$HSTATE/sessions/regdir/HANDOFF.md"
+printf 'regrole\tregdir\n' > "$HSTATE/sessions/index.tsv"
+# No `<role>/HANDOFF.md` for regrole on purpose: the session-dir file is the ONLY one, so a resolver
+# that returns the role path returns a NON-EXISTENT file and this arm catches it.
+handoff_resolution=$(python3 -I - "$SCRIPT_DIR" "$HSTATE" <<'PY'
+import sys, importlib.util, argparse, pathlib
+script_dir, state = sys.argv[1], pathlib.Path(sys.argv[2]).resolve()
+spec = importlib.util.spec_from_file_location("ch", pathlib.Path(script_dir, "../hooks/ctx-hooks.py"))
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+args = argparse.Namespace(handoff_file=None)
+# claude's resolve_handoff with the session id threaded (the call site passes the hook's session_id)
+p = m.resolve_handoff(args, state, "regrole", "regdir")
+print(p)
+PY
+) || fail "resolve_handoff raised (got: $handoff_resolution)"
+[[ "$handoff_resolution" == "$HSTATE/sessions/regdir/HANDOFF.md" ]] \
+  || fail "claude's resolve_handoff must land on the REGISTERED session HANDOFF, not the role path (got: $handoff_resolution)"
+# And the negative control: WITHOUT a session id, the role path is returned (unchanged for callers
+# that derive by role alone), so the fix is a strict superset and does not invent a session.
+role_only=$(python3 -I - "$SCRIPT_DIR" "$HSTATE" <<'PY'
+import sys, importlib.util, argparse, pathlib
+script_dir, state = sys.argv[1], pathlib.Path(sys.argv[2]).resolve()
+spec = importlib.util.spec_from_file_location("ch", pathlib.Path(script_dir, "../hooks/ctx-hooks.py"))
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+print(m.resolve_handoff(argparse.Namespace(handoff_file=None), state, "regrole"))
+PY
+) || fail "resolve_handoff (role-only) raised"
+[[ "$role_only" == "$HSTATE/regrole/HANDOFF.md" ]] \
+  || fail "without a session id the role path must be returned unchanged (got: $role_only)"
+
+echo "PASS pi prime parity (own PRIME wins | no PROGRAM default | both launchers identical | explicit | refusal | handover resolution)"
+
+

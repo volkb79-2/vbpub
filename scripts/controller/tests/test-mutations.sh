@@ -687,28 +687,26 @@ expect_killed resume-read-project-role-nopidns \
   env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-project-role-nopidns.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
 expect_killed resume-read-block-last-line \
   env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-block-last-line.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
-# CTL-186: `main` reads its OWN prime, and the programme file is only the FALLBACK. Two mutants
-# because the defect has two halves, and each half has its OWN witness: dropping the PREFERENCE
-# leaves main unable to read its own prime (the bug as measured), while dropping the FALLBACK
-# un-primes every `main` that has not rendered one yet. A single mutant would leave one arm green
-# against a wrong implementation -- the CTL-183 lesson.
+# CTL-186: `main` reads its OWN prime and NOT a shared programme copy. The old pair split PREFERENCE
+# from FALLBACK; PROGRAM retirement removed the fallback, so the "no-fallback" mutant's defect class
+# no longer exists and it is RETIRED (see the mutate-sources.py note). The surviving single mutant
+# replaces main's own read with a glob of the shared copy, and the CTL-186 `not_contains
+# PRIME-MAIN-MARKER` arm -- whose fixture still carries that marker as a POSITIVE CONTROL -- kills it.
 expect_killed resume-read-main-prime-shared-only \
   env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-main-prime-shared-only.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
-expect_killed resume-read-main-prime-no-fallback \
-  env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-main-prime-no-fallback.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
 # CTL-187: an EXPORTED session dir that is not main's must never supply main's rules.
 expect_killed resume-read-main-prime-exported-dir \
   env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-main-prime-exported-dir.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
-# CTL-190: the two PROGRAM slices are retired from every role's read, and like CTL-186 this has
-# two halves with a DIFFERENT witness each -- restoring the `## 1-3.` headings dies on the TOPIC
-# arm, restoring the section 8 tail dies on MAIN's arm. MEASURED 2026-12-24: `mutate-sources.py`
-# staged both and NOTHING judged them, so suite31 passed 669/669 with the fix's own witnesses
-# never executed -- a mutant nobody scores is not a witness, and the count matching suite30's
-# exactly was the tell.
-expect_killed resume-read-program-headings \
-  env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-program-headings.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
-expect_killed resume-read-program-section8 \
-  env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-program-section8.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
+# CTL-188: a session directory must not supply main's PRIME AT ALL -- not merely when the export names
+# a FOREIGN role. This mutant takes the session dir wholesale (`session_dir main` then its PRIME.md),
+# which the CTL-187/CTL-188 arms catch. It was STAGED and UNSCOPED at origin/main -- a mutant nobody
+# scores is not a witness (CTL-190/CTL-192); wiring it here closes that orphan now that it stages.
+expect_killed resume-read-main-prime-sessiondir \
+  env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-main-prime-sessiondir.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
+# CTL-190's two PROGRAM-slice mutants are RETIRED WITH THE PROGRAM RETIREMENT (2026-12-24): the slice
+# they restored is gone, `$PROGRAM` no longer exists, and a mutant that reintroduces it dies on a
+# `set -u` crash rather than on the `not_contains` witness (a FALSE kill). The `not_contains` arms
+# themselves STAY in test-resume-read.sh as the live witness that no PROGRAM.md slice is served.
 expect_killed ctl-session-main-prime-shared-glob \
   env CTL_SESSION_SCRIPT="$ROOT/mutants/scripts/controller/ctl-session-main-prime-shared-glob/ctl-session.py" bash "$SCRIPT_DIR/test-ctl-session.sh"
 expect_killed pi-extra-args-not-restored \

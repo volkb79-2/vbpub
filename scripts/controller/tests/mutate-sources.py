@@ -1203,29 +1203,17 @@ mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-grace-left.py",
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-limits-order.py",
        '    urge = max(inform, positive("CTX_URGE_AT", URGE_AT))',
        '    urge = positive("CTX_URGE_AT", URGE_AT)')
-# CTL-190: the PROGRAM slices are RETIRED from every role's read, and the two mutants put each one
-# back exactly as it was. They are per-half because one mutant can only prove one slice: restoring
-# the `## 1-3.` headings leaves the section 8 tail absent, and restoring the tail leaves the headings
-# absent. Both witnesses are `not_contains` arms against a fixture that still CONTAINS a real section
-# 8 and a real section 1-3 (the test's PROGRAM.md is unchanged), so an arm cannot pass on a file that
-# has nothing to print. MEASURED 2026-12-24 against the pre-CTL-190 reader
-# (`5287ed20b:scripts/controller/resume-read.sh`, staged with its own lib.sh and .env.controller):
-# main died on the section-8 arm and a topic read returned 4 matching slice lines where the fixed
-# reader returns 0.
-mutant("scripts/controller/resume-read.sh", "resume-read-program-headings.sh",
-       '''  # CTL-190: the `## 1-3.` headings and the section 8 tail of `$state/$PROGRAM/PROGRAM.md` are NO''',
-       '''  local program=$state/$PROGRAM/PROGRAM.md
-  if [[ -r $program ]]; then
-    grep -E '^## [123]\\.' -- "$program" > "$TMP"
-    emit "$program" "section 1-3 headings" 300
-  else missing "$program" "section 1-3 headings"; fi
-  # CTL-190: the `## 1-3.` headings and the section 8 tail of `$state/$PROGRAM/PROGRAM.md` are NO''')
-mutant("scripts/controller/resume-read.sh", "resume-read-program-section8.sh",
-       '''  # CTL-190: NO `PROGRAM.md` slice is served.''',
-       '''  awk '/^## 8[. ]/ { p = 1 } p && /^## / && !/^## 8[. ]/ { exit } p { print }' \\
-    "$state/$PROGRAM/PROGRAM.md" 2>/dev/null | tail -n 40 > "$TMP"
-  if [[ -s $TMP ]]; then emit "$state/$PROGRAM/PROGRAM.md" "section 8, last 40 lines" 2500 tail; fi
-  # CTL-190: NO `PROGRAM.md` slice is served.''')
+# CTL-190 RETIRED THESE TWO MUTANTS (2026-12-24, PROGRAM retirement follow-up). They restored
+# the `## 1-3.` headings and the section 8 tail of `$state/$PROGRAM/PROGRAM.md`. That code path is
+# GONE now: `$PROGRAM` no longer exists (`resume-read.sh` defines no such variable under `set -u`),
+# so a mutant that put the slice back would inject an UNDEFINED variable and die on `set -u` crash,
+# NOT on the `not_contains` witness -- a FALSE kill, the CTL-183 lesson inverted. Worse, they anchored
+# on comment text that survived while the behaviour did not, so `mutant()` found its anchor and
+# STAGED a mutant that proves nothing. A mutant whose defect class no longer exists is retired with
+# its `expect_killed` lines (test-mutations.sh), not re-pointed at a code path that cannot recur
+# without first reintroducing the variable the retirement removed. The `not_contains` arms they used
+# to score (test-resume-read.sh CTL-190 section) STAY: they remain the live witness that no
+# PROGRAM.md slice is served, now satisfied by the reader's own structure.
 mutant("scripts/controller/resume-read.sh", "resume-read-no-budget.sh",
        'TOTAL=${RESUME_READ_TOTAL:?RESUME_READ_TOTAL is not set: it comes from scripts/controller/.env.controller (bytes, 28000 in the shipped default)}', 'TOTAL=0')
 # CTL-105: a project role is DERIVED, so the derivation is what gets mutated -- both
@@ -1242,20 +1230,23 @@ mutant("scripts/controller/resume-read.sh", "resume-read-project-role-nopidns.sh
 # a newest-first handover is legitimate and its #N claim is what names the newest block.
 mutant("scripts/controller/resume-read.sh", "resume-read-block-last-line.sh",
        'if (n+0 >= best) { best=n+0; line=$1 }', 'if (1) { line=$1 }')
-# CTL-186: `main` reads its OWN PRIME, and the programme file is only the FALLBACK. Two mutants,
-# because the defect has two halves and one mutant can only prove one of them: dropping the PREFERENCE
-# leaves main unable to ever read its own prime (the bug as measured), and dropping the FALLBACK
-# silently un-primes every `main` that has not rendered one yet.
-# CTL-186: main reads its own PRIME and the programme file is only the FALLBACK. Two mutants, one
-# per half -- a field that prefers the own file WITHOUT keeping the fallback would un-prime every
-# `main` that has not rendered one, and a mutant for the fallback alone passes the preference arm.
+# CTL-186: `main` reads its OWN PRIME and NOT a shared programme copy. The old two-mutant pair split
+# PREFERENCE from FALLBACK, but PROGRAM retirement removed the fallback entirely: the else-branch now
+# re-emits `$state/main/PRIME.md` with the MISSING header, so there is no second file to drop and the
+# "no-fallback" mutant has no live defect to guard (it was retired with the retirement). This single
+# mutant keeps the OTHER half: it REPLACES main's own-prime read with a glob of the shared
+# `PROGRAM-*/PRIME-main-controller.md`. The fixture still carries `PRIME-MAIN-MARKER` in that file as
+# a POSITIVE CONTROL, so "the shared copy is not what main reads" is a real assertion about a real
+# file -- the mutant prints it, the CTL-186 arm (`not_contains PRIME-MAIN-MARKER`) kills it.
 mutant("scripts/controller/resume-read.sh", "resume-read-main-prime-shared-only.sh",
        '''  if [[ -r $state/main/PRIME.md ]]; then
     whole_file "$state/main/PRIME.md" "PRIME" "$CAP_PRIME"
   else
-    whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"
+    whole_file "$state/main/PRIME.md" "PRIME" "$CAP_PRIME"   # MISSING header: say where one lives
   fi''',
-       '  whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"')
+       '''  local shared
+  shared=$(ls "$state"/PROGRAM-*/PRIME-main-controller.md 2>/dev/null | head -n 1)
+  whole_file "${shared:-$state/main/PRIME.md}" "PRIME" "$CAP_PRIME"''')
 # CTL-187: main's prime may only come from a directory REGISTERED for main. `session_dir` honours
 # CTL_SESSION_DIR before the index and the pi launchers export it on EVERY pane, so trusting it handed
 # main a foreign pane's PRIME.md (REPRODUCED with a rollback-shaped dir). This mutant restores exactly
@@ -1275,24 +1266,15 @@ mutant("scripts/controller/resume-read.sh", "resume-read-main-prime-sessiondir.s
        '''  if [[ -r $state/main/PRIME.md ]]; then
     whole_file "$state/main/PRIME.md" "PRIME" "$CAP_PRIME"
   else
-    whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"
+    whole_file "$state/main/PRIME.md" "PRIME" "$CAP_PRIME"   # MISSING header: say where one lives
   fi''',
        '''  local nd
   nd=$(session_dir main "$state")
   if [[ -n $nd && -e $nd/PRIME.md ]]; then
     whole_file "$nd/PRIME.md" "PRIME" "$CAP_PRIME"
-  elif [[ -r $state/main/PRIME.md ]]; then
-    whole_file "$state/main/PRIME.md" "PRIME" "$CAP_PRIME"
   else
-    whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"
+    whole_file "$state/main/PRIME.md" "PRIME" "$CAP_PRIME"   # MISSING header: say where one lives
   fi''')
-mutant("scripts/controller/resume-read.sh", "resume-read-main-prime-no-fallback.sh",
-       '''  if [[ -r $state/main/PRIME.md ]]; then
-    whole_file "$state/main/PRIME.md" "PRIME" "$CAP_PRIME"
-  else
-    whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"
-  fi''',
-       '  whole_file "$state/main/PRIME.md" "PRIME" "$CAP_PRIME"')
 # CTL-186's other half: the REPORT must resolve a main's prime the same way the reader does. Its
 # mutant is a variant DIRECTORY, because `ctl-session.py` imports `ctl-compact.py` by path from its
 # own directory -- a lone mutated file cannot run at all (measured: it died on FileNotFoundError
@@ -1312,14 +1294,15 @@ ctl_session_original = (repo / "scripts/controller/ctl-session.py").read_text()
 # `alpha`), which proves nothing about the CTL-188 arm it is meant to guard.
 ctl_session_before = '''    own_prime: list[Path] = [root / role / "PRIME.md"] if (root / role / "PRIME.md").is_file() else []'''
 ctl_session_after = '''    own_prime = [root / role / "PRIME.md"] if (root / role / "PRIME.md").is_file() else sorted(root.glob(f"PROGRAM-*/PRIME-{role}.md")) if role == "main" else [root / role / "PRIME.md"] if (root / role / "PRIME.md").is_file() else []'''
-# The shared-prime half of CTL-188: a GLOB takes the alphabetically-first programme dir, while the
-# reader opens the CONFIGURED one. The mutant restores the glob, and the CTL-188(b) arm catches it.
-ctl_session_shared_before = '''    shared_prime = [root / program_dir / shared_name] if (root / program_dir / shared_name).is_file() else []'''
-ctl_session_shared_after = '''    shared_prime = sorted(root.glob(f"PROGRAM-*/{shared_name}"))'''
+# The shared-prime half of CTL-188 is RETIRED WITH THE PROGRAM RETIREMENT (2026-12-24): `ctl-session.py`
+# no longer has a `program_dir`/`shared_name` shared-prime route at all -- `shared_prime` is now a
+# hard-coded empty list, so there is no live code for a glob-restoring mutant to revert. Anchoring
+# on the deleted `shared_prime = [root / program_dir ...]` line (as this block did) made the
+# `assert` below fail at STAGING time, which is a `SystemExit` that would abort the whole mutation
+# suite before ANY mutant ran. The own-prime half keeps its own value: it still reverts main's route
+# to the shared glob and is still killed by the CTL-188(b) report arm.
 assert ctl_session_before in ctl_session_original
-assert ctl_session_shared_before in ctl_session_original
 mutated = ctl_session_original.replace(ctl_session_before, ctl_session_after, 1)
-mutated = mutated.replace(ctl_session_shared_before, ctl_session_shared_after, 1)
 ctl_session_target.write_text(mutated, encoding="utf-8")
 # CTL-106: an EXPLICITLY EMPTY caller PI_EXTRA_ARGS must survive controller.local.env.
 # The loader preserves a NON-EMPTY caller value itself, so this line is the whole
