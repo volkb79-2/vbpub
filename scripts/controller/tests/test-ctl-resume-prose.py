@@ -167,6 +167,37 @@ def main() -> int:
         assert spec.loader is not None
         spec.loader.exec_module(module)
 
+        # EXTRACT IS CONFIG, NOT A LITERAL (defect 4, the class test-config-centralized.sh
+        # enforces). The default lives in
+        # `.env.controller`; the verb must READ it (not carry the literal that
+        # `test-config-centralized.sh` fails on), a real env var must WIN, and a defaults file
+        # without the key must REFUSE rather than silently invent one. Three directions, so neither
+        # "always the shipped literal" nor "ignore the file" nor "guess when absent" can pass.
+        shipped = module.DEFAULTS
+        saved_env = os.environ.pop("CTL_EXTRACT_BIN", None)
+        try:
+            from_shipped = module.resolve_extract()
+            check("extract-from-config", from_shipped == "nyxloom-harness",
+                  f".env.controller must supply the default, got {from_shipped!r}")
+            os.environ["CTL_EXTRACT_BIN"] = "/custom/extractor"
+            check("extract-env-wins", module.resolve_extract() == "/custom/extractor",
+                  "a real environment variable must win over the committed default")
+            os.environ.pop("CTL_EXTRACT_BIN", None)
+            keyless = state_root.parent / "keyless.env.controller"
+            keyless.write_text("SOMETHING_ELSE=1\n")
+            module.DEFAULTS = keyless
+            try:
+                invented = module.resolve_extract()
+            except module.Refusal:
+                check("extract-missing-key-refuses", True, "")
+            else:
+                check("extract-missing-key-refuses", False,
+                      f"a defaults file without the key must refuse, got {invented!r}")
+        finally:
+            module.DEFAULTS = shipped
+            if saved_env is not None:
+                os.environ["CTL_EXTRACT_BIN"] = saved_env
+
         # NAMESPACED ID (defect 2): before the fix this raised Refusal while both files existed.
         try:
             fmt, served = module.resolve("witness-role")
