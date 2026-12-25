@@ -18,7 +18,7 @@ NGINX_MARIADB_RELEASE_NOTES = "## nginx-mariadb offline installer\n\nA generic h
 [project]
 id = "nginx-mariadb"
 description = "Generic hardened nginx + PHP-FPM + MariaDB stack behind tls-edge."
-template_revision = 1
+template_revision = 5
 prefix = "nginx-mariadb-v"
 artifacts = ["tarball"]
 
