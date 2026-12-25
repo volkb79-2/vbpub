@@ -37,7 +37,7 @@ artifact_dirs = ["dist"]
 [steps.run-tests]
 quiet = true
 commands = [
-  { label = "nginx-mariadb: offline render + contract tests", argv = ["python3", "-m", "pytest", "tests", "-q"], cwd = "." },
+  { label = "nginx-mariadb: offline render + contract tests (registered run-gate lane)", argv = ["run-gate", "suite"], cwd = "." },
 ]
 
 [steps.build]

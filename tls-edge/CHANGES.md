@@ -5,7 +5,11 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 ## [Unreleased]
 
 <!-- cmru: pending release notes begin -->
-
+### Added
+- A `nginx-mariadb` consumer example: a generic hardened nginx + PHP-FPM + MariaDB stack as its own
+  CIU root, publishing only through the edge (`web` on `ingress_public` with per-instance router
+  names) and keeping MariaDB on the stack's internal network. Image pins come from cmru
+  (`versions/oci-images.json`); `configure` seeds the demo page and table before publishing.
 <!-- cmru: pending release notes end -->
 
 <!-- cmru: release history -->

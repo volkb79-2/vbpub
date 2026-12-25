@@ -7,8 +7,8 @@
 # user. Its password never enters an argument list: it is written to a 0600
 # defaults file under the container's own tmpfs.
 
-: "${DB_HOST:=db}"
-: "${DB_PORT:=3306}"
+: "${DB_HOST:?DB_HOST must be set by the job service}"
+: "${DB_PORT:?DB_PORT must be set by the job service}"
 : "${DB_NAME:?DB_NAME must be set}"
 : "${DB_USER:?DB_USER must be set}"
 : "${DB_PASSWORD_FILE:?DB_PASSWORD_FILE must be set}"

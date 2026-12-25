@@ -651,6 +651,7 @@ tls-edge/
       README.md
     pattern-e-media-udp/
       docker-compose.yml
+    nginx-mariadb/                  ←   full stack with its own CIU root (nginx + PHP-FPM + MariaDB)
     README.md                       ←   label-by-label explanation
     .env.example
 ```

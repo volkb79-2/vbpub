@@ -76,7 +76,9 @@ def test_no_literal_credentials_in_tracked_files():
 
 def test_no_committed_domain():
     findings: list[str] = []
-    for path in TRACKED_TEMPLATES + (PROJECT / "README.md",):
+    # This test file is scanned too: a concrete domain can hide in a test
+    # fixture as easily as in a template.
+    for path in TRACKED_TEMPLATES + (PROJECT / "README.md", Path(__file__)):
         if not path.is_file():
             continue
         for match in _DOMAIN_LITERAL.finditer(path.read_text(encoding="utf-8")):
@@ -228,12 +230,26 @@ def test_mode_overlays_never_name_the_built_php_image():
         assert "nginx-mariadb-php" not in text, overlay.name
 
 
-def test_php_fails_without_pdo_mysql_in_stock_image():
+def test_php_image_installs_pdo_mysql_into_the_official_base():
     # Documented reason the stack builds its own php image: the official image
     # does not bundle pdo_mysql (asserted at runtime, not here). The Dockerfile
-    # must install it.
+    # must install it into the cmru-resolved base.
     text = PHP_DOCKERFILE.read_text(encoding="utf-8")
     assert "docker-php-ext-install" in text and "pdo_mysql" in text
+
+
+def test_helpers_describe_the_image_and_configfile_they_depend_on():
+    # README and defaults named the wrong image role (php CLI) and the wrong
+    # mount point (/usr/share/nginx/html) after the build settled on the
+    # mariadb-image jobs and a single /var/www/html mount; pin the facts.
+    readme = (PROJECT / "README.md").read_text(encoding="utf-8")
+    defaults = DEFAULTS.read_text(encoding="utf-8")
+    assert "/usr/share/nginx/html" not in readme
+    assert "/usr/share/nginx/html" not in defaults
+    assert "run the same php image" not in defaults
+    site = (PROJECT / "templates" / "nginx-site.conf.j2").read_text(encoding="utf-8")
+    assert "root /var/www/html;" in site
+    assert "fastcgi_pass php:9000;" in site
 
 
 def test_image_pins_match_the_cmru_versions_record():
@@ -266,7 +282,9 @@ def test_versions_record_is_not_stale_against_constraints():
 
 
 def test_public_host_validation_rejects_urls_and_accepts_bare_hosts():
-    ok = _config(public_hosts="tsvspandau.de www.tsvspandau.de")
+    # Reserved example/test suffixes only: a concrete site domain is never
+    # committed to this generic stack.
+    ok = _config(public_hosts="alpha.example www.alpha.example")
     assert validate_config(ok, None) == []
     assert run(ok, None) == {}
     bad = _config()
