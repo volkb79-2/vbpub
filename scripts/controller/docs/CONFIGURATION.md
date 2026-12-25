@@ -378,7 +378,7 @@ property of the model, measured in `model-defaults.json`; a role key exists only
 |---|---|---|---|
 | `CTL_ACCOUNT_WINDOW_OPENAI` / `CTL_MODEL_WINDOW_OPENAI` | github2 / gpt-6-sol | (already conformant) | **MIGRATED** |
 | `PI_CTL_PROVIDER` | opendesign_volker | `CTL_ACCOUNT_CONTROLLER_OPENDESIGN=volker` | pending |
-| `PI_CTL_MODEL` | deepseek-v4.1-flash-eco | `CTL_MODEL_CONTROLLER_OPENDESIGN` | pending |
+| `PI_CTL_MODEL` | deepseek-v4.1-flash-eco-1214 | `CTL_MODEL_CONTROLLER_OPENDESIGN` | pending |
 | `PI_CTL_THINKING` | high | derived (deepseek default high) | pending |
 | `PI_ROUTE` / `PI_MODEL` | deepseek-pi-volker / deepseek… | `CTL_ACCOUNT_JOB_OPENDESIGN` / `CTL_MODEL_JOB_OPENDESIGN` | pending |
 | `PI_THINKING` / `PI_COROUTE_THINKING` | high / xhigh | `CTL_EFFORT_JOB_OPENDESIGN` (override) | pending |

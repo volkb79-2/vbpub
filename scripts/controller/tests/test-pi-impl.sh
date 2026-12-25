@@ -109,7 +109,7 @@ git -C "$WORKTREE" add task.txt
 git -C "$WORKTREE" commit -qm task
 cat > "$CONTROLLER_ROOT/controller.local.env" <<'ENV'
 PI_ROUTE="deepseek-pi"
-PI_MODEL="deepseek-v4.1-flash-eco"
+PI_MODEL="deepseek-v4.1-flash-eco-1214"
 PI_THINKING="max"
 PI_SESSION_DIR="$HOME/.pi/agent/sessions"
 ENV
@@ -2487,8 +2487,8 @@ check_series_role_paragraph() {
   # environment may have moved.
   [[ -r $CONTROLLER_ROOT/runs/series-role.model ]] \
     || fail 'the launch did not record its model, so job-check cannot audit the trailer the model justifies'
-  [[ $(cat "$CONTROLLER_ROOT/runs/series-role.model") == deepseek-v4.1-flash-eco ]] \
-    || fail "the recorded model is $(cat "$CONTROLLER_ROOT/runs/series-role.model"), not the configured deepseek-v4.1-flash-eco the launch used"
+  [[ $(cat "$CONTROLLER_ROOT/runs/series-role.model") == deepseek-v4.1-flash-eco-1214 ]] \
+    || fail "the recorded model is $(cat "$CONTROLLER_ROOT/runs/series-role.model"), not the configured deepseek-v4.1-flash-eco-1214 the launch used"
 }
 
 # The mode value is a closed vocabulary: a typo must be refused, not read as
@@ -4866,7 +4866,7 @@ PY
       ;;
     provider-account)
       wait_launch focused-provider deepseek-pi-volker pi-success /dev/null
-      contains "$PI_ARGV_LOG" '--model opendesign_volker/deepseek-v4.1-flash-eco' \
+      contains "$PI_ARGV_LOG" '--model opendesign_volker/deepseek-v4.1-flash-eco-1214' \
         'Pi model provider follows the selected account'
       ;;
     session-sidecar)
@@ -5134,7 +5134,7 @@ wait_launch auto-2 deepseek-pi pi-success /dev/null
 [[ $(cat "$CONTROLLER_ROOT/runs/auto-2.route") == deepseek-pi-github2 ]] || fail 'second automatic pi start must alternate to github2'
 wait_launch auto-3 deepseek-pi pi-success /dev/null
 [[ $(cat "$CONTROLLER_ROOT/runs/auto-3.route") == deepseek-pi-volker ]] || fail 'third automatic pi start must alternate back to volker'
-contains "$PI_ARGV_LOG" '--model opendesign_volker/deepseek-v4.1-flash-eco' 'pi uses the selected Volker provider and default model'
+contains "$PI_ARGV_LOG" '--model opendesign_volker/deepseek-v4.1-flash-eco-1214' 'pi uses the selected Volker provider and default model'
 contains "$PI_ARGV_LOG" '--thinking max' 'a local environment file names its own thinking level and it wins'
 contains "$PI_ARGV_LOG" "--session-dir $HOME_ROOT/.pi/agent/sessions" 'pi uses its default session directory'
 printf 'brief\n' > "$ROOT/prompt-with-newline.md"

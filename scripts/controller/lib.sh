@@ -1181,9 +1181,10 @@ trailer_shape_from_model() {
     gpt-6-luna) printf 'luna' ;;
     gpt-6-sol) printf 'sol' ;;
     # `-eco` is a TIER of the same DeepSeek model, not a different one: the registry declares
-    # `deepseek-v4.1-flash-eco` as the route's model (`agctl/src/agctl/routes.defaults.toml:42`) and
+    # `deepseek-v4.1-flash-eco-1214` as the route's model (`agctl/src/agctl/routes.defaults.toml:42`) and
     # it is PI_MODEL's value in `.env.controller:51,121`, so it is the ESTATE DEFAULT. Refusing it
     # made the audit fail closed on the commonest run in the estate rather than on an unknown.
+    # BOTH ids stay here: this maps a RECORDED run's model name, and older runs carry the old id.
     deepseek-v4.1-flash|deepseek-v4.1-flash-eco|deepseek-v4.1-flash-eco-1214) printf 'deepseek' ;;
     ''|unknown) return 1 ;;
     *) return 1 ;;
