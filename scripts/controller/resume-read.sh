@@ -311,6 +311,114 @@ whole_file() {
   if [[ -r $1 ]]; then cat -- "$1" > "$TMP"; emit "$1" "$2" "$3"; else missing "$1" "$2"; fi
 }
 
+# decisions_slice <path> <cap>: DECISIONS.md by its DECLARED order (DEC-018, R7). The block's
+# `decisions-order: descending` (every live file is newest-first) keeps today's head slice; an
+# `ascending` declared file gets the TAIL slice (the newest entries); no block -> unchanged
+# whole_file head slice. An invalid declared value refuses the slice, like STATE.
+decisions_slice() {
+  local file=$1 cap=$2 order raw
+  if [[ ! -r $file ]]; then missing "$file" "DECISIONS (binding; valid until revoked or changed)"; return; fi
+  order=""
+  if fm_first_line_is_block "$file" DECISIONS; then
+    raw=$(front_matter_get "$file" decisions-order)
+    case $raw in
+      ascending|descending) order=$raw ;;
+      *)
+        printf '== %s [DECISIONS] INVALID-ORDER ==\n' "$file"
+        printf 'DECISIONS.md declares an INVALID decisions-order. The reader serves NEITHER end: there is no safe end to serve.\n'
+        printf 'valid values: ascending (newest decision LAST), descending (newest decision FIRST)\n'
+        printf 'offending line: # decisions-order: %s\n' "$raw"
+        return ;;
+    esac
+  fi
+  if [[ $order != ascending ]]; then
+    whole_file "$file" "DECISIONS (binding; valid until revoked or changed)" "$cap"
+    return
+  fi
+  cat -- "$file" > "$TMP"
+  emit "$file" "DECISIONS (declared: decisions-order ascending; newest at the END)" "$cap" tail
+}
+
+# ── DEC-018: the DECLARED-ORDER front-matter (DECISION-state-front-matter-20261225) ──────────
+# Read from the FIRST 2 KB only. The block is the tool's; when it is present and valid it DECLARES
+# the order (`state-order: ascending|descending`; DECISIONS.md: `decisions-order:`); the date
+# heuristics below remain the FALLBACK for a hand-authored file with no block (today's behaviour).
+# An INVALID declared state-order REFUSES the slice (there is no safe end to serve); a declared
+# order whose heading seqs are non-monotonic still SERVES the declared end and NAMES the violating
+# seqs in the WARN (serve-and-name). `state-layout` is ADVISORY: named in the WARN, never used to
+# decide the slice.
+fm_first_line_is_block() { # <file> <STATE|DECISIONS>: 0 when the first line is that block's header
+  local first
+  first=$(head -c 2048 -- "$1" 2>/dev/null | head -n 1)
+  [[ $first == "# ── $2 front-matter (written by ctl; do not edit) "* ]]
+}
+
+front_matter_get() { # <file> <key>: the key's value (comment stripped); empty when absent
+  head -c 2048 -- "$1" 2>/dev/null | awk -v k="$2" '
+    NR == 1 { next }
+    /^# ─+$/ { exit }
+    index($0, "# " k ":") == 1 {
+      line = $0
+      sub("^# " k ": *", "", line)
+      sub(/[[:space:]]*#.*$/, "", line)
+      sub(/[[:space:]]+$/, "", line)
+      print line
+      exit
+    }'
+}
+
+# state_declared_order <file>: prints `ascending`/`descending` when the block declares one of the
+# two valid values; `invalid:<raw>` for any other value (or a missing state-order key); nothing
+# when there is no STATE front-matter block at all.
+state_declared_order() {
+  fm_first_line_is_block "$1" STATE || return 0
+  local value
+  value=$(front_matter_get "$1" state-order)
+  case $value in
+    ascending|descending) printf '%s' "$value" ;;
+    *) printf 'invalid:%s' "$value" ;;
+  esac
+}
+
+# state_seq_violations <file> <order>: heading seqs that break the declared order, comma-joined.
+state_seq_violations() {
+  head -c 4096 -- "$1" 2>/dev/null >/dev/null  # readability only
+  awk -v ord="$2" '
+    /^## / && $0 ~ / seq [0-9]+$/ {
+      line = $0
+      sub(/^.* seq /, "", line)
+      n = line + 0
+      if (seen && ((ord == "ascending" && n <= prev) || (ord == "descending" && n >= prev))) {
+        out = out (bad++ ? "," : "") n
+      }
+      prev = n; seen = 1
+    }
+    END { printf "%s", out }' "$1" 2>/dev/null
+}
+
+# invalid_state_order_slice <file> <raw>: REFUSE the slice, serve NEITHER end (R4). No safe end
+# exists when the file's own declaration is not one of the two valid values.
+invalid_state_order_slice() {
+  printf '== %s [STATE] INVALID-ORDER ==\n' "$1"
+  printf 'STATE.md declares an INVALID state-order. The reader serves NEITHER end: there is no safe end to serve.\n'
+  printf 'valid values: ascending (newest section LAST), descending (newest section FIRST)\n'
+  printf 'offending line: # state-order: %s\n' "$2"
+  printf 'Fix the block (or run "ctl state edit --plan --declare-order ascending|descending" to repair it).\n'
+}
+
+# state_direction_clause <file>: the WARN clause -- `declared: state-order X; state-layout: Y` when
+# declared, else the INFERRED admission (the hand-authored fallback).
+state_direction_clause() {
+  local order layout
+  order=$(state_declared_order "$1")
+  if [[ $order == ascending || $order == descending ]]; then
+    layout=$(front_matter_get "$1" state-layout)
+    printf '(declared: state-order %s%s)' "$order" "${layout:+; state-layout: $layout}"
+  else
+    printf '(direction INFERRED from heading dates, not declared)'
+  fi
+}
+
 # state_body_direction <file>: WHICH END of a STATE.md is the NEWEST, derived from the FILE.
 #
 # THE DEFECT THIS EXISTS FOR (CTL-156): `ctl compact`'s `append_state_section` writes the newest
@@ -416,6 +524,14 @@ state_body_direction() {
   fi
   # STANDING WINS, whatever the markers say. Both ends are served, which is correct for every order.
   (( standing )) && { printf 'standing'; return; }
+  # DEC-018: THE DECLARED ORDER (the front-matter block) answers before any inference. Only the two
+  # valid values reach here; `state_slice` refuses an invalid one before calling this.
+  local declared_order
+  declared_order=$(state_declared_order "$file")
+  case $declared_order in
+    ascending) printf 'tail'; return ;;
+    descending) printf 'head'; return ;;
+  esac
   if [[ -n $seqs ]]; then
     # A direction is a claim about ORDER BETWEEN sections, and ONE point cannot make one: with a
     # single marker the ascending loop is trivially true (no comparison ever ran), so the reader
@@ -479,15 +595,30 @@ state_body_direction() {
 state_slice() {
   local file=$1 cap=$2 dir bytes pct
   if [[ ! -r $file ]]; then missing "$file" "STATE"; return; fi
+  # DEC-018 (R4): a declared state-order that is NOT one of the two valid values REFUSES the slice
+  # (serves neither end) -- checked before the cap test, because there is no safe answer at any size.
+  local declared_order
+  declared_order=$(state_declared_order "$file")
+  if [[ $declared_order == invalid:* ]]; then
+    invalid_state_order_slice "$file" "${declared_order#invalid:}"
+    return
+  fi
   cat -- "$file" > "$TMP"
   bytes=$(wc -c < "$TMP"); bytes=${bytes//[[:space:]]/}
   if (( bytes <= cap )); then emit "$file" "STATE" "$cap"; return; fi
   dir=$(state_body_direction "$file")
+  local clause violation_note=""
+  clause=$(state_direction_clause "$file")
+  if [[ $declared_order == ascending || $declared_order == descending ]]; then
+    local bad_seqs
+    bad_seqs=$(state_seq_violations "$file" "$declared_order")
+    [[ -n $bad_seqs ]] && violation_note=" (seq violation: non-monotonic heading seq(s) $bad_seqs in declared order $declared_order)"
+  fi
   case $dir in
     tail)
       pct=$(( ((bytes - cap) * 100 + bytes / 2) / bytes ))
-      printf 'WARN STATE.md is %s B, cap %s B: the file is CHRONOLOGICAL (newest at the END), so the reader served the NEWEST end and omitted the OLDEST %s B (%s%%).\n' \
-        "$bytes" "$cap" "$((bytes - cap))" "$pct"
+      printf 'WARN STATE.md is %s B, cap %s B: the file is CHRONOLOGICAL (newest at the END), so the reader served the NEWEST end and omitted the OLDEST %s B (%s%%). %s%s\n' \
+        "$bytes" "$cap" "$((bytes - cap))" "$pct" "$clause" "$violation_note"
       printf 'WARN    What to do: this is a CONTROLLER judgement. %s\n' "$STATE_RELIEF_SENTENCE"
       printf '== %s [STATE -- served the NEWEST end (%s), omitted the OLDEST %s B] (%s B, cap %s B) ==\n' \
         "$file" "$dir" "$((bytes - cap))" "$bytes" "$cap"
@@ -510,8 +641,8 @@ state_slice() {
       local head_cap tail_cap
       head_cap=$(( cap / 3 ))
       tail_cap=$(( cap - head_cap ))
-      printf 'WARN STATE.md is %s B, cap %s B: the file is HAND-CURATED (a standing block at the TOP, the log newest at the END), so the reader served BOTH ends and omitted the middle %s B.\n' \
-        "$bytes" "$cap" "$((bytes - cap))"
+      printf 'WARN STATE.md is %s B, cap %s B: the file is HAND-CURATED (a standing block at the TOP, the log newest at the END), so the reader served BOTH ends and omitted the middle %s B. %s%s\n' \
+        "$bytes" "$cap" "$((bytes - cap))" "$clause" "$violation_note"
       printf 'WARN    What to do: this is a CONTROLLER judgement. %s\n' "$STATE_RELIEF_SENTENCE"
       printf '== %s [STATE -- served the standing header AND the NEWEST log end, omitted the middle %s B] (%s B, cap %s B) ==\n' \
         "$file" "$((bytes - cap))" "$bytes" "$cap"
@@ -527,11 +658,11 @@ state_slice() {
       # so -- the sentence is the same, the reason differs, and a successor deserves the reason.
       pct=$(( (cap * 100 + bytes / 2) / bytes ))
       if [[ $dir == head ]]; then
-        printf 'WARN STATE.md is %s B, cap %s B: the file is NEWEST-FIRST (the top IS the newest), so the reader served the NEWEST end (head) and omitted the OLDEST %s B (%s%%).\n' \
-          "$bytes" "$cap" "$((bytes - cap))" "$pct"
+        printf 'WARN STATE.md is %s B, cap %s B: the file is NEWEST-FIRST (the top IS the newest), so the reader served the NEWEST end (head) and omitted the OLDEST %s B (%s%%). %s%s\n' \
+          "$bytes" "$cap" "$((bytes - cap))" "$pct" "$clause" "$violation_note"
       else
-        printf 'WARN STATE.md is %s B, cap %s B: no dated headings told the reader which end is newest, so it served the TOP and omitted %s B (%s%%).\n' \
-          "$bytes" "$cap" "$((bytes - cap))" "$pct"
+        printf 'WARN STATE.md is %s B, cap %s B: no dated headings told the reader which end is newest, so it served the TOP and omitted %s B (%s%%). %s%s\n' \
+          "$bytes" "$cap" "$((bytes - cap))" "$pct" "$clause" "$violation_note"
       fi
       printf 'WARN    What to do: this is a CONTROLLER judgement. %s\n' "$STATE_RELIEF_SENTENCE"
       printf '== %s [STATE -- served the NEWEST end (%s), omitted %s B] (%s B, cap %s B) ==\n' \
@@ -780,7 +911,7 @@ read_topic() {
   # Decisions survive STATE rotation, so a successor reads them from their own file. Absent is
   # normal (a topic with no DECISIONS.md keeps its decisions in its handoff + STATE for now).
   if [[ -e $base/DECISIONS.md ]]; then
-    whole_file "$base/DECISIONS.md" "DECISIONS (binding; valid until revoked or changed)" "$CAP_DECISION_FILE"
+    decisions_slice "$base/DECISIONS.md" "$CAP_DECISION_FILE"
   fi
   # The HANDOVER slice resolves its OWN directory by the HANDOFF predicate (CTL-205), NOT the
   # STATE.md-gated `base` above: a session dir can own a role's HANDOFF without owning its STATE
