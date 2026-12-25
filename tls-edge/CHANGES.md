@@ -10,6 +10,13 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   CIU root, publishing only through the edge (`web` on `ingress_public` with per-instance router
   names) and keeping MariaDB on the stack's internal network. Image pins come from cmru
   (`versions/oci-images.json`); `configure` seeds the demo page and table before publishing.
+- The `nginx-mariadb` example is also released as an offline bundle per interpreter (py313/py314)
+  with a generated `get.py` installer: `get.py install --variant py313` creates
+  `/srv/nginx-mariadb-instance` with a `bin/nginx-mariadb` launcher (and a one-commit git identity
+  in `stack/`), and `bin/nginx-mariadb-installer update|rollback` manage the instance afterwards.
+  An opt-in `auto_update_timer` install question (default no) installs a weekly systemd timer
+  (`nginx-mariadb-update.{service,timer}`) that runs the installer `update`; `docs/INSTALL.md`
+  documents the installed layout, the timer and the ciu >= 7.31.1 floor.
 <!-- cmru: pending release notes end -->
 
 <!-- cmru: release history -->

@@ -1,0 +1,57 @@
+# agctl model price table — SHIPPED DEFAULTS.
+#
+# This file ships WITH the wheel and is replaced on every release, so an edit here is
+# lost. agctl reads it as the LAST layer, under this precedence (one resolver, config.py
+# `resolve`):
+#
+#   1. (none: models.toml has no caller option)
+#   2. ~/.config/agctl/models.toml  <-- the operator's live-config home
+#   3. $CONTROLLER_HOME/models.toml   (LEGACY: read with a WARNING naming it)
+#   4. this file          (WARN: a shipped default was used, naming it)
+#
+# DEC-016 (operator 2026-12-25): prices are DEFAULT PER MODEL (independent of provider),
+# with an optional per-provider override, plus a per-model `factor` multiplier.
+# `input` maps to `Pricing.fresh`; `factor` multiplies ALL rates (default 1.0).
+# Units: USD per million tokens.
+#
+# A `[[role_profile]]` in agctl.toml REFERENCES a model here and never repeats a price.
+# An inline `[model."<id>"]` / `[provider."<p>".model."<id>"]` in agctl.toml overrides
+# the entry from this file (the highest layer).
+#
+# To OVERRIDE a value, write ~/.config/agctl/models.toml — not a copy under
+# $CONTROLLER_HOME, which is the legacy location this file is replacing.
+#
+schema_version = 1
+
+# Operator-stated base prices (in/out/cache-read): $0.30 / $1.20 / $0.006 per M.
+# eco is billed at 0.27x: effective $0.081 / $0.324 / $0.00162 per M.
+[model."deepseek-v4.1-flash-eco-1214"]
+input = 0.30
+output = 1.20
+cache_read = 0.006
+factor = 0.27
+
+[model."deepseek-v4.1-flash"]
+input = 0.30
+output = 1.20
+cache_read = 0.006
+
+# UNVERIFIED price: no rate recorded in the repo for pro/flash; same base as the
+# deepseek numbers above until the operator confirms.
+[model."deepseek-v4-pro"]
+input = 0.30
+output = 1.20
+cache_read = 0.006
+
+# UNVERIFIED price: same caveat as deepseek-v4-pro.
+[model."deepseek-v4-flash"]
+input = 0.30
+output = 1.20
+cache_read = 0.006
+
+# Optional per-provider override shape: `factor` and/or any of the three rates; omitted
+# keys inherit the model entry above. A provider override is used by a [[role_profile]]
+# that names the provider (`provider = "<p>"`):
+#
+# [provider."opendesign".model."deepseek-v4.1-flash-eco-1214"]
+# factor = 0.27

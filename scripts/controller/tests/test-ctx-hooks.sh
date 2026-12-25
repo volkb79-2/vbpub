@@ -240,6 +240,26 @@ cmp -s "$ROOT/receipt-first.json" "$RECEIPT" || fail 'agent role compaction wrot
 CTX_SESSION_KIND=spawned run "$ROOT/receipt-spawned-kind.out" session-start "$MAIN_JSON" \
   --state-dir "$STATE" --extract "$BIN/fake-extract"
 cmp -s "$ROOT/receipt-first.json" "$RECEIPT" || fail 'spawned session kind wrote a receipt'
+# CTL-227: SessionStart REFRESHES a role session's sessions/index.tsv row and seeds STATE from the
+# role dir (the Claude launch unsets CLAUDE_CODE_SESSION_ID, so the hook is where session_id and
+# role meet). Fixture ONLY under $ROOT.
+IDX_STATE=$ROOT/state-index227
+mkdir -p "$IDX_STATE/idxrole" "$IDX_STATE/sessions/idx-sid"
+printf 'ROLE-DIR-STATE-227\n' > "$IDX_STATE/idxrole/STATE.md"
+CTX_ROLE=idxrole PI_CTL_NAME='' run "$ROOT/idx227.out" session-start \
+  '{"session_id":"idx-sid","source":"startup","cwd":"'"$ROOT"'"}' \
+  --state-dir "$IDX_STATE" --extract "$BIN/fake-extract"
+if grep -qxF $'idxrole\tidx-sid' "$IDX_STATE/sessions/index.tsv" 2>/dev/null; then
+  pass 'CTL-227: SessionStart writes the session-index row'
+else
+  fail 'CTL-227: SessionStart did not write the session-index row'
+fi
+if [[ -f $IDX_STATE/sessions/idx-sid/STATE.md ]]; then
+  pass 'CTL-227: the role-dir STATE is seeded into the session dir'
+else
+  fail 'CTL-227: the session dir was not seeded with STATE'
+fi
+
 printf 'blocked\n' > "$ROOT/controller-home-file"
 before_output=$ROOT/receipt-unwritable.out
 CONTROLLER_HOME=$ROOT/controller-home-file hook session-start "$MAIN_JSON" --state-dir "$STATE" --extract "$BIN/fake-extract" \

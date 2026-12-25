@@ -245,3 +245,25 @@ def test_the_retry_after_a_fold_is_a_NO_OP_not_a_refusal(tmp_path):
     assert "nothing to write" in second["receipt"], second["receipt"]
 
 
+
+
+def test_R9_front_matter_stays_first_bytes_after_first_and_drop_preamble(tmp_path):
+    """R9: after rotate --first <newer> --drop-preamble the front-matter block is STILL bytes 0..N."""
+    module = load_module("r9")
+    cm = module.edit.prune.ctl_compact
+    state = write_state(tmp_path, cm.render_state_front_matter("ascending", 2)
+                        + PREAMBLE
+                        + "## 2026-12-14T09:12Z older seq 1\n\nold body\n\n"
+                        "## 2026-12-23T21:00Z newest seq 2\n\nnew body\n")
+    # keep in source order (monotonic) so the declared order is honoured; --drop-preamble still applies
+    plan = module.plan_state_rotate(state, ["heading-ts:2026-12-14T09:12Z", "heading-ts:2026-12-23T21:00Z"],
+                                    [], 14000, None, True)
+    live = plan["after_text"]
+    assert live.startswith(cm.render_state_front_matter("ascending", 2) + "\n"), live[:300]
+    assert "the X controller" not in live, "--drop-preamble must still archive the preamble"
+    assert "# Sections above this line were rotated" in live
+    assert live.index("# ── STATE front-matter") < live.index("# Sections above this line")
+    # a --first hoist that breaks the declared ascending order (newer above older) is REFUSED
+    with __import__("pytest").raises(module.Refusal, match="MIXED"):
+        module.plan_state_rotate(state, ["heading-ts:2026-12-14T09:12Z", "heading-ts:2026-12-23T21:00Z"],
+                                 ["heading-ts:2026-12-23T21:00Z"], 14000)

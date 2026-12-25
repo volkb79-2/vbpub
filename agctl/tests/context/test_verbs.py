@@ -318,6 +318,48 @@ def test_profile_fills_missing_pricing_fields_and_explicit_json_wins(context_exa
     assert values["output_reserve"] == 8000
 
 
+def test_profile_pricing_resolves_from_the_shipped_model_table_with_factor(
+    context_examples, isolated_controller_home, isolated_user_home
+):
+    # DEC-016: a profile names the model only; its price is the table's effective rate. The
+    # eco model carries factor 0.27, so 0.30/1.20/0.006 effective to 0.081/0.324/0.00162.
+    live = isolated_user_home / ".config" / ag_config.CONFIG_DIR_NAME
+    live.mkdir(parents=True)
+    (live / "models.toml").write_text(
+        'schema_version = 1\n'
+        '[model."deepseek-v4.1-flash-eco-1214"]\n'
+        "input = 0.30\noutput = 1.20\ncache_read = 0.006\nfactor = 0.27\n",
+        encoding="utf-8",
+    )
+    (isolated_controller_home / ag_config.TOML_NAME).write_text(
+        '[[role_profile]]\n'
+        'id = "impl"\nrole = "implementer"\nmodel = "deepseek-v4.1-flash-eco-1214"\n'
+        'effort = "high"\ncontext_window = 320000\noutput_reserve = 8000\n'
+        "history_miss_fraction = 0\n",
+        encoding="utf-8",
+    )
+    config_path = isolated_controller_home / "advice.json"
+    config_path.write_text(json.dumps({}), encoding="utf-8")
+
+    values, _, profile = _advice_inputs(
+        Namespace(config=str(config_path), profile="impl"),
+        env={"CONTROLLER_HOME": str(isolated_controller_home)},
+    )
+
+    assert profile is not None
+    assert values["pricing"] == pytest.approx(
+        {"fresh": 0.081, "cache_read": 0.00162, "output": 0.324}
+    )
+    # Explicit JSON pricing still wins over the table-derived profile price.
+    config_path.write_text(json.dumps({"pricing": {"fresh": 0.5}}), encoding="utf-8")
+    explicit, _, _ = _advice_inputs(
+        Namespace(config=str(config_path), profile="impl"),
+        env={"CONTROLLER_HOME": str(isolated_controller_home)},
+    )
+    assert explicit["pricing"]["fresh"] == 0.5
+    assert explicit["pricing"]["output"] == pytest.approx(0.324)
+
+
 def test_advise_profile_mismatch_and_unknown_session_refuse_with_exit_two(context_examples, isolated_controller_home):
     (isolated_controller_home / ag_config.TOML_NAME).write_text(
         "[[role_profile]]\n"
