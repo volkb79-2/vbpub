@@ -1,7 +1,7 @@
 # OpenDesign DeepSeek in Claude Code, Codex, OpenCode, and Pi
 
 This guide configures the two OpenDesign account routes (Github2 and Volker) for
-`deepseek-v4.1-flash-eco` and shows how to change reasoning effort for one invocation. Both routes default to `max`; `low` and `high`
+`deepseek-v4.1-flash-eco-1214` and shows how to change reasoning effort for one invocation. Both routes default to `max`; `low` and `high`
 remain available as per-call choices. The harnesses translate those settings to DeepSeek's
 thinking-mode request fields ([provider reference](https://api-docs.deepseek.com/guides/thinking_mode/)).
 
@@ -59,18 +59,18 @@ silently become `api.anthropic.com`. The other route facts — the model aliases
 run and `--resume` works across both routes in either direction.
 
 ```bash
-claude-od                                       # Github2, deepseek-v4.1-flash-eco, effort high
+claude-od                                       # Github2, deepseek-v4.1-flash-eco-1214, effort high
 claude-od --model deepseek-v4-pro --effort max  # the pro sibling
 CLAUDE_OD_ACCOUNT=volker claude-od              # the Volker account, same models
 claude-od --resume <session-id>                 # any session, whichever route wrote it
 ```
 
 The model is the route's own id, pinned by `ANTHROPIC_MODEL` in the settings file. The ids the
-route serves are `deepseek-v4.1-flash-eco` (the shipped default), `deepseek-v4.1-flash`,
+route serves are `deepseek-v4.1-flash-eco-1214` (the shipped default), `deepseek-v4.1-flash`,
 `deepseek-v4-pro` and `deepseek-v4-flash`. It used to
 be an Anthropic tier word mapped through `ANTHROPIC_DEFAULT_SONNET_MODEL`/`_OPUS_`/`_HAIKU_MODEL`;
 those aliases are **retired**. They made a session print `sonnet[1m]` while running
-`deepseek-v4.1-flash-eco`, and the printed tier then disagreed with `modelSettings` and
+`deepseek-v4.1-flash-eco-1214`, and the printed tier then disagreed with `modelSettings` and
 `autoCompactWindow`, which the harness keys by the REAL id. A tier word on `--model` is refused
 by name now, because with no alias it would reach the gateway as an Anthropic id the route does
 not serve. Effort travels as `--effort` (or `--effort low|high|max|xhigh` per invocation) and
@@ -97,7 +97,7 @@ bind `env_key` to that account's environment variable. The provider ID may be `o
 files because `CODEX_HOME` selects which file Codex reads.
 
 ```toml
-model = "deepseek-v4.1-flash-eco"
+model = "deepseek-v4.1-flash-eco-1214"
 model_provider = "opendesign"
 model_catalog_json = "/absolute/path/to/catalog/opendesign-models.json"
 
@@ -118,7 +118,7 @@ The relevant fields inside that model's catalog object look like this:
 
 ```json
 {
-  "slug": "deepseek-v4.1-flash-eco",
+  "slug": "deepseek-v4.1-flash-eco-1214",
   "default_reasoning_level": "max",
   "supported_reasoning_levels": [
     { "effort": "low", "description": "Lower reasoning effort" },
@@ -133,7 +133,7 @@ Start a default run with the matching profile:
 ```bash
 CODEX_HOME="$HOME/.codex-opendesign-github2" \
 CODEX_SQLITE_HOME="$HOME/.codex/sqlite-shared" \
-codex exec --model deepseek-v4.1-flash-eco "Solve this problem."
+codex exec --model deepseek-v4.1-flash-eco-1214 "Solve this problem."
 ```
 
 For Volker, replace `"$HOME/.codex-opendesign-github2"` with
@@ -143,7 +143,7 @@ For Volker, replace `"$HOME/.codex-opendesign-github2"` with
 ```bash
 CODEX_HOME="$HOME/.codex-opendesign-github2" \
 CODEX_SQLITE_HOME="$HOME/.codex/sqlite-shared" \
-codex exec --model deepseek-v4.1-flash-eco \
+codex exec --model deepseek-v4.1-flash-eco-1214 \
   -c 'model_reasoning_effort="high"' "Solve this problem."
 ```
 
@@ -164,7 +164,7 @@ table above.
         "baseURL": "https://amr-link.open-design.ai/v1"
       },
       "models": {
-        "deepseek-v4.1-flash-eco": {
+        "deepseek-v4.1-flash-eco-1214": {
           "name": "DeepSeek V4.1 Flash Eco",
           "capabilities": {
             "tools": true,
@@ -191,12 +191,12 @@ table above.
 Run with the model default or select a variant after `#`:
 
 ```bash
-opencode-od run --model opendesign_github2/deepseek-v4.1-flash-eco "Solve this problem."
-opencode-od run --model 'opendesign_github2/deepseek-v4.1-flash-eco#high' "Solve this problem."
+opencode-od run --model opendesign_github2/deepseek-v4.1-flash-eco-1214 "Solve this problem."
+opencode-od run --model 'opendesign_github2/deepseek-v4.1-flash-eco-1214#high' "Solve this problem."
 ```
 
 Use `#low` or `#max` for those explicit choices. To select Volker, use
-`opendesign_volker/deepseek-v4.1-flash-eco`. If using raw `opencode`, start it from a shell where
+`opendesign_volker/deepseek-v4.1-flash-eco-1214`. If using raw `opencode`, start it from a shell where
 the route key has been exported.
 
 ## Pi
@@ -216,7 +216,7 @@ provider ID and key variable from the route table.
       "authHeader": true,
       "models": [
         {
-          "id": "deepseek-v4.1-flash-eco",
+          "id": "deepseek-v4.1-flash-eco-1214",
           "name": "DeepSeek V4.1 Flash Eco",
           "reasoning": true,
           "thinkingLevelMap": {
@@ -246,8 +246,8 @@ Set the model's default level in `~/.pi/agent/settings.json`:
 ```json
 {
   "modelThinkingLevels": {
-    "opendesign_github2/deepseek-v4.1-flash-eco": "max",
-    "opendesign_volker/deepseek-v4.1-flash-eco": "max"
+    "opendesign_github2/deepseek-v4.1-flash-eco-1214": "max",
+    "opendesign_volker/deepseek-v4.1-flash-eco-1214": "max"
   }
 }
 ```
@@ -256,7 +256,7 @@ Pi accepts `--thinking` as a one-run override. For example:
 
 ```bash
 pi-od --provider opendesign_github2 \
-  --model deepseek-v4.1-flash-eco --thinking high --print "Solve this problem."
+  --model deepseek-v4.1-flash-eco-1214 --thinking high --print "Solve this problem."
 ```
 
 Use `--thinking low` or `--thinking max` for the other supported levels. Change the provider to

@@ -254,7 +254,7 @@ Enabled by default, each controlled by an `INSTALL_*` build arg:
   verifies the tree in place, and the image build fails when `codex --version` fails or prints
   nothing ([why](docs/DESIGN-GUIDE.md#how-the-ai-clis-update-themselves)).
 - Claude Code, Codex, OpenCode, and Pi can use the OpenDesign routes for
-  `deepseek-v4.1-flash-eco`; `claude-od` selects the Github2 or Volker account and keeps the
+  `deepseek-v4.1-flash-eco-1214`; `claude-od` selects the Github2 or Volker account and keeps the
   one `~/.claude` session store ([why it is a launcher and not a second config
   directory](docs/DESIGN-GUIDE.md#an-open-design-account-is-a-key-not-a-second-sign-in)).
   Codex, OpenCode and Pi default to `max` and each harness supports per-call `low` or `high`

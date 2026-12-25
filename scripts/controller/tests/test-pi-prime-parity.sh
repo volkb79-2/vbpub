@@ -36,7 +36,7 @@ printf 'STALE-PROGRAM-MARKER\n' > "$STATE/PROGRAM-2026-11-24/PRIME-without.md"
 # print_for <role>: the resolved launch command, with a stub pi binary and a route.
 print_for() {
   local role=$1
-  PI_CTL_BIN=/bin/true PI_CTL_PROVIDER=opendesign_github2 PI_CTL_MODEL=deepseek-v4.1-flash-eco \
+  PI_CTL_BIN=/bin/true PI_CTL_PROVIDER=opendesign_github2 PI_CTL_MODEL=deepseek-v4.1-flash-eco-1214 \
   PI_CTL_STATE_ROOT="$STATE" PI_CTL_ROOT="$TMP/ctlroot" \
     bash "$LAUNCH" --print-command "$role" 2>&1
 }
@@ -69,13 +69,13 @@ grep -q 'HARNESS PARITY' "$LAUNCH" \
 #    file must not be second-guessed.
 explicit="$TMP/explicit.md"; printf 'EXPLICIT-MARKER\n' > "$explicit"
 out=$(PI_CTL_PRIME="$explicit" PI_CTL_BIN=/bin/true PI_CTL_PROVIDER=opendesign_github2 \
-      PI_CTL_MODEL=deepseek-v4.1-flash-eco PI_CTL_STATE_ROOT="$STATE" PI_CTL_ROOT="$TMP/ctlroot" \
+      PI_CTL_MODEL=deepseek-v4.1-flash-eco-1214 PI_CTL_STATE_ROOT="$STATE" PI_CTL_ROOT="$TMP/ctlroot" \
       bash "$LAUNCH" --print-command withprime 2>&1)
 grep -qF "$explicit" <<<"$out" || fail "an explicit PI_CTL_PRIME must be honoured exactly (got: $out)"
 
 # 5. A relative PI_CTL_PRIME is REFUSED (unchanged contract -- parity must not weaken a guard).
 out=$(PI_CTL_PRIME='relative/PRIME.md' PI_CTL_BIN=/bin/true PI_CTL_PROVIDER=opendesign_github2 \
-      PI_CTL_MODEL=deepseek-v4.1-flash-eco PI_CTL_STATE_ROOT="$STATE" PI_CTL_ROOT="$TMP/ctlroot" \
+      PI_CTL_MODEL=deepseek-v4.1-flash-eco-1214 PI_CTL_STATE_ROOT="$STATE" PI_CTL_ROOT="$TMP/ctlroot" \
       bash "$LAUNCH" --print-command withprime 2>&1); rc=$?
 [[ $rc -ne 0 ]] || fail "a relative PI_CTL_PRIME must be refused"
 grep -qF 'absolute path' <<<"$out" || fail "the refusal must say PI_CTL_PRIME must be an absolute path (got: $out)"
