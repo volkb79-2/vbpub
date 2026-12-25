@@ -656,7 +656,8 @@ def resolve_repo_root(args: argparse.Namespace, state: Path | None) -> Path | No
     return None if state is None else state.parent
 
 
-def resolve_handoff(args: argparse.Namespace, state: Path | None, role: str | None = None) -> Path | None:
+def resolve_handoff(args: argparse.Namespace, state: Path | None, role: str | None = None,
+                     session: str | None = None) -> Path | None:
     """The handover file THIS session is entitled to read (AGC-41).
 
     Explicit wins. Otherwise the path is DERIVED FROM THE ROLE, by the same rule
@@ -678,6 +679,21 @@ def resolve_handoff(args: argparse.Namespace, state: Path | None, role: str | No
     exists, and `""` must NOT become `<state>//HANDOFF.md` (which realpaths to the STATE ROOT --
     the old main location, the exact silent substitution CTL-161 caught). None is returned, so
     `read_order` says "no handover yet" and the summariser note cites no file at all.
+
+    SESSION-DIR FIRST WHEN ONE IS REGISTERED FOR THIS SESSION (harness parity, 2026-12-24).
+    `ctl compact` WRITES the handover to the session directory when `sessions/index.tsv`
+    registers one (`ctl-compact.py:session_dirs`), `resume-read.sh`'s `session_dir()` READS it
+    there first (line ~569/594), and pi's `handoverPointer` names it there first. THIS hook was
+    the only resolver that did NOT: it returned `<state>/<role>/HANDOFF.md` unconditionally, a
+    file nobody writes for a migrated role, so a claude session was told "NO HANDOVER YET" while
+    the same role's handover sat in its session dir (measured 2026-12-25: 5 of 6 indexed roles
+    have a session HANDOFF.md and NO `<role>/HANDOFF.md`, so 5 of 6 claude sessions reported a
+    handover missing that existed -- and a pi resume of the SAME id found it). The divergence was
+    exactly what the parity goal forbids: the resolution depended on which harness ran.
+    The `session` argument is the hook's own `session_id`; when it is given and the index row
+    names that directory and it holds a HANDOFF.md, that file WINS. When no session is passed
+    (callers that derive by role alone) the role path is returned unchanged, so this is a strict
+    superset of the old behaviour -- a file that existed before still resolves.
     """
     explicit = args.handoff_file or os.environ.get("CTX_HANDOFF_FILE")
     if explicit:
@@ -687,6 +703,26 @@ def resolve_handoff(args: argparse.Namespace, state: Path | None, role: str | No
     role = role or resolve_plan_role()[0]
     if not role:
         return None
+    # A registered session dir owns this role's handover: the writer and the reader both put it
+    # there, so a session-id that resolves to one reads the file that actually exists. `state` is
+    # the `.controller-state` root here (resolve_state_dir returns `parent / ".controller-state"`).
+    if session:
+        sd = None
+        try:
+            for line in (state / "sessions" / "index.tsv").read_text(encoding="utf-8").splitlines():
+                registered_role, sep, directory = line.partition("\t")
+                if not sep or registered_role != role or not directory:
+                    continue
+                candidate = Path(directory)
+                if not candidate.is_absolute():
+                    candidate = state / "sessions" / directory
+                if candidate.name == session:
+                    sd = candidate
+                    break
+        except OSError:
+            sd = None
+        if sd is not None and (sd / "HANDOFF.md").is_file():
+            return sd / "HANDOFF.md"
     return state / role / "HANDOFF.md"
 
 
@@ -2319,7 +2355,7 @@ def run(mode: str, args: argparse.Namespace) -> int:
     # summariser note must say out loud rather than present as a real role. CTL-163 item 1: the
     # role can now be EMPTY, and empty is not `main`.
     role_name, role_source = resolve_plan_role(hook, state)
-    handoff = resolve_handoff(args, state, role_name)
+    handoff = resolve_handoff(args, state, role_name, str(hook.get("session_id") or "") or None)
     budget = args.budget_tokens or env_int("CTX_READBACK_BUDGET_TOKENS", READBACK_BUDGET_TOKENS)
     tail = args.tail_prose_tokens
     if tail is None:
