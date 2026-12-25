@@ -375,14 +375,15 @@ def archive_header(decisions: Path, at: str) -> str:
     )
 
 
-def archive_entry(decisions: Path, archive: Path, entry_id: str, *,
-                  tracked: Callable[[str], bool] | None = None) -> dict[str, Any]:
-    """Rotate EXACTLY ONE named entry, whole, into the archive; leave a pointer in the live file.
+def plan_archive_entries(decisions: Path, archive: Path, entry_ids: list[str], *,
+                         tracked: Callable[[str], bool] | None = None) -> dict[str, Any]:
+    """Validate and simulate rotating `entry_ids` (in order) out of one read; WRITE NOTHING.
 
-    Every refusal is decided from a read, before the first write, so a refusal leaves BOTH files
-    byte-identical (the guarantee the tests hold to a hash). The write order is the archive first,
-    then the live file: if the second write fails, the live file still holds the entry and the
-    archive holds a copy — a loud duplicate, never a silent loss.
+    Every refusal is decided here, BEFORE the first write, across ALL ids: if any id is unknown,
+    ambiguous, not retire-class, or would leave the live file empty, the plan refuses and both
+    files are byte-identical. Applying the plan (archives first, then live) is then a pure write.
+    A single id is the `archive_entry` one-entry case; `ctl compact`'s `=== DECISIONS ===` section
+    uses the same function for several ids, all-or-nothing.
     """
     try:
         text = decisions.read_text(encoding="utf-8")
@@ -392,76 +393,115 @@ def archive_entry(decisions: Path, archive: Path, entry_id: str, *,
         raise Refusal(f"cannot read {decisions}: {error}") from error
     if tracked is None:
         tracked, _ = tracked_checker(git_root(decisions.parent))
-    entries = parse_entries(text)
-    matches = [entry for entry in entries if entry.id == entry_id]
-    if not matches:
-        held = ", ".join(entry.id for entry in entries) or "no ids at all"
-        raise Refusal(
-            f"no entry {entry_id} in {decisions} (it holds: {held}); the id must be one the live "
-            "file carries, and a verb that guesses which entry to rotate is a pruner")
-    if len(matches) > 1:
-        raise Refusal(
-            f"{entry_id} appears {len(matches)} times in {decisions}; rotating one of two entries "
-            "with the same id would leave the other looking like the record")
-    entry = matches[0]
-    disposition, reason = classify(entry, tracked)
-    if disposition != "retire":
-        raise Refusal(
-            f"{entry_id} is not retire-class (disposition: {disposition} — {reason}). Only an entry "
-            "that RETIRED ITSELF (an implemented-in:/revoked:/superseded-by: line, or a retired "
-            "status) rotates, and nothing here rotates on a byte count: a still-binding decision "
-            "stays live (DEC-001)")
-    if len(entries) == 1:
-        raise Refusal(
-            f"{entry_id} is the only entry in {decisions}; rotating it would leave the live file "
-            "with no decision in it, which a successor reads as 'none were ever made'")
-    at = now_utc()
-    remainder = text[:entry.start] + text[entry.end:]
-    # CHRONOLOGICAL, and that is the point: the archive appends (`current + header + entry.text`),
-    # so it is OLDEST FIRST, and the pointer says "exact text, in order" about the document it
-    # names. Listing the ids in the order they were moved lets a reader match the line against the
-    # archive without opening it; prepending the newest id instead put the pointer and its target
-    # in opposite orders. Carried ids therefore come first, the entry being moved goes last.
-    moved: list[str] = []
-    previous = POINTER_RE.match(remainder)
-    if previous is not None:
-        # The pointer already there is REPLACED, not stacked: its ids are carried forward so the
-        # live file keeps one line that names every entry this archive has taken.
-        for carried in previous.group("ids").split(","):
-            if carried.strip() and carried.strip() not in moved:
-                moved.append(carried.strip())
-        remainder = remainder[previous.end():]
-        while remainder.startswith("\n"):
-            remainder = remainder[1:]
-    if entry.id not in moved:
-        moved.append(entry.id)
-    # The remainder must stay a valid file: the entry text ends at the next entry's heading, so
-    # nothing of a neighbour is cut, and the last entry's removal leaves a single trailing newline.
-    body = remainder.rstrip("\n") + "\n" if remainder.strip() else ""
-    pointer = POINTER_TEMPLATE.format(archive=archive.name, verb=VERB, at=at,
-                                      ids=", ".join(moved))
-    live = pointer + "\n" + body
-    try:
-        current = archive.read_text(encoding="utf-8") if archive.exists() else ""
-    except OSError as error:
-        raise Refusal(f"cannot read the archive {archive}: {error}") from error
-    archive_new = current + archive_header(decisions, at) + entry.text
-    write_atomic(archive, archive_new)
-    write_atomic(decisions, live)
+    live_text = text
+    archive_text: str | None = None
+    steps: list[dict[str, Any]] = []
+    for entry_id in entry_ids:
+        entries = parse_entries(live_text)
+        matches = [entry for entry in entries if entry.id == entry_id]
+        if not matches:
+            held = ", ".join(entry.id for entry in entries) or "no ids at all"
+            raise Refusal(
+                f"no entry {entry_id} in {decisions} (it holds: {held}); the id must be one the live "
+                "file carries, and a verb that guesses which entry to rotate is a pruner")
+        if len(matches) > 1:
+            raise Refusal(
+                f"{entry_id} appears {len(matches)} times in {decisions}; rotating one of two entries "
+                "with the same id would leave the other looking like the record")
+        entry = matches[0]
+        disposition, reason = classify(entry, tracked)
+        if disposition != "retire":
+            raise Refusal(
+                f"{entry_id} is not retire-class (disposition: {disposition} — {reason}). Only an entry "
+                "that RETIRED ITSELF (an implemented-in:/revoked:/superseded-by: line, or a retired "
+                "status) rotates, and nothing here rotates on a byte count: a still-binding decision "
+                "stays live (DEC-001)")
+        if len(entries) == 1:
+            raise Refusal(
+                f"{entry_id} is the only entry in {decisions}; rotating it would leave the live file "
+                "with no decision in it, which a successor reads as 'none were ever made'")
+        at = now_utc()
+        remainder = live_text[:entry.start] + live_text[entry.end:]
+        # CHRONOLOGICAL, and that is the point: the archive appends (`current + header + entry.text`),
+        # so it is OLDEST FIRST, and the pointer says "exact text, in order" about the document it
+        # names. Listing the ids in the order they were moved lets a reader match the line against the
+        # archive without opening it; prepending the newest id instead put the pointer and its target
+        # in opposite orders. Carried ids therefore come first, the entry being moved goes last.
+        moved: list[str] = []
+        previous = POINTER_RE.match(remainder)
+        if previous is not None:
+            # The pointer already there is REPLACED, not stacked: its ids are carried forward so the
+            # live file keeps one line that names every entry this archive has taken.
+            for carried in previous.group("ids").split(","):
+                if carried.strip() and carried.strip() not in moved:
+                    moved.append(carried.strip())
+            remainder = remainder[previous.end():]
+            while remainder.startswith("\n"):
+                remainder = remainder[1:]
+        if entry.id not in moved:
+            moved.append(entry.id)
+        # The remainder must stay a valid file: the entry text ends at the next entry's heading, so
+        # nothing of a neighbour is cut, and the last entry's removal leaves a single trailing newline.
+        body = remainder.rstrip("\n") + "\n" if remainder.strip() else ""
+        pointer = POINTER_TEMPLATE.format(archive=archive.name, verb=VERB, at=at,
+                                          ids=", ".join(moved))
+        live_new = pointer + "\n" + body
+        if archive_text is None:
+            try:
+                archive_text = archive.read_text(encoding="utf-8") if archive.exists() else ""
+            except OSError as error:
+                raise Refusal(f"cannot read the archive {archive}: {error}") from error
+        archive_new = archive_text + archive_header(decisions, at) + entry.text
+        steps.append({
+            "schema": "agctl-decisions-archive/1",
+            "at": at,
+            "entry": entry.id,
+            "disposition": disposition,
+            "bytes": entry.size,
+            "decisions_path": str(decisions),
+            "decisions_bytes_before": len(live_text.encode()),
+            "decisions_bytes": len(live_new.encode()),
+            "archive_path": str(archive),
+            "archive_bytes": len(archive_new.encode()),
+            "pointer": pointer.rstrip("\n"),
+            "moved": moved,
+            "live_after": live_new,
+        })
+        live_text = live_new
+        archive_text = archive_new
     return {
-        "schema": "agctl-decisions-archive/1",
-        "at": at,
-        "entry": entry.id,
-        "disposition": disposition,
-        "bytes": entry.size,
+        "schema": "agctl-decisions-archive-plan/1",
         "decisions_path": str(decisions),
-        "decisions_bytes_before": len(text.encode()),
-        "decisions_bytes": len(live.encode()),
         "archive_path": str(archive),
-        "archive_bytes": len(archive_new.encode()),
-        "pointer": pointer.rstrip("\n"),
-        "moved": moved,
+        "steps": steps,
+        "archive_text": archive_text if archive_text is not None else "",
+        "live_text": live_text,
     }
+
+
+def apply_archive_entries(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    """Write a plan from `plan_archive_entries`: archive first, then the live file."""
+    steps = plan["steps"]
+    if not steps:
+        return []
+    state = Path(plan["decisions_path"])
+    archive = Path(plan["archive_path"])
+    write_atomic(archive, plan["archive_text"])
+    write_atomic(state, plan["live_text"])
+    return [{key: value for key, value in step.items() if key != "live_after"} for step in steps]
+
+
+def archive_entry(decisions: Path, archive: Path, entry_id: str, *,
+                  tracked: Callable[[str], bool] | None = None) -> dict[str, Any]:
+    """Rotate EXACTLY ONE named entry, whole, into the archive; leave a pointer in the live file.
+
+    Every refusal is decided from a read, before the first write, so a refusal leaves BOTH files
+    byte-identical (the guarantee the tests hold to a hash). The write order is the archive first,
+    then the live file: if the second write fails, the live file still holds the entry and the
+    archive holds a copy — a loud duplicate, never a silent loss.
+    """
+    plan = plan_archive_entries(decisions, archive, [entry_id], tracked=tracked)
+    return apply_archive_entries(plan)[0]
 
 
 def resolve_targets(state_dir: Path, names: dict[str, str]) -> dict[str, Path]:

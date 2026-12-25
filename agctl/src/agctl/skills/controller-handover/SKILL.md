@@ -99,7 +99,8 @@ Every number, hash and status in the block comes from this pass; a fact from a p
 After the block is drafted and the reality pass is done: choose a clean boundary, then hand every element to the tool in **ONE call** — a single `--spec` payload on STDIN carrying all four sections. This is the ONLY form to use, and the reason is atomicity, not convenience: the four-file form below cannot be interrupted-proof, because auto-compaction can fire between two tool calls and then the session compacts having written NO handover, NO guidance and NO resume prompt (AGC-37, measured twice by the operator). One call has no window to be interrupted in. It is also the ONE call the forced-yield hook lets through at 300k+.
 
 ```
-scripts/controller/ctl compact --pane %N --state-dir <dir> \
+scripts/controller/ctl compact --self --pane %N --state-dir <dir> --role <role> \
+  --keep 'marker-prefix:## <heading>' \
   --guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC'
 === HANDOVER ===
 ## RESUME HERE #N (UTC stamp, topic) SUPERSEDES #N-1
@@ -116,7 +117,7 @@ FIRST ACTION: read <handoff path> in full, then <state path>.
 SPEC
 ```
 
-`--guidance` and `--prompt` are REQUIRED and name the two files the verb WRITES inside the state dir (keep them bare file names: a path or a `..` component is refused, because these names are file names within the state directory, never paths). The GUIDANCE section body may be empty — that is the bare `/compact`.
+`--guidance` and `--prompt` are REQUIRED and name the two files the verb WRITES inside the state dir (keep them bare file names: a path or a `..` component is refused, because these names are file names within the state directory, never paths). The GUIDANCE section body may be empty — that is the bare `/compact`. For self-compaction use the `--self --keep` form (the `controller-self-compact` skill is the one-call procedure): `--self` validates the payload FIRST, then folds STATE keeping only `--keep`, then persists and launches; add `--no-resume` to write everything WITHOUT resuming (no pane needed, nothing launched). An optional `=== DECISIONS ===` section lists decision ids to archive, one per line.
 
 The format is deliberately plain text with four marker lines, not JSON: the bodies are markdown full of quotes, backslashes and shell fragments, and JSON is exactly the escaping layer that turns a correct handover into a corrupted one. The body after a marker is verbatim — do not add, strip or re-wrap lines.
 
