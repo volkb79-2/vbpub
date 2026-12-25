@@ -224,11 +224,16 @@ handoff_base() {
   # unconditionally and would hand back the same empty export this function just rejected.
   local index=$state/sessions/index.tsv
   if [[ -r $index ]]; then
-    dir=$(awk -F '\t' -v r="$role" '$1 == r { print $2; exit }' "$index")
-    if [[ -n $dir ]]; then
-      case $dir in /*) sdir=$dir ;; *) sdir=$state/sessions/$dir ;; esac
+    # EVERY row of the role, not just the FIRST: claude's registered_session_dirs and pi's indexRows
+    # both iterate ALL of a role's rows and name the first one that HOLDS a HANDOFF.md, so taking only
+    # the first `exit`-ing row made the reader print MISSING for a role whose 2nd row is the real
+    # handover while both resolvers named it (CTL-209; no such shape exists in today's index -- one row
+    # per role -- but nothing pins that, and a disagreement is cheap to remove here).
+    while IFS=$'\t' read -r reg_role reg_dir; do
+      [[ $reg_role == "$role" && -n $reg_dir ]] || continue
+      case $reg_dir in /*) sdir=$reg_dir ;; *) sdir=$state/sessions/$reg_dir ;; esac
       if [[ -e $sdir/HANDOFF.md ]]; then printf '%s\n' "$sdir"; return; fi
-    fi
+    done < "$index"
   fi
   printf '%s\n' "$state/$role"
 }

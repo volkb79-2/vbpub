@@ -6618,3 +6618,52 @@ RED on the old gate: pi `test-core.mjs` arm (d) (restore `numbers.length===0 -> 
 `<role>` instead of the registered dir); claude + reader in `test-pi-prime-parity.sh` arm 6c.
 
 **Related:** CTL-200/205 (the same one-rule theme), CTL-206.
+
+---
+## CTL-208 — pi's ownership gate over-reached onto the ROLE-DIRECTORY fallback: 10 live roles got "NO HANDOVER YET" on pi, the block on claude/reader
+**status:** FIXED (2026-12-25) · **sev:** BLOCKER · **area:** harness parity · **filed:** 2026-12-25 (fresh review of 2b7aa84c1) · **fixed:** (this commit)
+
+**Measured (fresh review, on the live estate at 2b7aa84c1).** `core.mjs:handoverPointer` pushed the
+`<state>/<role>` role-directory path as a candidate and then applied `if (!ownerOf(dir)) continue` to
+EVERY candidate including it. `ownerOf` returns true only for `sessions/index.tsv` rows, and the role
+directory is BY CONSTRUCTION never a row -- so pi refused its own fallback and printed `NO HANDOVER YET`
+for every role whose handover lives in its role directory with no index row: MEASURED 10 live roles
+(`core`, `ciu`, `platform`, `edge`, `agctl`, `wp-aio`, `truenas`, `c5`, `rustdesk`, `debian-rollback`)
+plus `harness-audit` (role-dir HANDOFF #49, index row whose dir holds no HANDOFF). claude's
+`resolve_handoff` (ctx-hooks.py:806) and the reader's `handoff_base` (resume-read.sh:233) both return the
+role dir as an UNCONDITIONAL last resort; only pi gated it. Live: claude `## RESUME HERE #49`, reader
+`#49 block printed`, pi `NO HANDOVER YET`. That is clause (ii) violated -- behaviour differs by which
+harness runs the session -- BY the change set that exists to establish parity, and it was a REGRESSION
+(pre-change pi named the role-dir file: core.mjs:2028 then pushed it ungated).
+
+**Root cause.** The CTL-206 fix generalised "ownership guards the export" to "ownership guards every
+candidate", conflating the EXPORT (foreign, must be gated) with the ROLE'S OWN DIRECTORY (never foreign,
+must not be gated). Ownership is a property of a CANDIDATE YOU DID NOT CHOOSE; the role dir is the
+caller's own home.
+
+**FIXED.** The role-directory fallback is hoisted OUT of the gated loop and tested unconditionally, in
+one block after the loop, matching claude:806 and reader:233 exactly. The stale comment that still
+described the removed `<dir>/role` marker branch was corrected too. Witness: `test-core.mjs` CTL-200 test
+arm (e) -- a role with ONLY a role-dir HANDOFF and no index row must be served; PROVEN RED on the gated
+code (`got NO HANDOVER YET for this role`) and GREEN now. test-core 49/49.
+
+**Related:** CTL-206 (the predicate this over-applied), CTL-205, CTL-200.
+
+---
+## CTL-209 — the reader scanned only the FIRST index row of a role; claude and pi scan ALL, so a 2nd-row handover read MISSING on the reader
+**status:** FIXED (2026-12-25) · **sev:** should-fix · **area:** harness parity · **filed:** 2026-12-25 (fresh review) · **fixed:** (this commit)
+
+**Measured (fresh review).** `resume-read.sh:227` used `awk ... '$1 == r { print $2; exit }'` -- the FIRST
+row only -- while `ctx-hooks.py:registered_session_dirs` and `core.mjs:indexRows` iterate ALL of a role's
+rows and name the first that HOLDS a HANDOFF.md. Fixture `multirole` with rows `multi1` (no HANDOFF) and
+`multi2` (HANDOFF #5): claude -> `sessions/multi2/HANDOFF.md`, pi -> same, reader -> `multirole/HANDOFF.md
+... MISSING`. Three consumers, three answers. No such shape exists in today's index (one row per role),
+which is why this is should-fix, but nothing PINS one-row-per-role.
+
+**FIXED.** The reader now iterates EVERY row of the role and names the first that holds a HANDOFF.md,
+identical to the other two consumers. Witness: `test-pi-prime-parity.sh` arm 6d -- PROVEN RED on the
+old first-row-only reader (`FAIL: the READER must scan ALL of a role's rows ... got: ...MISSING`) and
+GREEN now. Parity PASS. (The writer `ctl-compact.session_dirs` takes last-wins and claude/pi take
+any-row; the "any row holding the file" rule is now the reader's too -- the ONE rule for resolution.)
+
+**Related:** CTL-208, CTL-206, CTL-164 (one rule, no drift).
