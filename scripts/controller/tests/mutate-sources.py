@@ -1293,7 +1293,16 @@ ctl_session_original = (repo / "scripts/controller/ctl-session.py").read_text()
 # EARLIER, unrelated assertion (measured: "the own prime did not win in the report", case 5 on
 # `alpha`), which proves nothing about the CTL-188 arm it is meant to guard.
 ctl_session_before = '''    own_prime: list[Path] = [root / role / "PRIME.md"] if (root / role / "PRIME.md").is_file() else []'''
-ctl_session_after = '''    own_prime = [root / role / "PRIME.md"] if (root / role / "PRIME.md").is_file() else sorted(root.glob(f"PROGRAM-*/PRIME-{role}.md")) if role == "main" else [root / role / "PRIME.md"] if (root / role / "PRIME.md").is_file() else []'''
+# THE GLOB NAME MUST BE THE REAL ONE (`PRIME-main-controller.md`, ctl-session.py's MAIN_PRIME), not
+# `PRIME-{role}.md`. The pre-CTL-188 code was `shared_name = MAIN_PRIME if role == "main" else
+# f"PRIME-{role}.md"`, so main's file is `PRIME-main-controller.md` and only the OTHER roles use
+# `PRIME-{role}.md`. A glob of `PRIME-main.md` matches NO file in the fixture, so the mutant returned
+# `[]` -- behaviourally IDENTICAL to the correct empty own-prime -- and SURVIVED against every arm
+# (measured 2026-12-25, suite cd065c876: `ctl-session-main-prime-shared-glob: mutant survived`).
+# Reverting to the REAL name makes the mutant pick up the fixture's programme file, so the CTL-188(b)
+# arm sees the path the report must NOT print and kills it. A mutant whose change cannot fire is not a
+# witness; it is a permanent green.
+ctl_session_after = '''    own_prime = [root / role / "PRIME.md"] if (root / role / "PRIME.md").is_file() else sorted(root.glob("PROGRAM-*/PRIME-main-controller.md")) if role == "main" else [root / role / "PRIME.md"] if (root / role / "PRIME.md").is_file() else []'''
 # The shared-prime half of CTL-188 is RETIRED WITH THE PROGRAM RETIREMENT (2026-12-24): `ctl-session.py`
 # no longer has a `program_dir`/`shared_name` shared-prime route at all -- `shared_prime` is now a
 # hard-coded empty list, so there is no live code for a glob-restoring mutant to revert. Anchoring
