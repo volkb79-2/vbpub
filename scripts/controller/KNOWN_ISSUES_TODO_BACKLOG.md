@@ -6750,3 +6750,36 @@ Witness: `test-core.mjs` arm (h) -- with a real marker, pi must name that readba
 its stated impossibility is corrected.)
 
 **Related:** CTL-202 (whose rationale this corrects), CTL-211 (the start-block equivalence witness).
+
+## CTL-215 — `ctl compact` wrote a role's HANDOVER to the STATE base, which for `main` is NOT where the reader serves it (data loss)
+**status:** FIXED (2026-12-25) · **sev:** BLOCKER (silent handover loss) · **area:** harness parity / persistence base · **filed:** 2026-12-25 (third re-review a02729b6, item 1) · **fixed:** (this commit)
+
+**Measured (live estate, 2026-12-25).** `ctl-compact.role_base` is STATE.md-gated and returns ONE base for
+every file. The reader resolves EACH slice by its own predicate: STATE/DECISIONS by the STATE.md-gated
+`base` (`resume-read.sh:638`), the HANDOVER by the HANDOFF.md-gated `hbase` (`:667`), PRIME/plan by the
+role dir. These COINCIDE for every role whose `sessions/index.tsv` row is `STATE=Y HANDOFF=Y` (12 of 13
+roles) — but NOT for `main`, whose row `sessions/01a264ab` is `STATE=N HANDOFF=Y`. MEASURED:
+`role_base(main)` -> `.controller-state/main` (HANDOFF.md ABSENT -> `newest_handoff_block` = None, so a
+block would number from **#1**), while the reader serves `sessions/01a264ab/HANDOFF.md` **#95**.
+`ctl compact --role main` therefore wrote a handover the successor — which the reader points at the
+session's file — NEVER opens. This is the CTL-122/123 "the writer writes where the reader does not read"
+class, in the one consumer four prior review rounds had not reached: the WRITE side.
+
+**FIX (root cause, one rule).** New `ctl-compact.handoff_base(state_dir, role, *, honour_exports)` is the
+reader's `handoff_base` predicate (HANDOFF.md-gated, ownership-by-registration export gate, index rows,
+role-dir fallback). The WRITE side resolves the HANDOVER target from it (durable rows only, `honour_exports`
+False — a write must never depend on what the PREVIOUS process exported, clause ii); STATE/archive/etc
+stay on `role_base`. `ctl-session.geometry()` now IMPORTS this same function (goal clause iii: it replaces
+`ctl-session`'s own `handoff_base_for`, so the read rule is ONE function, not a third copy) and thereby
+also fixes its two override-arm gaps (CTL-216). `resolve_write_targets` gained an optional `bases=` map
+(per-field base, contained within the state tree), backward-compatible.
+
+**WITNESS (clause iv, PROVEN RED-on-neuter).** `test-ctl-compact.py::test_the_HANDOVER_is_written_where_
+the_reader_serves_it_not_the_STATE_base` drives the WHOLE verb on the split shape; NEUTERING the wiring
+(`handoff_dir = write_base`, no override) makes it RED: *"the block is numbered #96 but main/HANDOFF.md
+already holds up to #0; the next block must be #1"* — the exact pre-fix failing state. `test_a_role_whose
+bases_COINCIDE_is_unaffected` pins the no-regression half. test-ctl-compact 107/107, test-ctl-session 29/29.
+
+**Related:** CTL-164 (the read/write base was first unified for the STATE-gated case), CTL-205 (the two
+predicates were split), CTL-212 (report aligned to reader — the READ side of this), CTL-216 (the override
+arms this import now also covers), CTL-208 (the role-dir fallback is unconditional).

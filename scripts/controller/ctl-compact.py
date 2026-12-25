@@ -183,6 +183,83 @@ def role_base(state_dir: Path, role: str) -> tuple[Path, str]:
     return state_dir, "state-dir"
 
 
+def _registered_row_dir(root: Path, role: str, directory: Path) -> Path:
+    """`directory` for a `sessions/index.tsv` row, absolute or `<root>/sessions/<dir>` -- the SAME
+    rule `session_dirs`/`resume-read.sh`'s `session_dir` apply, factored so a row can be tested while
+    ITERATING (the last row wins in `session_dirs`, but `handoff_base` must scan EVERY row of a role)."""
+    return directory if directory.is_absolute() else root / "sessions" / directory
+
+
+def _owns(root: Path, directory: Path, role: str) -> bool:
+    """TRUE iff `directory` IS one of `role`'s registered `sessions/index.tsv` rows -- OWNERSHIP BY
+    REGISTRATION, the reader's `_owns` (resume-read.sh:196), ported so the export gate is one rule.
+
+    A `<dir>/role` marker is deliberately NOT ownership: pi's `recordRoleForSession` stamps the marker
+    into WHATEVER `CTL_SESSION_DIR` was exported, so a marker check would trust a foreign export
+    (CTL-206). `sessions/index.tsv` is the authoritative row (CTL-187's precedent)."""
+    try:
+        lines = (root / "sessions" / "index.tsv").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        reg_role, sep, directory_name = line.partition("\t")
+        if not sep or reg_role.strip() != role or not directory_name.strip():
+            continue
+        row = _registered_row_dir(root, role, Path(directory_name.strip()))
+        try:
+            if row.resolve() == directory.resolve():
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def handoff_base(state_dir: Path, role: str, *, honour_exports: bool = False) -> tuple[Path, str]:
+    """(directory, source): the directory whose `HANDOFF.md` `resume-read.sh:handoff_base` PRINTS for
+    this role (CTL-205/206/207/209/212). THE ONE RULE for the HANDOVER slice -- the SAME predicate,
+    imported by `ctl-session.py` for its report, so there is no third copy (goal clause iii).
+
+    THE STATE BASE AND THE HANDOVER BASE ARE DIFFERENT PREDICATES (CTL-205). `role_base` is
+    STATE.md-gated: a session dir owns the role only when it holds a `STATE.md`. This one is
+    HANDOFF.md-gated and falls back to `<state>/<role>`. On the estate they COINCIDE for every role
+    whose registered row is `STATE=Y HANDOFF=Y` -- but NOT for a role whose row holds a HANDOFF and no
+    STATE (main's OWN live shape: `sessions/01a264ab` is `STATE=N HANDOFF=Y`). Writing a HANDOVER to
+    `role_base` while the reader serves `handoff_base` is the CTL-215 defect: `ctl compact --role main`
+    read an ABSENT `.controller-state/main/HANDOFF.md`, numbered its block from #1, and wrote a
+    handover the successor -- which the reader points at `sessions/01a264ab/HANDOFF.md` #95 -- never
+    opens.
+
+    `honour_exports` ports the reader's `CTL_SESSION_DIR`/`RESUME_SESSION_DIR` arms (:217/:220), each
+    honoured ONLY when it HOLDS a `HANDOFF.md` AND `_owns` it (CTL-206). The READER and the REPORT
+    (`ctl-session`) set it True. The WRITE side deliberately leaves it False and resolves from the
+    DURABLE rows, because a handover written to a transient launch-time export (a pi pane's
+    `CTL_SESSION_DIR`) would be located by whatever the PREVIOUS process exported -- a write whose
+    destination depends on the previous harness is exactly clause (ii)'s forbidden case. Rows and the
+    role directory are a function of the state tree alone.
+    """
+    root = state_root(state_dir)
+    if honour_exports:
+        for var in ("CTL_SESSION_DIR", "RESUME_SESSION_DIR"):
+            value = (os.environ.get(var) or "").strip()
+            if not value:
+                continue
+            directory = Path(value).expanduser()
+            if (directory / "HANDOFF.md").exists() and _owns(root, directory, role):
+                return directory, var.lower()
+    try:
+        lines = (root / "sessions" / "index.tsv").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        reg_role, sep, directory_name = line.partition("\t")
+        if not sep or reg_role.strip() != role or not directory_name.strip():
+            continue
+        row = _registered_row_dir(root, role, Path(directory_name.strip()))
+        if (row / "HANDOFF.md").exists():
+            return row, "session-index"
+    return root / role, "role-directory"
+
+
 def compact_write_base(state_dir: Path, role: str) -> tuple[Path, str]:
     """(directory, source): where `ctl compact` WRITES this role's persistence files.
 
@@ -1285,7 +1362,8 @@ read_caps_cache: dict[str, int] = {}
 WRITE_TARGETS = ("handoff", "state", "archive", "guidance", "prompt", "log")
 
 
-def resolve_write_targets(state_dir: Path, names: dict[str, str]) -> dict[str, Path]:
+def resolve_write_targets(state_dir: Path, names: dict[str, str],
+                          bases: dict[str, Path] | None = None) -> dict[str, Path]:
     """Resolve every caller-named write target; prove containment AND distinctness (AGC-30 #8).
 
     "within the state dir", which the help promises for each of these, was only a hope before
@@ -1299,6 +1377,16 @@ def resolve_write_targets(state_dir: Path, names: dict[str, str]) -> dict[str, P
     the guidance REPLACE the handover, and the command then reports the handover's earlier
     write as landed. `--guidance HANDOFF.md` is the whole defect.
 
+    `bases` names, per field, the directory that field's bare name joins under and the tree it must
+    stay within (CTL-215): the HANDOVER is written to `handoff_base` and every other file to
+    `role_base`, so a role whose row holds a HANDOFF but not a STATE (main's live shape) gets its
+    block in the directory the READER serves, not the role dir the successor never opens. Absent a
+    field here, that field joins under `state_dir` and is contained by `root=state_dir` -- the
+    original single-base rule, so every existing caller is unchanged. A field whose base is inside
+    `state_dir` (the role directory) is still contained by `root`; one whose base is a registered
+    session directory (a SIBLING tree) is contained by THAT directory, which is itself part of the
+    same state tree (the session dirs live under `<root>/sessions`).
+
     `Path.resolve()` is NON-STRICT here and that is deliberate: every target may legitimately
     not exist yet (the guidance and prompt are created by this run). Non-strict resolution still
     FOLLOWS a symlink whose target is missing, so a dangling link is measured where the write
@@ -1307,9 +1395,32 @@ def resolve_write_targets(state_dir: Path, names: dict[str, str]) -> dict[str, P
     target is resolved rather than only the ones that already exist.
     """
     root = state_dir.resolve()
+    for field_name, base in (bases or {}).items():
+        if field_name not in WRITE_TARGETS:
+            raise Refusal(
+                f"an internal caller named a base for {field_name!r}, which is not a write target "
+                f"({', '.join(WRITE_TARGETS)})"
+            )
+        # A per-field base must still be part of the state tree. A role at `<root>/<role>` is
+        # inside `root`; a registered session dir is the role's OWN tree under `<root>/sessions`,
+        # which is a sibling of `<root>/<role>` and so is NOT inside `root` -- but it IS inside the
+        # state root that owns the index, so containment is proved against `state_root`, and the
+        # per-field tree is that base itself.
+        state_tree = state_root(state_dir).resolve()
+        origin = base.resolve()
+        if origin != state_tree and state_tree not in origin.parents:
+            raise Refusal(
+                f"a base for --{field_name} ({origin}) is not within the state tree {state_tree}; "
+                "targets are file names inside one role's persistence directory"
+            )
     resolved: dict[str, Path] = {}
     for field_name in WRITE_TARGETS:
         name = names[field_name]
+        # The directory this field joins under and the one it must stay within. Default is the
+        # single-base rule every caller used before CTL-215: join under `state_dir`, contained by
+        # `root`. A caller that split HANDOVER from the rest passes `bases` for exactly those fields.
+        field_base = (bases or {}).get(field_name, state_dir)
+        field_root = field_base.resolve() if field_name in (bases or {}) else root
         # A CALLER-RELATIVE PATH IS RE-ROOTED, NOT REJECTED, AND THAT IS THE DEFECT (AGC-63).
         # `state_dir / ".controller-state/wp-aio/prompt.txt"` NESTS the whole path inside the root,
         # so the containment test BELOW passes and the write lands at
@@ -1331,11 +1442,11 @@ def resolve_write_targets(state_dir: Path, names: dict[str, str]) -> dict[str, P
         # a symlink keep the refusal and the message callers already know (the suite pins several of
         # them verbatim). Only a name that does NOT escape -- the doubling case, which the escape
         # test cannot see because it stays inside -- reaches the separator refusal below.
-        target = (state_dir / name).resolve()
-        if target == root or root not in target.parents:
+        target = (field_base / name).resolve()
+        if target == field_root or field_root not in target.parents:
             raise Refusal(
                 f"--{field_name} {name!r} resolves to {target}, which is NOT inside the state "
-                f"directory {root}; these names are file names within the state dir, not paths "
+                f"directory {field_root}; these names are file names within the state dir, not paths "
                 "(an absolute name, a `..` component or a symlink leaves it)"
             )
         if os.sep in name:
@@ -1562,10 +1673,33 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     # Every target is resolved, checked and distinct BEFORE the pane preflight and before any
     # write: a redirected write is a caller-mistake refusal (exit 2), not a pane state (exit 3),
     # and it must not depend on a live tmux server to be caught.
+    #
+    # THE HANDOVER IS WRITTEN WHERE THE READER READS IT, WHICH IS NOT ALWAYS `write_base` (CTL-215).
+    # `role_base` (STATE.md-gated) and `handoff_base` (HANDOFF.md-gated) COINCIDE for every role whose
+    # registered row is STATE=Y HANDOFF=Y -- but NOT for one whose row holds a HANDOFF and no STATE (main's
+    # own live shape: sessions/01a264ab). For that role `role_base` is the role dir (HANDOFF ABSENT -> the
+    # block numbered from #1) while the reader serves the session row's existing #95, so a compaction
+    # wrote a handover the successor never opened. The WRITE side resolves `handoff_base` from the DURABLE
+    # rows (no export), so the destination is a function of the state tree, never of what the PREVIOUS
+    # process exported (clause ii). Only a named role splits the bases; a role-less call keeps the one
+    # base, since `handoff_base("")` would return junk.
+    base_overrides: dict[str, Path] = {}
+    if write_role:
+        handoff_dir, handoff_source = handoff_base(state_dir, write_role)
+        if handoff_dir.resolve() != write_base.resolve():
+            base_overrides["handoff"] = handoff_dir
+            print(
+                f"ctl compact: this role's HANDOVER lands in {handoff_dir} ({handoff_source}), "
+                f"NOT in its STATE base {write_base} -- the reader (resume-read.sh:handoff_base) "
+                "serves the HANDOFF.md-gated directory, which differs from the STATE.md-gated one "
+                "for a role whose session row holds a handoff but no state (CTL-215)",
+                file=sys.stderr,
+            )
     targets = resolve_write_targets(
         write_base,
         {"handoff": args.handoff, "state": args.state, "archive": args.archive,
          "guidance": args.guidance, "prompt": args.prompt, "log": args.log},
+        bases=base_overrides,
     )
     handoff = targets["handoff"]
     state = targets["state"]

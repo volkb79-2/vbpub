@@ -2144,6 +2144,79 @@ def test_compact_and_persistence_resolve_the_same_base_through_ONE_function(comp
         assert write_source == read_source, (state, write_source, read_source)
 
 
+# ── CTL-215: the HANDOVER is written where the READER reads it, which is NOT always the STATE base ──
+# Measured live 2026-12-25 on `main`: its session row `sessions/01a264ab` holds `HANDOFF.md` but no
+# `STATE.md` (`STATE=N HANDOFF=Y`), so the two bases DIVERGE -- `role_base` (STATE.md-gated) returns
+# `.controller-state/main`, where `HANDOFF.md` is ABSENT, while the reader serves the session's #95.
+# `ctl compact` used ONE base for every file, so a main compaction read an absent role-dir handoff,
+# numbered its block from #1, and wrote a handover the successor -- which the reader points at the
+# session's file -- NEVER opened. This seed is that exact shape; the assertion is that the write, the
+# reader, and the routed target all name the SAME file, so the divergence cannot return.
+
+def _split_state(tmp_path: Path, role: str = "main") -> Path:
+    """A `.controller-state` whose registered session row holds a HANDOFF but NO STATE (main's live
+    shape), and whose role directory holds a STATE but NO HANDOFF. The two bases genuinely differ:
+    `role_base` -> `<root>/<role>` (STATE-gated), `handoff_base` -> the session row (HANDOFF-gated)."""
+    root = tmp_path / ".controller-state"
+    session = root / "sessions" / "split-1"
+    session.mkdir(parents=True)
+    (root / role).mkdir()
+    (root / role / "STATE.md").write_text("# main state\n\n## s\n\nbody\n", encoding="utf-8")
+    (session / "HANDOFF.md").write_text(
+        "# handoff\n\n## RESUME HERE #95\n\nthe block the successor READS\n", encoding="utf-8")
+    (root / "sessions" / "index.tsv").write_text(f"{role}\tsplit-1\n", encoding="utf-8")
+    return root
+
+
+def test_the_HANDOVER_is_written_where_the_reader_serves_it_not_the_STATE_base(compact, monkeypatch, tmp_path):
+    """RED for CTL-215 (drives the WHOLE verb, not a helper): with ONE base every file, `ctl compact`
+    computed the handoff target from `role_base` (STATE.md-gated -> `.controller-state/main`, where
+    HANDOFF.md is ABSENT -> block #1) while the reader served the session row's #95 -- a handover the
+    successor never opens. The seed is that exact live shape."""
+    root = _split_state(tmp_path)
+    state = root / "main"
+    session = root / "sessions" / "split-1"
+    assert state.is_dir(), state
+    # guard the FIXTURE: the two bases must diverge, or this arm tests nothing.
+    assert compact.role_base(state, "main")[0].resolve() != compact.handoff_base(state, "main")[0].resolve()
+    prompt_file = tmp_path / "in-prompt.txt"
+    prompt_file.write_text(f"FIRST ACTION: read {COMPACT}\n", encoding="utf-8")
+    spec_file = tmp_path / "spec.txt"
+    spec_file.write_text(
+        "=== HANDOVER ===\n## RESUME HERE #96\n\nThe new block.\n"
+        "=== GUIDANCE ===\n\n"
+        "=== PROMPT ===\n" + prompt_file.read_text(encoding="utf-8") + "\n"
+        "=== STATE ===\n## newest\n\nrecorded\n", encoding="utf-8")
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    monkeypatch.setattr(compact, "subprocess", _launch_shim(4242))
+    receipt = compact.compact(compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state), "--role", "main",
+        "--guidance", "g.txt", "--prompt", "p.txt", "--log", "l.txt",
+        "--spec", str(spec_file), "--defaults", str(DEFAULTS),
+    ]))
+    # (a) THE BLOCK LANDS IN THE SESSION ROW THE READER SERVES, numbered from the #95 it held.
+    live = (session / "HANDOFF.md").read_text(encoding="utf-8")
+    assert "## RESUME HERE #96" in live, "the new block went where the reader does not serve"
+    assert "## RESUME HERE #95" in live, "the superseded block was destroyed"
+    # (b) THE STATE BASE MUST NOT GAIN A HANDOFF the reader never serves.
+    assert not (state / "HANDOFF.md").exists(), \
+        "the STATE base gained a handoff the reader never serves (CTL-215 regression)"
+    # (c) the receipt names the SPLIT, so a caller sees it rather than infers it: the handover it
+    #     wrote is the session row's file.
+    assert receipt["handover"]["path"] == str((session / "HANDOFF.md").resolve()), \
+        receipt["handover"]
+
+
+def test_a_role_whose_bases_COINCIDE_is_unaffected(compact, tmp_path):
+    """The single-base rule is the NORMAL case: a role whose row holds STATE AND HANDOFF resolves both
+    bases to the same directory, so the split changes nothing (no regression for 12 of 13 roles)."""
+    state = _ctl_state_with_session(tmp_path)
+    role, _ = compact.derive_role(state)
+    state_base, _ = compact.role_base(state, role)
+    handoff_dir, _ = compact.handoff_base(state, role)
+    assert state_base.resolve() == handoff_dir.resolve(), (state_base, handoff_dir)
+
+
 # ── CTL-165: a commit-relative path is resolved against a NAMED base, not the CALLER's cwd ──
 # Measured 2026-12-23: the same `--spec` payload was REFUSED when `ctl compact` ran from
 # `scripts/controller/` and ACCEPTED from the repository root, every path identical and correct.
