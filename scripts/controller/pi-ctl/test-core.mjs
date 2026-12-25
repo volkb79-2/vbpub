@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { EventEmitter } from "node:events";
+import { spawnSync } from "node:child_process";
 const { acknowledge, ackTimeoutMs, watchOnce } = await import(process.env.PI_CTL_BRIDGE_MODULE ?? "./bridge.mjs");
 
 const { createController, verifySessionLockDescriptor, tmuxGuardReason } = await import(process.env.PI_CTL_CORE_MODULE ?? "./core.mjs");
@@ -393,6 +394,46 @@ test("pi's handoverPointer resolves BY ROLE like claude's resolve_handoff -- a h
 	const roleOnlyLine = await roleOnlyPointer();
 	assert.ok(roleOnlyLine.includes(path.join(roleOnlyState, "roleonly-ha", "HANDOFF.md")),
 		`a role with a role-directory HANDOFF and no index row must still be served, as claude+reader do (CTL-208): got ${roleOnlyLine}`);
+	// (f) CTL-210: RESUME_HANDOFF_DIR is an EXPLICIT, UNCHECKED override in claude (`ctx-hooks.py:790`)
+	// and the reader (`resume-read.sh:210`); pi had no equivalent, so a caller wanting pi to read a
+	// specific handover could not do it on pi. Assert pi honours it, naming that dir's HANDOFF.md even
+	// though it is NOT an index row. This FAILS before the fix (pi ignores the var and resolves elsewhere).
+	const explicitDir = path.join(temp, "explicit-hd");
+	fs.mkdirSync(explicitDir, { recursive: true });
+	fs.writeFileSync(path.join(explicitDir, "HANDOFF.md"), "## RESUME HERE #3\nEXPLICIT-OVERRIDE-MARKER\n");
+	const explicitLine = await pointer("11111111-2222-3333-4444-555555555555", { RESUME_HANDOFF_DIR: explicitDir });
+	assert.ok(explicitLine.includes(path.join(explicitDir, "HANDOFF.md")),
+		`RESUME_HANDOFF_DIR must be honoured by pi as by claude+reader (CTL-210): got ${explicitLine}`);
+	// (g) CTL-211 -- CROSS-HARNESS EQUIVALENCE of the prose-leg sentences. The three arms above assert
+	// pi's sentence is PRESENT; the review's point was that presence is not EQUIVALENCE -- a later edit
+	// to claude's wording alone would leave every test green. So RENDER both harnesses' start blocks and
+	// assert the SAME three sentences appear in EACH. This fails if either side drifts from the other.
+	const piStart = (await pointer("11111111-2222-3333-4444-555555555555")); // pi-captured block
+	const piBlock = await (async () => {
+		const handlers = new Map();
+		const pi = { on(e, fn) { handlers.set(e, fn); }, registerTool() {}, appendEntry() {}, sendMessage() {} };
+		createController(pi, { env: { PI_CTL_NAME: "eqrole", CTL_STATE_ROOT: roleOnlyState, HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "", REPO_ROOT: repo }, cwd: repo, verifySessionLock: () => 12 }, { root: path.join(temp, "eqroot") });
+		const ctx = { sessionManager: { getEntries: () => [] }, getContextUsage: () => undefined };
+		await handlers.get("session_start")({ type: "session_start", reason: "startup" }, ctx);
+		const r = handlers.get("before_agent_start")({ messageType: "user", prompt: "go" }, ctx);
+		return Array.isArray(r?.message?.content) ? r.message.content.join("\n") : String(r?.message?.content ?? "");
+	})();
+	const claudeHook = path.join(path.dirname(new URL(import.meta.url).pathname), "..", "hooks", "ctx-hooks.py");
+	const claudeRun = spawnSync(process.env.PYTHON ?? "python3", [claudeHook, "session-start", JSON.stringify({ session_id: "eq-session", cwd: repo, session_name: "vbpub-eqrole", hook_event_name: "SessionStart", source: "startup" }), "--state-dir", roleOnlyState], { encoding: "utf8", env: { ...process.env, CTX_ROLE: "eqrole", PI_CTL_NAME: "", RESUME_READ_REPO: repo, RESUME_READ_STATE: roleOnlyState }, timeout: 30000 });
+	const claudeBlock = String(claudeRun.stdout ?? "");
+	const shared = [
+		"supplementary to the slices, never a replacement",
+		"STATE files win",
+		"DISAGREE that disagreement is the finding to report",
+	];
+	for (const sentence of shared) {
+		// both sides must carry the SAME consequential sentence; a one-sided drift fails this.
+		const inPi = piBlock.includes(sentence);
+		const inClaude = claudeBlock.includes(sentence);
+		assert.ok(inPi && inClaude,
+			`the prose-leg sentence must be IDENTICAL on both harnesses (CTL-211): "${sentence}" -- pi=${inPi} claude=${inClaude}`);
+	}
+	void piStart;
 });
 
 test("rejects symlinked state directories before changing the external target mode", (t) => {
