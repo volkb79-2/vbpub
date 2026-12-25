@@ -69,6 +69,12 @@ not_contains() {
 }
 
 mkdir -p "$ROOT/home" "$ROOT/bin" "$ROOT/worktree" "$ROOT/controller" "$ROOT/deepseek-volker/catalog" "$ROOT/deepseek-github2/catalog"
+# Route homes must exist and carry auth.json: `h-codex-job.sh` REFUSES a luna/sol home that is missing
+# or authless at the point of resolution. Fixtures for ROUTE behaviour, so they model real account
+# homes; the auth content is never read.
+mkdir -p "$ROOT/luna" "$ROOT/home/.codex-github2"
+printf '{"fixture":"auth"}\n' > "$ROOT/luna/auth.json"
+printf '{"fixture":"auth"}\n' > "$ROOT/home/.codex-github2/auth.json"
 LIB_TEST_HOME=$ROOT/lib-config-home
 LIB_TEST_RUNS=$ROOT/lib-run-dir-override
 mkdir -p "$LIB_TEST_HOME" "$LIB_TEST_RUNS"
