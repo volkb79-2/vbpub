@@ -24,10 +24,11 @@ retired untracked `.controller-state/hooks/ctx.py` are kept, so re-pointing
                    controller 200k (INFORM) and 250k (URGE): reach a voluntary
                      stop for compaction at the next semantic boundary: write
                      the handover (controller-handover skill) and hand it to
-                     `ctl compact --spec -` as ONE call (its payload carries
-                     the handover, the STATE section, the guidance and the
-                     resume prompt), because auto-compaction can fire between
-                     two tool calls; 250k says it more urgently;
+                     `ctl compact --self --keep ... --spec -` as ONE call (its
+                     payload carries the handover, the STATE section, the
+                     guidance and the resume prompt; `--no-resume` saves
+                     without resuming), because auto-compaction can fire
+                     between two tool calls; 250k says it more urgently;
                    controller from 300k (FORCE): see pre-tool-use; every tool
                      call prints how many grace calls are left;
                    agent (an Agent-tool subagent or a spawned session) from its
@@ -49,11 +50,13 @@ retired untracked `.controller-state/hooks/ctx.py` are kept, so re-pointing
                  pressure note and the digest may both fire, bounded to this
                  hook's one cap.
   pre-tool-use   the forced yield (controller kind only; never in a subagent):
-                 from FORCE_AT (300k) the first FORCE_GRACE (5) tool calls pass;
+                 from FORCE_AT (300k) the first FORCE_GRACE tool calls pass
+                 (controller.force_grace_calls in context-policy.json, today 15);
                  after that every call is DENIED (PreToolUse permissionDecision
                  deny) with the instruction to write the handover, hand it to
-                 `ctl compact --spec` (or launch compact-resume.sh detached on
-                 the session's own pane where the verb cannot run) and end
+                 `ctl compact --self --keep ... --spec -` (or launch
+                 compact-resume.sh detached on the session's own pane where the
+                 verb cannot run) and end
                  the turn. ALLOW-LIST (always passes, not counted):
                    Write/Edit/MultiEdit of a file under the state directory, of
                    the role's OWN plan file (plan_path: `<state>/<role>/plan.yaml`,
@@ -66,7 +69,7 @@ retired untracked `.controller-state/hooks/ctx.py` are kept, so re-pointing
                    Edit of a file this conversation did not Read, and
                    resume-read.sh prints HANDOFF.md through a Bash call, which
                    registers no Read (review H1);
-                   the `Skill` tool for `controller-handover`;
+                   the `Skill` tool for `controller-handover` or `controller-self-compact`;
                    a Bash call that is ONLY this checkout's `ctl compact` (the
                    atomic verb: its `--spec -` payload arrives as a QUOTED
                    heredoc, whose body is data and is NOT scanned for chain
@@ -115,7 +118,14 @@ retired untracked `.controller-state/hooks/ctx.py` are kept, so re-pointing
                  `$CONTROLLER_HOME/compact-receipts/$TMUX_PANE.json` (default
                  `$HOME/controller/compact-receipts/`); compact-resume uses it
                  to confirm that the session completed compaction.
-  stop           a user-visible scrollback marker (time and context fill).
+  stop           a user-visible scrollback marker (time and context fill). For a
+                 top-level controller at fill >= force_tokens it is also the
+                 mechanical backstop (auto-compaction is disabled): it prints
+                 {"decision":"block","reason": ...} naming the ONE `ctl compact
+                 --self ... --spec -` call, UNLESS the input carries
+                 stop_hook_active true or this session already blocked in the
+                 same fill band (once-per-band marker under <state>/hooks/), so
+                 it cannot loop; otherwise the plain systemMessage. Fail open.
 
 Thresholds are NOT stated here: context-policy.json's `controller` block is the
 ONE owner (inform/urge/force/grace/agent-soft/arm/step), and the CTX_INFORM_AT,
@@ -213,6 +223,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import importlib.util
 import json
 import os
 import re
@@ -480,13 +491,17 @@ WEIGH = (
 
 
 COMPACT_ONE_CALL = (
-    "compact in ONE call: `scripts/controller/ctl compact --pane $TMUX_PANE --state-dir <state> "
+    "compact in ONE call: `scripts/controller/ctl compact --self --pane \"$TMUX_PANE\" "
+    "--state-dir .controller-state/<role> --role <role> --keep 'marker-prefix:## <heading>' "
     "--guidance compact-guidance.txt --prompt compact-prompt.txt --spec -`, with ONE payload on "
     "STDIN (`=== HANDOVER ===`, `=== GUIDANCE ===` (EMPTY is normal), `=== PROMPT ===`, "
-    "`=== STATE ===`) -- the verb writes and checks all four files and launches the helper itself. "
-    "ONE call, because auto-compaction CAN fire between two tool calls and then NOTHING is written: "
-    "the separate writes are the defect AGC-37 closed. `scripts/controller/compact-resume.sh` is "
-    "only the FALLBACK, for a harness or a pane where `ctl compact` cannot run"
+    "`=== STATE ===`, optional `=== DECISIONS ===`) -- the verb validates the payload FIRST, then "
+    "folds STATE keeping only --keep, writes and checks all four files and launches the helper "
+    "itself; add `--no-resume` to save everything WITHOUT resuming (no pane needed, nothing "
+    "launched). ONE call, because auto-compaction CAN fire between two tool calls and then "
+    "NOTHING is written: the separate writes are the defect AGC-37 closed. "
+    "`scripts/controller/compact-resume.sh` is only the FALLBACK, for a harness or a pane where "
+    "`ctl compact` cannot run"
 )
 
 
@@ -618,6 +633,46 @@ def plan_path(state: Path, role: str) -> Path:
     on-disk file is a separate, preserve-first step).
     """
     return state / role / "plan.yaml"
+
+
+def register_session_dir(state: Path, role: str, session_dir: Path) -> None:
+    """CTL-227: write/refresh this session's `sessions/index.tsv` row when a role session dir exists.
+
+    The Claude launch path (`claude-window.sh:130-133`) UNsets `CLAUDE_CODE_SESSION_ID`, so the
+    only place that knows BOTH the harness `session_id` and the role is the SessionStart hook's
+    JSON. The row is the same `role<TAB><leaf>` every reader keys on; the WRITER, its ONE-ROW-PER-
+    ROLE ordering and the seeding of the previous base STATE/HANDOFF live in ONE place --
+    `ctl-compact.py:register_session()`, loaded by path exactly as ctl-session.py does. Only when
+    the session dir is a DIRECT child of `<state>/sessions` and the role is a plain name; any
+    trouble is logged and swallowed (fail-open: a hook must never fail a session).
+    """
+    if state is None or not ROLE_NAME_RE.fullmatch(role or ""):
+        return
+    session = (session_dir.name if session_dir is not None else "")
+    if not session or not ROLE_NAME_RE.fullmatch(session):
+        return
+    try:
+        sessions = state / "sessions"
+        if not session_dir.is_dir() or session_dir.resolve().parent != sessions.resolve():
+            return
+    except OSError:
+        return
+    try:
+        spec = importlib.util.spec_from_file_location("ctl_compact_helpers",
+                                                      Path(__file__).resolve().parents[1] / "ctl-compact.py")
+        module = sys.modules.get("ctl_compact_helpers")
+        if module is None and spec is not None and spec.loader is not None:
+            module = importlib.util.module_from_spec(spec)
+            sys.modules["ctl_compact_helpers"] = module
+            spec.loader.exec_module(module)
+        if module is None:
+            return
+        result = module.register_session(state, role, session_dir)
+        if not result.get("ok"):
+            log(state / "hooks" / "ctx-hooks.log",
+                {"ev": "session-index", "ok": False, "reason": result.get("reason")})
+    except Exception:
+        pass
 
 
 def resolve_plan_role(hook: dict | None = None, state: Path | None = None) -> tuple[str, str]:
@@ -1212,14 +1267,84 @@ def force_files(state: Path | None, session: str) -> list[Path]:
 
 
 def drop_force_files(state: Path | None, session: str) -> None:
-    """Forget this session's grace count: the fill band it belonged to has ended.
-    Called by pre-compact AND by session-start, so the reset does not depend on
-    which of the two hooks fires (review M2)."""
+    """Forget this session's grace count and its stop-block marker: the fill band they
+    belonged to has ended. Called by pre-compact AND by session-start, so the reset does
+    not depend on which of the two hooks fires (review M2)."""
     for entry in force_files(state, session):
         try:
             entry.unlink(missing_ok=True)
         except Exception:
             pass
+    for entry in stop_block_files(state, session):
+        try:
+            entry.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+def stop_block_files(state: Path | None, session: str) -> list[Path]:
+    """This session's stop-block once-per-band markers (one per `who`), never another's."""
+    if state is None:
+        return []
+    try:
+        return sorted((state / "hooks").glob(f"stopblock-{session}-*.json"))
+    except Exception:
+        return []
+
+
+def stop_block_decision(
+    hook: dict, state: Path | None, session: str, who: str, fill: int | None,
+    limits: tuple[int, int, int, int],
+) -> str | None:
+    """The Stop hook's mechanical backstop (DEC-015): the block reason for a top-level
+    controller whose fill is at or above FORCE_AT, or None to leave the plain marker.
+
+    Auto-compaction is disabled in this estate, so a session that ignores the ladder
+    and ends its turn above the force threshold would sit there with nothing acting.
+    `{"decision":"block","reason":...}` makes the harness continue the turn with that
+    reason (`Stop hook feedback: ...`), which forces the `ctl compact --self` call.
+    Loop guards: the harness sets `stop_hook_active: true` once a block has been
+    delivered, and a once-per-fill-band marker under `<state>/hooks/` makes a second
+    Stop in the same band print the plain marker, so the hook can never block twice."""
+    _inform, _urge, force, _grace = limits
+    if state is None or fill is None:
+        return None
+    key = state_key(state, "stopblock", session, who)
+    if key is None:
+        return None
+    if fill < force:
+        # Below FORCE the band is over: clear the marker (no `try` directly after this line,
+        # so the force-below mutant anchor in mutate-sources.py stays unique).
+        reset = key
+        try:
+            reset.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return None
+    if truthy(str(hook.get("stop_hook_active") or "")):
+        return None
+    if read_state(key).get("blocked"):
+        return None
+    write_state(key, {"blocked": True, "at": fill, "force": force})
+    role = resolve_plan_role(hook, state)[0]
+    now = time.strftime("%H:%MZ", time.gmtime())
+    plan_note = f" Your own plan file is {plan_path(state, role)}." if role else ""
+    return (
+        f"[{now} ctx {fill // 1000}k] STOP BACKSTOP: auto-compaction is disabled and the context is "
+        f"{fill // 1000}k (forced-yield limit {force // 1000}k), so this turn must not end without "
+        "the handover. Do this now, in ONE call: (1) COMPOSE the handover text (controller-handover "
+        "skill) -- do NOT write files for it; the verb writes the handoff block, the STATE section, "
+        "the guidance and the resume prompt. (2) Give it ONE payload on STDIN, markers in this order: "
+        "=== HANDOVER ===, === GUIDANCE === (EMPTY is normal), === PROMPT === (starts with a FIRST "
+        "ACTION), === STATE === (the NEW state section to APPEND; prior sections stay). Start from "
+        f"this line, append your payload, then a line that is only SPEC:\n"
+        f"{controller_dir()}/ctl compact --self --pane \"$TMUX_PANE\" --state-dir {state} "
+        "--keep <selector> --guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC'\n"
+        "(--keep is REQUIRED, repeatable: the fold keeps exactly the sections you name and archives "
+        f"the rest, with a backup, before the helper launch).{plan_note} "
+        "(3) end the turn; do not start new work."
+    )
+
 
 
 def force_count(state: Path | None, session: str, who: str) -> int:
@@ -2006,6 +2131,9 @@ FD_DUP_ANY_RE = re.compile(r"[0-9]*>&[0-9]+")
 REDIRECT_RE = re.compile(r"^(?:&>>?|[0-9]?>>?)")
 AMP_RE = re.compile(r"&>>?")
 HANDOVER_SKILL = "controller-handover"
+# The self-compact skill is the one-call procedure's own skill; a controller at the forced yield
+# must be able to load it exactly as it can load the handover skill.
+HANDOVER_SKILLS = (HANDOVER_SKILL, "controller-self-compact")
 SAFE_REDIRECT_TARGETS = ("/dev/null", "/dev/stdout", "/dev/stderr")
 
 
@@ -2192,7 +2320,7 @@ def is_handover_call(hook: dict, state: Path, role: str) -> bool:
         return isinstance(command, str) and launch_ok(
             command, state, base, target_of(hook.get("scratchpad_dir")))
     if tool == "Skill":
-        return data.get("skill") == HANDOVER_SKILL
+        return data.get("skill") in HANDOVER_SKILLS
     if tool in ("Read", "Write", "Edit", "MultiEdit"):
         target = target_of(data.get("file_path"))
         if target is None:
@@ -2394,14 +2522,19 @@ def force_decision(
         f"Writing to /tmp or anywhere else is denied. {plan_refusal_note(hook, state, role, role_source)} "
         f"These pass and are NOT counted: Write/Edit under {state}, of {own}, {scratch_note}, "
         "Read under the state dir, any plan file and scripts/controller/, the Skill tool for "
-        "controller-handover, and this ONE `ctl compact` call. "
-        "(2) Give it ONE payload on STDIN, four section markers in this order: one '=== HANDOVER ===' "
-        "block, which must be a NEW '## RESUME HERE #N' where N is the NEXT number (the verb REFUSES one "
-        "that is already applied), so read the handoff first if you are unsure; one '=== GUIDANCE ===' "
-        "(EMPTY is the normal case); one '=== PROMPT ===' that begins with a FIRST ACTION; and one "
-        "'=== STATE ===' holding the WHOLE new state, because the file is REPLACED and anything you leave "
-        "out is gone. Start from this line, append your payload, then a line that is only SPEC:\n"
-        f"{controller_dir()}/ctl compact --pane \"$TMUX_PANE\" --state-dir {state} "
+        "controller-handover or controller-self-compact, and this ONE `ctl compact` call. "
+        "(2) Give it ONE payload on STDIN, four required section markers in this order: one "
+        "'=== HANDOVER ===' block, which must be a NEW '## RESUME HERE #N' where N is the NEXT number "
+        "(the verb REFUSES one that is already applied), so read the handoff first if you are unsure; "
+        "one '=== GUIDANCE ===' (EMPTY is the normal case); one '=== PROMPT ===' that begins with a "
+        "FIRST ACTION; and one '=== STATE ===' holding the NEW state section to APPEND -- prior "
+        "sections STAY, and rotation happens only at the FOLD (`--keep` names the sections that "
+        "survive it; every other section is MOVED to the archive with a backup, never deleted). "
+        "Optional '=== DECISIONS ===' lists decision ids to archive (one per line). Start from this "
+        "line, append your payload, then a line that is only SPEC:\n"
+        f"{controller_dir()}/ctl compact --self --pane \"$TMUX_PANE\" --state-dir {state} "
+        f"{'--role ' + role + ' ' if role else ''}"
+        "--keep 'marker-prefix:## <heading>' "
         "--guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC'\n"
         "(3) end the turn. Every other tool call is denied until the context is below the limit again. "
         "FALLBACK only where the verb cannot run (another harness, or no `ctl` there), launched DETACHED:\n"
@@ -2508,6 +2641,17 @@ def run(mode: str, args: argparse.Namespace) -> int:
 
     if mode == "stop":
         must_keep_note(hook, state, "Stop", log_path)
+        who = str(hook.get("agent_id") or "main")
+        session = str(hook.get("session_id") or "x")
+        limits = controller_limits()
+        reason = (
+            None if session_kind(args, hook) == "spawned"
+            else stop_block_decision(hook, state, session, who, fill, limits)
+        )
+        if reason is not None:
+            log(log_path, {"ev": "stop-block", "ctx": fill, "force": limits[2]})
+            print(json.dumps({"decision": "block", "reason": reason}))
+            return 0
         note = f"[{now} ctx {fill // 1000}k]" if fill is not None else f"[{now} ctx ?]"
         print(json.dumps({"systemMessage": note}))
         return 0
@@ -2526,8 +2670,9 @@ def run(mode: str, args: argparse.Namespace) -> int:
             # Between the 50k notes: how many grace calls are left before the denies start.
             left = max(0, limits[3] - force_count(state, session, who))
             note = (f"[ctx {fill // 1000}k] FORCED YIELD: {left} grace tool calls left, then every call except the "
-                    "handover writes and the `ctl compact --spec` call is denied. Write the handover and hand "
-                    "it to `ctl compact --spec -` in ONE call now.")
+                    "handover writes and the `ctl compact` call is denied. Write the handover and hand "
+                    "it to `ctl compact --self --keep 'marker-prefix:## <heading>' --spec -` in ONE call now "
+                    "(`--no-resume` saves without resuming).")
         # The estate digest rides the SAME delivery (AGC-52): a different class of information
         # from the pressure ladder, so both may fire; the pair is bounded to the one cap.
         digest = estate_note(args, state, session, who, now=args.estate_now)
@@ -2582,6 +2727,11 @@ def run(mode: str, args: argparse.Namespace) -> int:
         # pre-compaction count (review M2; the fill itself is re-derived from the new
         # transcript, whose backward scan stops at the compact_boundary).
         drop_force_files(state, safe_id(hook.get("session_id")))
+        # CTL-227: the launch path unsets CLAUDE_CODE_SESSION_ID, so this hook is where the
+        # harness session_id and the role meet -- refresh the session's sessions/index.tsv row
+        # (via ctl-compact.register_session, fail-open) when its directory exists under sessions/.
+        if role_name and ROLE_NAME_RE.fullmatch(safe_id(hook.get("session_id"))):
+            register_session_dir(state, role_name, state / "sessions" / safe_id(hook.get("session_id")))
         # Every source (compact, resume, startup) gets the same text: a resumed
         # session needs the artifact as much as an automatically compacted one.
         # The settings matcher (`compact`) decides which events fire at all.

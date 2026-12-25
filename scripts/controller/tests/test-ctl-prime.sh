@@ -37,7 +37,7 @@ contains "$FILE" 'No controller is above you' 'the prime no longer appoints a su
 contains "$FILE" 'Persistence contract (the same for EVERY role' 'the prime carries the shared persistence contract'
 contains "$FILE" '.controller-state/assay/plan.yaml' 'the persistence table names the role own plan path'
 contains "$FILE" 'git merge-base --is-ancestor' 'the prime carries the evidence rule for "pushed"'
-contains "$FILE" '`ctl compact`' 'the prime names the compaction verb'
+contains "$FILE" 'ctl compact --self' 'the prime names the compaction verb in its --self form'
 # ... and the paths the role SUPPLIED.
 contains "$FILE" '- `assay/`' 'the --owns paths are rendered'
 contains "$FILE" '.controller-state/assay/' 'the state path is the role, not a hard-coded one'

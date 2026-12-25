@@ -187,6 +187,65 @@ if [[ $(dirname -- "$dir") == "$root_resolved" && $role =~ ^[A-Za-z0-9][A-Za-z0-
     printf '%s\n' "$role" > "$dir/.role.$$"
     mv -f -- "$dir/.role.$$" "$record"
   fi
+  # THE SESSION-INDEX ROW (CTL-227). The same two conditions: a DIRECT child of the sessions root
+  # and a PLAIN role name. `sessions/index.tsv` is `role<TAB><leaf>`, no header, the shape every
+  # live row uses (relative under `sessions/`), and readers key on ROLE. ORDERING RULE: ONE ROW
+  # PER ROLE, NEWEST REGISTRATION WINS -- `session_dirs` is last-row-wins while `handoff_base`
+  # and resume-read take the FIRST row that holds the gated file, so two rows for one role would
+  # split STATE and HANDOVER across two directories (the CTL-205 divergence). The new row REPLACES
+  # every existing row for this role, and the state the reader served BEFORE the replacement
+  # (`role_base` / `handoff_base` under the old rows; role dir when no row holds the file) is
+  # seeded into the new dir when that file is absent, so the new session OWNS STATE/HANDOFF. A
+  # dir that is not seeded stays unregistered in effect and falls back exactly as before (CTL-206).
+  # Atomic (temp in `sessions/` + `mv`) under an flock on `sessions/.index.lock`; idempotent when
+  # the row already names this leaf and nothing is seeded; FAIL-OPEN (a registration error never
+  # fails the verb). The ordering rules are pinned in `ctl-compact.py:register_session`.
+  sessions=$root_resolved
+  index=$sessions/index.tsv
+  state_home=$(dirname -- "$root_resolved")
+  old_state=$state_home/$role
+  old_handoff=$state_home/$role
+  if [[ -r $index ]]; then
+    row_state=$(awk -F '\t' -v r="$role" -v root="$sessions" '$1==r && $2!="" { p=$2; if (substr(p,1,1)!="/") p=root "/" p; last=p } END { print last }' "$index")
+    [[ -n $row_state && -e $row_state/STATE.md ]] && old_state=$row_state
+    while IFS=$'\t' read -r reg_role reg_dir; do
+      [[ $reg_role == "$role" && -n $reg_dir ]] || continue
+      case $reg_dir in /*) cand=$reg_dir ;; *) cand=$sessions/$reg_dir ;; esac
+      if [[ -e $cand/HANDOFF.md ]]; then old_handoff=$cand; break; fi
+    done < "$index"
+  fi
+  if (
+    exec 9>>"$sessions/.index.lock" || exit 0
+    flock -x 9 2>/dev/null || true
+    leaf=${dir##*/}
+    state_home=$(dirname -- "$root_resolved")
+    old_state=$state_home/$role; old_handoff=$state_home/$role
+    if [[ -r $index ]]; then
+      rs=$(awk -F '\t' -v r="$role" -v root="$sessions" '$1==r && $2!="" { p=$2; if (substr(p,1,1)!="/") p=root "/" p; last=p } END { print last }' "$index")
+      if [[ -n $rs && -e $rs/STATE.md ]]; then old_state=$rs; fi
+      while IFS=$'\t' read -r rr rd; do
+        [[ $rr == "$role" && -n $rd ]] || continue
+        case $rd in /*) c=$rd ;; *) c=$sessions/$rd ;; esac
+        if [[ -e $c/HANDOFF.md ]]; then old_handoff=$c; break; fi
+      done < "$index"
+    fi
+    for f in STATE.md HANDOFF.md DECISIONS.md; do
+      src=$old_state/$f
+      if [[ $f == HANDOFF.md ]]; then src=$old_handoff/$f; fi
+      if [[ ! -e $dir/$f && -f $src ]] && [[ $(realpath -m -- "$src") != $(realpath -m -- "$dir/$f") ]]; then
+        if cp -- "$src" "$dir/.$f.$$" && mv -f -- "$dir/.$f.$$" "$dir/$f"; then :; fi
+      fi
+    done
+    keep=''
+    if [[ -r $index ]]; then
+      keep=$(awk -F '\t' -v r="$role" 'NF && $1!=r' "$index")
+    fi
+    chain=${keep:+$keep$'\n'}$role$'\t'$leaf
+    current=$(cat -- "$index" 2>/dev/null || :)
+    if [[ $current != "$chain" ]]; then
+      if printf '%s\n' "$chain" > "$sessions/.index.$$" && mv -f -- "$sessions/.index.$$" "$index"; then :; fi
+    fi
+  ); then :; fi
 fi
 if ((print_export)); then
   printf 'export CTL_SESSION_DIR=%q CTL_SESSION_ID=%q\n' "$dir" "${id:-${dir##*/}}"

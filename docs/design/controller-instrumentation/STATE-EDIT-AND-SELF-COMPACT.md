@@ -189,11 +189,14 @@ ctl compact --self --keep <selector> [--first <selector>] --pane "$TMUX_PANE" ..
 
 One verb, one failure vocabulary. Sequence, each step gated on the previous succeeding:
 
+0. **VALIDATE** — parse and check the payload (all required sections, content checks, optional
+   `=== DECISIONS ===` ids, helper existence) BEFORE any write. A bad payload refuses here and
+   leaves the tree byte-identical (2026-12-25).
 1. **FOLD** — `ctl state rotate` (atomic: backup → archive → STATE), through the verb's own
    PLAN/APPLY pair, keeping only `--keep` and archiving the rest. `--pane` is read from
-   `TMUX_PANE` when the caller does not name one. **This runs FIRST and needs no pane** — it is the
-   half a pane-less session can still have, and that session is exactly the one whose successor has
-   no pane to lean on.
+   `TMUX_PANE` when the caller does not name one. **This runs after validation and needs no pane**
+   — it is the half a pane-less session can still have, and that session is exactly the one whose
+   successor has no pane to lean on. `--no-resume` skips steps 2–3 below.
 2. **The pane gate** — no pane ⇒ **exit 3**, AFTER the fold, with a message that names what LANDED
    and what was NOT written. It is deliberately not `preflight`'s shape check ("`''` is not a tmux
    pane id" is true and useless) and not argparse's "the following arguments are required"; the
@@ -201,14 +204,19 @@ One verb, one failure vocabulary. Sequence, each step gated on the previous succ
 3. Preflight (idle, a Claude Code pane, clear input line), persist the block/section/guidance/prompt,
    launch the detached helper, which types `/compact` and then the resume prompt.
 
-**Where the fold sits, and what that costs — stated, not hidden.** The fold runs before the
-caller-content refusals, because those need the `--spec` parse, which needs the write targets the
-append will use. So a BAD PAYLOAD WITH `--self` **folds first and then refuses (exit 2)**, with the
-fold's three paths named in the refusal. That is acceptable only because a rotation is
-copy-before-delete: the backup holds the prior file's exact bytes and the archive holds the removed
-sections' exact bytes, so no version of that failure loses text. The witnesses pin the other half of
-this: on the no-pane path **no handover block-number is spent, no resume prompt is written, and the
-helper is never launched** — a refusal that spends a block number makes the caller's retry fail.
+**Where the fold sits (corrected 2026-12-25: VALIDATE BEFORE FOLD).** The payload is parsed and
+validated (`--spec` sections, the required bodies, the content checks, any optional `=== DECISIONS ===`
+ids, and the helper's existence unless `--no-resume`) BEFORE the fold writes a byte. A BAD PAYLOAD
+WITH `--self` therefore **refuses (exit 2) first and leaves STATE/HANDOFF byte-identical** — no
+backup, no archive, no rotation, no claim, no `Popen`. (It previously folded first and then refused;
+that was lossless but not one transaction.) On the no-pane path **no handover block-number is spent,
+no resume prompt is written, and the helper is never launched** — a refusal that spends a block
+number makes the caller's retry fail. **`--no-resume`** runs the same fold (with `--self`),
+validation and writes — HANDOFF block, STATE section, guidance/prompt files, optional DECISIONS
+archive, receipt — but launches NO helper and types NOTHING, needs no `--pane` (pane gate and
+preflight skipped), and the receipt carries `launch: null`, `helper: null`, `no_resume: true`.
+`=== DECISIONS ===` (optional, one id per line) archives retired decision entries through
+`ctl-decisions.py`'s own plan/apply, all-or-nothing under the same claim.
 
 **`--archive` is threaded through the fold** (`ctl state rotate --archive`, added for this). Without
 it the rotation would use its sibling default `STATE-archive.md` while the append used the caller's

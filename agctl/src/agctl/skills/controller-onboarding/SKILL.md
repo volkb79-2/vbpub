@@ -226,10 +226,7 @@ not two opinions to arbitrate.
   directly — `nyxloom-harness extract <session-id-or-path> --prose-only --max-words 600` — and
   never pass `--preset readback` (its `--budget-tokens` does not bound). If you cannot name one,
   skip the prose leg as step 2 says; do not guess.
-  Read that refusal as "the fold half is done", never as "compaction failed". Two facts worth knowing: the fold runs before the
-  caller-content refusals (so a BAD payload still folds and then refuses, losslessly — rotation is
-  copy-before-delete); and it threads your `--archive` into the rotation, so one run writes ONE
-  history. On that no-pane path no block-number is spent, so your retry is clean.
+  Read that refusal as "the fold half is done", never as "compaction failed". Two facts worth knowing: the payload is validated BEFORE the fold (a BAD payload refuses first and leaves STATE/HANDOFF byte-identical, with no fold at all); and it threads your `--archive` into the rotation, so one run writes ONE history. On that no-pane path no block-number is spent, so your retry is clean. `--no-resume` runs the same fold and writes without launching the helper or typing anything (no pane needed); the `controller-self-compact` skill is the one-call procedure.
 - **`ctl hop-off` stops the cache-warmth watcher warming YOUR session**, which is the third step
   after a compaction: warm a bounded window while you may still continue at full context, compact,
   then stop warming — a small context made warming a cost with nothing left to buy. It is

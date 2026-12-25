@@ -527,15 +527,21 @@ def test_a_sectionless_over_cap_state_is_written_NOT_a_crash(compact, state_dir)
     """F7 (fresh review 2026-12-25, PRE-EXISTING): `starts[-1]` raised IndexError on a file over the
     cap with NO `## ` heading to rotate. The cap is ADVISORY (AGC-71/T2), and a file that cannot be
     reduced must be WRITTEN ANYWAY, never crash the append that is recording the controller's state.
-    Nothing can be rotated out of a file with no sections, so `rotated` stays 0."""
+    Nothing can be rotated out of a file with no sections, so `rotated` stays 0.
+
+    HA-45(b): the section appended here carries NO `## ` heading either -- an earlier version passed
+    "## the newest section", which made `starts` non-empty and `starts[-1]` valid even with the fix
+    reverted (a vacuous fixture). With a non-heading body `merged` has ZERO `## ` headings; the old
+    `newest = starts[-1]` raises IndexError before any write, and the fixed code returns rotated==0
+    and writes the body without creating an archive."""
     cap = compact.read_caps_cache["state"]
     (state_dir / "STATE.md").write_text("# title only\n\n" + ("x" * (cap + 2000)), encoding="utf-8")
     result = compact.append_state_section(
-        state_dir / "STATE.md", "## the newest section\n\nbody\n", state_dir / "STATE-archive.md"
+        state_dir / "STATE.md", "body without a heading\n", state_dir / "STATE-archive.md"
     )
     assert result["rotated"] == 0, "a file with no section has nothing older to rotate"
     live = (state_dir / "STATE.md").read_text(encoding="utf-8")
-    assert "## the newest section" in live, "the appended section must be recorded regardless"
+    assert "body without a heading" in live, "the appended body must be recorded regardless"
     assert not (state_dir / "STATE-archive.md").exists(), (
         "there was nothing to rotate, so no archive may be created with an empty pointer")
 
@@ -1054,13 +1060,26 @@ def test_the_text_arguments_are_read_as_files_not_written_as_paths(tmp_path):
 
 
 def _compact_argv(directory: Path, pane: str) -> list[str]:
+    # FOUR DISTINCT payload files OUTSIDE the state dir: since the payload is validated BEFORE the
+    # pane preflight (2026-12-25), reusing HANDOFF.md for all four would fail the content check and
+    # never reach tmux, and inputs placed inside the dir would break `_assert_nothing_written`.
+    # The prompt names no path, so only the pane can refuse -- which is what the test is about.
+    inputs = directory.parent / "inputs"
+    inputs.mkdir(exist_ok=True)
+    for name, text in (
+        ("in-block.md", "## RESUME HERE #2\n\nnew body.\n"),
+        ("in-guidance.md", "keep the in-flight ids\n"),
+        ("in-prompt.md", "FIRST ACTION: continue the work\n"),
+        ("in-section.md", "## newest\n\nbody\n"),
+    ):
+        (inputs / name).write_text(text, encoding="utf-8")
     return [
         sys.executable, str(COMPACT), "--pane", pane,
         "--state-dir", str(directory), "--guidance", "g.txt", "--prompt", "p.txt",
-        "--handover-block", str(directory / "HANDOFF.md"),
-        "--guidance-text", str(directory / "HANDOFF.md"),
-        "--prompt-text", str(directory / "HANDOFF.md"),
-        "--state-text", str(directory / "HANDOFF.md"),
+        "--handover-block", str(inputs / "in-block.md"),
+        "--guidance-text", str(inputs / "in-guidance.md"),
+        "--prompt-text", str(inputs / "in-prompt.md"),
+        "--state-text", str(inputs / "in-section.md"),
         "--defaults", str(DEFAULTS),
     ]
 
@@ -2742,10 +2761,13 @@ def test_an_identical_SELF_retry_reaches_the_pane_gate_not_the_fold(compact, tmp
         "the retry rotated away a kept section"
 
 
-def test_a_POST_FOLD_refusal_never_claims_nothing_was_written(compact, tmp_path, monkeypatch):
-    """CTL-182 F4: `--self` folds first, so the helper-missing blanket 'nothing was written' was
-    FALSE -- the reviewer reproduced it with STATE.md already rotated on disk."""
+def test_a_missing_helper_with_SELF_no_longer_folds_before_it_refuses(compact, tmp_path, monkeypatch):
+    """CTL-182 F4's PREMISE is gone and the behaviour is stronger (2026-12-25, validate-before-fold):
+    the helper check now precedes the fold, so a missing helper refuses with STATE/HANDOFF untouched
+    and no archive or backup. (It used to fold first and then say the fold had landed.)"""
     directory = _fold_fixture(tmp_path / "role", section_bytes=100)
+    before_state = (directory / "STATE.md").read_bytes()
+    before_handoff = (directory / "HANDOFF.md").read_bytes()
     monkeypatch.setenv("TMUX_PANE", "%test")
     monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
     monkeypatch.setenv("COMPACT_HELPER_PATH", str(tmp_path / "no-such-helper.sh"))
@@ -2753,6 +2775,194 @@ def test_a_POST_FOLD_refusal_never_claims_nothing_was_written(compact, tmp_path,
         compact.compact(compact.build_parser().parse_args(_self_argv(directory)))
     message = str(raised.value)
     assert "compaction helper is missing" in message, message
-    assert "nothing was written" not in message, "a POST-FOLD refusal claimed nothing was written"
-    assert "FOLD has already landed" in message, message
-    assert (directory / "STATE-archive.md").exists(), "the fold did not actually land"
+    assert "nothing was written" in message, message
+    assert raised.value.exit_code == 2, raised.value.exit_code
+    assert (directory / "STATE.md").read_bytes() == before_state, "STATE rotated before the helper check"
+    assert (directory / "HANDOFF.md").read_bytes() == before_handoff
+    assert not (directory / "STATE-archive.md").exists(), "the fold landed despite the refusal"
+    assert list(directory.glob("STATE-backup-*-before-rotate.md")) == []
+
+
+# ── 2026-12-25 hotfix: VALIDATE BEFORE FOLD, --no-resume, optional === DECISIONS === ─────────────
+# The pre-fold `--spec` refusals leave STATE/HANDOFF byte-identical, with no archive, no backup and
+# no Popen. `--no-resume` persists everything and launches nothing, without a pane. An optional
+# `=== DECISIONS ===` section archives decision ids through ctl-decisions, all-or-nothing.
+def _dir_snapshot(directory: Path) -> dict[str, bytes]:
+    return {str(path.relative_to(directory)): path.read_bytes()
+            for path in sorted(directory.rglob("*")) if path.is_file()}
+
+
+def test_self_with_a_BAD_spec_refuses_BEFORE_the_fold_and_leaves_the_tree_byte_identical(
+        tmp_path, monkeypatch):
+    """A bad payload with `--self --keep` must NOT rotate: STATE/HANDOFF byte-identical, no archive
+    or backup, no claim, and Popen never called."""
+    compact = self_module()
+    directory = self_state(tmp_path / "role")
+    before = _dir_snapshot(directory)
+    bad = directory / "bad-spec.md"
+    bad.write_text("=== HANDOVER ===\n## RESUME HERE #4 (x) SUPERSEDES #3\n\nbody\n"
+                   "=== GUIDANCE ===\ng\n=== PROMPT ===\nFIRST ACTION: x\n", encoding="utf-8")
+    before = _dir_snapshot(directory)
+    monkeypatch.setenv("TMUX_PANE", "%test")
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    launched = []
+    monkeypatch.setattr(compact.subprocess, "Popen",
+                        lambda *a, **kw: (launched.append(a), _SelfPopen(*a, **kw))[1])
+    argv = ["--self", "--state-dir", str(directory),
+            "--guidance", "out-guidance.txt", "--prompt", "out-prompt.txt", "--log", "out-log.txt",
+            "--keep", SELF_KEEP, "--spec", str(bad), "--defaults", str(DEFAULTS)]
+    with pytest.raises(compact.Refusal) as raised:
+        compact.compact(compact.build_parser().parse_args(argv))
+    assert raised.value.exit_code == 2, str(raised.value)
+    assert "missing STATE" in str(raised.value), str(raised.value)
+    assert _dir_snapshot(directory) == before, "a bad --spec payload changed the state dir"
+    assert not (directory / "STATE-archive.md").exists(), "the fold ran before the refusal"
+    assert list(directory.glob("STATE-backup-*-before-rotate.md")) == []
+    assert launched == [], "Popen was called for a refused payload"
+
+
+def test_self_with_a_CONTENT_BAD_spec_refuses_before_the_fold(tmp_path, monkeypatch):
+    """The content checks (a prompt naming an absent file) also precede the fold."""
+    compact = self_module()
+    directory = self_state(tmp_path / "role")
+    bad = directory / "bad-content.md"
+    bad.write_text("=== HANDOVER ===\n## RESUME HERE #4 (x) SUPERSEDES #3\n\nbody\n"
+                   "=== GUIDANCE ===\ng\n=== PROMPT ===\nFIRST ACTION: read /nonexistent/nowhere.md\n"
+                   "=== STATE ===\n## newest\n\nB\n", encoding="utf-8")
+    before = _dir_snapshot(directory)
+    monkeypatch.setenv("TMUX_PANE", "%test")
+    launched = []
+    monkeypatch.setattr(compact.subprocess, "Popen",
+                        lambda *a, **kw: (launched.append(a), _SelfPopen(*a, **kw))[1])
+    argv = ["--self", "--state-dir", str(directory),
+            "--guidance", "out-guidance.txt", "--prompt", "out-prompt.txt", "--log", "out-log.txt",
+            "--keep", SELF_KEEP, "--spec", str(bad), "--defaults", str(DEFAULTS)]
+    with pytest.raises(compact.Refusal, match="do not exist"):
+        compact.compact(compact.build_parser().parse_args(argv))
+    assert _dir_snapshot(directory) == before
+    assert not (directory / "STATE-archive.md").exists()
+    assert launched == []
+
+
+def test_no_resume_writes_everything_and_launches_nothing_without_a_pane(tmp_path, monkeypatch):
+    """`--no-resume` with `--self`: writes HANDOFF block, STATE section, prompt (and folds), needs
+    NO pane, launches NO helper, and the receipt says launch: null and no_resume: true."""
+    compact = self_module()
+    directory = self_state(tmp_path / "role")
+    for name in ("TMUX_PANE", "TMUX"):
+        monkeypatch.delenv(name, raising=False)
+    launched = []
+    monkeypatch.setattr(compact.subprocess, "Popen",
+                        lambda *a, **kw: (launched.append(a), _SelfPopen(*a, **kw))[1])
+    preflight_calls = []
+    monkeypatch.setattr(compact, "preflight", lambda pane: preflight_calls.append(pane) or {"pane": pane})
+    argv = ["--self", "--no-resume", "--state-dir", str(directory),
+            "--guidance", "out-guidance.txt", "--prompt", "out-prompt.txt", "--log", "out-log.txt",
+            "--keep", SELF_KEEP, "--spec", str(directory / "in-block.md"),
+            "--defaults", str(DEFAULTS)]
+    # the spec arm: write a full payload and pass it as --spec
+    (directory / "spec.md").write_text(
+        "=== HANDOVER ===\n## RESUME HERE #4 (x) SUPERSEDES #3\n\nnew body.\n"
+        "=== GUIDANCE ===\nKEEP the in-flight ids\n=== PROMPT ===\n"
+        f"FIRST ACTION: read {COMPACT}\n=== STATE ===\n## newest\n\nfolded section.\n",
+        encoding="utf-8")
+    argv[argv.index(str(directory / "in-block.md"))] = str(directory / "spec.md")
+    result = compact.compact(compact.build_parser().parse_args(argv))
+    assert "KEEPME" in (directory / "STATE.md").read_text(encoding="utf-8")
+    assert "## RESUME HERE #4" in (directory / "HANDOFF.md").read_text(encoding="utf-8")
+    assert "folded section" in (directory / "STATE.md").read_text(encoding="utf-8")
+    assert (directory / "out-guidance.txt").is_file()
+    assert (directory / "out-prompt.txt").is_file()
+    assert launched == [], "Popen was called under --no-resume"
+    assert preflight_calls == [], "preflight was called under --no-resume"
+    assert result["no_resume"] is True
+    assert result["receipts"]["launch"] is None
+    assert result["helper"] is None and result["launched_at"] is None
+    assert result["pane"] is None
+    assert result["fold"] is not None
+
+
+def test_no_resume_writes_without_self_and_needs_no_pane(tmp_path, monkeypatch):
+    compact = self_module()
+    directory = self_state(tmp_path / "role")
+    for name in ("TMUX_PANE", "TMUX"):
+        monkeypatch.delenv(name, raising=False)
+    launched = []
+    monkeypatch.setattr(compact.subprocess, "Popen",
+                        lambda *a, **kw: (launched.append(a), _SelfPopen(*a, **kw))[1])
+    (directory / "spec.md").write_text(
+        "=== HANDOVER ===\n## RESUME HERE #4 (x) SUPERSEDES #3\n\nnew body.\n"
+        "=== GUIDANCE ===\n\n=== PROMPT ===\n"
+        f"FIRST ACTION: read {COMPACT}\n=== STATE ===\n## newest\n\nnew section.\n",
+        encoding="utf-8")
+    argv = ["--no-resume", "--state-dir", str(directory),
+            "--guidance", "out-guidance.txt", "--prompt", "out-prompt.txt",
+            "--spec", str(directory / "spec.md"), "--defaults", str(DEFAULTS)]
+    result = compact.compact(compact.build_parser().parse_args(argv))
+    assert launched == [] and result["receipts"]["launch"] is None
+    assert result["fold"] is None and result["no_resume"] is True
+    assert "## RESUME HERE #4" in (directory / "HANDOFF.md").read_text(encoding="utf-8")
+    assert "new section" in (directory / "STATE.md").read_text(encoding="utf-8")
+    assert "OLDONE" in (directory / "STATE.md").read_text(encoding="utf-8"), \
+        "a plain --no-resume rotated STATE"
+    assert not (directory / "out-guidance.txt").exists(), "bare guidance wrote a guidance file"
+
+
+def test_optional_decisions_section_archives_a_retired_entry_all_or_nothing(tmp_path, monkeypatch):
+    compact = self_module()
+    directory = self_state(tmp_path / "role")
+    (directory / "DECISIONS.md").write_text(
+        "## DEC-002 implemented\nstatus: binding\nimplemented-in: scripts/controller/resume-read.sh\n"
+        "## DEC-001 still binding\nstatus: binding\n", encoding="utf-8")
+    (directory / "spec.md").write_text(
+        "=== HANDOVER ===\n## RESUME HERE #4 (x) SUPERSEDES #3\n\nnew body.\n"
+        "=== GUIDANCE ===\n\n=== PROMPT ===\n"
+        f"FIRST ACTION: read {COMPACT}\n=== STATE ===\n## newest\n\nnew section.\n"
+        "=== DECISIONS ===\nDEC-002\n", encoding="utf-8")
+    for name in ("TMUX_PANE", "TMUX"):
+        monkeypatch.delenv(name, raising=False)
+    argv = ["--no-resume", "--state-dir", str(directory),
+            "--guidance", "out-guidance.txt", "--prompt", "out-prompt.txt",
+            "--spec", str(directory / "spec.md"), "--defaults", str(DEFAULTS)]
+    result = compact.compact(compact.build_parser().parse_args(argv))
+    assert [row["entry"] for row in result["decisions_archived"]] == ["DEC-002"]
+    live = (directory / "DECISIONS.md").read_text(encoding="utf-8")
+    assert "DEC-002 implemented" not in live and "DEC-001 still binding" in live
+    archive = (directory / "DECISIONS-archive.md").read_text(encoding="utf-8")
+    assert "DEC-002 implemented" in archive
+    # the disposition report is computed in the PLANNING half (before the archive apply), so it is
+    # the pre-archive view; the archive itself is reported in decisions_archived above.
+    assert [row["id"] for row in result["decision_dispositions"]["entries"]] == ["DEC-002", "DEC-001"]
+
+
+def test_optional_decisions_section_refuses_a_non_retire_id_before_ANY_write(tmp_path, monkeypatch):
+    compact = self_module()
+    directory = self_state(tmp_path / "role")
+    (directory / "DECISIONS.md").write_text(
+        "## DEC-002 implemented\nstatus: binding\nimplemented-in: scripts/controller/resume-read.sh\n"
+        "## DEC-001 still binding\nstatus: binding\n", encoding="utf-8")
+    (directory / "spec.md").write_text(
+        "=== HANDOVER ===\n## RESUME HERE #4 (x) SUPERSEDES #3\n\nnew body.\n"
+        "=== GUIDANCE ===\n\n=== PROMPT ===\n"
+        f"FIRST ACTION: read {COMPACT}\n=== STATE ===\n## newest\n\nnew section.\n"
+        "=== DECISIONS ===\nDEC-002\nDEC-001\n", encoding="utf-8")
+    before = _dir_snapshot(directory)
+    monkeypatch.setenv("TMUX_PANE", "%test")
+    launched = []
+    class _NoPopen:
+        DEVNULL = subprocess.DEVNULL
+        SubprocessError = subprocess.SubprocessError
+        run = staticmethod(subprocess.run)
+        @staticmethod
+        def Popen(*a, **kw):
+            launched.append(a)
+            return _SelfPopen(*a, **kw)
+    monkeypatch.setattr(compact, "subprocess", _NoPopen())
+    argv = ["--self", "--state-dir", str(directory),
+            "--guidance", "out-guidance.txt", "--prompt", "out-prompt.txt",
+            "--keep", SELF_KEEP, "--spec", str(directory / "spec.md"), "--defaults", str(DEFAULTS)]
+    with pytest.raises(compact.Refusal, match="not retire-class"):
+        compact.compact(compact.build_parser().parse_args(argv))
+    assert _dir_snapshot(directory) == before, "the all-or-nothing DECISIONS refusal wrote something"
+    assert not (directory / "STATE-archive.md").exists(), "the fold ran before the decisions refusal"
+    assert launched == []

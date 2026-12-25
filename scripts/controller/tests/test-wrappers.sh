@@ -464,6 +464,47 @@ check_codex_project_doc_guard() {
 }
 check_codex_project_doc_guard
 
+# The auth-home guard (the `.codex` -> `.codex-github2`/`.codex-volker` migration moved auth.json
+# out of ~/.codex): a subscription route whose resolved home is missing or carries no auth.json is a
+# LAUNCHER refusal at the point of resolution, never a codex AUTH-TYPE refusal far downstream.
+# Every synthetic home above has auth.json, so without this check no arm exercises the guard at all.
+check_codex_auth_home_guard() {
+  local rc arm name log route_home_var home
+  rm -rf -- "$ROOT/codex-authless"
+  mkdir -p "$ROOT/codex-authless"
+  # Each arm: <arm> <run-name> <route> <variable> <home>
+  while read -r arm name route route_home_var home; do
+    log=$ROOT/guard-auth-$arm.log
+    rm -f -- "$log" "$ROOT/controller/runs/$name.jsonl" "$ROOT/controller/runs/$name.done" \
+      "$ROOT/controller/runs/$name.wt"
+    if PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
+      env CODEX_ROUTE="$route" "$route_home_var=$home" CODEX_SQLITE_HOME="$ROOT/sqlite" \
+      CODEX_LOG="$log" \
+      "$CODEX_IMPL_SCRIPT" "$ROOT/worktree" "$ROOT/brief.md" "$name" > "$ROOT/guard-auth-$arm.out" 2>&1; then
+      fail "a codex home that cannot authenticate was allowed to launch: $arm"
+    else
+      rc=$?
+      [[ $rc == 2 ]] || fail "auth-home refusal ($arm) exited $rc, expected 2"
+    fi
+    if [[ $arm == nodir ]]; then
+      contains "$ROOT/guard-auth-$arm.out" 'not a directory' \
+        'the missing-home refusal says the home is not a directory'
+    else
+      contains "$ROOT/guard-auth-$arm.out" 'carries NO auth.json' \
+        'the authless-home refusal says the home carries no auth.json'
+    fi
+    [[ ! -s $log ]] || fail "codex ran although the auth-home guard refused: $arm ($(cat "$log"))"
+    [[ ! -e $ROOT/controller/runs/$name.jsonl ]] || fail "auth-home refusal ($arm) wrote a stream"
+    [[ ! -e $ROOT/controller/runs/$name.done ]] || fail "auth-home refusal ($arm) wrote a done marker"
+    [[ ! -e $ROOT/controller/runs/$name.wt ]] || fail "auth-home refusal ($arm) wrote a name-owned record"
+  done <<EOF
+authless guard-authless luna CODEX_HOME_OVERRIDE $ROOT/codex-authless
+nodir guard-nodir luna CODEX_HOME_OVERRIDE $ROOT/codex-no-such-home
+sol-authless guard-sol-authless sol CODEX_HOME_REVIEW $ROOT/codex-authless
+EOF
+}
+check_codex_auth_home_guard
+
 check_codex_effort_vocabulary() {
   local value rc
   for value in minimal low medium high xhigh max; do
