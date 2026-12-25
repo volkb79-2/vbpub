@@ -85,7 +85,7 @@ fi
 
 # The route's model is a REAL id, pinned by ANTHROPIC_MODEL in the settings file's env
 # block. The tier aliases (ANTHROPIC_DEFAULT_SONNET_MODEL and friends) are RETIRED: they
-# made a session PRINT `sonnet[1m]` while running `deepseek-v4.1-flash-eco`, and the
+# made a session PRINT `sonnet[1m]` while running `deepseek-v4.1-flash-eco-1214`, and the
 # displayed tier then went stale against modelSettings/autoCompactWindow, which are keyed
 # by the real id (CTL-122, lab-measured 2026-12-14).
 #

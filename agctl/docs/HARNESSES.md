@@ -73,7 +73,7 @@ auto-compaction window for that model. (a) actually it is larger, (b) does it br
 auto-autodetect in the first place, (c) we want self-compaction."
 
 Three reasons, each checked:
-- **(a) it is larger.** The window that was pinned for `deepseek-v4.1-flash-eco` (300 000) is a
+- **(a) it is larger.** The window that was pinned for `deepseek-v4.1-flash-eco-1214` (300 000) is a
   guess at a model's maximum; the measured effective trigger is ~267k, and the harness's own
   string warns the limit "isn't enforced for" a model whose real window it does not know. A
   configured number that the harness may not enforce is worse than no number.
@@ -91,7 +91,7 @@ Three reasons, each checked:
   auto-compact is enabled on the worker (autoCompactEnabled setting + DISABLE_AUTO_COMPACT /
   DISABLE_COMPACT env; DISABLE_COMPACT also disables manual /compact)"). This is the switch
   that actually turns it off; removing a window alone does not.
-- the per-model `modelSettings.deepseek-v4.1-flash-eco.autoCompactWindow` was REMOVED (it held
+- the per-model `modelSettings.deepseek-v4.1-flash-eco-1214.autoCompactWindow` was REMOVED (it held
   a pinned 300 000).
 - the top-level `autoCompactWindow: 800000` was KEPT: it is the general default for every
   OTHER model, and removing it would leave those models on the harness default rather than on
