@@ -536,6 +536,14 @@ state_slice() {
       printf 'WARN    What to do: this is a CONTROLLER judgement. %s\n' "$STATE_RELIEF_SENTENCE"
       printf '== %s [STATE -- served the NEWEST end (%s), omitted %s B] (%s B, cap %s B) ==\n' \
         "$file" "$dir" "$((bytes - cap))" "$bytes" "$cap"
+      # The omitted tail's `## ` headings, named in a header ABOVE the body: the mirror of the tail
+      # branch's notice. Without it an over-cap newest-first file silently withheld its old sections
+      # -- a successor told only a byte count cannot know there is history to open.
+      local omitted
+      omitted=$(tail -c "+$((cap + 1))" -- "$TMP" | awk '
+        /^## / { n = length($0) > 48 ? substr($0, 1, 47) "..." : $0; out = out (c++ ? ", " : "") "\"" n "\"" }
+        END { printf "%s", out }')
+      [[ -n $omitted ]] && printf 'WARN    the omitted OLDEST end begins: %s\n' "$omitted"
       head -c "$cap" -- "$TMP"
       printf '\n[... TRUNCATED: %s B omitted after the served end (cap); read the file for the rest ...]\n' \
         "$((bytes - cap))"
