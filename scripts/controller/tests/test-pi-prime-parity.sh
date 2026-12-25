@@ -106,8 +106,10 @@ PY
 ) || fail "resolve_handoff raised (got: $handoff_resolution)"
 [[ "$handoff_resolution" == "$HSTATE/sessions/regdir/HANDOFF.md" ]] \
   || fail "claude's resolve_handoff must land on the REGISTERED session HANDOFF, not the role path (got: $handoff_resolution)"
-# And the negative control: WITHOUT a session id, the role path is returned (unchanged for callers
-# that derive by role alone), so the fix is a strict superset and does not invent a session.
+# And the ROLE-ONLY case (no session id): the ROLE-KEYED rule means the role alone resolves the
+# registered session dir -- the SAME answer the writer and reader give, and the SAME file a resume on
+# any harness reads. (Under the old code this returned `<state>/regrole/HANDOFF.md`, which nobody
+# writes; that was the divergent role-path fallback, now gone.)
 role_only=$(python3 -I - "$SCRIPT_DIR" "$HSTATE" <<'PY'
 import sys, importlib.util, argparse, pathlib
 script_dir, state = sys.argv[1], pathlib.Path(sys.argv[2]).resolve()
@@ -116,9 +118,28 @@ m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 print(m.resolve_handoff(argparse.Namespace(handoff_file=None), state, "regrole"))
 PY
 ) || fail "resolve_handoff (role-only) raised"
-[[ "$role_only" == "$HSTATE/regrole/HANDOFF.md" ]] \
-  || fail "without a session id the role path must be returned unchanged (got: $role_only)"
+[[ "$role_only" == "$HSTATE/sessions/regdir/HANDOFF.md" ]] \
+  || fail "role-only must resolve the SAME registered session HANDOFF (one role-keyed rule); got: $role_only"
 
-echo "PASS pi prime parity (own PRIME wins | no PROGRAM default | both launchers identical | explicit | refusal | handover resolution)"
+# CTL-200, THE HARNESS-SWITCH CASE (the goal's "resumed on a different harness must lose nothing").
+# The registered dir is named `regdir`; a HARNESS SWITCH resumes the role on a DIFFERENT session id
+# (a fresh uuid that is NOT `regdir`). The role-keyed rule must STILL land on the registered dir's
+# HANDOFF.md. Under the old sid-equality gate (`candidate.name == session`) this resolver fell to the
+# absent `<state>/regrole/HANDOFF.md` -- the session was told "NO HANDOVER YET" while its handover sat
+# in the registered dir. This arm FAILS if that gate ever comes back.
+switched=$(python3 -I - "$SCRIPT_DIR" "$HSTATE" <<'PY'
+import sys, importlib.util, argparse, pathlib, os
+script_dir, state = sys.argv[1], pathlib.Path(sys.argv[2]).resolve()
+os.environ.pop("CTL_SESSION_DIR", None); os.environ.pop("RESUME_SESSION_DIR", None)
+spec = importlib.util.spec_from_file_location("ch", pathlib.Path(script_dir, "../hooks/ctx-hooks.py"))
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+# a session id that does NOT equal the registered dir name -- a harness switch
+print(m.resolve_handoff(argparse.Namespace(handoff_file=None), state, "regrole", "11111111-2222-3333-4444-555555555555"))
+PY
+) || fail "resolve_handoff (harness switch) raised"
+[[ "$switched" == "$HSTATE/sessions/regdir/HANDOFF.md" ]] \
+  || fail "a HARNESS SWITCH must still resolve the registered session HANDOFF by ROLE (got: $switched)"
+
+echo "PASS pi prime parity (own PRIME wins | no PROGRAM default | both launchers identical | explicit | refusal | handover by role + harness switch)"
 
 

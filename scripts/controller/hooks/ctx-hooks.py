@@ -680,20 +680,18 @@ def resolve_handoff(args: argparse.Namespace, state: Path | None, role: str | No
     the old main location, the exact silent substitution CTL-161 caught). None is returned, so
     `read_order` says "no handover yet" and the summariser note cites no file at all.
 
-    SESSION-DIR FIRST WHEN ONE IS REGISTERED FOR THIS SESSION (harness parity, 2026-12-24).
-    `ctl compact` WRITES the handover to the session directory when `sessions/index.tsv`
-    registers one (`ctl-compact.py:session_dirs`), `resume-read.sh`'s `session_dir()` READS it
-    there first (line ~569/594), and pi's `handoverPointer` names it there first. THIS hook was
-    the only resolver that did NOT: it returned `<state>/<role>/HANDOFF.md` unconditionally, a
-    file nobody writes for a migrated role, so a claude session was told "NO HANDOVER YET" while
-    the same role's handover sat in its session dir (measured 2026-12-25: 5 of 6 indexed roles
-    have a session HANDOFF.md and NO `<role>/HANDOFF.md`, so 5 of 6 claude sessions reported a
-    handover missing that existed -- and a pi resume of the SAME id found it). The divergence was
-    exactly what the parity goal forbids: the resolution depended on which harness ran.
-    The `session` argument is the hook's own `session_id`; when it is given and the index row
-    names that directory and it holds a HANDOFF.md, that file WINS. When no session is passed
-    (callers that derive by role alone) the role path is returned unchanged, so this is a strict
-    superset of the old behaviour -- a file that existed before still resolves.
+    SESSION-DIR FIRST WHEN ONE IS REGISTERED FOR THIS ROLE (harness parity, CTL-200, 2026-12-25).
+    `ctl compact` WRITES the handover to the role's session directory when `sessions/index.tsv`
+    registers one (`ctl-compact.py:session_dirs`, keyed by ROLE), `resume-read.sh`'s `session_dir()`
+    READS it there first (keyed by ROLE, `awk '$1==r'`), and pi's `handoverPointer` now names it there
+    first (also keyed by ROLE). THIS hook was the only resolver that used a DIFFERENT key: it gated on
+    `candidate.name == session_id`, so a session whose id differed from the registered dir's name
+    (a HARNESS SWITCH, the headline case for the operator's "resume with pi or claude regardless of
+    what harness ran the last session") fell to `<state>/<role>/HANDOFF.md` -- a file nobody writes --
+    and was told "NO HANDOVER YET" while its handover sat in the registered dir. The rule is now the
+    SAME key the writer and reader use: by ROLE, not by session id. `CTL_SESSION_DIR` (a launcher
+    export) wins first, matching the reader. The `session` argument is retained in the signature for
+    callers but no longer selects the file -- a session id is not how a role's handover is found.
     """
     explicit = args.handoff_file or os.environ.get("CTX_HANDOFF_FILE")
     if explicit:
@@ -703,26 +701,40 @@ def resolve_handoff(args: argparse.Namespace, state: Path | None, role: str | No
     role = role or resolve_plan_role()[0]
     if not role:
         return None
-    # A registered session dir owns this role's handover: the writer and the reader both put it
-    # there, so a session-id that resolves to one reads the file that actually exists. `state` is
-    # the `.controller-state` root here (resolve_state_dir returns `parent / ".controller-state"`).
-    if session:
+    # ONE HANDOVER RULE, KEYED BY ROLE (CTL-200). The registered session dir owns this role's
+    # handover, and it is found by the ROLE row in `sessions/index.tsv` -- the SAME key the writer
+    # (`ctl-compact.py:session_dirs`, `found[role]=...`) and the reader (`resume-read.sh:session_dir`,
+    # `awk '$1==r'`) use. Do NOT gate it on `candidate.name == session_id`: that was the OUTLIER and
+    # it FAILS THE GOAL'S "resumed on a different harness must lose nothing" CLAUSE (operator
+    # 2026-12-24). A harness switch (or any resume on a new session id that is not the id the
+    # registered directory happens to be named after) made `candidate.name == session` FALSE, so this
+    # resolver fell to `<state>/<role>/HANDOFF.md` -- a file nobody writes for a migrated role -- and
+    # the session was told "NO HANDOVER YET" while its handover sat in the registered dir. MEASURED
+    # 2026-12-25: `resolve_handoff(role=assay, session=<a claude uuid>)` returned the absent
+    # `<state>/assay/HANDOFF.md` although `sessions/<the registered dir>/HANDOFF.md` exists; the
+    # recorded-id case returned the real file, so the SAME role+state resolved differently depending
+    # on which harness ran the last session. The `session` argument is NO LONGER used to select the
+    # file; it is kept in the signature because callers pass it and because a future rule may need
+    # it, but the selection is by ROLE (the writer's and reader's own key). A `CTL_SESSION_DIR`
+    # override wins first when the launcher exported one (the reader honours it before the index).
+    explicit_dir = os.environ.get("CTL_SESSION_DIR") or os.environ.get("RESUME_SESSION_DIR")
+    if explicit_dir and (Path(explicit_dir) / "HANDOFF.md").is_file():
+        return Path(explicit_dir) / "HANDOFF.md"
+    sd = None
+    try:
+        for line in (state / "sessions" / "index.tsv").read_text(encoding="utf-8").splitlines():
+            registered_role, sep, directory = line.partition("\t")
+            if not sep or registered_role != role or not directory:
+                continue
+            candidate = Path(directory)
+            if not candidate.is_absolute():
+                candidate = state / "sessions" / directory
+            sd = candidate
+            break
+    except OSError:
         sd = None
-        try:
-            for line in (state / "sessions" / "index.tsv").read_text(encoding="utf-8").splitlines():
-                registered_role, sep, directory = line.partition("\t")
-                if not sep or registered_role != role or not directory:
-                    continue
-                candidate = Path(directory)
-                if not candidate.is_absolute():
-                    candidate = state / "sessions" / directory
-                if candidate.name == session:
-                    sd = candidate
-                    break
-        except OSError:
-            sd = None
-        if sd is not None and (sd / "HANDOFF.md").is_file():
-            return sd / "HANDOFF.md"
+    if sd is not None and (sd / "HANDOFF.md").is_file():
+        return sd / "HANDOFF.md"
     return state / role / "HANDOFF.md"
 
 

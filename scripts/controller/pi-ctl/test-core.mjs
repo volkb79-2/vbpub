@@ -297,6 +297,54 @@ test("pi DERIVES a role from the recorded <session>/role like claude's resolve_p
 		/PI_CTL_NAME/, "with no carrier at all pi must still refuse, never guess a role");
 });
 
+test("pi's handoverPointer resolves BY ROLE like claude's resolve_handoff -- a harness switch loses nothing (CTL-200, both ways)", async (t) => {
+	// CTL-200's cross-harness witness, part of the goal's clause 4 ("every parity claim is pinned by a
+	// test that fails when the two diverge"). The registered session dir owns a role's handover, found
+	// by the ROLE row in sessions/index.tsv -- NOT by sessions/<CTL_SESSION_ID>. The writer
+	// (ctl-compact) and reader (resume-read) both key by ROLE; pi used to key by the session id, so on
+	// a HARNESS SWITCH (a fresh uuid that is not the registered dir's name) the sid path was absent and
+	// pi fell to <role>/HANDOFF.md -- a file nobody writes -- while the handover sat in the registered
+	// dir. That violated "resumed on a different harness must lose nothing". This test fires a real
+	// session_start + before_agent_start and captures the pointer line for (a) the RECORDED id and (b)
+	// a SWITCHED id; both must name the registered dir's HANDOFF.md.
+	const temp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ctl-handover-"));
+	t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+	const repo = path.join(temp, "repo");
+	fs.mkdirSync(repo, { recursive: true });
+	const stateRoot = path.join(temp, "state");
+	fs.mkdirSync(path.join(stateRoot, "sessions", "regdir"), { recursive: true });
+	fs.writeFileSync(path.join(stateRoot, "sessions", "regdir", "HANDOFF.md"),
+		"## RESUME HERE #7\nREGISTERED-SESSION-HANDOVER-MARKER\n");
+	// role row: the role is `regrole`, its registered dir is `regdir` (relative under sessions/).
+	fs.writeFileSync(path.join(stateRoot, "sessions", "index.tsv"), "regrole\tregdir\n");
+	const pointer = async (sessionId) => {
+		const handlers = new Map();
+		const pi = { on(e, fn) { handlers.set(e, fn); }, registerTool() {}, appendEntry() {}, sendMessage() {} };
+		const env = {
+			PI_CTL_NAME: "regrole",
+			CTL_STATE_ROOT: stateRoot,
+			CTL_SESSION_ID: sessionId,
+			HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "",
+			REPO_ROOT: repo,
+		};
+		createController(pi, { env, cwd: repo, verifySessionLock: () => 12 }, { root: path.join(temp, "root") });
+		const ctx = { sessionManager: { getEntries: () => [] }, getContextUsage: () => undefined };
+		// session_start sets primeContextPending; before_agent_start returns the start block.
+		await handlers.get("session_start")({ type: "session_start", reason: "startup" }, ctx);
+		const r = handlers.get("before_agent_start")({ messageType: "user", prompt: "go" }, ctx);
+		const content = Array.isArray(r?.message?.content) ? r.message.content.join("\n") : String(r?.message?.content ?? "");
+		return content.split("\n").find((line) => line.includes("YOUR HANDOVER") || line.includes("NO HANDOVER")) ?? "";
+	};
+	const want = path.join(stateRoot, "sessions", "regdir", "HANDOFF.md");
+	// (a) the RECORDED id names the registered dir by accident -- this case passed even before the fix.
+	assert.ok((await pointer("regdir")).includes(want),
+		`pi must name the registered session HANDOFF for the recorded id (want ${want})`);
+	// (b) a HARNESS-SWITCH id does NOT equal the registered dir's name -- this is the case the old
+	// sid-naming rule broke; it MUST still name the registered dir, keyed by ROLE.
+	assert.ok((await pointer("11111111-2222-3333-4444-555555555555")).includes(want),
+		`a harness switch must still resolve the role's registered HANDOFF (lose nothing): want ${want}`);
+});
+
 test("rejects symlinked state directories before changing the external target mode", (t) => {
 	const f = fixture();
 	t.after(f.cleanup);
