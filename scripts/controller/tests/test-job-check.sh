@@ -315,15 +315,15 @@ CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main
 contains "$ROOT/agc53-any.out" 'trailers OK (all commits incl. merges: any)' 'the any set still accepts a recorded model with luna trailers'
 contains "$ROOT/agc53-any.out" "trailer evidence: run's recorded model 'gpt-6-luna'" 'the any set still names the RECORDED model as its evidence'
 not_contains "$ROOT/agc53-any.out" 'is not recorded for this run' 'a run that recorded its model is never told it did not'
-# THE MODEL THE ESTATE ACTUALLY RUNS: `deepseek-v4.1-flash-eco` is the registry's declared model
+# THE MODEL THE ESTATE ACTUALLY RUNS: `deepseek-v4.1-flash-eco-1214` is the registry's declared model
 # (`agctl/src/agctl/routes.defaults.toml:42`) and PI_MODEL's value, so a map that refuses it fails
 # closed on the COMMONEST run rather than on an unknown one. It is a tier of the same model, so it
 # shares the deepseek trailer -- asserted by rendering the shape, not by restating the literal.
-eco_shape=$(bash -c '. "$1"; trailer_shape_from_model "$2"' _ "$SCRIPT_DIR/../lib.sh" deepseek-v4.1-flash-eco 2>/dev/null) || eco_shape=''
-[[ $eco_shape == deepseek ]] || fail "trailer_shape_from_model refuses the estate's own model deepseek-v4.1-flash-eco (got '$eco_shape')"
+eco_shape=$(bash -c '. "$1"; trailer_shape_from_model "$2"' _ "$SCRIPT_DIR/../lib.sh" deepseek-v4.1-flash-eco-1214 2>/dev/null) || eco_shape=''
+[[ $eco_shape == deepseek ]] || fail "trailer_shape_from_model refuses the estate's own model deepseek-v4.1-flash-eco-1214 (got '$eco_shape')"
 cp "$HOME_ROOT/runs/healthy.jsonl" "$HOME_ROOT/runs/sub-eco.jsonl"
 cp "$HOME_ROOT/runs/healthy.done" "$HOME_ROOT/runs/sub-eco.done"
-printf 'deepseek-v4.1-flash-eco\n' > "$HOME_ROOT/runs/sub-eco.model"
+printf 'deepseek-v4.1-flash-eco-1214\n' > "$HOME_ROOT/runs/sub-eco.model"
 printf 'openai-codex-github2\n' > "$HOME_ROOT/runs/sub-eco.route"
 if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
   "$SRC" sub-eco "$REPO" openai-codex-github2 > "$ROOT/agc53-eco.out" 2>&1; then

@@ -543,7 +543,12 @@ done
 [[ $(cat "$ROOT/controller/runs/od-alternation-4.route") == deepseek-github2 ]] || fail 'automatic DeepSeek selection must alternate back to github2'
 contains "$CODEX_LOG" "HOME=$VOLKER_HOME" 'volker route selects the volker Codex home'
 contains "$CODEX_LOG" "HOME=$GITHUB2_HOME" 'github2 route selects the github2 Codex home'
-contains "$CODEX_LOG" 'deepseek-v4.1-flash-eco' 'DeepSeek route uses the configured default model'
+# THE MODEL ID COMES FROM CONFIG (operator rule 2026-12-25), so the expectation is
+# read from `.env.controller` rather than restated: this arm proves the DeepSeek route
+# launches the CONFIGURED model, and it keeps proving that after a model rename.
+config_model=$(sed -n 's/^CODEX_OPENDESIGN_MODEL=//p' "$SCRIPT_DIR/../.env.controller")
+[[ -n $config_model ]] || fail 'CODEX_OPENDESIGN_MODEL is absent from .env.controller: the DeepSeek route has no model'
+contains "$CODEX_LOG" "$config_model" 'DeepSeek route uses the configured default model'
 contains "$CODEX_LOG" 'model_reasoning_effort="high"' 'DeepSeek route uses the high route default'
 for run in od-alternation-1 od-alternation-2 od-alternation-3 od-alternation-4; do
   contains "$ROOT/controller/runs/$run.done" 'EFFORT=high' \
@@ -834,7 +839,13 @@ PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONT
   > "$ROOT/manual-resume.out" 2>&1 || fail 'manual DeepSeek resume failed'
 [[ $(cat "$ROOT/controller/runs/manual-resume.route") == deepseek-volker ]] || fail 'manual resume did not retain its recorded account'
 contains "$ROOT/manual-resume.log" "HOME=$VOLKER_HOME" 'manual resume uses the original account home'
-contains "$ROOT/manual-resume.log" 'resume -m deepseek-v4.1-flash-eco' 'manual DeepSeek resume passes the original thread'
+# The model id is CONFIG (operator rule 2026-12-25): h-codex-job.sh launches the configured
+# `CODEX_OPENDESIGN_MODEL`, and a literal here would either be vacuous (the new id CONTAINS the
+# old one, so `grep 'deepseek-v4.1-flash-eco'` matches inside `...-1214` with a trailing space
+# dropped by the quote) or go red on the next rename. Assert the argparse token is the config's.
+config_model=$(sed -n 's/^CODEX_OPENDESIGN_MODEL=//p' "$SCRIPT_DIR/../.env.controller")
+[[ -n $config_model ]] || fail 'CODEX_OPENDESIGN_MODEL is absent from .env.controller: the manual-resume arm has no model to assert'
+contains "$ROOT/manual-resume.log" "resume -m $config_model " 'manual DeepSeek resume passes the original thread with the configured model'
 python3 - "$MANUAL_STATE" <<'PY' || fail 'manual resume did not keep the thread account mapping'
 import json, sys
 state = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -1271,8 +1282,13 @@ PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONT
 contains "$ROOT/controller/runs/opencode-run.last.txt" opencode-complete 'OpenCode final text is extracted'
 contains "$ROOT/controller/runs/opencode-run.done" 'EXIT=0' 'OpenCode completion is persisted'
 contains "$ROOT/controller/runs/opencode-run.wt" "$ROOT/worktree" 'OpenCode records the worktree the run was given'
-contains "$ROOT/controller/runs/opencode-run.route" 'model=opendesign_github2/deepseek-v4.1-flash-eco' 'OpenCode records the model it ran'
-contains "$OPENCODE_LOG" 'run -m opendesign_github2/deepseek-v4.1-flash-eco' 'OpenCode defaults to the github2 provider'
+# THE MODEL ID IS READ FROM CONFIG, NEVER RESTATED HERE (operator rule 2026-12-25).
+# Expected values come from `.env.controller` so a model rename does not require an
+# edit here -- and an absent key is a REFUSAL, not a silently-passing arm.
+config_model=$(sed -n 's/^OPENCODE_MODEL_ID=//p' "$SCRIPT_DIR/../.env.controller")
+[[ -n $config_model ]] || fail 'OPENCODE_MODEL_ID is absent from .env.controller: the wrapper cannot compose a default model'
+contains "$ROOT/controller/runs/opencode-run.route" "model=opendesign_github2/$config_model" 'OpenCode records the model it ran'
+contains "$OPENCODE_LOG" "run -m opendesign_github2/$config_model" 'OpenCode defaults to the github2 provider and the configured model'
 # A3/CTL-37: ONE name carries ONE run. A wrapper that never claims the name truncates a
 # LIVE run's jsonl/err on a second launch. A held lock must refuse BEFORE any record is
 # touched, so the first run's stream is still intact afterwards.
@@ -1293,12 +1309,30 @@ OPENCODE_LOG=$ROOT/opencode-override.log PATH="$ROOT/bin:$PATH" HOME="$ROOT/home
   OPENCODE_COMMAND="$ROOT/bin/opencode" OPENCODE_PROVIDER=opendesign_volker \
   "$OPENCODE_IMPL_SCRIPT" "$ROOT/worktree" "$ROOT/brief.md" opencode-provider > "$ROOT/opencode-provider.out" 2>&1 \
   || fail 'OpenCode provider override failed'
-contains "$ROOT/opencode-override.log" 'run -m opendesign_volker/deepseek-v4.1-flash-eco' 'OpenCode provider override selects volker'
+# THE MODEL ID IS READ FROM CONFIG, NOT RESTATED HERE (operator rule 2026-12-25: a
+# model id lives in config, never in a script). So this witness takes the expected
+# id from `.env.controller` rather than hard-coding it: the arm proves that a
+# provider OVERRIDE swaps only the provider and leaves the CONFIGURED model in
+# place, and it keeps proving that after a model rename without an edit here. An
+# absent key is a REFUSAL, not a silently-passing arm.
+config_model=$(sed -n 's/^OPENCODE_MODEL_ID=//p' "$SCRIPT_DIR/../.env.controller")
+[[ -n $config_model ]] || fail 'OPENCODE_MODEL_ID is absent from .env.controller: the wrapper cannot compose a default model'
+contains "$ROOT/opencode-override.log" "run -m opendesign_volker/$config_model" 'OpenCode provider override selects volker and keeps the configured model'
 OPENCODE_LOG=$ROOT/opencode-model.log PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
   OPENCODE_COMMAND="$ROOT/bin/opencode" OPENCODE_PROVIDER=opendesign_volker OPENCODE_MODEL=opendesign_github2/custom-model \
   "$OPENCODE_IMPL_SCRIPT" "$ROOT/worktree" "$ROOT/brief.md" opencode-model > "$ROOT/opencode-model.out" 2>&1 \
   || fail 'OpenCode full model override failed'
 contains "$ROOT/opencode-model.log" 'run -m opendesign_github2/custom-model' 'full OpenCode model overrides provider selection'
+
+# DISCRIMINATION: a wrapper that IGNORES the configured model and composes something
+# else must be caught. Setting OPENCODE_MODEL_ID to a value the wrapper could not
+# have invented proves the id in the command line CAME from config -- the arm above
+# alone would pass on any literal that happened to match the file.
+OPENCODE_LOG=$ROOT/opencode-config-model.log PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
+  OPENCODE_COMMAND="$ROOT/bin/opencode" OPENCODE_MODEL_ID=config-witness-model \
+  "$OPENCODE_IMPL_SCRIPT" "$ROOT/worktree" "$ROOT/brief.md" opencode-config-model > "$ROOT/opencode-config-model.out" 2>&1 \
+  || fail 'OpenCode configured-model witness failed'
+contains "$ROOT/opencode-config-model.log" 'run -m opendesign_github2/config-witness-model' 'the composed model id comes FROM CONFIG, not a literal in the wrapper'
 
 REL_REPO=$ROOT/rel-worktree
 mkdir -p "$REL_REPO/project/logs" "$REL_REPO/project/artifacts" "$REL_REPO/project/evidence"

@@ -584,7 +584,8 @@ The `deepseek` route uses the two locally configured Codex homes:
 `CODEX_HOME_DEEPSEEK_VOLKER` or `CODEX_HOME_DEEPSEEK_GITHUB2` to override either
 home. Both homes must have their own catalog with a null `tool_mode`; the
 selected home's catalog is checked before Codex starts. The model defaults to
-`deepseek-v4.1-flash-eco` at `high` effort. Set `CODEX_EFFORT` to override it.
+`deepseek-v4.1-flash-eco-1214` at `high` effort (the id comes from `CODEX_OPENDESIGN_MODEL` in
+`.env.controller`). Set `CODEX_EFFORT` to override it.
 
 The gateway has no quota endpoint, so the wrapper never probes it. It reads
 only its local state and chooses the available account with the oldest
@@ -878,11 +879,11 @@ there is a real gap, not a preference.
 
 | job | route | launcher | provider / account | model (default) | effort | `start_job` |
 |---|---|---|---|---|---|---|
-| implementation, large | `luna` | `codex-impl.sh` | Codex / `codex:github2` (`~/.codex2`, plus plan) | `gpt-6-luna` | `xhigh` | `luna` |
+| implementation, large | `luna` | `codex-impl.sh` | Codex / `codex:github2` (`~/.codex-github2`, plus plan) | `gpt-6-luna` | `xhigh` | `luna` |
 | review, independent | `sol` | `codex-review.sh` | Codex / `CODEX_HOME_REVIEW` (committed default `~/.codex` = `codex:volker`, free plan) | `gpt-6-sol` | `xhigh` | `sol` |
-| implementation, cheap | `deepseek-volker`, `deepseek-github2` | `codex-impl.sh` | Open Design gateway / pinned key | `deepseek-v4.1-flash-eco` | `high` | same names |
-| implementation, pi | `deepseek-pi`, `deepseek-pi-<account>` | `pi-impl.sh` | pi / Open Design (`opendesign_volker`, `opendesign_github2`) | `deepseek-v4.1-flash-eco` | `high` (committed default) | `deepseek-pi`, `deepseek-pi-volker`, `deepseek-pi-github2` |
-| review, pi | `deepseek-pi-<the other account>` | `pi-review.sh` | pi / Open Design | `deepseek-v4.1-flash-eco` | inherited | not exposed (`start_job` has no `pi-review` account enum for it) |
+| implementation, cheap | `deepseek-volker`, `deepseek-github2` | `codex-impl.sh` | Open Design gateway / pinned key | `deepseek-v4.1-flash-eco-1214` | `high` | same names |
+| implementation, pi | `deepseek-pi`, `deepseek-pi-<account>` | `pi-impl.sh` | pi / Open Design (`opendesign_volker`, `opendesign_github2`) | `deepseek-v4.1-flash-eco-1214` | `high` (committed default) | `deepseek-pi`, `deepseek-pi-volker`, `deepseek-pi-github2` |
+| review, pi | `deepseek-pi-<the other account>` | `pi-review.sh` | pi / Open Design | `deepseek-v4.1-flash-eco-1214` | inherited | not exposed (`start_job` has no `pi-review` account enum for it) |
 | implementation / review on a **ChatGPT subscription** | `openai-codex-volker`, `openai-codex-github2` | `pi-impl.sh`, `pi-review.sh --account openai-<account>` | pi's built-in `openai-codex` provider / the same OAuth the codex CLI keeps in `~/.codex` and `~/.codex2` | from the agent dir's `settings.json` (`gpt-6-luna`), overridable with `PI_COROUTE_MODEL` | `PI_COROUTE_THINKING` (committed `xhigh`) | **no — the tool's route enum stops at the three `deepseek-pi-*` values** (`pi-ctl/core.mjs`'s `start_job` schema and its `pi-impl` route list), although `pi-impl.sh` implements both subscription routes and `pi-review.sh` accepts `openai-volker`/`openai-github2`. Filed as CTL-120. |
 
 How to check a row before using it:
@@ -913,7 +914,7 @@ by hand.
 `PI_ROUTE=deepseek-pi` selects between the same two Open Design accounts using
 the shared account state and alternation logic. Use
 `PI_ROUTE=deepseek-pi-volker` or `PI_ROUTE=deepseek-pi-github2` to pin an
-account. The default model is `deepseek-v4.1-flash-eco` at `high` thinking;
+account. The default model is `deepseek-v4.1-flash-eco-1214` at `high` thinking;
 override these with `PI_MODEL` and `PI_THINKING`. Pi receives the selected
 provider/model pair (`opendesign_volker/<model>` or
 `opendesign_github2/<model>`).
@@ -1082,7 +1083,7 @@ its own prints `since-commit=no-commits-yet`, a run with `ahead=` commits prints
 `since-commit=123s(ahead=2)`, and an unreadable `commits_ahead` prints
 `since-commit=null` rather than someone else's commit age.
 
-OpenCode defaults to `opendesign_github2/deepseek-v4.1-flash-eco`. Set
+OpenCode defaults to `opendesign_github2/deepseek-v4.1-flash-eco-1214`. Set
 `OPENCODE_PROVIDER=opendesign_volker` to choose the other provider, or set
 `OPENCODE_MODEL` to a full provider/model identifier. On the command line,
 choose a provider and model with `opencode run -m <provider>/<model>`.
@@ -1273,7 +1274,7 @@ scripts/controller/pi-ctl-launch.sh --print-command hostobs
 ```
 
 Defaults are provider `opendesign_volker`, model
-`deepseek-v4.1-flash-eco`, thinking `high` (the same default as the
+`deepseek-v4.1-flash-eco-1214`, thinking `high` (the same default as the
 implementer launchers; say `PI_CTL_THINKING=max` to raise it), and the current
 repository root as the working directory. Set `PI_CTL_PROVIDER=opendesign_github2` to switch to
 the other Open Design account. The tmux pane alone sources `$HOME/.env.ai`;
@@ -2118,7 +2119,7 @@ window and pastes the brief, because a `codex exec` run cannot be steered afterw
 `codex exec resume` inherits the configured model unless `-m` is passed (measured: a resume
 announced `gpt-6-luna` against a sol-medium request). Read the run with
 `tmux capture-pane -p -t PANE`, steer it with `tmux load-buffer` + `paste-buffer` + `send-keys
-Enter`. The helper forces `CODEX_HOME=$HOME/.codex2` (`CODEX_INTERACTIVE_HOME` to override),
+Enter`. The helper forces `CODEX_HOME=$HOME/.codex-github2` (`CODEX_INTERACTIVE_HOME` to override),
 never the ambient home: the default-homed account is rate-limited and refuses `gpt-6.2-sol`
 ("not supported when using Codex with a ChatGPT account").
 

@@ -29,7 +29,7 @@ the string. Editing 30 files' prose would destroy dated evidence and leave the h
 |---|---|---|---|
 | `cmru/STATE.md` | 143 | `CODEX_HOME_REVIEW=$HOME/.codex2` → `~/.codex-github2` | HIGH |
 | `hostobs/STATE.md` | 123 | `CODEX_HOME=~/.codex2 codex exec …` → `~/.codex-github2` | HIGH |
-| `platform/HANDOFF.md` | 1038, 1056, 1142, 886, 1163 | the sol review + luna launch/resume forms | HIGH/LOW |
+| `platform/HANDOFF.md` | 886, 1034, 1038, 1044, 1056, 1142, 1163, 1165, 1178, 1352, 1357, 1366, 1367 | **EVERY `.codex2` token in the file (21 replaced, 0 left)** — see CORRECTION 2: the first pass fixed 5 and MISSED 8 | HIGH/LOW |
 
 Each edit changed ONLY the assignment token; the surrounding dated record ("failed at start with
 `CODEX_HOME_REVIEW=$HOME/.codex2`") keeps its narrative and is still readable. No file was rewritten
@@ -44,8 +44,10 @@ wholesale, and no other role's prose was touched — those STATEs are their owne
   mtime that **none is current**: each is OLDER than the role's own `STATE.md`, and the reader
   prefers STATE. They are snapshots of a past session, not live recipes. (Re-check if any future role
   STATE goes backwards; the rule is "the file the reader serves" decides liveness.)
-- **Unread legacy** — `edge/HANDOVER.md`. The reader itself says so: "HANDOVER.md is legacy and
-  unread". Editing it would be a byte change with zero effect on any successor.
+- **Unread legacy** — `edge/HANDOVER.md`. It IS unread, but the phrase "legacy and unread" is
+  `edge/STATE.md:3`'s own words, NOT the reader's (CORRECTION 5); the reader prints
+  `HANDOVER.md [successor handover] SKIPPED (not newer than STATE.md)`. The conclusion (leave it)
+  is right; the attribution was wrong.
 - **Not a role** — `c5/HANDOFF.md`: `resume-read.sh c5` refuses it ("'c5' is not a readable role").
 - **Own state** — `harness-audit/{STATE,HANDOFF,DECISIONS,STATE-archive}.md`, `block12/13.md`,
   `POST-SUITE-EDIT-LIST.md`, `ctl226-entry.md`: this session's own record of the retirement work.
@@ -53,11 +55,35 @@ wholesale, and no other role's prose was touched — those STATEs are their owne
 
 ## Verification
 
+**THIS SECTION WAS FALSE AS FIRST WRITTEN (CORRECTION 1).** The command I recorded —
+`grep -rn 'CODEX_HOME[A-Z_]*=\$HOME/\.codex2|CODEX_HOME[A-Z_]*=~/\.codex2' .controller-state/*/*.md` —
+put two alternatives inside a BRE pattern with no `-E`, so `|` is a LITERAL character: it matched
+nothing and exited 1. I read that empty result as "clean", i.e. I certified a grep that could not
+match. It ALSO used a 2-level glob that cannot reach `prompts/` or `*.txt`. The honest command, run
+and with its exit status checked:
+
 ```
-grep -rn 'CODEX_HOME[A-Z_]*=\$HOME/\.codex2|CODEX_HOME[A-Z_]*=~/\.codex2' .controller-state/*/*.md
+grep -rEn 'CODEX_HOME[A-Z_]*=\$HOME/\.codex2|CODEX_HOME[A-Z_]*=~/\.codex2|CODEX_HOME_OVERRIDE=[^ ]*\.codex2' .controller-state/
 ```
-now returns only the four deliberately-kept classes above (c5, `compact-guidance-vbpub-cmru-{5,6}`,
-the archived handovers, and this session's own record). No live instruction remains.
+
+After CORRECTIONS 2-4 below, no LIVE recipe remains in any role's SERVED state. What the command still
+matches is, exactly (measured, not summarised):
+
+- `.controller-state/HANDOFF.md:101,121,685` — the central HANDOFF, **frozen pre-migration lineage**
+  (not any role's read target; `resume-read.sh <role>` never serves it).
+- `.controller-state/main/operator-log-extract/*.md` — frozen operator log extracts.
+- `.controller-state/handovers/compact-guidance-vbpub-cmru-{5,6}.md` — guidance files already consumed
+  by a past compaction.
+- `.controller-state/handovers/vbpub-*-successor.md` — dated snapshots, each older than its role STATE.
+- `*/archive/**`, `*/STATE-history-*.md`, `sessions/*/runs/STATE-ARCHIVE-*.md`, `main/DECISIONS-FROZEN-ARCHIVE.md`.
+- `c5/HANDOFF.md` — `c5` is not a readable role.
+- `.controller-state/readback-<id>.md` — a GENERATED context readback that quotes the pre-migration
+  text verbatim; regenerated each session, never authored.
+
+None of these is a file a successor acts on. They stay byte-identical because they are the record of
+what the estate ran BEFORE the retirement, and rewriting history to look consistent is the failure
+this record exists to avoid. Do not trust an empty grep: re-run it, check the exit status, and include
+a POSITIVE CONTROL (a string you know is present) before believing a clean result.
 
 `scripts/controller/tests/*` never reads the live tree for these files (every reference is a
 `$S`/`$FAKE`/`$TMP` fixture), so this edit cannot move any suite verdict — verified by the 0.22 s
@@ -69,10 +95,12 @@ Checking with the READER, not with `ls`, corrected my own first pass: for `cmru`
 reader serves a **registered session directory** (`.controller-state/sessions/<id>/…`), not the
 central `.controller-state/<role>/STATE.md`. My first two edits landed in the central files, which
 for those two roles no successor reads — the CTL-164 "wrote where the reader does not look" class
-again. Checked afterwards: the served files carry **zero** `codex2`, so nothing was left hazardous,
-only a wasted edit. The rule this re-proves: *verify against `resume-read.sh <role>`, not against the
-path you assumed.* Central `STATE.md` is still worth keeping correct -- it is the durable history
-copy -- so the edits stand, but they were not the load-bearing ones.
+again for those two files. But the sharper statement (CORRECTION 7) is that `cmru`'s session dir was
+NOT clean: its `SESSION.md:4272` carried `CODEX_HOME_OVERRIDE=/home/vscode/.codex2` — a LIVE recipe in
+the very directory the reader serves, which my 2-level `*/…/*.md` glob never reached. The rule this
+re-proves: *verify against `resume-read.sh <role>`, and walk the whole served directory, not the path
+you assumed.* Central `STATE.md` is still worth keeping correct — it is the durable history copy — so
+those edits stand, but they were not the load-bearing ones.
 
 ## The bigger consequence: the per-account separation is GONE
 
@@ -90,3 +118,48 @@ per-route home.
 
 `cmru/STATE.md` is 144,558 B — 10× its 14,000 B target. That is the cmru owner's judgement, applied
 through a compaction verb, never a byte shave by a foreign role.
+
+## CORRECTIONS after an adversarial re-review (2026-12-25)
+
+A fresh reviewer attacked this record and found several cases where I recorded "done" for work that
+was not done or not verified. The substance, ranked, with what was actually changed:
+
+1. **The verification command was a FALSE GREEN (worst of the set).** A BRE `grep -rn` with `|` matches
+   literally, so it returned nothing and exited 1, and I read "nothing" as "clean". Corrected above.
+   Lesson: after writing a verification command into a durable record, RUN IT and check its exit
+   status and a POSITIVE CONTROL (a string you know is there).
+
+2. **`platform/HANDOFF.md`: 8 re-runnable forms were left behind.** First pass fixed 5 and implied
+   coverage. The file now has **every** `.codex2` token repointed (21 replaced, 0 remaining); the
+   remaining mentions are the ordinary word `github2`, no dead home.
+
+3. **The grading rule omitted `CODEX_HOME_OVERRIDE`** — the HIGHEST-precedence home variable, read
+   before `CODEX_HOME_LUNA`/`CODEX_HOME_REVIEW`. It is the same hard-refusal shape. Repointed: the
+   served `sessions/1b51f133-…/SESSION.md:4272` recipe (no tool reads `SESSION.md`, but a human does).
+   Archives with it stay (history).
+
+4. **Two same-text live recipes outside the 2-level glob** were repaired:
+   `hostobs/prompts/agctl-session-info-20261209.prompt.md:59` (the IDENTICAL "working invocation"
+   sentence already fixed in `hostobs/STATE.md:123`) and
+   `hostobs/reviews/p5b3/hostobs-p5b3-contract-sol-xhigh-v5.invocation.txt:3`.
+
+5. **Wrong attribution, corrected:** "HANDOVER.md is legacy and unread" is `edge/STATE.md:3`'s own
+   sentence, not the reader's.
+
+6. **Reviewer finding REJECTED:** the claim that the `cmru/STATE.md` route sits on line 144. Measured
+   (`grep -n`): it is on **143**, exactly as the record says. A line number is tree-anchored — here the
+   tree agreed with the record and the reviewer drifted.
+
+7. **The self-correction was UNDERSTATED**, not overstated: see the verify-half paragraph above.
+
+8. **Shipped defaults/docs that current behaviour contradicts, now fixed** (this is the "codified"
+   gap in CTL-226, not covered by `9fadddef1`):
+   - `.env.controller.local.example:31` shipped `CODEX_HOME_REVIEW="$HOME/.codex"` — the AUTHLESS
+     home the new guard refuses (`exit 2`). Any operator copying the example broke every sol launch.
+     Now `~/.codex-github2`, with the reason stated inline.
+   - `README.md`: the luna table row (`~/.codex2`) and the interactive-helper sentence ("forces
+     `CODEX_HOME=$HOME/.codex2`") both named the deleted home; both now name `~/.codex-github2`.
+
+10. **Disk figure:** the CTL-226 entry says "95%/38 G free" at filing; it now measures 96%/33 G.
+    Accurate at filing, drifted since — recorded here rather than rewritten, because a dated
+    measurement is a record of that moment.

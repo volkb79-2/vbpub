@@ -133,6 +133,7 @@ together.
 | CTL-182 | **A fresh read-only review of the three shipped state verbs found 8 defects, one CRITICAL.** F1: `ctl state rotate` silently DELETED the STATE preamble (`section_spans` starts at the first `## `, so the title and the `Role:`/`Plan:` authority paragraph were in neither the kept set nor the archive — surviving only in the timestamped backup while the live pointer line claimed the archive held it; measured on edge's real 582 B preamble, and `--self` folds through this verb). F2: the append half re-rotated with no knowledge of `--keep` and archived the `--first` section. F3: the retry the no-pane refusal RECOMMENDS was refused at the fold. F4: post-fold refusals claimed "nothing was written" after three files landed. F5: the backup filename collided within one minute and destroyed the first's recovery copy. F6/F8 documented only (one `--update-preamble` per plan; two `--first` selectors yield `[2nd,1st]`). F7 is CTL-183 | Major | FIXED 2026-12-24 (`f3e83e6a3`) — preamble SURVIVES verbatim by default (`--drop-preamble` ARCHIVES it, no third option); `--self` appends with `rotate=False`; a keep-set that already is the whole file is a recorded `no_op` PLAN FACT, not a refusal; refusals are built from the `fold` object; backup names gain a counter. 5 new rotate witnesses + 3 compact ones, all four mutants die. **The lesson is filed with it: a witness whose FIXTURE lacks the defect's shape is green on the bug** |
 | CTL-183 | **`ctl hop-off --stop --dry-run` reported `"removed": true` over a marker still on disk** (found as F7 of the CTL-182 review). The dry-run receipt reported the outcome of a run it did not perform — CTL-180a's lie class, one field over. The field could not be trusted by any caller: a controller deciding whether to run the real `--stop` read "already removed" from a call that wrote nothing | Minor | FIXED 2026-12-24 — `removed` names an act the call PERFORMED; `would_remove` carries the intention (`changed` keeps its write-arm meaning). Witnessed in BOTH arms (over a present marker: `removed: false`, `would_remove: true`, file intact; over an unmarked session: both false), plus a 6th end-to-end step against the watcher's own seams. Each arm's mutant dies on its OWN witness — a field that is always `true` is not a report |
 | CTL-191 | **`ctl-keepalive.sh`'s ping cap never stops a session: the counter caps CONSECUTIVE pings but each ping's own reply becomes the next anchor, so `analyze()` restarts the count and the watcher pings the same pane forever.** Operator-observed on the `rollback` session (`bd4e7b45`): 20 `[keepalive] cache refresh only` prompts between 2026-12-23T19:50Z and 2026-12-24T12:22Z, at a 125,944-token context, AFTER the pane had reported "Goal achieved". MEASURED in the watcher's own log `/home/vscode/controller/logs/keepalive.log`: the sequence is `ping 1/3` → `2/3` → `3/3` and then `ping 3/3` **19 times in a row**, with `skip cap 3/3` appearing exactly ONCE ever (2026-12-05). Instrumented `analyze()` on the real 220,618,257 B transcript returns **n=2** while 19 pings exist in that episode, confirming the counter is an artifact of how far back the newest run of consecutive ping-records reaches — not an episode count. `KEEPALIVE_CTX_MAX` derives from `controller.force_tokens` = 300,000 (`context-policy.json:21`) via `controller_policy_threshold`, so the "context >= cap: compact instead" gate at line 227 cannot fire on a 125k controller either: the ONE mechanism that would have escalated to `ctl hop-off`'s idle-compact is at the FORCE threshold while the observed over-warming happens at 125k. Operator's rule, already recorded (2026-12-22): keepalive and idle-compaction are a SEQUENCE, not alternatives — "we can safely do keep-alive like 5 times and then do idle-compact … e.g. if context larger than 100k" | Major | **FIXED 2026-12-24 (`d8d114292`).** The root cause was measured, and it was neither candidate in the original note: the counter is correct and the CAP logic is correct, but `analyze()` read a FIXED 400,000 B tail, and on `bd4e7b45` each ping cycle grows the transcript ~144 KB — the third-newest ping sat **437,881 B from EOF**, so the walk saw exactly TWO pings and `n` pinned at 2. The window is now CAPACITY, not policy: it grows until the walk reaches a real prompt (which ends the streak BY POLICY), the start of file, or a 64 MB ceiling. Part two: the CTX gate now reads `controller.compact_at_tokens` (150k) instead of borrowing `force_tokens` (300k, the forced-yield line), so a 125k controller can trip it. Witnesses: `widecap` asserts `analyze()`'s n DIRECTLY (a scenario-level 'no calls' assertion goes vacuous the moment the anchor leaves the window — measured, my first three attempts at this arm all passed against the OLD code), plus `bigctx200k`/`underctx`. All three arms were proven to FAIL against the pre-fix code. |
+| CTL-229 | **No skill or hook teaches `ctl compact --self`: a fresh controller session was told at 200k/250k to write a handover, but neither the `controller-handover` skill (only `--spec`) nor the hook reminder names the `--self` verb, so the operator had to dictate the recipe by hand.** Measured on session `bc079ddf` (pane %74, 2026-12-25): first self-compact failed out of the box (no receipt); the second worked only after the operator pasted the exact one-call form. `controller-handover` names `--spec` seven times and `--self` zero; `controller-onboarding` has one `--self` bullet; `ctx-hooks.py`'s 200k/250k advisory names `--spec` and not `--self`; `ctl compact --self` works end to end (19:02:02Z → 19:03:44Z receipt `%74.json`), so the gap is discoverability, not function. Proposed fix: the handover skill gets a self-compact section naming `--self --pane "$TMUX_PANE" --state-dir .controller-state/<role> --role <role> --keep 'marker-prefix:## <heading>' --spec -`, plus the rule that the helper waits for the `SessionStart(compact)` receipt and types the resume prompt; and the hook reminder names `--self` alongside `--spec` | Medium | OPEN 2026-12-25 -- measured on the live session that hit it |
 | CTL-197 | **`ctl prime --owns` renders a path that DOES NOT EXIST as an authoritative 'Where you act' line, so a rendered PRIME can tell a role it owns a directory that is not there.** MEASURED 2026-12-24: rendering `rollback`'s prime with `--owns rollback/` produced `- \`rollback/\`` as the role's FIRST owned path, and `ls -d rollback/` returns NO SUCH FILE -- the verb's OWN help promises it 'never invents paths it was not given' (CTL-171), and the check it does run is about PLACEHOLDERS, not about whether the path exists. The real cost: the role's migration agent measured that the rendered prime's Where-you-act list named a phantom directory plus its own state dir, and OMITTED every tree the role actually owns (`vm-lab/`, `scripts/debian-install-v2/`, `scripts/debian-rollback/`, `scripts/truenas/`), so the authority paragraph pointed a successor at nothing (fixed by re-rendering with the real paths; the RENDERER is still wrong). Two further renderer behaviours found in the same render: the template ALWAYS appends a `- \`.controller-state/<role>/\`` 'your own state; git-ignored' line, so passing that path as `--owns` as well yields it TWICE (measured: 5 occurrences of the path, one duplicated bullet); and a `--force` re-render SILENTLY REPLACES a prime that was already correct. Proposed contract: `--owns` REFUSES a path that is neither an existing directory nor explicitly `--allow-missing`, naming what it checked (absolute, relative to --repo-root, and relative to the state dir), and `--owns <state-own-path>` is de-duplicated against the template's automatic line | Major | OPEN 2026-12-24 -- found by the rollback migration agent, measured, the role's file now correct but the VERB unchanged |
 | CTL-196 | **Harness parity is complete for the two CONTROLLER harnesses and DOES NOT extend to the implementer ones — recorded so it is not later mis-read as a gap.** MEASURED 2026-12-24: there are four launchers with harness semantics, and only two of them start a CONTROLLER. `pi-ctl-launch.sh` + `h-pi-controller.sh` and the claude path (SessionStart hook `ctx-hooks.py`) run a role and receive parity's four parts (first command, prose step, handover pointer, reality check — `85d51eb5a`, `aad6c8b8b`, `908d2574a`). `h-codex-job.sh` and `h-opencode-job.sh` launch an IMPLEMENTER or REVIEWER: they take a BRIEF file (`codex-impl.sh <worktree> <prompt-file> <run-name>`), append `implementer-prompt-rules.md` / `review-prompt-rules.md`, and have no role, no slices and no handover to hand over. `h-codex-job.sh` mentions a 'rule file' and a priming brief, which is the E-021 yield contract, NOT a controller role — and that is why a naive grep for `resume-read`/`PRIME` counts 0 in `h-opencode-job.sh` without any defect existing. The boundary rule: parity binds the harnesses that execute the CONTROLLER contract; an implementer's equivalent of parity is the brief + rule paragraph contract, which is a different seam | Info | BY DESIGN 2026-12-24 — measured during the parity work, recorded to stop a false finding |
 | CTL-195 | **Every role's `PRIME.md` is OVER its read cap, and the cap is smaller than the template** that produces it, so a successor is always served a truncated prime. MEASURED 2026-12-24 across all rendered roles: ciu 3,808 B, core 3,859, assay 3,905, hostobs 3,960, platform 4,060, edge 3,772, truenas 3,769, harness-audit 4,016 — against `RESUME_READ_CAP_PRIME=3000` (`scripts/controller/.env.controller:382`), which `fit_caps` scales to **2,876** for any role that has a `DECISIONS.md`. Only `agctl` (2,598) fits, and only because it was never re-rendered. The SOURCE is `agctl/src/agctl/templates/controller-prime.md` at 4,020 B: a render CANNOT fit any cap it is served under, so this is not a role's untidiness — it is a template/cap arithmetic defect. What the truncation drops is the TAIL, which is the `## Persistence contract` table and the 'where your files live' paragraph: measured on ciu it begins at byte 2,866 of a 2,876 cap — TEN bytes of margin. If the template grows at all, every role silently loses the table that tells its successor which directory is authoritative (the CTL-176 class). The fix is a decision, not a trim: either the template shrinks to fit its declared cap (splitting the role-independent invariants into the cap and the per-role 'Where you act' into the plan), or the cap rises to the size of the generic prime and the total is re-budgeted. Do NOT 'fix' it by hand-trimming nine role files: the template would re-create them on the next render | Major | OPEN 2026-12-24 — measured on every rendered role during the migration |
@@ -7065,6 +7066,14 @@ home has no auth".
    deliberately stays `~/.codex/sqlite-shared` for ALL routes -- session data is shared, only AUTH is
    per account. `model-defaults.json` entitlements corrected to the MEASURED matrix (`gpt-6.2-sol` and
    `gpt-6-sol` github2 ACCEPTED / volker REFUSED; `gpt-6-luna` both ACCEPTED).
+3. **A SHIPPED DEFAULT THE GUARD THEN REFUSED (missed by `9fadddef1`, fixed 2026-12-25).**
+   `scripts/controller/.env.controller.local.example:31` still shipped `CODEX_HOME_REVIEW="$HOME/.codex"`
+   -- the AUTHLESS log/data home. That is now a hard `exit 2` for every sol launch, so the example
+   every new host copies BROKE review mode. Repointed to `~/.codex-github2` with the reason inline.
+   The same sweep fixed two current-behaviour sentences in `README.md` that still named `~/.codex2`
+   (the luna table row and the interactive helper's forced `CODEX_HOME`). Found by a fresh review
+   AFTER this entry was filed FIXED -- the lesson is that "the code is fixed" is not "the shipped
+   defaults are"; grep the EXAMPLE files, not just the live ones.
 
 **THE SECOND SURFACE, and why it is part of this entry.** The dead path was not only in code: 31
 controller-state files carried `~/.codex2`. Graded by HOW each line is consumed (not by the string),
@@ -7085,3 +7094,62 @@ value by refusing 7 fixtures that had modelled nonexistent homes.
 `harness-home-encodes-provider-account` (a HOME encodes (provider, account); the provider is declared by
 the registry, the home only supplies credentials), memory
 `new-validation-grep-the-variable-not-the-old-value` (this change's own costliest lesson).
+
+## CTL-227 — self-compact "did not work out of the box" for a `ctl -H claude start --new` session
+**status:** OPEN · **sev:** HIGH · **area:** controller self-compaction · **filed:** 2026-12-25 (operator, live session)
+
+**Report (operator, verbatim):** "i have started you with `scripts/controller/ctl -H claude start --account
+opendesign:volker --new --name vbpub-harness-audit --cwd /workspaces/vbpub` , apparently self-compact didnt
+work out of the box for you."
+
+**Measured on that session (`bc079ddf-...`, pane `%74`):** the pane exported `CTX_ROLE=harness-audit`
+(both carriers absent->derived), a new session dir `.controller-state/sessions/bc079ddf-.../` was created
+with only `briefs/ compact/ reviews/ role runs/` (NO STATE.md, not in `index.tsv`, which still names the
+PREVIOUS session `9dc103db-...` for `harness-audit`), and `$HOME/controller/compact-receipts/%74.json` DOES
+NOT EXIST (never written). The context hook DID emit its advisory reminders at 200k and 250k (seen in the
+transcript). Open question to measure: whether `ctl compact --self` actually refused here (no pane receipt,
+role/base resolution via the role dir vs. unregistered session dir) or whether the "out of the box" gap is
+that pressure reminders are advisory only until 300k and nothing auto-invokes the compact. CHECK: run the
+verb on a fresh-start session fixture and record its receipt; a self-compact that needs hand-held setup is
+the defect.
+
+**Related:** CTL-181 (`ctl compact --self` exists), AGC-37 (atomic `--spec`), the 200k/250k advisory ladder.
+
+## CTL-228 — the handover skill was loaded at 250k and 70 further tool calls ran before compacting
+**status:** OPEN · **sev:** MEDIUM · **area:** controller discipline / hook · **filed:** 2026-12-25 (operator)
+
+**Report (operator):** "and now you used (how many?) tool calls since you loaded the `controller-handover`
+skill. both are things [for] the backlog. and then self-compact"
+
+**Measured:** transcript tool_use index of the `Skill(controller-handover)` call = 191; total tool_use at
+filing = 262, so **70 tool calls** after loading the skill before the compaction call (the skill itself is
+counted at 191). The skill was loaded at the 250k reminder; the hook's next forced threshold is 300k, so
+~60 calls remained advisory-only. This is a MEASURED behaviour gap, not just discipline: after the skill is
+loaded the controller should compact AT ONCE -- either the hook should treat "handover skill loaded" as the
+boundary and force the compact, or the skill text should say "the NEXT tool call is the compact call".
+Witness: the 70-call count above.
+
+## CTL-229 — no skill or hook teaches `ctl compact --self`, so a fresh controller session cannot discover self-compact
+**status:** OPEN · **sev:** MEDIUM · **area:** controller handover / skills / hook · **filed:** 2026-12-25 (operator question, answered live)
+
+**Operator wording (verbatim):** "is there a skill that teaches a claude session how to self-compact i can use safely now?
+otherwise, what should i manually prompt in a session to teach self-compact and resume?"
+
+**Measured (2026-12-25, session `bc079ddf` = pane `%74`, role `harness-audit`):** (1) No skill in
+`~/.claude/skills` or `agctl/src/agctl/skills` documents the `--self` flow: `controller-handover` names
+`ctl compact --spec` (the other-session form) and never `--self`; `controller-onboarding` has a single
+`--self` bullet with no `--pane`/`--keep`/`--spec` recipe; (2) the 200k/250k advisory text emitted by
+`ctx-hooks.py` names `--spec`, not `--self`; (3) the working form, proven end-to-end in the same session, is ONE
+call: `ctl compact --self --pane "$TMUX_PANE" --state-dir .controller-state/<role> --role <role> --guidance
+compact-guidance.txt --prompt compact-prompt.txt --keep 'marker-prefix:## <heading>' --spec - < payload`, then END
+THE TURN -- the detached helper types `/compact`, waits for `$HOME/controller/compact-receipts/<pane>.json`
+(SessionStart(compact)), then types the resume prompt. Receipts: 19:02:02Z start, 19:02:14Z bare `/compact`,
+19:03:22Z receipt `%74.json`, 19:03:44Z resume prompt sent, resumed at 38k.
+
+**Why it matters:** a controller at 250k that only knows `--spec` has to write the handover block by hand
+(which CTL-157 forbids) or stall; the operator had to paste the recipe. **Fix:** add a forwarded
+`ctl compact --self` section to `controller-handover` (the one-call form, `--keep` selectors, end-the-turn,
+receipt wait) and have `ctx-hooks.py`'s advisory name `--self`; keep `--spec` for other-session restarts.
+
+**Related:** CTL-227 (out-of-box self-compact), CTL-228 (skill load is the boundary), CTL-181 (`--self` exists),
+`scripts/controller/h-claude-compact.sh`.

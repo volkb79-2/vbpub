@@ -4,6 +4,13 @@ set -uo pipefail
 # slices per role, caps with a visible truncation marker, MISSING headers, the successor-newer rule,
 # exit 2 for an unknown role, and that nothing is written. No real controller state is read.
 while IFS= read -r name; do unset "$name"; done < <(compgen -v | grep -E '^RESUME_READ_' | grep -vx RESUME_READ_SCRIPT)
+# The role CARRIERS must not be ambient either: a Claude pane exports CTX_ROLE (this checkout's
+# own shell does), and resume-read.sh prefers CTX_ROLE over PI_CTL_NAME. Every arm below that
+# needs a carrier states it EXPLICITLY on the `rr` line; one that does not must see none, or the
+# ambient value answers for the fixture -- measured 2026-12-25: CTX_ROLE=harness-audit in the
+# pane turned `rr vbpub-agctl PI_CTL_NAME=vbpub-agctl` into a refusal (exit 2) in the running
+# suite, and the same file passes with `env -u CTX_ROLE`.
+unset CTX_ROLE PI_CTL_NAME
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 CONTROLLER_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
 SCRIPT=${RESUME_READ_SCRIPT:-$SCRIPT_DIR/../resume-read.sh}
@@ -1242,5 +1249,38 @@ contains "$O" 'TWO-MARKER-STANDING-GOAL' 'CTL-223 F3b: TWO ascending markers mus
 contains "$O" 'LOG ENTRY 05' 'CTL-223 F3b: the newest log end is served too -- standing serves BOTH ends'
 grep -qF 'served the standing' "$O" \
   || fail "CTL-223 F3b: a standing file with markers must be served standing, not tail: $(grep -m1 'STATE --' "$O")"
+
+# B2 (fresh review 2026-12-25): THE SAME FILE **WITHOUT ANY DATED HEADING**. Before the fix the
+# standing gate opened with `if [[ -n $first && -n $last ]]`, i.e. it only looked for a standing
+# block when a `## ` heading carried a date. `edge`, `platform`, `truenas`, `ciu` (and formerly
+# `assay`) have ZERO dated headings, so `standing` stayed 0 and after the SECOND compaction the
+# reader answered `tail` -- cutting the head off. On `truenas` the lost text was literally
+# `## GOAL STATUS: CLEARED by the operator ~19:12Z ...` — an operator directive. Their `head` was a
+# date-fallback ACCIDENT. This arm is identical to the one above except the headings carry no date,
+# so the date heuristic cannot rescue it and only the shape rule can.
+ctl223_undated_standing_two_passes() {
+  local dir=$STATE/ctl223undated
+  mkdir -p "$dir"
+  {
+    printf '## GOAL STATUS: CLEARED by the operator ~19:12Z\n\nUNDATED-STANDING-GOAL must survive\n\n'
+    local n body
+    for n in 1 2 3 4 5; do
+      body=$(printf 'log-%d entry text of moderate length, repeated to fill the cap. ' "$n" | awk '{for(i=0;i<14;i++) printf "%s", $0}')
+      local mark=""; (( n == 4 )) && mark=" seq 8"; (( n == 5 )) && mark=" seq 9"
+      printf '## LOG ENTRY %02d (no date anywhere in this file)%s\n\n%s\n\n' "$n" "$mark" "$body"
+    done
+  } > "$dir/STATE.md"
+  printf 'PRIME KEEP\n' > "$dir/PRIME.md"
+  bytes=$(wc -c < "$dir/STATE.md")
+  UNDATED_CAP=$(( bytes / 3 ))
+  echo "undated fixture headings_with_date=$(grep '^## ' "$dir/STATE.md" | grep -cE '[12][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]')"
+}
+ctl223_undated_standing_two_passes
+rr ctl223undated RESUME_READ_CAP_STATE="$UNDATED_CAP"
+[[ $RC == 0 ]] || fail "ctl223undated exited $RC"
+O=$ROOT/out
+contains "$O" 'UNDATED-STANDING-GOAL' 'B2: an UNDATED standing block must survive two markers (the date gate must not be a precondition)'
+grep -qF 'served the standing' "$O" \
+  || fail "B2: an undated file with markers must be served standing, not tail: $(grep -m1 'STATE --' "$O")"
 
 echo 'PASS resume-read: slices per role, caps, MISSING, successor-newer rule, exit 2, read-only, --prime, CTL-223 declared seq order'

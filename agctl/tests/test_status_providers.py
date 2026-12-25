@@ -55,7 +55,7 @@ harnesses = ["pi"]
 id = "od"
 provider = "opendesign"
 account = "volker"
-model = "deepseek-v4.1-flash-eco"
+model = "deepseek-v4.1-flash-eco-1214"
 effort = "high"
 harnesses = ["pi"]
 """

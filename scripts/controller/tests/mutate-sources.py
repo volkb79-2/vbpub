@@ -786,13 +786,13 @@ mutant("scripts/controller/codex-impl.sh", "codex-pinned-route-effort.sh",
        '    od_account=${route#deepseek-}\n'
        '    route_record=$route\n'
        '    od_start_kind=pinned\n'
-       '    default_model=deepseek-v4.1-flash-eco\n'
+       '    default_model=${CODEX_OPENDESIGN_MODEL:?CODEX_OPENDESIGN_MODEL is not set: it comes from scripts/controller/.env.controller (the Open Design route model id)}\n'
        '    default_effort=high',
        '  deepseek-volker|deepseek-github2)\n'
        '    od_account=${route#deepseek-}\n'
        '    route_record=$route\n'
        '    od_start_kind=pinned\n'
-       '    default_model=deepseek-v4.1-flash-eco\n'
+       '    default_model=${CODEX_OPENDESIGN_MODEL:?CODEX_OPENDESIGN_MODEL is not set: it comes from scripts/controller/.env.controller (the Open Design route model id)}\n'
        '    default_effort=max')
 mutant("scripts/controller/.env.controller", "opencode-default-provider.sh",
        'OPENCODE_PROVIDER=opendesign_github2', 'OPENCODE_PROVIDER=opendesign')

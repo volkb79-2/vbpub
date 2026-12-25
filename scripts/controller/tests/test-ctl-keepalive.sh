@@ -14,6 +14,11 @@ ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-keepalive-test.XXXXXX")
 cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# The Open Design model id is CONFIG (operator rule 2026-12-25: a model id lives in config, not
+# in a script), and the keepalive policy is keyed by provider+requestedModel -- a literal here
+# becomes `ttl unknown` the moment the config id changes. Every DeepSeek arm below requests this.
+CONFIG_MODEL=$(sed -n 's/^PI_MODEL=//p' "$SCRIPT_DIR/../.env.controller")
+[[ -n $CONFIG_MODEL ]] || fail "PI_MODEL is absent from .env.controller: the policy arms have no model to resolve"
 contains() { grep -qF -- "$2" "$1" || fail "$3 (missing: $2)"; }
 not_contains() { ! grep -qF -- "$2" "$1" || fail "$3 (unexpected: $2)"; }
 T0=1800000000   # the fixed "now"
@@ -448,7 +453,7 @@ grep -q '^KEEPALIVE_MAX=3 ' "$KA" || fail "KEEPALIVE_MAX is 3, one named constan
 [[ $(grep -c '^KEEPALIVE_MAX=' "$KA") -eq 1 ]] || fail "KEEPALIVE_MAX is defined once"
 grep -q '^DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN=110$' "$KA" || fail "DeepSeek / Open Design cache TTL provenance"
 grep -q '^DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN=100$' "$KA" || fail "DeepSeek / Open Design keep-alive provenance"
-policy_values=$(KEEPALIVE_SOURCE_ONLY=1 bash -c 'set -uo pipefail; source "$1"; printf "%s %s " "$DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN" "$DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN"; controller_policy_keepalive_window opendesign deepseek-v4.1-flash-eco' _ "$KA") \
+policy_values=$(KEEPALIVE_SOURCE_ONLY=1 bash -c 'set -uo pipefail; source "$1"; printf "%s %s " "$DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN" "$DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN"; controller_policy_keepalive_window opendesign "$2"' _ "$KA" "$CONFIG_MODEL") \
   || fail "DeepSeek / Open Design policy reader failed"
 read -r keepalive_at_ttl_min cache_ttl_min policy_start policy_end <<<"$policy_values"
 [[ $policy_start == $((keepalive_at_ttl_min * 60)) && $policy_end == $((cache_ttl_min * 60)) ]] || fail "DeepSeek policy window $policy_start-$policy_end disagrees with source values $keepalive_at_ttl_min/$cache_ttl_min min"
@@ -457,13 +462,13 @@ read -r keepalive_at_ttl_min cache_ttl_min policy_start policy_end <<<"$policy_v
 # arm below runs the PRODUCTION shape (a_rec with no provider) unless it passes one explicitly. `oracle_failures`
 # was initialized by the analyze-contract arm at the top of this file, which runs before any `fail`-able scenario.
 known_window_failures=0
-scenario deepseek-too-early 3400 'I' 'ROK' deepseek-v4.1-flash-eco 5m
+scenario deepseek-too-early 3400 'I' 'ROK' "$CONFIG_MODEL" 5m
 run
 if called 'send-keys %1 -l'; then
   echo '  observed window must not ping at 3400 s just because the 1h route would'
   known_window_failures=1
 fi
-scenario deepseek-measured-window 6500 'I' 'ROK' deepseek-v4.1-flash-eco 5m
+scenario deepseek-measured-window 6500 'I' 'ROK' "$CONFIG_MODEL" 5m
 run
 if ! called 'send-keys %1 Enter'; then
   echo '  observed window must ping at 6500 s although 5m alone would call it expired'
@@ -472,7 +477,7 @@ fi
 if (( known_window_failures )); then echo 'FAIL: AGC65_KNOWN_MODEL_WINDOW'; oracle_failures=$((oracle_failures + 1)); else echo 'PASS AGC65_KNOWN_MODEL_WINDOW'; fi
 # 9a. THE PRODUCTION SHAPE: the record carries NO provider, and the route must still arm and ping. Measured on
 # 65 real transcripts, this is every session; a fix that refuses a providerless record arms NOTHING.
-scenario production-shape-deepseek 6500 'I' 'ROK' deepseek-v4.1-flash-eco 5m
+scenario production-shape-deepseek 6500 'I' 'ROK' "$CONFIG_MODEL" 5m
 run
 if called 'send-keys %1 Enter'; then echo 'PASS AGC65_PRODUCTION_SHAPE'; else
   echo 'FAIL: AGC65_PRODUCTION_SHAPE: a record with NO provider field must arm by its unique requestedModel'
@@ -486,7 +491,7 @@ if called 'send-keys %1 -l' || ! logged 'skip ttl unknown; keepalive not armed f
   oracle_failures=$((oracle_failures + 1))
 else echo 'PASS AGC65_UNKNOWN_ROUTE'; fi
 # 9c. the refinement path: a record that DOES carry a genuine provider uses its exact observed entry ...
-scenario explicit-provider 6500 'I' 'ROK' deepseek-v4.1-flash-eco 5m opendesign
+scenario explicit-provider 6500 'I' 'ROK' "$CONFIG_MODEL" 5m opendesign
 run
 if called 'send-keys %1 Enter'; then echo 'PASS AGC65_EXPLICIT_PROVIDER'; else
   echo 'FAIL: AGC65_EXPLICIT_PROVIDER: a genuine provider must resolve observed[provider][model]'
