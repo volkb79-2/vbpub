@@ -1085,6 +1085,8 @@ rr ctl156f RESUME_READ_CAP_STATE="$NEWEST_FIRST_CAP"
 O=$ROOT/out
 contains "$O" 'NF ENTRY 07' 'CTL-156 newest-first: the newest entry at the TOP must be SERVED'
 not_contains "$O" 'nf-1 entry text' 'CTL-156 newest-first: the OLDEST at the END is the part that is cut'
+# The head branch must NAME the omitted tail's headings, the mirror of the tail branch's notice.
+contains "$O" 'NF ENTRY 01' 'head-branch omission notice names the cut heading'
 grep -qF 'STATE -- served the NEWEST end (head)' "$O" \
   || fail 'CTL-156 newest-first: the header must say the NEWEST end is the TOP'
 
@@ -1174,6 +1176,34 @@ contains "$O" 'DESC-TWO-NEWEST-TOP-MARKER' 'CTL-223 declared descending seq: the
 not_contains "$O" 'DESC-ONE-OLDEST-MARKER' 'CTL-223 declared descending seq: the oldest body is the part cut'
 grep -qF 'STATE -- served the NEWEST end (head)' "$O" \
   || fail "CTL-223: a descending declared seq must serve the HEAD: $(grep -m1 'STATE --' "$O")"
+
+# CTL-223: A SINGLE MARKER CANNOT DECLARE AN ORDER, so it must fall through to the date heuristics.
+# Every other non-standing marker fixture carries two markers, and every single-marker fixture is
+# standing (answered before the marker branch), so `seq_count >= 2` had no arm isolating it: dropping
+# the threshold to `>= 1` made the one-element loop trivially "ascending" and served `tail` for a
+# newest-FIRST file. This arm is non-standing (all headings dated, dates DESCEND, none undated), has
+# exactly ONE ` seq N` heading, and the date heuristic must still answer `head`.
+ctl223_single_marker_non_standing() {
+  local d=$STATE/ctl223single sd=$STATE/ctl223single/STATE.md
+  mkdir -p "$d"
+  {
+    printf '## 2026-12-25 newest-first by declaration seq 2\n\nSINGLE-DESC-NEWEST-TOP-MARKER\n\n'
+    printf 'c%.0s' $(seq 1 3000); printf '\n\n'
+    printf '## 2026-12-24 older section without a marker\n\nSINGLE-DESC-OLDEST-BOTTOM-MARKER\n\n'
+    printf 'd%.0s' $(seq 1 3000); printf '\n'
+  } > "$sd"
+  printf 'PRIME KEEP\n' > "$d/PRIME.md"
+  bytes=$(wc -c < "$sd")
+  SINGLE_DESC_CAP=$(( bytes / 2 - 50 ))
+}
+ctl223_single_marker_non_standing
+rr ctl223single RESUME_READ_CAP_STATE="$SINGLE_DESC_CAP"
+[[ $RC == 0 ]] || fail "ctl223single exited $RC"
+O=$ROOT/out
+contains "$O" 'SINGLE-DESC-NEWEST-TOP-MARKER' 'CTL-223 single marker: the dated newest-FIRST file must still serve its HEAD'
+not_contains "$O" 'SINGLE-DESC-OLDEST-BOTTOM-MARKER' 'CTL-223 single marker: the oldest section is the part cut'
+grep -qF 'STATE -- served the NEWEST end (head)' "$O" \
+  || fail "CTL-223 single marker: one seq marker cannot declare an order; dates must answer head: $(grep -m1 'STATE --' "$O")"
 
 # AND THE HAND-CURATED FALLBACK IS UNCHANGED: the CTL-156/CTL-222 fixtures above carry NO seq marker,
 # so they exercised the date heuristics throughout this file and would have failed had the marker
