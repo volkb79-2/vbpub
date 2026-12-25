@@ -4,5 +4,5 @@
     "ANTHROPIC_SMALL_FAST_MODEL": "deepseek-v4-flash",
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
   },
-  "autoCompactWindow": 300000
+  "autoCompactEnabled": false
 }

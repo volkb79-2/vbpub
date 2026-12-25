@@ -1041,7 +1041,9 @@ Since 2026-11-24 (operator) no ceiling and no `autoCompactWindow` enter the poli
 the named thresholds are the one place the wording changes. Below 200k the controller
 persists at boundaries, from 200k (urgent from 250k) it writes the handover and launches
 `compact-resume.sh` itself, and from 300k a `PreToolUse` deny forces that after a
-5-call grace; an agent finishes or returns PARTIAL from its own threshold. The read
+15-call grace (`controller.force_grace_calls`, DEC-015); the `stop` hook adds a
+`decision:block` backstop at the same 300k (once per fill band, auto-compaction is
+disabled). An agent finishes or returns PARTIAL from its own threshold. The read
 order after a compaction is the READ FIRST line of the newest handover block,
 so a handover edit needs no hook edit.
 - **State, not a checkout path.** The state directory comes from a flag, then
