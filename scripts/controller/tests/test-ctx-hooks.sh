@@ -478,11 +478,11 @@ assert "Context pressure is rising" in ctl_low and "from 200k on, plan a volunta
 assert "compact-resume.sh" not in ctl_low and "FORCED" not in ctl_low and "STOP voluntarily" not in ctl_low, ctl_low
 # 200k INFORM: a voluntary stop for compaction at the next semantic boundary, not yet forced
 assert "[controller] Past 200k:" in ctl_inform and "reach a voluntary stop for compaction" in ctl_inform, ctl_inform
-assert "good compaction point" in ctl_inform and "ctl compact --pane" in ctl_inform, ctl_inform
+assert "good compaction point" in ctl_inform and "ctl compact --self" in ctl_inform, ctl_inform
 assert "FORCED" not in ctl_inform and "second reminder" not in ctl_inform, ctl_inform
 # 250k: the same reminder with a stronger urge, and it names the forced yield
 assert "[controller] Past 250k (second reminder, more urgent)" in ctl_urge and "STOP voluntarily" in ctl_urge, ctl_urge
-assert "At 300k a yield is FORCED" in ctl_urge and "ctl compact --pane" in ctl_urge, ctl_urge
+assert "At 300k a yield is FORCED" in ctl_urge and "ctl compact --self" in ctl_urge, ctl_urge
 # 300k: the forced yield, with the grace and what is still allowed (grace from the policy file)
 assert module.controller_limits()[3] == 15, module.controller_limits()
 assert "FORCED YIELD: past 300k. 15 more tool calls pass, then every tool call is DENIED" in ctl_force, ctl_force
@@ -492,7 +492,7 @@ assert "the `ctl compact` call" in ctl_force and "Write/Edit under the state dir
 # prints, and the note that printed `launch scripts/controller/compact-resume.sh` produced four
 # separate writes (measured twice by the operator). The helper stays named only as the FALLBACK.
 for text in (ctl_inform, ctl_urge, ctl_force):
-    assert "ctl compact --pane" in text and "--spec -" in text, text
+    assert "ctl compact --self" in text and "--keep" in text and "--spec -" in text, text
     assert "ONE call" in text, text
     assert "launch scripts/controller/compact-resume.sh" not in text, text
 assert "FALLBACK" in ctl_inform and "compact-resume.sh" in ctl_inform, ctl_inform
@@ -571,7 +571,7 @@ notes 199999 claude-opus-5-5
 not_contains 'voluntary stop for compaction at the next' 'one token below 200000 is still the low wording' "$ROOT/n.out"
 notes 200000 claude-opus-5-5
 contains "$ROOT/n.out" 'reach a voluntary stop for compaction at the next semantic boundary' 'exactly 200000 INFORMs the controller'
-contains "$ROOT/n.out" 'ctl compact --pane' 'the INFORM note names the atomic verb in its ONE-call form'
+contains "$ROOT/n.out" 'ctl compact --self' 'the INFORM note names the atomic verb in its ONE-call form'
 not_contains 'launch scripts/controller/compact-resume.sh' 'the INFORM note does not instruct the old helper launch' "$ROOT/n.out"
 not_contains 'FORCED' 'the INFORM note does not force' "$ROOT/n.out"
 notes 249999 claude-opus-5-5
@@ -1642,7 +1642,7 @@ done
 pt "$ROOT/pt-hi.jsonl" s1 Bash '{"command":"ls"}'
 is_denied_with "$LAUNCH_SCRIPT" "$PT/compact-guidance.txt" "under the state dir" "ONE payload" \
   || fail 'the deny reason does not carry the launch template of H1'
-contains "$ROOT/pt.out" "ctl compact --pane" 'the deny reason names the ATOMIC verb, not only the superseded helper'
+contains "$ROOT/pt.out" "ctl compact --self" 'the deny reason names the ATOMIC verb, not only the superseded helper'
 contains "$ROOT/pt.out" "--spec -" 'the deny reason carries the ONE-call form'
 contains "$ROOT/pt.out" "FALLBACK" 'the deny reason keeps the helper as the FALLBACK, not as the instruction'
 # --- CTL-140: a message that RECOMMENDS a command must be shown to pass its OWN gate ---------------
@@ -1659,7 +1659,8 @@ contains "$ROOT/pt.out" 'are bare file names' 'the verb writes them, not the age
 contains "$ROOT/pt.out" 'nothing needs to exist beforehand' 'the two names are OUTPUT targets'
 contains "$ROOT/pt.out" 'you create NO file' 'the payload is STDIN; the agent writes no file'
 contains "$ROOT/pt.out" 'DO NOT WRITE' 'the compose-the-text instruction contradicts a file write'
-contains "$ROOT/pt.out" 'REPLACED and anything you leave' 'STATE is replaced whole, so omission is loss'
+contains "$ROOT/pt.out" 'NEW state section to APPEND' 'STATE section is appended; prior sections stay'
+contains "$ROOT/pt.out" 'rotation happens only at the FOLD' 'rotation is the fold only (--keep)'; not_contains 'REPLACED and anything you leave' 'the stale REPLACED wording is gone' "$ROOT/pt.out"
 contains "$ROOT/pt.out" 'NEXT number' 'a re-applied block number is refused; the message says so'
 # The scratchpad is NAMED when the harness supplies it, so the permission is usable.
 scratch_pt() { # scratch_pt [scratchpad json value]: deny reason in $ROOT/pt.out for a denied call
@@ -1724,10 +1725,11 @@ is_denied_command() { # is_denied_command <label> <command>: a deny, never allow
 # A handover body as a real one looks: a control operator, a pipe, a substitution and a backtick.
 # shellcheck disable=SC2016 # FIXTURE text on purpose: a real handover quotes these, unexpanded.
 HB='## RESUME HERE #4'$'\n''run `date -u`; git log | head -3; $(id)'
-verb_spec="$COMPACT_VERB compact --pane %13 --state-dir $PT --guidance compact-guidance.txt --prompt compact-prompt.txt --spec -"
+verb_spec="$COMPACT_VERB compact --self --pane %13 --state-dir $PT --role demo --keep 'marker-prefix:## <heading>' --guidance compact-guidance.txt --prompt compact-prompt.txt --spec -"
 is_allowed_command 'a --spec file on STDIN' "$verb_spec < $PT/spec.md"
 is_allowed_command 'a QUOTED heredoc whose body is a handover' "$verb_spec <<'SPEC'"$'\n'"=== HANDOVER ==="$'\n'"$HB"$'\n''SPEC'
 is_allowed_command 'setsid nohup with one trailing & on its own line' "setsid nohup $verb_spec <<'SPEC'"$'\n''body'$'\n''SPEC'$'\n''&'
+is_allowed_command 'the --no-resume save-only form' "$verb_spec --no-resume <<'SPEC'"$'\n'"=== HANDOVER ==="$'\n'"$HB"$'\n''SPEC'
 is_allowed_command 'the ctl-compact.py backend spelled directly' "$COMPACT_VERB-compact.py --pane %13 --state-dir $PT --spec -"
 # CTL-140, the counterfactual: the message's OWN printed verb, in the form a real handover uses, must
 # pass the allow-list that the message's deny applies. If it did not, the advice would be refused by
@@ -1737,7 +1739,7 @@ is_allowed_command 'the PRINTED --spec - form, with NO pre-created output files'
 # `ctl` takes GLOBAL flags BEFORE the verb (`ctl -H claude compact …` is in ctl's own usage line),
 # so the allow-list must skip them to the verb word rather than require the verb in position 1: a
 # deny that also refuses a legitimate spelling of the command it exists to permit protects nothing.
-is_allowed_command 'the -H spelling of the verb' "$COMPACT_VERB -H claude compact --pane %13 --state-dir $PT --guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC'"$'\n''body'$'\n''SPEC'
+is_allowed_command 'the -H spelling of the verb' "$COMPACT_VERB -H claude compact --self --pane %13 --state-dir $PT --role demo --keep 'marker-prefix:## <heading>' --guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC'"$'\n''body'$'\n''SPEC'
 is_allowed_command 'the -r spelling of the verb' "$COMPACT_VERB -r implementer compact --pane %13 --state-dir $PT --spec -"
 is_allowed_command 'a -- separator before the verb' "$COMPACT_VERB -- compact --pane %13 --state-dir $PT --spec -"
 # The other direction, and the one that matters most: what the hook STEERS AWAY FROM. A raw Bash
@@ -1768,6 +1770,8 @@ is_denied || fail 'a Read of a sibling of the state directory was allowed'
 # Skill: the controller-handover skill is what the deny tells the session to load.
 pt "$ROOT/pt-hi.jsonl" s1 Skill '{"skill":"controller-handover"}'
 is_allowed || fail 'the controller-handover skill was denied (H1)'
+pt "$ROOT/pt-hi.jsonl" s1 Skill '{"skill":"controller-self-compact"}'
+is_allowed || fail 'the controller-self-compact skill was denied (H1)'
 pt "$ROOT/pt-hi.jsonl" s1 Skill '{"skill":"assay-cli"}'
 is_denied || fail 'an unrelated skill was allowed'
 # Write/Edit under the hook input's scratchpad_dir (real hook input carries it).
