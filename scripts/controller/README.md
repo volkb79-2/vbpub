@@ -878,7 +878,7 @@ there is a real gap, not a preference.
 
 | job | route | launcher | provider / account | model (default) | effort | `start_job` |
 |---|---|---|---|---|---|---|
-| implementation, large | `luna` | `codex-impl.sh` | Codex / `codex:github2` (`~/.codex2`, plus plan) | `gpt-6-luna` | `xhigh` | `luna` |
+| implementation, large | `luna` | `codex-impl.sh` | Codex / `codex:github2` (`~/.codex-github2`, plus plan) | `gpt-6-luna` | `xhigh` | `luna` |
 | review, independent | `sol` | `codex-review.sh` | Codex / `CODEX_HOME_REVIEW` (committed default `~/.codex` = `codex:volker`, free plan) | `gpt-6-sol` | `xhigh` | `sol` |
 | implementation, cheap | `deepseek-volker`, `deepseek-github2` | `codex-impl.sh` | Open Design gateway / pinned key | `deepseek-v4.1-flash-eco` | `high` | same names |
 | implementation, pi | `deepseek-pi`, `deepseek-pi-<account>` | `pi-impl.sh` | pi / Open Design (`opendesign_volker`, `opendesign_github2`) | `deepseek-v4.1-flash-eco` | `high` (committed default) | `deepseek-pi`, `deepseek-pi-volker`, `deepseek-pi-github2` |
@@ -2118,7 +2118,7 @@ window and pastes the brief, because a `codex exec` run cannot be steered afterw
 `codex exec resume` inherits the configured model unless `-m` is passed (measured: a resume
 announced `gpt-6-luna` against a sol-medium request). Read the run with
 `tmux capture-pane -p -t PANE`, steer it with `tmux load-buffer` + `paste-buffer` + `send-keys
-Enter`. The helper forces `CODEX_HOME=$HOME/.codex2` (`CODEX_INTERACTIVE_HOME` to override),
+Enter`. The helper forces `CODEX_HOME=$HOME/.codex-github2` (`CODEX_INTERACTIVE_HOME` to override),
 never the ambient home: the default-homed account is rate-limited and refuses `gpt-6.2-sol`
 ("not supported when using Codex with a ChatGPT account").
 
