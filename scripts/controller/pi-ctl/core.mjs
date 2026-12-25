@@ -361,7 +361,54 @@ export function createController(pi, injected = {}, overrides = {}) {
 	const pid = injected.pid ?? process.pid;
 	const env = injected.env ?? process.env;
 	const cwd = path.resolve(injected.cwd ?? process.cwd());
-	const name = requireName(overrides.name ?? env.PI_CTL_NAME, "PI_CTL_NAME");
+	// HARNESS PARITY, role DERIVATION BOTH WAYS (CTL-199; operator 2026-12-24: "it should not matter
+	// if i resume a controller with pi or claude regardless of what harness was used on the last
+	// session"). claude resolves a role through `resolve_plan_role`, whose carriers are, in order:
+	// `CTX_ROLE`, a managed pane's `PI_CTL_NAME` (its `vbpub-<role>` alias), then the RECORDED ROLE at
+	// `<state>/sessions/<session_id>/role`; absent ALL of those it yields NO ROLE (never `main`, CTL-163).
+	// pi used to REQUIRE `PI_CTL_NAME` and THROW otherwise -- so a session started on claude (which
+	// records `<session>/role` and need not export a name) could NOT be resumed on pi at all. That made
+	// the parity ONE-WAY (pi->claude worked; claude->pi was impossible), violating the FIRST clause.
+	// This mirrors the SAME chain so a carrier-only session derives the SAME role whichever harness runs
+	// it. A recorded role is read from the SAME dir the pi launcher exports (`CTL_SESSION_DIR`) and the
+	// SAME state root the handover pointer uses; a value not a plain role name is SKIPPED, exactly as
+	// claude skips a malformed carrier (a path or `..` must never name a role).
+	const deriveRole = () => {
+		const skipAlias = (value) => {
+			if (typeof value !== "string") return "";
+			let v = value.trim();
+			if (v.startsWith("vbpub-")) v = v.slice("vbpub-".length);
+			return isValidName(v) ? v : "";   // a malformed carrier is skipped, never repaired
+		};
+		const override = isValidName(overrides.name ?? "") ? overrides.name : "";
+		if (override) return override;
+		const fromCtx = skipAlias(env.CTX_ROLE);
+		if (fromCtx) return fromCtx;
+		const fromName = skipAlias(env.PI_CTL_NAME);
+		if (fromName) return fromName;
+		// the RECORDED ROLE: <state>/sessions/<id>/role (or CTL_SESSION_DIR/role when exported).
+		const candidates = [];
+		if (typeof env.CTL_SESSION_DIR === "string" && env.CTL_SESSION_DIR.length > 0) {
+			candidates.push(path.join(env.CTL_SESSION_DIR, "role"));
+		}
+		const sessionId = env.CTL_SESSION_ID;
+		if (typeof sessionId === "string" && isValidName(sessionId)) {
+			const stateRoot = env.CTL_STATE_ROOT && env.CTL_STATE_ROOT.length > 0
+				? env.CTL_STATE_ROOT
+				: path.join(env.REPO_ROOT || process.cwd(), ".controller-state");
+			candidates.push(path.join(stateRoot, "sessions", sessionId, "role"));
+		}
+		for (const candidate of candidates) {
+			try {
+				const recorded = skipAlias(fs.readFileSync(candidate, "utf8"));
+				if (recorded) return recorded;
+			} catch {
+				// no record at this path: try the next
+			}
+		}
+		throw new Error("PI_CTL_NAME must match " + NAME_PATTERN + " (or set CTX_ROLE, or record the role with ctl-session-dir.sh)");
+	};
+	const name = requireName(deriveRole(), "role");
 	const home = env.HOME;
 	if (!home && !env.PI_CTL_ROOT && !overrides.root) throw new Error("HOME is required when PI_CTL_ROOT is unset");
 	const rootInput = overrides.root ?? env.PI_CTL_ROOT ?? path.join(home, "controller", "pi-ctl");
