@@ -269,6 +269,28 @@ bad=$(grep '^== ' "$O" | grep -vE '^== .+ \[.+\] (\([0-9]+ B, cap [0-9]+ B\)|MIS
 [[ -s $ROOT/err ]] && fail "main wrote to stderr: $(cat "$ROOT/err")"
 
 # --- 2. topic roles --------------------------------------------------------------------------------
+# CTL-219: the STATE slice takes the SAME ownership-gated predicate as the HANDOVER slice
+# (read_topic's `base`). MEASURED 2026-12-25 on live `cmru`: `read_topic` used export-blind
+# `session_dir` for the STATE base, so a pi pane exporting an UNREGISTERED dir died to the role dir
+# instead of the registered row -- the SAME role served 144,558 B on a pi pane and 7,836 B on a
+# claude pane. Own fixtures only; cleared before section 2's assertions.
+mkdir -p "$STATE/sessions/core-reg" "$STATE/sessions/rogue"
+printf '## reg\nREGISTERED-CORE-STATE\n' > "$STATE/sessions/core-reg/STATE.md"
+printf '## rogue\nROGUE-EXPORT-STATE\n' > "$STATE/sessions/rogue/STATE.md"
+printf 'core\tcore-reg\n' > "$STATE/sessions/index.tsv"
+# (a) no export: the registered row is served.
+rr core
+contains "$O" 'REGISTERED-CORE-STATE' 'CTL-219: a role with a registered STATE row is served it'
+# (b) an UNREGISTERED export carrying its own STATE.md is REFUSED (the CTL-219 defect).
+CTL_SESSION_DIR="$STATE/sessions/rogue" rr core
+contains "$O" 'REGISTERED-CORE-STATE' 'CTL-219: an unregistered export does not shadow the registered row'
+not_contains "$O" 'ROGUE-EXPORT-STATE' 'CTL-219: an unregistered export STATE is never served (ownership by registration)'
+# (c) a REGISTERED export IS served (the gate admits the role's own row, not just the index).
+CTL_SESSION_DIR="$STATE/sessions/core-reg" rr core
+contains "$O" 'REGISTERED-CORE-STATE' 'CTL-219: a REGISTERED export is served (its own row is admitted)'
+rm -rf -- "$STATE/sessions/core-reg" "$STATE/sessions/rogue"
+rm -f "$STATE/sessions/index.tsv"
+
 rr platform
 [[ $RC == 0 ]] || fail "platform exited $RC"
 contains "$O" 'STATE-PLATFORM-MARKER' 'platform: STATE.md'
@@ -586,6 +608,20 @@ contains "$O" 'commit-subject-10' 'main: the git slice is still printed when the
 mkdir -p "$EMPTY/main"; printf 'no block here\n' > "$EMPTY/main/HANDOFF.md"
 env RESUME_READ_STATE="$EMPTY" RESUME_READ_REPO="$ROOT/repo" bash "$SCRIPT" main > "$O" 2> "$ROOT/err"
 contains "$O" "no '## RESUME HERE #N' heading)] MISSING ==" 'a HANDOFF.md without a RESUME block says so'
+# CTL-221: an `RESUME_HANDOFF_DIR` naming a dir with NO `HANDOFF.md` must FALL THROUGH to the role's
+# own handover, not be served blindly as a MISSING header. claude (ctx-hooks.py:791), pi (core.mjs:
+# 2076) and the writer (ctl-compact.handoff_base) all SKIP a non-file override; only the reader served
+# it unconditionally. MEASURED: `RESUME_HANDOFF_DIR=/tmp/empty` + a role with a real HANDOFF served
+# `/tmp/empty/HANDOFF.md` -> MISSING, while all three other consumers named the real file.
+emptyover=$(mktemp -d)
+rr core RESUME_HANDOFF_DIR="$emptyover"
+contains "$O" "$STATE/core/HANDOFF.md" 'CTL-221: an override with no HANDOFF.md falls through to the role handover'
+not_contains "$O" "$emptyover/HANDOFF.md" 'CTL-221: an override dir with no HANDOFF.md is not served as MISSING'
+# ... and an override that DOES hold a HANDOFF.md is still served (the override is not disabled).
+mkdir -p "$emptyover"; printf '## RESUME HERE #3\nOVERRIDE-HANDOVER-MARKER\n' > "$emptyover/HANDOFF.md"
+rr core RESUME_HANDOFF_DIR="$emptyover"
+contains "$O" 'OVERRIDE-HANDOVER-MARKER' 'CTL-221: an override holding a HANDOFF.md IS served'
+rm -rf -- "$emptyover"
 
 # --- 4. caps and the truncation marker --------------------------------------------------------------
 { printf 'HEADPART-'; printf 'x%.0s' $(seq 1 150); printf '_TAILPART\n'; } > "$STATE/main/PRIME.md"

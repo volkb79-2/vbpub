@@ -371,5 +371,32 @@ else
 fi
 rm -rf -- "$R" 2>/dev/null
 
+# CTL-220: RESUME_HANDOFF_DIR is the EXPLICIT view override the reader applies FIRST (resume-read.sh
+# :210) and the old `handoff_base_for` honoured before the rows -- but CTL-215's shared
+# `handoff_base(honour_exports=True)` initially handled CTL_SESSION_DIR/RESUME_SESSION_DIR and
+# DROPPED the RESUME_HANDOFF_DIR arm, so the report regressed to the row while the reader served the
+# override. This arm asserts the report names the override, proving the arm is back.
+R=$(root)
+mkdir -p "$R/ovrole" "$R/sessions/ovrow" "$R/overdir"
+printf 'state\n' > "$R/ovrole/STATE.md"
+printf '## RESUME HERE #2\nROW-HANDOVER\n' > "$R/sessions/ovrow/HANDOFF.md"
+printf '## RESUME HERE #9\nOVERRIDE-HANDOVER\n' > "$R/overdir/HANDOFF.md"
+printf 'ovrole\tovrow\n' > "$R/sessions/index.tsv"
+out=$(env -u CTX_ROLE -u PI_CTL_NAME -u CTL_SESSION_DIR RESUME_HANDOFF_DIR="$R/overdir" python3 "$UNDER_TEST" --state-dir "$R" --role ovrole 2>&1)
+if contains "$out" "$R/overdir/HANDOFF.md"; then
+  ok "CTL-220: the report honours RESUME_HANDOFF_DIR (the explicit override the reader serves)"
+else
+  no "CTL-220: the report ignored RESUME_HANDOFF_DIR and named the row, not the reader's override: $out"
+fi
+# ... and an override naming a dir with NO HANDOFF.md falls through to the row (existence-gated).
+mkdir -p "$R/emptyov"
+out=$(env -u CTX_ROLE -u PI_CTL_NAME -u CTL_SESSION_DIR RESUME_HANDOFF_DIR="$R/emptyov" python3 "$UNDER_TEST" --state-dir "$R" --role ovrole 2>&1)
+if contains "$out" "$R/sessions/ovrow/HANDOFF.md" && ! contains "$out" "$R/emptyov/HANDOFF.md"; then
+  ok "CTL-220: a non-file override falls through to the row (existence-gated, as claude+pi+reader)"
+else
+  no "CTL-220: a non-file override was not skipped: $out"
+fi
+rm -rf -- "$R" 2>/dev/null
+
 printf 'ctl-session: %d PASS, %d FAIL\n' "$pass" "$fail"
 [[ $fail -eq 0 ]]

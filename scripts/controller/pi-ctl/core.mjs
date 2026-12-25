@@ -2064,11 +2064,14 @@ export function createController(pi, injected = {}, overrides = {}) {
 			}
 			return false;
 		};
-		// RESUME_HANDOFF_DIR is an EXPLICIT, UNCHECKED override -- a caller naming the file it wants read
+		// RESUME_HANDOFF_DIR is an EXPLICIT override -- a caller naming the file it wants read
 		// must not be second-guessed (CTL-210). claude's `resolve_handoff` (`ctx-hooks.py:790`) and the
 		// reader (`resume-read.sh:210`) both honour it FIRST; pi had no equivalent, so a caller who wanted
 		// pi to read a specific handover for a one-off inspection could not do it on pi at all -- a clause
 		// (ii) asymmetry (which harness runs decides whether the override works). Same contract, both sides.
+		// It is EXISTENCE-GATED (CTL-221), as claude now is: an override naming a dir with no HANDOFF.md
+		// falls through to the role row, so all four consumers (this, claude, the reader, the writer)
+		// agree that an override selects a handover only when a handover is there.
 		const explicitHdir = env.RESUME_HANDOFF_DIR;
 		if (typeof explicitHdir === "string" && explicitHdir.length > 0) {
 			const explicit = pathModule.join(explicitHdir, "HANDOFF.md");
