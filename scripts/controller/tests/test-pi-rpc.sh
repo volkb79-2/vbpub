@@ -120,7 +120,7 @@ git -C "$WORKTREE" add task.txt
 git -C "$WORKTREE" commit -qm task
 cat > "$CONTROLLER_ROOT/controller.local.env" <<'ENV'
 PI_ROUTE="deepseek-pi-volker"
-PI_MODEL="deepseek-v4.1-flash-eco"
+PI_MODEL="deepseek-v4.1-flash-eco-1214"
 PI_THINKING="high"
 ENV
 cat > "$HOME_ROOT/.env.ai" <<'ENV'
@@ -170,7 +170,7 @@ reply() { # id command success [raw json fields]
 }
 state_data() {
   local extra=${1-}
-  printf '{"sessionId":"%s","isStreaming":true,"isCompacting":false,"messageCount":3,"pendingMessageCount":0,"thinkingLevel":"high","sessionFile":"/fake/session.jsonl","model":{"provider":"opendesign_volker","id":"deepseek-v4.1-flash-eco"%s}}' "$session_id" "$extra"
+  printf '{"sessionId":"%s","isStreaming":true,"isCompacting":false,"messageCount":3,"pendingMessageCount":0,"thinkingLevel":"high","sessionFile":"/fake/session.jsonl","model":{"provider":"opendesign_volker","id":"deepseek-v4.1-flash-eco-1214"%s}}' "$session_id" "$extra"
 }
 stats_data() {
   printf '{"sessionId":"%s","sessionFile":"/fake/session.jsonl","userMessages":1,"assistantMessages":1,"toolCalls":2,"totalMessages":4,"tokens":{"total":7},"contextUsage":{"tokens":1234,"contextWindow":200000,"percent":1}}' "$session_id"
@@ -713,7 +713,7 @@ wait_bg "$run" 0
 argv_elements
 assert_rpc_base 'implementer success'
 assert_implementer_extensions 'implementer success'
-argv_has_pair --model 'opendesign_volker/deepseek-v4.1-flash-eco' 'implementer success: the model is not selected'
+argv_has_pair --model 'opendesign_volker/deepseek-v4.1-flash-eco-1214' 'implementer success: the model is not selected'
 argv_has_pair --thinking high 'implementer success: the thinking level is not selected'
 for element in "${ARGV[@]}"; do
   [[ $element != *'pi-rpc-driver.py'* ]] || fail 'implementer success: the driver reached pi as an argv element'

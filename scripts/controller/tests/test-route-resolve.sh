@@ -83,7 +83,7 @@ PY
 }
 
 # One route row whose account is selected by a key_var (the opendesign shape).
-ROUTE_KEYVAR='{"id":"od-eco","provider":"opendesign","account":"volker","model":"deepseek-v4.1-flash-eco","effort":{"value":"high","stated_by":"route"},"harnesses":["pi"]}'
+ROUTE_KEYVAR='{"id":"od-eco","provider":"opendesign","account":"volker","model":"deepseek-v4.1-flash-eco-1214","effort":{"value":"high","stated_by":"route"},"harnesses":["pi"]}'
 PROVIDER_KEYVAR='{"id":"opendesign","kind":"openai-compatible","api_dialect":"openai-compatible","base_url":"https://amr-link.open-design.ai/v1","accounts":[{"id":"volker","auth_home":null,"key_var":"OPENDESIGN_API_KEY_VOLKER","env_file":"~/.env.ai"}],"documented_default_effort":{"value":"xhigh","inherited":false}}'
 # One route row whose account is selected by an agent directory (the subscription shape).
 ROUTE_AUTHHOME='{"id":"impl-github2-luna","provider":"openai-codex","account":"github2","model":"gpt-6-luna","effort":{"value":"xhigh","stated_by":"route"},"harnesses":["pi"]}'
@@ -109,14 +109,14 @@ doc = json.load(open(sys.argv[1], encoding="utf-8"))
 assert doc["route"] == "od-eco", doc
 assert doc["provider"] == "opendesign_volker", doc
 assert doc["account"] == "volker", doc
-assert doc["model"] == "deepseek-v4.1-flash-eco", doc
+assert doc["model"] == "deepseek-v4.1-flash-eco-1214", doc
 assert doc["effort"] == "high" and doc["thinking"] == "high", doc
 assert doc["harness"] == "pi", doc
 assert doc["quit_verb"] == "/quit", doc
 PY
 # The id is resolved BY ID through the loader, and legality is asked of the TRANSLATED token.
 grep -qF -- 'routes --json --route od-eco' "$CALLS" || { cat "$CALLS" >&2; fail 'the registry was not asked for this route id'; }
-grep -qF -- '--provider opendesign_volker --model deepseek-v4.1-flash-eco --effort high' "$CALLS" \
+grep -qF -- '--provider opendesign_volker --model deepseek-v4.1-flash-eco-1214 --effort high' "$CALLS" \
   || { cat "$CALLS" >&2; fail 'preflight was not asked about the translated tuple'; }
 # ... and it is a TRANSLATOR: no pane-touching program ran.
 ! grep -q 'tmux\|send-keys\|RELAUNCH' "$CALLS" || { cat "$CALLS" >&2; fail 'the resolver touched a pane'; }
@@ -147,7 +147,7 @@ rc=0; run_resolve impl-github2-luna > /dev/null || rc=$?
 grep -qF 'relative/.pi-codex-github2' "$ROOT/stderr" || { cat "$ROOT/stderr" >&2; fail 'the relative-dir refusal did not name the path'; }
 
 # 3. A route that does not admit pi is refused with 4 rather than handed to pi's launcher.
-write_routes '{"id":"claude-route","provider":"opendesign","account":"volker","model":"deepseek-v4.1-flash-eco","effort":{"value":"high","stated_by":"route"},"harnesses":["claude"]}'
+write_routes '{"id":"claude-route","provider":"opendesign","account":"volker","model":"deepseek-v4.1-flash-eco-1214","effort":{"value":"high","stated_by":"route"},"harnesses":["claude"]}'
 write_providers "$PROVIDER_KEYVAR"
 rc=0; run_resolve claude-route > /dev/null || rc=$?
 (( rc == 4 )) || { cat "$ROOT/stderr" >&2; fail "a non-pi route must refuse with 4, got $rc"; }

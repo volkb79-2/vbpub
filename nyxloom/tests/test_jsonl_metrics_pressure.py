@@ -69,7 +69,7 @@ def _call(tokens: int, *, output: int = 100, uid: str = "") -> dict:
         "timestamp": "2026-12-15T10:00:00.000Z",
         "message": {
             "id": f"msg-{tokens}-{output}-{uid}",
-            "model": "deepseek-v4.1-flash-eco",
+            "model": "deepseek-v4.1-flash-eco-1214",
             "usage": {
                 "input_tokens": 0,
                 "cache_read_input_tokens": tokens,
@@ -84,7 +84,7 @@ def test_a_record_with_no_usage_key_survives(metrics, tmp_path):
     """A different shape the tool also meets: an assistant record with no usage
     object at all. It contributes no fill and must not raise."""
     bare = {"type": "assistant", "timestamp": "2026-12-15T10:00:00.000Z",
-            "message": {"id": "msg-bare", "model": "deepseek-v4.1-flash-eco"}}
+            "message": {"id": "msg-bare", "model": "deepseek-v4.1-flash-eco-1214"}}
     tri = _write_jsonl(tmp_path / "s.jsonl", [_call(60000, uid="a"), bare])
     calls = metrics.load_calls(tri)
     assert [c.context for c in calls] == [60000]
@@ -130,10 +130,10 @@ def test_a_real_figure_is_returned_with_its_source(metrics, tmp_path):
     recorded when it was read."""
     home = tmp_path / "home"
     _settings(home, ".claude/settings.json",
-              {"modelSettings": {"deepseek-v4.1-flash-eco": {"autoCompactWindow": 300000}}})
-    window, source = metrics.window_for_model("deepseek-v4.1-flash-eco", home=home)
+              {"modelSettings": {"deepseek-v4.1-flash-eco-1214": {"autoCompactWindow": 300000}}})
+    window, source = metrics.window_for_model("deepseek-v4.1-flash-eco-1214", home=home)
     assert window == 300000
-    assert source.endswith(":modelSettings.deepseek-v4.1-flash-eco.autoCompactWindow")
+    assert source.endswith(":modelSettings.deepseek-v4.1-flash-eco-1214.autoCompactWindow")
     assert str(home) in source
 
 
@@ -144,10 +144,10 @@ def test_the_model_entry_wins_over_the_top_level(metrics, tmp_path):
     home = tmp_path / "home"
     _settings(home, ".claude/settings.json",
               {"autoCompactWindow": 800000,
-               "modelSettings": {"deepseek-v4.1-flash-eco": {"autoCompactWindow": 300000}}})
-    assert metrics.window_for_model("deepseek-v4.1-flash-eco", home=home) == (
+               "modelSettings": {"deepseek-v4.1-flash-eco-1214": {"autoCompactWindow": 300000}}})
+    assert metrics.window_for_model("deepseek-v4.1-flash-eco-1214", home=home) == (
         300000, f"{home}/.claude/settings.json:"
-                "modelSettings.deepseek-v4.1-flash-eco.autoCompactWindow")
+                "modelSettings.deepseek-v4.1-flash-eco-1214.autoCompactWindow")
 
 
 def test_written_model_name_beats_its_stripped_aliases(metrics, tmp_path):
@@ -178,9 +178,9 @@ def test_two_settings_files_that_disagree_report_unknown_not_the_first(metrics, 
     second = tmp_path / "claude-od.json"
     first.write_text(json.dumps({"autoCompactWindow": 800000}), encoding="utf-8")
     second.write_text(json.dumps({
-        "modelSettings": {"deepseek-v4.1-flash-eco": {"autoCompactWindow": 300000}},
+        "modelSettings": {"deepseek-v4.1-flash-eco-1214": {"autoCompactWindow": 300000}},
     }), encoding="utf-8")
-    window, source = metrics.window_for_model("deepseek-v4.1-flash-eco",
+    window, source = metrics.window_for_model("deepseek-v4.1-flash-eco-1214",
                                               settings_paths=[first, second])
     assert window is None
     assert "settings disagree" in source
@@ -245,9 +245,9 @@ def test_an_all_auto_settings_file_reports_unknown_not_a_default(metrics, tmp_pa
     home = tmp_path / "home"
     _settings(home, ".claude/settings.json",
               {"autoCompactWindow": 800000,
-               "modelSettings": {"deepseek-v4.1-flash-eco": {"autoCompactWindow": "auto"}}})
+               "modelSettings": {"deepseek-v4.1-flash-eco-1214": {"autoCompactWindow": "auto"}}})
     _settings(home, ".config/claude-od/settings.json", {"autoCompactWindow": 300000})
-    assert metrics.window_for_model("deepseek-v4.1-flash-eco", home=home) == (None, "unknown")
+    assert metrics.window_for_model("deepseek-v4.1-flash-eco-1214", home=home) == (None, "unknown")
 
 
 def test_non_object_settings_and_non_object_model_entry_are_skipped(metrics, tmp_path):
@@ -255,9 +255,9 @@ def test_non_object_settings_and_non_object_model_entry_are_skipped(metrics, tmp
     non_object = _settings(home, "list.json", ["not", "an", "object"])
     malformed_entry = _settings(home, "fallback.json", {
         "autoCompactWindow": 240000,
-        "modelSettings": {"deepseek-v4.1-flash-eco": "not-an-object"},
+        "modelSettings": {"deepseek-v4.1-flash-eco-1214": "not-an-object"},
     })
-    assert metrics.window_for_model("deepseek-v4.1-flash-eco",
+    assert metrics.window_for_model("deepseek-v4.1-flash-eco-1214",
                                     settings_paths=[non_object, malformed_entry]) == (
         240000, f"{malformed_entry}:autoCompactWindow")
     # A MISSING MODEL is not grounds for a top-level figure (series review finding
@@ -285,11 +285,11 @@ def test_an_absent_or_malformed_file_is_searched_past_not_raised(metrics, tmp_pa
     (home / ".claude").mkdir(parents=True)
     (home / ".claude/settings.json").write_text("{not json", encoding="utf-8")
     _settings(home, ".config/claude-od/settings.json", {"autoCompactWindow": 328000})
-    assert metrics.window_for_model("deepseek-v4.1-flash-eco", home=home) == (
+    assert metrics.window_for_model("deepseek-v4.1-flash-eco-1214", home=home) == (
         328000, f"{home}/.config/claude-od/settings.json:autoCompactWindow")
     utf8_bad = home / "utf8-bad.json"
     utf8_bad.write_bytes(b"\xff")
-    assert metrics.window_for_model("deepseek-v4.1-flash-eco",
+    assert metrics.window_for_model("deepseek-v4.1-flash-eco-1214",
                                     settings_paths=[utf8_bad,
                                                     home / ".config/claude-od/settings.json"]) == (
         328000, f"{home}/.config/claude-od/settings.json:autoCompactWindow")
@@ -298,7 +298,7 @@ def test_an_absent_or_malformed_file_is_searched_past_not_raised(metrics, tmp_pa
 def test_no_settings_file_at_all_is_unknown(metrics, tmp_path):
     home = tmp_path / "empty"
     home.mkdir()
-    assert metrics.window_for_model("deepseek-v4.1-flash-eco", home=home) == (None, "unknown")
+    assert metrics.window_for_model("deepseek-v4.1-flash-eco-1214", home=home) == (None, "unknown")
 
 
 # ---------------------------------------------------------------------------
@@ -314,7 +314,7 @@ def test_a_fill_without_a_window_has_no_percentage(metrics, tmp_path, monkeypatc
     settings = tmp_path / "settings.json"
     settings.write_text(json.dumps({
         "autoCompactWindow": 800000,
-        "modelSettings": {"deepseek-v4.1-flash-eco": {"autoCompactWindow": "auto"}},
+        "modelSettings": {"deepseek-v4.1-flash-eco-1214": {"autoCompactWindow": "auto"}},
     }), encoding="utf-8")
     out = _run_cli(metrics, monkeypatch, capsys,
                    "pressure", "--settings", str(settings), str(tri))
@@ -394,7 +394,7 @@ def test_the_percentage_is_the_numerator_over_the_model_window(
     home = tmp_path / "home"
     _settings(home, ".claude/settings.json",
               {"autoCompactWindow": 800000,
-               "modelSettings": {"deepseek-v4.1-flash-eco": {"autoCompactWindow": 300000}}})
+               "modelSettings": {"deepseek-v4.1-flash-eco-1214": {"autoCompactWindow": 300000}}})
     tri = _write_jsonl(tmp_path / "s.jsonl", [_call(20000), _call(75000)])
     out = _run_cli(metrics, monkeypatch, capsys,
                    "pressure", "--settings", str(home / ".claude/settings.json"), str(tri))
@@ -407,7 +407,7 @@ def test_json_carries_the_same_facts(metrics, tmp_path, monkeypatch, capsys):
     auto = tmp_path / "auto.json"
     auto.write_text(json.dumps({
         "autoCompactWindow": 800000,
-        "modelSettings": {"deepseek-v4.1-flash-eco": {"autoCompactWindow": "auto"}},
+        "modelSettings": {"deepseek-v4.1-flash-eco-1214": {"autoCompactWindow": "auto"}},
     }), encoding="utf-8")
     out = _run_cli(metrics, monkeypatch, capsys,
                    "pressure", "--json", "--settings", str(auto), str(tri))
@@ -631,7 +631,7 @@ def test_the_transcript_model_is_read_from_its_records(metrics, tmp_path):
     records alone finds no model, and the lookup then silently falls through to
     the TOP-LEVEL window -- a different denominator rather than an unknown one."""
     tri = _write_jsonl(tmp_path / "s.jsonl", [_call(10000), _call(20000)])
-    assert metrics._transcript_model(tri) == "deepseek-v4.1-flash-eco"
+    assert metrics._transcript_model(tri) == "deepseek-v4.1-flash-eco-1214"
     no_usage_record = {
         "type": "assistant", "timestamp": "2026-12-15T10:00:00.000Z",
         "message": {"id": "no-usage", "model": "not-a-usage-model"},

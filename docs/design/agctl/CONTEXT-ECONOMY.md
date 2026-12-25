@@ -266,9 +266,9 @@ Not covered: Agent-tool subagents (no pane) and pi/Codex panes (open questions i
 ## 3. pi and Codex in the controller role (E)
 
 Both run DeepSeek here [measured: local config]:
-- pi uses the `opendesign_*` providers: `deepseek-v4.1-flash` and `-eco`, context window 328,000, max output 128,000,
+- pi uses the `opendesign_*` providers: `deepseek-v4.1-flash` and `-eco-1214`, context window 328,000, max output 128,000,
   no `promptCache` declared (`~/.pi/agent/models.json`).
-- Codex uses the `~/.codex-opendesign-*` profiles: `deepseek-v4.1-flash-eco`, catalog `context_window` 328,000 and
+- Codex uses the `~/.codex-opendesign-*` profiles: `deepseek-v4.1-flash-eco-1214`, catalog `context_window` 328,000 and
   `effective_context_window_percent` 95 = 311.6k. The openrouter profile is a second route.
 - The 300k force point is 91% of a 328k window, so the policy sits just below the harness's own auto-compaction
   (open question 1).

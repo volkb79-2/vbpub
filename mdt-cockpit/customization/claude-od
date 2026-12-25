@@ -38,7 +38,7 @@ THE MODEL IS A REAL ID, NOT A TIER
   The settings file pins ANTHROPIC_MODEL to the route's own id, so the id a session RUNS and
   the id it PRINTS are the same one. The Anthropic tier words are retired and REFUSED on
   --model, because on this route they would reach the gateway as Anthropic ids it does not
-  serve. Ids: deepseek-v4.1-flash-eco (default), deepseek-v4.1-flash, deepseek-v4-pro,
+  serve. Ids: deepseek-v4.1-flash-eco-1214 (default), deepseek-v4.1-flash, deepseek-v4-pro,
   deepseek-v4-flash.
 
 GOOD TO KNOW
@@ -109,7 +109,7 @@ case $tier_word in
   sonnet*|opus*|haiku*)
     printf 'claude-od: refusing --model %q\n' "$tier_word" >&2
     printf 'claude-od: the tier aliases are retired; this route takes a real model id\n' >&2
-    printf 'claude-od: (deepseek-v4.1-flash-eco, deepseek-v4.1-flash, deepseek-v4-pro, deepseek-v4-flash)\n' >&2
+    printf 'claude-od: (deepseek-v4.1-flash-eco-1214, deepseek-v4.1-flash, deepseek-v4-pro, deepseek-v4-flash)\n' >&2
     printf 'claude-od: a tier word reaches the gateway as an Anthropic id it does not serve\n' >&2
     exit 2
     ;;
@@ -193,7 +193,7 @@ READMODEL
     printf 'claude-od: no model is pinned\n' >&2
     printf 'claude-od: %s has no env.ANTHROPIC_MODEL and the environment sets none\n' "$settings" >&2
     printf 'claude-od: pin a real route id (the tier aliases are retired)\n' >&2
-    printf 'claude-od: (deepseek-v4.1-flash-eco, deepseek-v4.1-flash, deepseek-v4-pro, deepseek-v4-flash)\n' >&2
+    printf 'claude-od: (deepseek-v4.1-flash-eco-1214, deepseek-v4.1-flash, deepseek-v4-pro, deepseek-v4-flash)\n' >&2
     exit 2
   fi
 fi
