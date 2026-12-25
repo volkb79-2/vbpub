@@ -183,6 +183,12 @@ def handoff_base_for(root: Path, role: str, base: Path) -> Path:
     an explicit `RESUME_HANDOFF_DIR` that holds a HANDOFF.md, else the role's first registered index row
     that holds one, else `<root>/<role>` (or `base`'s own dir when `base` is already that role dir and
     holds the file).
+
+    SUPERSEDED (CTL-215, goal clause iii): this was the THIRD copy of the reader's `handoff_base` rule.
+    `geometry()` now takes `ctl-compact.handoff_base` -- the ONE function the WRITE side also uses, so
+    there is a single source, and its override arms (`RESUME_HANDOFF_DIR`, the ownership-gated exports)
+    are the reader's own rather than this simplified mirror of just the index-row half. Kept for callers
+    that import it by name; anything new should call `shared_module().handoff_base(root, role, honour_exports=True)`.
     """
     explicit = (os.environ.get("RESUME_HANDOFF_DIR") or "").strip()
     if explicit:
@@ -237,7 +243,7 @@ def geometry(root: Path, role: str, session: str) -> dict[str, object]:
                 owns = False
             if owns:
                 base, source = candidate, "CTL_SESSION_DIR (registered for this role)"
-    handoff_base = handoff_base_for(root, role, base)
+    handoff_base, handoff_base_source = compact.handoff_base(root, role, honour_exports=True)
     plan = plan_path(root, role)
     # ONE PRIME RULE FOR EVERY ROLE, `main` INCLUDED (CTL-188). The reader serves
     # `<root>/<role>/PRIME.md` and falls back to `$state/$PROGRAM/PRIME-<role>.md`; it NEVER serves a
