@@ -288,6 +288,15 @@ test("pi DERIVES a role from the recorded <session>/role like claude's resolve_p
 	const ctxC = caseFor({ PI_CTL_NAME: "", CTX_ROLE: "ctx-role", CTL_SESSION_DIR: recordedDir });
 	assert.ok(fs.existsSync(path.join(ctxC.root, "inbox", "ctx-role")),
 		"CTX_ROLE must win, exactly as claude's resolve_plan_role orders its carriers");
+	// (d) CTL-213: PLAN_MAIN_NAMES. claude's `resolve_plan_role` (ctx-hooks.py:617) resolves BOTH
+	// `vbpub-main-controller` carriers (CTX_ROLE and PI_CTL_NAME) to `main` BEFORE the generic `vbpub-`
+	// strip; pi only stripped, giving `main-controller` -- a role that does not exist. Same carrier, two
+	// roles, by harness. Assert both carriers derive `main` (observable as main's inbox dir).
+	for (const carrier of ["CTX_ROLE", "PI_CTL_NAME"]) {
+		const mc = caseFor({ PI_CTL_NAME: "", CTX_ROLE: "", [carrier]: "vbpub-main-controller" });
+		assert.ok(fs.existsSync(path.join(mc.root, "inbox", "main")),
+			`the ${carrier} carrier "vbpub-main-controller" must derive role 'main' as claude does (CTL-213)`);
+	}
 	// (c) NO carrier at all still REFUSES (absent is not a guessed role, CTL-163) -- the guard is not
 	// weakened by the derivation chain. Built BY HAND so setup interpolation is not a factor.
 	const cf = fixture();
@@ -433,6 +442,29 @@ test("pi's handoverPointer resolves BY ROLE like claude's resolve_handoff -- a h
 		assert.ok(inPi && inClaude,
 			`the prose-leg sentence must be IDENTICAL on both harnesses (CTL-211): "${sentence}" -- pi=${inPi} claude=${inClaude}`);
 	}
+	// (h) CTL-214 -- pi's START block must name the NEWEST READBACK when the marker exists, exactly
+	// as claude's SessionStart does. Before this, a controller compacted on claude and resumed on pi
+	// was never pointed at the readback that already exists (clause ii "resumed on a different harness
+	// loses nothing"). pi reads claude's SAME marker `<state>/hooks/readback-state-<sid>.json`.
+	const rbState = path.join(temp, "rbstate");
+	fs.mkdirSync(path.join(rbState, "rbrole"), { recursive: true });
+	fs.mkdirSync(path.join(rbState, "hooks"), { recursive: true });
+	fs.writeFileSync(path.join(rbState, "rbrole", "STATE.md"), "s\n");
+	const rbFile = path.join(rbState, "readback-eq-1.md");
+	fs.writeFileSync(rbFile, "# readback body\n");
+	fs.writeFileSync(path.join(rbState, "hooks", "readback-state-equ-sid.json"),
+		JSON.stringify({ ok: true, path: rbFile, marker: "EQM" }));
+	const rbBlock = await (async () => {
+		const handlers = new Map();
+		const pi = { on(e, fn) { handlers.set(e, fn); }, registerTool() {}, appendEntry() {}, sendMessage() {} };
+		createController(pi, { env: { PI_CTL_NAME: "rbrole", CTL_STATE_ROOT: rbState, CTL_SESSION_ID: "equ-sid", HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "", REPO_ROOT: repo }, cwd: repo, verifySessionLock: () => 12 }, { root: path.join(temp, "rbroot") });
+		const ctx = { sessionManager: { getEntries: () => [] }, getContextUsage: () => undefined };
+		await handlers.get("session_start")({ type: "session_start", reason: "startup" }, ctx);
+		const r = handlers.get("before_agent_start")({ messageType: "user", prompt: "go" }, ctx);
+		return Array.isArray(r?.message?.content) ? r.message.content.join("\n") : String(r?.message?.content ?? "");
+	})();
+	assert.ok(rbBlock.includes("NEWEST READBACK") && rbBlock.includes(rbFile),
+		`pi's start block must name the newest readback as claude's does (CTL-214): got ${rbBlock.includes("NEWEST READBACK") ? "present-but-wrong-path" : "NO READBACK LINE"}`);
 	void piStart;
 });
 
