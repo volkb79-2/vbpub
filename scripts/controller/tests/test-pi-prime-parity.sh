@@ -105,8 +105,9 @@ script_dir, state = sys.argv[1], pathlib.Path(sys.argv[2]).resolve()
 spec = importlib.util.spec_from_file_location("ch", pathlib.Path(script_dir, "../hooks/ctx-hooks.py"))
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 args = argparse.Namespace(handoff_file=None)
-# claude's resolve_handoff with the session id threaded (the call site passes the hook's session_id)
-p = m.resolve_handoff(args, state, "regrole", "regdir")
+# claude's resolve_handoff, role-keyed (there is no session argument: a session id is not how a
+# role's handover is found -- CTL-200). The registered dir is resolved by ROLE.
+p = m.resolve_handoff(args, state, "regrole")
 print(p)
 PY
 ) || fail "resolve_handoff raised (got: $handoff_resolution)"
@@ -139,8 +140,10 @@ script_dir, state = sys.argv[1], pathlib.Path(sys.argv[2]).resolve()
 os.environ.pop("CTL_SESSION_DIR", None); os.environ.pop("RESUME_SESSION_DIR", None)
 spec = importlib.util.spec_from_file_location("ch", pathlib.Path(script_dir, "../hooks/ctx-hooks.py"))
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-# a session id that does NOT equal the registered dir name -- a harness switch
-print(m.resolve_handoff(argparse.Namespace(handoff_file=None), state, "regrole", "11111111-2222-3333-4444-555555555555"))
+# A HARNESS SWITCH resumes the role on a session id that does NOT equal the registered dir name. With
+# the resolver keyed by ROLE there is no session argument at all, so a plain role-only call IS the
+# harness-neutral path, and it must still land on the registered dir (never `<state>/regrole`).
+print(m.resolve_handoff(argparse.Namespace(handoff_file=None), state, "regrole"))
 PY
 ) || fail "resolve_handoff (harness switch) raised"
 [[ "$switched" == "$HSTATE/sessions/regdir/HANDOFF.md" ]] \
