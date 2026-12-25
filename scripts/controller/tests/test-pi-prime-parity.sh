@@ -158,6 +158,66 @@ reader_out=$(env CTL_SESSION_DIR="$HSTATE/sessions/emptydir" RESUME_READ_STATE="
 echo "$reader_out" | grep -qF "$HSTATE/sessions/regdir/HANDOFF.md" \
   || fail "the READER must name the registered session HANDOFF for regrole with an empty export (CTL-205); got: $(echo "$reader_out" | grep -E 'HANDOFF.md|MISSING' | head -1)"
 
-echo "PASS pi prime parity (own PRIME wins | no PROGRAM default | both launchers identical | explicit | refusal | handover by role + harness switch | reader agrees)"
+# 6b. CTL-206: A FOREIGN, UNREGISTERED likely-role export must NEVER supply this role's handover. The
+# launcher exports CTL_SESSION_DIR on EVERY pane, so a stale/misdirected export that happens to hold a
+# HANDOFF.md (another role's) must not be served as regrole's. Ownership (an index row, or a `<dir>/role`
+# marker naming the role) is the guard. This arm FAILS on the old code, which trusted the export on
+# is_file() alone -- MEASURED: it served the foreign dir. All THREE consumers must ignore it.
+mkdir -p "$HSTATE/sessions/foreignh"
+printf '## RESUME HERE #9\nFOREIGN-HANDOVER-MARKER\n' > "$HSTATE/sessions/foreignh/HANDOFF.md"
+printf 'otherro\tforeignh\n' > "$HSTATE/sessions/index.tsv"
+foreign_claude=$(python3 -I - "$SCRIPT_DIR" "$HSTATE" <<'PY'
+import sys, importlib.util, argparse, pathlib, os
+script_dir, state = sys.argv[1], pathlib.Path(sys.argv[2]).resolve()
+os.environ["CTL_SESSION_DIR"] = str(state / "sessions" / "foreignh")
+spec = importlib.util.spec_from_file_location("ch", pathlib.Path(script_dir, "../hooks/ctx-hooks.py"))
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+print(m.resolve_handoff(argparse.Namespace(handoff_file=None), state, "regrole"))
+PY
+) || fail "resolve_handoff (foreign export) raised"
+[[ "$foreign_claude" != "$HSTATE/sessions/foreignh/HANDOFF.md" ]] \
+  || fail "claude resolve_handoff must NOT trust a foreign unregistered CTL_SESSION_DIR (CTL-206); got: $foreign_claude"
+foreign_reader=$(env CTL_SESSION_DIR="$HSTATE/sessions/foreignh" RESUME_READ_STATE="$HSTATE" \
+  bash "$SCRIPT_DIR/../resume-read.sh" regrole 2>&1) || fail "resume-read (foreign export) exited nonzero"
+echo "$foreign_reader" | grep -qF 'FOREIGN-HANDOVER-MARKER' \
+  && fail "the READER must NOT serve a foreign unregistered dir's handover (CTL-206); got the marker"
+# pi's own arm for the foreign export lives in test-core.mjs (same predicate, fired through the real
+# session_start/before_agent_start seams); this arm pins the claude hook and the reader on ONE fixture.
+printf 'regrole\tregdir\n' > "$HSTATE/sessions/index.tsv"
+
+# 6c. CTL-207: a registered HANDOFF with NO '## RESUME HERE #N' block yet (written before the first
+# compaction) must resolve the SAME on claude, pi, and the reader -- the divergence was in WHICH FILE
+# is named, not in whether its contents can be sliced. The old pi gate (`numbers.length === 0 ->
+# continue`) SKIPPED a blockless file and named `<role>/HANDOFF.md` instead, while claude returned the
+# session file -- two files, one role+state. Now all three agree the file is the role's session
+# HANDOFF (presence, not block-validity); the READER further reports that it carries no block and
+# tells the controller to write one (its own long-standing contract, pinned at test-resume-read.sh:588),
+# which is correct. This arm fails if pi or claude falls back on a block-validity gate.
+mkdir -p "$HSTATE/sessions/noblock"
+printf 'NO-BLOCK-HANDOFF-MARKER (handover written, first block not yet compacted)\n' > "$HSTATE/sessions/noblock/HANDOFF.md"
+printf 'regrole\tnoblock\n' > "$HSTATE/sessions/index.tsv"
+noblock_claude=$(python3 -I - "$SCRIPT_DIR" "$HSTATE" <<'PY'
+import sys, importlib.util, argparse, pathlib, os
+script_dir, state = sys.argv[1], pathlib.Path(sys.argv[2]).resolve()
+os.environ.pop("CTL_SESSION_DIR", None); os.environ.pop("RESUME_SESSION_DIR", None)
+spec = importlib.util.spec_from_file_location("ch", pathlib.Path(script_dir, "../hooks/ctx-hooks.py"))
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+print(m.resolve_handoff(argparse.Namespace(handoff_file=None), state, "regrole"))
+PY
+) || fail "resolve_handoff (no-block HANDOFF) raised"
+[[ "$noblock_claude" == "$HSTATE/sessions/noblock/HANDOFF.md" ]] \
+  || fail "claude must resolve a registered HANDOFF by PRESENCE, not block-validity (CTL-207); got: $noblock_claude"
+noblock_reader=$(env -u CTL_SESSION_DIR RESUME_READ_STATE="$HSTATE" \
+  bash "$SCRIPT_DIR/../resume-read.sh" regrole 2>&1) || fail "resume-read (no-block HANDOFF) exited nonzero"
+# it must NAME the role's own session HANDOFF (not a different file), and say it has no block yet.
+echo "$noblock_reader" | grep -qF "$HSTATE/sessions/noblock/HANDOFF.md" \
+  || fail "the READER must name the role's registered blockless HANDOFF (CTL-207); got: $(echo "$noblock_reader" | grep -E 'HANDOFF.md|MISSING' | head -1)"
+echo "$noblock_reader" | grep -qF "no '## RESUME HERE #N' heading" \
+  || fail "the reader must say the blockless handover has no RESUME block (its write-one instruction); got: $(echo "$noblock_reader" | grep -E 'HANDOFF.md|MISSING' | head -1)"
+# pi: the SAME file must be the one named (the old gate skipped it and named the role path). Fired
+# through the real seams -- but pi's arm lives in test-core.mjs; this file pins claude + reader.
+printf 'regrole\tregdir\n' > "$HSTATE/sessions/index.tsv"
+
+echo "PASS pi prime parity (own PRIME wins | no PROGRAM default | both launchers identical | explicit | refusal | handover by role + harness switch | reader agrees | foreign export refused | no-block HANDOFF agrees)"
 
 

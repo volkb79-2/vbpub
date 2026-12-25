@@ -656,6 +656,57 @@ def resolve_repo_root(args: argparse.Namespace, state: Path | None) -> Path | No
     return None if state is None else state.parent
 
 
+def registered_session_dirs(state: Path, role: str) -> list[Path]:
+    """The session directories `sessions/index.tsv` REGISTERS for `role` (empty if none/unreadable).
+
+    `index.tsv` is `role<TAB>dir`, dir relative under `sessions/` or absolute. This is the ONE
+    reader of the ownership table: a registered dir belongs to its role by definition, which is
+    what makes a launcher export of a foreign dir (pi exports `CTL_SESSION_DIR` on EVERY pane)
+    unable to supply another role's material (the CTL-187 hazard, reopened as CTL-206).
+    """
+    registered: list[Path] = []
+    try:
+        lines = (state / "sessions" / "index.tsv").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return registered
+    for line in lines:
+        registered_role, sep, directory = line.partition("\t")
+        if not sep or registered_role.strip() != role or not directory.strip():
+            continue
+        candidate = Path(directory.strip())
+        if not candidate.is_absolute():
+            candidate = state / "sessions" / directory.strip()
+        registered.append(candidate)
+    return registered
+
+
+def dir_belongs_to_role(directory: Path, role: str, state: Path) -> bool:
+    """TRUE iff `directory` IS one of `role`'s registered `sessions/index.tsv` rows -- OWNERSHIP BY
+    REGISTRATION, never by a `<dir>/role` marker and never by an export.
+
+    The marker names a SESSION's recorded role, and pi's `recordRoleForSession()` writes it into
+    WHATEVER `CTL_SESSION_DIR` was exported. So a foreign or stale export gets THIS role's marker
+    stamped into it at session start, and a marker-based check then trusts the very directory it
+    must refuse (MEASURED 2026-12-25: the pi CTL-206 arm named the foreign dir until this marker
+    branch was removed). `sessions/index.tsv` is the authoritative ownership table -- CTL-187's
+    precedent, one dir belongs to a role only when the INDEX registers it -- so a launcher export
+    is honoured only when it IS this role's own row. Any other dir never supplies this role's
+    handover (CTL-206). Symlink aliases compare by `resolve()`.
+    """
+    try:
+        target = directory.resolve()
+    except OSError:
+        target = directory
+    for registered in registered_session_dirs(state, role):
+        try:
+            if registered.resolve() == target:
+                return True
+        except OSError:
+            if registered == target:
+                return True
+    return False
+
+
 def resolve_handoff(args: argparse.Namespace, state: Path | None, role: str | None = None,
                      session: str | None = None) -> Path | None:
     """The handover file THIS session is entitled to read (AGC-41).
@@ -713,28 +764,33 @@ def resolve_handoff(args: argparse.Namespace, state: Path | None, role: str | No
     # 2026-12-25: `resolve_handoff(role=assay, session=<a claude uuid>)` returned the absent
     # `<state>/assay/HANDOFF.md` although `sessions/<the registered dir>/HANDOFF.md` exists; the
     # recorded-id case returned the real file, so the SAME role+state resolved differently depending
-    # on which harness ran the last session. The `session` argument is NO LONGER used to select the
-    # file; it is kept in the signature because callers pass it and because a future rule may need
-    # it, but the selection is by ROLE (the writer's and reader's own key). A `CTL_SESSION_DIR`
-    # override wins first when the launcher exported one (the reader honours it before the index).
-    explicit_dir = os.environ.get("CTL_SESSION_DIR") or os.environ.get("RESUME_SESSION_DIR")
-    if explicit_dir and (Path(explicit_dir) / "HANDOFF.md").is_file():
-        return Path(explicit_dir) / "HANDOFF.md"
-    sd = None
-    try:
-        for line in (state / "sessions" / "index.tsv").read_text(encoding="utf-8").splitlines():
-            registered_role, sep, directory = line.partition("\t")
-            if not sep or registered_role != role or not directory:
-                continue
-            candidate = Path(directory)
-            if not candidate.is_absolute():
-                candidate = state / "sessions" / directory
-            sd = candidate
-            break
-    except OSError:
-        sd = None
-    if sd is not None and (sd / "HANDOFF.md").is_file():
-        return sd / "HANDOFF.md"
+    # on which harness ran the last session (CTL-200).
+    #
+    # ONE HANDOVER RULE, KEYED BY ROLE, WITH AN OWNERSHIP CHECK (CTL-200 + CTL-205 + CTL-206). A
+    # directory owns THIS role's handover iff (a) it BELONGS to this role -- it is one of the role's
+    # index rows, or its `<dir>/role` marker names the role -- AND (b) it HOLDS a HANDOFF.md. The
+    # ownership check is what makes the launcher's export safe: pi exports `CTL_SESSION_DIR` on EVERY
+    # pane, and the old code trusted it unconditionally, so a stale/misdirected export could supply
+    # ANOTHER role's handover (CTL-206, the CTL-187 class). `RESUME_HANDOFF_DIR` stays an explicit,
+    # UNCHECKED override -- a caller naming a file it wants read must not be second-guessed. `RESUME_SESSION_DIR`
+    # is a view-only override and is checked like any export. Presence (is_file), NOT a RESUME-block
+    # validity, selects the file -- so pi and claude agree even before the first block is written (CTL-207).
+    explicit_hdir = os.environ.get("RESUME_HANDOFF_DIR")
+    if explicit_hdir and (Path(explicit_hdir) / "HANDOFF.md").is_file():
+        return Path(explicit_hdir) / "HANDOFF.md"
+    candidates: list[Path] = []
+    exported = os.environ.get("CTL_SESSION_DIR")
+    if exported:
+        candidates.append(Path(exported))
+    view_dir = os.environ.get("RESUME_SESSION_DIR")
+    if view_dir:
+        candidates.append(Path(view_dir))
+    candidates.extend(registered_session_dirs(state, role))
+    for directory in candidates:
+        if not (directory / "HANDOFF.md").is_file():
+            continue
+        if dir_belongs_to_role(directory, role, state):
+            return directory / "HANDOFF.md"
     return state / role / "HANDOFF.md"
 
 

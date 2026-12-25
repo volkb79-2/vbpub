@@ -2004,44 +2004,80 @@ export function createController(pi, injected = {}, overrides = {}) {
 		const stateRoot = env.CTL_STATE_ROOT && env.CTL_STATE_ROOT.length > 0
 			? env.CTL_STATE_ROOT
 			: pathModule.join(env.REPO_ROOT || process.cwd(), ".controller-state");
-		const candidates = [];
-		const sessionDir = env.CTL_SESSION_DIR;
-		if (typeof sessionDir === "string" && sessionDir.length > 0 && pathModule.isAbsolute(sessionDir)) {
-			candidates.push(pathModule.join(sessionDir, "HANDOFF.md"));
-		}
-		// the role row in the index: role<TAB>dir, dir relative under sessions/ or absolute.
-		try {
-			const indexLines = fs.readFileSync(pathModule.join(stateRoot, "sessions", "index.tsv"), "utf8").split("\n");
-			for (const line of indexLines) {
+		// A directory owns THIS role's handover iff it BELONGS to this role -- it is one of the role's
+		// index rows, or its `<dir>/role` marker names the role -- AND it HOLDS a HANDOFF.md. The
+		// ownership check is what makes the launcher export safe: pi exports `CTL_SESSION_DIR` on
+		// EVERY pane, so a stale/misdirected export must not supply another role's handover (CTL-206).
+		// Presence (is_file), NOT a RESUME-block validity, selects the file, so pi and claude agree
+		// even before the first block is written (CTL-207).
+		const indexRows = () => {
+			const rows = [];
+			let lines;
+			try {
+				lines = fs.readFileSync(pathModule.join(stateRoot, "sessions", "index.tsv"), "utf8").split("\n");
+			} catch {
+				return rows;
+			}
+			for (const line of lines) {
 				const tab = line.indexOf("\t");
 				if (tab <= 0) continue;
 				const registered = line.slice(0, tab).trim();
 				const directory = line.slice(tab + 1).trim();
 				if (registered !== name || directory.length === 0) continue;
 				const dir = pathModule.isAbsolute(directory) ? directory : pathModule.join(stateRoot, "sessions", directory);
-				candidates.push(pathModule.join(dir, "HANDOFF.md"));
-				break;
+				rows.push(dir);
 			}
-		} catch {
-			// no index (or unreadable): the role path below is the only fallback
+			return rows;
+		};
+		const ownerOf = (dir) => {
+			// OWNERSHIP IS REGISTRATION, not a `<dir>/role` marker. The marker names a SESSION's recorded
+			// role, and `recordRoleForSession()` writes it into WHATEVER `CTL_SESSION_DIR` was exported --
+			// so a foreign/stale export gets this role's marker stamped into it at start, and a marker-based
+			// check then TRUSTS the very dir it must refuse (MEASURED: this exact arm named the foreign dir
+			// until the marker branch was removed). `sessions/index.tsv` is the authoritative ownership
+			// table (CTL-187's precedent: a dir belongs to a role only when the INDEX says so), so the
+			// export is honoured only when it IS one of this role's index rows.
+			let real = dir;
+			try { real = fs.realpathSync(dir); } catch { /* unreadable: compare lexical */ }
+			for (const registered of indexRows()) {
+				let realReg = registered;
+				try { realReg = fs.realpathSync(registered); } catch { /* lexical */ }
+				if (realReg === real) return true;
+			}
+			return false;
+		};
+		const candidates = [];
+		const sessionDir = env.CTL_SESSION_DIR;
+		if (typeof sessionDir === "string" && sessionDir.length > 0 && pathModule.isAbsolute(sessionDir)) {
+			candidates.push(sessionDir);
 		}
-		candidates.push(pathModule.join(stateRoot, name, "HANDOFF.md"));
-		for (const candidate of candidates) {
+		const viewDir = env.RESUME_SESSION_DIR;
+		if (typeof viewDir === "string" && viewDir.length > 0 && pathModule.isAbsolute(viewDir)) {
+			candidates.push(viewDir);
+		}
+		candidates.push(...indexRows());
+		candidates.push(pathModule.join(stateRoot, name));
+		for (const dir of candidates) {
+			const candidate = pathModule.join(dir, "HANDOFF.md");
 			let text;
 			try {
 				text = fs.readFileSync(candidate, "utf8");
 			} catch {
 				continue;
 			}
+			if (!ownerOf(dir)) continue;
 			const numbers = [...text.matchAll(/^## RESUME HERE #(\d+)/gm)].map((match) => Number(match[1]));
-			if (numbers.length === 0) continue;
-			const highest = Math.max(...numbers);
-			return `YOUR HANDOVER: ${candidate} -- newest block #${highest} of ${numbers.length}. Read it as your first file; ` +
+			const highest = numbers.length > 0 ? Math.max(...numbers) : 0;
+			const block = numbers.length > 0
+				? `newest block #${highest} of ${numbers.length}`
+				: "has no '## RESUME HERE #N' block yet -- read it whole, then write one";
+			return `YOUR HANDOVER: ${candidate} -- ${block}. Read it as your first file; ` +
 				"it is THIS role's, and another role's handover (including `main`'s) must never be substituted for it.";
 		}
-		return "NO HANDOVER YET for this role: no HANDOFF.md with a '## RESUME HERE #N' block was found. Read your " +
-			"STATE.md and your plan, then write one (`controller-handover` skill or `ctl compact`). Do NOT substitute " +
-			"another role's handover (including `main`'s).";
+		return "NO HANDOVER YET for this role: no HANDOFF.md was found for this role's registered session " +
+			"dir or its role directory. Read your STATE.md and your plan, then write one " +
+			"(`controller-handover` skill or `ctl compact`). Do NOT substitute another role's handover " +
+			"(including `main`'s).";
 	}
 
 	function initialContextBlock(ctx) {

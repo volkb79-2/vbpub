@@ -6519,7 +6519,7 @@ ONE path on one fixture (clause iv).
 
 ---
 ## CTL-206 — CTL_SESSION_DIR / index row carry NO ROLE CHECK, so a foreign export supplies another role's handover
-**status:** open · **sev:** important · **area:** harness parity / isolation · **filed:** 2026-12-25
+**status:** FIXED (2026-12-25) · **sev:** important · **area:** harness parity / isolation · **filed:** 2026-12-25
 
 **Measured (fresh review).** `ctx-hooks.py` resolve_handoff and `core.mjs` handoverPointer (and now the
 reader's `handoff_base`) accept an exported `CTL_SESSION_DIR`/`RESUME_SESSION_DIR` (or an index row)
@@ -6532,13 +6532,22 @@ the HANDOVER slice.
 read another role's handover. Low likelihood (the launcher sets it per-pane) but it is a cross-role
 leak, which the estate treats as a hazard.
 
-**Fix.** Every consumer checks the export/dir against the ROLE (e.g. the dir is the role's own row in the
-index, or a marker file), OR only the role row is trusted and the raw export is dropped. Witness:
-export assay's dir while role=cmru -> all three consumers resolve cmru's own path, not assay's.
+**RESOLVED — ownership is REGISTRATION, and the marker branch had to go.** All three consumers
+(`resolve_handoff`, `handoverPointer`, `handoff_base`) now honour an exported/index dir for the handover
+ONLY when it IS one of that role's `sessions/index.tsv` rows (`_owns`/`dir_belongs_to_role`/`ownerOf`;
+`RESUME_HANDOFF_DIR` stays an explicit UNCHECKED override -- a caller naming a file must not be
+second-guessed). A `<dir>/role` marker is deliberately NOT sufficient: pi's `recordRoleForSession()`
+stamps the marker into WHATEVER `CTL_SESSION_DIR` was exported, so a foreign/stale export gets this
+role's marker written into it at session start and a marker-based check TRUSTS the very dir it must
+refuse -- **MEASURED 2026-12-25** (the pi CTL-206 arm named `foreignh/HANDOFF.md` until the marker
+branch was removed). Witnesses, each PROVEN to go RED on the old code: pi `test-core.mjs` arm (c)
+(`CTL_SESSION_DIR=<foreign>` that holds a HANDOFF -> `ownerOf` neutered -> RED, names the foreign file);
+claude + reader in `test-pi-prime-parity.sh` arm 6b (neuter `dir_belongs_to_role`/`_owns` -> both name
+`foreignh/HANDOFF.md` #9; real code -> `regdir/HANDOFF.md` #7). test-core 49/49, parity PASS.
 
 ---
 ## CTL-207 — pi and claude disagree when the registered HANDOFF has NO '## RESUME HERE #N' block
-**status:** open · **sev:** medium · **area:** harness parity · **filed:** 2026-12-25
+**status:** FIXED (2026-12-25) · **sev:** medium · **area:** harness parity · **filed:** 2026-12-25
 
 **Measured (fresh review).** `core.mjs:2029-2034` reads a candidate but `continue`s when
 `numbers.length === 0` (no RESUME block), then names `<role>/HANDOFF.md`. `ctx-hooks.py:736` returns the
@@ -6548,6 +6557,13 @@ pi -> `<role>/HANDOFF.md`, claude -> `sessions/regdir/HANDOFF.md`. Two different
 **Failing state.** A role whose session HANDOFF exists but has not yet been given a `## RESUME HERE` block
 (the first compaction writes it later) resolves differently by harness.
 
-**Fix.** ONE predicate on both sides: both `is_file`, or both "has a RESUME block", with a witness.
+**RESOLVED — presence, not block-validity, selects the FILE.** pi's `numbers.length === 0 -> continue`
+gate is removed: a registered HANDOFF is named whether or not it carries a block yet (the pointer says
+"has no '## RESUME HERE #N' block yet -- read it whole, then write one"). claude and the reader already
+selected by `is_file`; the reader still REPORTS a blockless handover as `no '## RESUME HERE #N' heading`
+MISSING (its long-standing contract, pinned at `test-resume-read.sh:588`) -- but it now NAMES the role's
+own session HANDOFF, so all three agree on WHICH file, which is the parity that matters. Witnesses, each
+RED on the old gate: pi `test-core.mjs` arm (d) (restore `numbers.length===0 -> continue` -> RED, names
+`<role>` instead of the registered dir); claude + reader in `test-pi-prime-parity.sh` arm 6c.
 
 **Related:** CTL-200/205 (the same one-rule theme), CTL-206.
