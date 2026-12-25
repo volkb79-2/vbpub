@@ -74,4 +74,61 @@ done
 
 (( unwired == 0 )) || fail "$unwired test(s) are executed by nothing: wire them into run-suite.sh or add a documented exclusion reason"
 
+# DEC-011 / CTL-230 mutation scope guard.
+# (a) The mutation manifest written by mutate-sources.py is complete and every row
+#     resolves: each source exists in the repository and each staged target exists in
+#     the staging tree (an unscoped manifest is produced here into a temp root).
+# (b) When CONTROLLER_MUTATION_SCOPE=auto, every CHANGED production file (same local-main
+#     / worktree merge-base baseline the scope predicate uses) must own >=1 mutant; a
+#     changed file with no mutant would silently shrink a scoped build to zero mutants.
+REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd -P)
+MANIFEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-mutation-manifest.XXXXXX")
+manifest_cleanup() { rm -rf -- "$MANIFEST_ROOT"; }
+trap manifest_cleanup EXIT
+if ! CONTROLLER_MUTATION_SCOPE=all python3 "$SCRIPT_DIR/mutate-sources.py" "$MANIFEST_ROOT" >"$MANIFEST_ROOT/stage.log" 2>&1; then
+  cat "$MANIFEST_ROOT/stage.log" >&2
+  fail "mutate-sources.py did not stage cleanly into $MANIFEST_ROOT"
+fi
+MANIFEST=$MANIFEST_ROOT/mutation-manifest.tsv
+[[ -s $MANIFEST ]] || fail "mutate-sources.py wrote no mutation manifest at $MANIFEST"
+manifest_rows=0
+manifest_sources=()
+while IFS=$'\t' read -r staged source status; do
+  [[ -n $staged && -n $source && -n $status ]] || fail "malformed mutation manifest row: '$staged' '$source' '$status'"
+  [[ $status == in-scope ]] || fail "unscoped manifest row is not in-scope: $staged ($source)"
+  [[ -e $REPO_ROOT/$source || -L $REPO_ROOT/$source ]] || fail "manifest mutant source does not resolve: $source"
+  staged_path=${staged%/}
+  [[ -e $MANIFEST_ROOT/$staged_path ]] || fail "manifest staged mutant is missing from the staging tree: $staged"
+  manifest_sources+=("$source")
+  manifest_rows=$((manifest_rows + 1))
+done < "$MANIFEST"
+(( manifest_rows > 0 )) || fail "mutation manifest is empty"
+
+if [[ ${CONTROLLER_MUTATION_SCOPE:-} == auto ]]; then
+  if [[ -f $REPO_ROOT/.git ]]; then
+    mutation_base=$(git -C "$REPO_ROOT" merge-base HEAD main) || fail "cannot resolve merge-base HEAD main for the mutation scope guard"
+  else
+    mutation_base=main
+    git -C "$REPO_ROOT" rev-parse --verify main >/dev/null 2>&1 || fail "local main does not exist for the mutation scope guard"
+  fi
+  git -C "$REPO_ROOT" diff --name-only "$mutation_base" > "$MANIFEST_ROOT/changed.txt" || fail "git diff against $mutation_base failed"
+  changed_production=0
+  while IFS= read -r changed; do
+    [[ -n $changed ]] || continue
+    case $changed in
+      scripts/controller/tests/*|scripts/netcup/runner/tests/*|scripts/controller/docs/*|*.md) continue ;;
+      scripts/controller/*|scripts/netcup/runner/*) ;;
+      *) continue ;;
+    esac
+    normalized=$(realpath --relative-to="$REPO_ROOT" "$REPO_ROOT/$changed" 2>/dev/null || printf '%s' "$changed")
+    [[ -e $REPO_ROOT/$normalized ]] || normalized=$changed
+    changed_production=$((changed_production + 1))
+    if ! printf '%s\n' "${manifest_sources[@]}" | grep -qxF -- "$normalized"; then
+      fail "changed production file has no mutant: $changed (searched for $normalized)"
+    fi
+  done < "$MANIFEST_ROOT/changed.txt"
+  echo "ok mutation scope guard: $changed_production changed production file(s) each own >=1 mutant (baseline $mutation_base)"
+fi
+echo "ok mutation manifest: $manifest_rows row(s) resolve and match the staged tree"
+
 echo "PASS suite-coverage: $checked test file(s) accounted for, $excluded_count documented exclusion(s), 0 unwired"
