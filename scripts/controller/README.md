@@ -1418,8 +1418,14 @@ messages are untrusted and never auto-replied to; send and receive limits defaul
 per peer per hour; inbox bodies default to 16 KiB and sends to 64 KiB; wake-ups
 are 10 seconds to 24 hours with 32 pending. Monitors use the private-PID-namespace
 wrapper, wait for its readiness marker, and end within one hour. Compaction
-starts only from `agent_end` at 150,000 tokens by default and tells the session
-to run `scripts/controller/resume-read.sh <role>` afterward. The launcher uses
+starts only from `agent_end` at the controller force line (`force_tokens`, 300k
+in `context-policy.json`; DEC-015, native pi auto-compaction disabled —
+`PI_CTL_COMPACT_AT` overrides per run) and tells the session
+to run `scripts/controller/resume-read.sh <role>` afterward. At the same force line
+pi-ctl's `tool_call` guard lets `force_grace_calls` tool calls pass, then blocks every
+call except the handover path (one `ctl compact ...`, reads of the state dir/role
+handover files, writes of the role's HANDOFF.md/STATE.md); ending the turn stays
+unblocked. The launcher uses
 `--no-approve` to ignore trust-gated project-local resources without a prompt;
 explicit extensions load from argv and no project settings file is written.
 Tests run in the registered `scripts/controller` suite with a fake pi API, not
@@ -2113,8 +2119,12 @@ hook that pushes it into the conversation. Two supported ways to stay aware:
   i.e. NO measurement — never read it as 0%.
 * `pi-ctx-note-extension.js` appends `[ctx] pane %87 · 77k/328k (23.6%) · every 15 calls / 10k step`
   to a tool result every `PI_CTX_EVERY_CALLS` calls (default 15) and on every `PI_CTX_STEP_TOKENS`
-  boundary (default 10000), adding `consider /compact` at `PI_CTX_COMPACT_HINT` percent (default
-  60). It NEVER blocks (unlike `pi-ctx-extension.js`, which is the headless implementer guard).
+  boundary (default 10000). From the policy's controller ladder it carries the DEC-015 texts
+  (`inform_tokens` 200k advisory, `urge_tokens` 250k urgent, `force_tokens` 300k "self-compact
+  now: write the handover and end the turn; the compaction runs at agent_end"); below
+  `inform_tokens` it adds `consider /compact` at `PI_CTX_COMPACT_HINT` percent (default 60).
+  It NEVER blocks (unlike `pi-ctl`'s forced-compaction guard or `pi-ctx-extension.js`, the
+  headless implementer guard).
   Install once: `ln -sf <repo>/scripts/controller/pi-ctx-note-extension.js
   ~/.pi/agent/extensions/`; pi discovers `~/.pi/agent/extensions/*.js` at session start, so the
   CURRENT session does not get it until restarted — use `pi-ctx.sh` for this one.

@@ -8,6 +8,9 @@ import { spawnSync } from "node:child_process";
 const { acknowledge, ackTimeoutMs, watchOnce } = await import(process.env.PI_CTL_BRIDGE_MODULE ?? "./bridge.mjs");
 
 const { createController, verifySessionLockDescriptor, tmuxGuardReason } = await import(process.env.PI_CTL_CORE_MODULE ?? "./core.mjs");
+// Tests are not mutant targets (mutate-sources.py): read THIS checkout's policy and controller dir.
+const CONTROLLER_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const CONTROLLER_POLICY = JSON.parse(fs.readFileSync(path.join(CONTROLLER_DIR, "context-policy.json"), "utf8")).controller;
 
 function fixture(envExtra = {}, options = {}) {
 	const temp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ctl-core-"));
@@ -1381,6 +1384,88 @@ test("self-compaction backs off after failures and sends one notice to main afte
 	f.events.get("agent_end")({}, ctx);
 	assert.equal(compactCalls, 3, "third failure disables repeated compaction attempts");
 	assert.equal(fs.readdirSync(mainInbox).length, 1, "main receives one failure alert");
+});
+
+test("self-compaction trigger follows the controller force line by default (DEC-015)", (t) => {
+	// DEC-015 ("One policy: disable native, pi-ctl at force"): with no PI_CTL_COMPACT_AT override the
+	// agent_end threshold is context-policy.json's force_tokens (300k), not the old 150k
+	// compact_at_tokens. Asserted at the policy's own value so a policy change moves it, not a literal.
+	const f = fixture();
+	t.after(f.cleanup);
+	const force = CONTROLLER_POLICY.force_tokens;
+	assert.equal(f.controller.config.compactAt, force, "the default self-compaction trigger is the force line");
+	assert.equal(f.controller.config.forceAt, force);
+	let compactCalls = 0;
+	let tokens = force - 1;
+	const ctx = {
+		getContextUsage: () => ({ tokens }),
+		sessionManager: { getEntries: () => [{ type: "message", message: { role: "user", content: "Goal" } }] },
+		compact() { compactCalls++; },
+	};
+	f.events.get("agent_end")({}, ctx);
+	assert.equal(compactCalls, 0, "below force_tokens the policy default does not self-compact");
+	tokens = force;
+	f.events.get("agent_end")({}, ctx);
+	assert.equal(compactCalls, 1, "at force_tokens the policy default self-compacts");
+});
+
+test("forced-compaction guard: below force no block, grace passes, then only the handover path", (t) => {
+	const state = fs.mkdtempSync(path.join(os.tmpdir(), "pi-force-state-"));
+	const sessionDir = path.join(state, "sessions", "sid-1");
+	fs.mkdirSync(sessionDir, { recursive: true });
+	const f = fixture({ CTL_STATE_ROOT: state, CTL_SESSION_DIR: sessionDir });
+	t.after(() => { f.cleanup(); fs.rmSync(state, { recursive: true, force: true }); });
+	const force = CONTROLLER_POLICY.force_tokens;
+	const grace = CONTROLLER_POLICY.force_grace_calls;
+	const ctxAt = (tokens) => ({ getContextUsage: () => ({ tokens }), sessionManager: { getEntries: () => [] } });
+	const call = (tokens, toolName, input) => f.events.get("tool_call")({ toolName, input }, ctxAt(tokens));
+	const ctlPath = path.join(CONTROLLER_DIR, "ctl");
+
+	// Below the force line nothing is blocked, however many calls run.
+	for (let i = 0; i < grace + 5; i++) assert.equal(call(force - 1, "bash", { command: "make" }), undefined);
+
+	// At the force line the first `grace` non-handover calls pass and count.
+	for (let i = 0; i < grace; i++) {
+		assert.equal(call(force, "bash", { command: "make" }), undefined, `grace call ${i + 1} must pass`);
+	}
+	const blocked = call(force, "bash", { command: "make" });
+	assert.equal(blocked?.block, true, "past the grace an ordinary call is blocked");
+	assert.match(blocked.reason, /FORCED COMPACT/);
+	assert.match(blocked.reason, new RegExp(`${grace}-call grace`));
+	assert.match(blocked.reason, /ctl compact/);
+	assert.match(blocked.reason, /agent_end/);
+	assert.match(blocked.reason, /auto-compaction is DISABLED|auto-compaction DISABLED/i);
+
+	// The compaction path stays allowed and is not counted.
+	const heredoc = `${ctlPath} compact --pane %1 --state-dir ${sessionDir} --guidance g.txt --prompt p.txt --spec - <<'SPEC'\n=== HANDOVER ===\n## RESUME HERE #1\n=== STATE ===\nbody\nSPEC`;
+	assert.equal(call(force, "bash", { command: `${ctlPath} compact --self --keep 'x:## y' --spec -` }), undefined, "one bare ctl compact passes");
+	assert.equal(call(force, "bash", { command: heredoc }), undefined, "a quoted heredoc spec body is data and passes");
+	assert.equal(call(force, "read", { path: path.join(state, "receiver", "STATE.md") }), undefined, "read under state passes");
+	assert.equal(call(force, "read", { path: path.join(sessionDir, "HANDOFF.md") }), undefined, "read of the role's HANDOFF passes");
+	assert.equal(call(force, "write", { path: path.join(sessionDir, "HANDOFF.md"), content: "x" }), undefined, "write of the role's HANDOFF passes");
+	assert.equal(call(force, "edit", { path: path.join(sessionDir, "STATE.md"), edits: [] }), undefined, "edit of the role's STATE passes");
+	// A read outside the handover path (repo root is not under the state dir) is denied in the band.
+	const outside = call(force, "read", { path: path.join(f.repo, "AGENTS.md") });
+	assert.equal(outside?.block, true, "read outside the state dir is blocked");
+	assert.equal(call(force, "bash", { command: `${ctlPath} compact --self; rm -rf ${state}` })?.block, true, "a chained ctl compact is blocked");
+	assert.equal(call(force, "write", { path: path.join(f.repo, "README.md"), content: "x" })?.block, true, "a write outside the handover path is blocked");
+
+	// Counter resets on session_compact: the next grace runs again.
+	f.events.get("session_compact")({ type: "session_compact", reason: "manual" });
+	for (let i = 0; i < grace; i++) {
+		assert.equal(call(force, "bash", { command: "make" }), undefined, `post-compact grace call ${i + 1} must pass`);
+	}
+	assert.equal(call(force, "bash", { command: "make" })?.block, true, "grace runs out again after the reset");
+
+	// Dropping below the force line resets the band too.
+	assert.equal(call(force - 1, "bash", { command: "make" }), undefined);
+	assert.equal(call(force, "bash", { command: "make" }), undefined, "after dropping below force the band starts fresh");
+
+	// Errors fail open.
+	const throwingCtx = { getContextUsage: () => { throw new Error("usage unavailable"); } };
+	assert.equal(f.events.get("tool_call")({ toolName: "read", input: { path: "/etc/passwd" } }, throwingCtx), undefined,
+		"a thrown usage error must not block a tool call");
+	f.events.get("session_shutdown")({});
 });
 
 test("a crash after queuing the compaction alert does not create a duplicate main message", async (t) => {
