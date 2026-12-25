@@ -154,22 +154,6 @@ usage() {
   fi
 }
 
-# session_dir <role> <state>: the role's OWN session directory, if registered.
-# The index is `.controller-state/sessions/index.tsv` (role<TAB>dir), so a role
-# maps to exactly one directory and no two sessions share a handoff/state path.
-# RESUME_SESSION_DIR overrides it for a one-off read.
-session_dir() {
-  local role=$1 state=$2 dir
-  # The launcher's export is authoritative: one session, one directory, no table.
-  if [[ -n ${CTL_SESSION_DIR:-} ]]; then printf '%s\n' "$CTL_SESSION_DIR"; return; fi
-  if [[ -n ${RESUME_SESSION_DIR:-} ]]; then printf '%s\n' "$RESUME_SESSION_DIR"; return; fi
-  local index=$state/sessions/index.tsv
-  [[ -r $index ]] || return 0
-  dir=$(awk -F '\t' -v r="$role" '$1 == r { print $2; exit }' "$index")
-  [[ -n $dir ]] || return 0
-  case $dir in /*) printf '%s\n' "$dir" ;; *) printf '%s/sessions/%s\n' "$state" "$dir" ;; esac
-}
-
 # handoff_base <role> <state>: the directory whose HANDOFF.md the reader serves (CTL-205/206/207).
 # ONE predicate for the HANDOVER slice across ALL consumers (claude's resolve_handoff, pi's
 # handoverPointer, and this reader): a directory owns the handover iff it BELONGS to the role (an
