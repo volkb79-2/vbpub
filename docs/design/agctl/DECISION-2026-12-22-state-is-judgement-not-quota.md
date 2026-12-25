@@ -37,6 +37,24 @@ And, on the same day, on the handoff-insertion failures:
    controller's head does not bind. It goes into the `controller-handover` skill, and the skill is
    ROLLED OUT with `agctl skills install` (see the rollout finding below).
 
+### Refinement — 2026-12-25: overshoot is allowed; "truncate" is the wrong word
+
+Operator correction, verbatim:
+
+> we explicitly do allow overshoot. numbers are just targets. any size reduction is the responsibility
+> of the controller. mechanical advisement only.
+
+This sharpens point 1/3: (a) **OVER-TARGET IS ALLOWED** — keeping a file above its cap is a valid
+controller decision, not a defect; (b) **any size reduction is the controller's judgement**, never a
+mechanical trigger; (c) the reader does **not** truncate as a correctness failure — it SERVES a slice
+(newest / both ends by the file's declared direction), prints the over-target WARN, and **NAMES what it
+omitted** (a `[... TRUNCATED: N B omitted ... (omitted below: <headings>)]` marker), so a successor sees
+the loss and reads the file. Calling that "truncation" is what drove a reflex byte-shave; the settled
+wording is *"the reader served the first/tail N B and named the omission"*. The mechanical relief the tool
+owns stays narrow (point 2: pointer stubs whose body is in `STATE-archive.md`); otherwise the disposition
+is KEEP or MOVE-a-unit-with-a-verb. The one genuine silent-loss case is a hand ASSEMBLY (an old
+`tail -n +2`/`>` rewrite of HANDOFF.md), never the reader — use `ctl handoff --block-file`.
+
 ## The measured findings behind it
 
 - **Direction, not size, was the worst part.** `ctl-compact.py` `append_state_section` writes the NEWEST
