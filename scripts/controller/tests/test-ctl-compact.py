@@ -2605,7 +2605,9 @@ def test_self_folds_BEFORE_it_writes_anything_and_the_fold_is_the_rotation(tmp_p
     assert "OLDONE" not in live and "OLDTWO" not in live
     assert "OLDONE" in archive and "OLDTWO" in archive
     # DEC-018: the front-matter block is the file's FIRST bytes; the rotation pointer follows it.
-    assert live.startswith(compact.render_state_front_matter("ascending", 1) + "\n")
+    # The blockless fixture's dates descend, so the inferred (reported) order is `descending` and
+    # the fold keeps the newest-first single section; the compact append stamps seq 1.
+    assert live.startswith(compact.render_state_front_matter("descending", 1) + "\n")
     assert live.split("\n", 6)[-1].startswith("# Sections above this line were rotated")
     backup = Path(result["fold"]["backup"])
     assert backup.read_text(encoding="utf-8") == before_state
