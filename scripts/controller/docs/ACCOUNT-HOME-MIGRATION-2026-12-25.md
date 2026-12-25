@@ -63,6 +63,29 @@ the archived handovers, and this session's own record). No live instruction rema
 `$S`/`$FAKE`/`$TMP` fixture), so this edit cannot move any suite verdict — verified by the 0.22 s
 `pytest test-ctl-compact.py` green run and by inspection of `test-ctl-hygiene.sh`.
 
+## The verify half found its own mistake (and the rule that prevents it)
+
+Checking with the READER, not with `ls`, corrected my own first pass: for `cmru` and `hostobs` the
+reader serves a **registered session directory** (`.controller-state/sessions/<id>/…`), not the
+central `.controller-state/<role>/STATE.md`. My first two edits landed in the central files, which
+for those two roles no successor reads — the CTL-164 "wrote where the reader does not look" class
+again. Checked afterwards: the served files carry **zero** `codex2`, so nothing was left hazardous,
+only a wasted edit. The rule this re-proves: *verify against `resume-read.sh <role>`, not against the
+path you assumed.* Central `STATE.md` is still worth keeping correct -- it is the durable history
+copy -- so the edits stand, but they were not the load-bearing ones.
+
+## The bigger consequence: the per-account separation is GONE
+
+`platform/HANDOFF.md:1038` records that a sol review **failed** on `~/.codex` and had to be relaunched
+with `CODEX_HOME_REVIEW=$HOME/.codex2`, "(use this form for sol)". Both `luna` and `sol` now resolve to
+`~/.codex-github2`, so `sol` on `luna`'s home is the DEFAULT rather than an override — the failure the
+recipe worked around cannot recur, and the recipe is repointed to the same home it now defaults to.
+
+`main`'s served session HANDOFF carries 15 dated 2026-11 records about which home refused `sol` and
+which held a weekly limit. Those are records and stay as written; the separation they describe no
+longer exists, so any **live** guidance written from them must name `~/.codex-github2`, never a
+per-route home.
+
 ## Not mine to fix (filed, not edited)
 
 `cmru/STATE.md` is 144,558 B — 10× its 14,000 B target. That is the cmru owner's judgement, applied
