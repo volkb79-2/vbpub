@@ -806,7 +806,7 @@ named by `OPENDESIGN_ENV_FILE`). `claude-od` ships with the image
 (`/usr/local/bin/claude-od`); `opencode-od` and `pi-od` are user-level launchers the user creates
 in `~/.local/bin`. The
 [OpenDesign harness configuration guide](AI-HARNESSES.md) has the provider settings, route
-selection, and pasteable commands for `deepseek-v4.1-flash-eco`. Both routes are named
+selection, and pasteable commands for `deepseek-v4.1-flash-eco-1214`. Both routes are named
 `opendesign_github2` and `opendesign_volker` in OpenCode and Pi, and default to `max`; use
 `model_reasoning_effort="high"` in Codex, `#high` in OpenCode, `--thinking high` in Pi, or
 `--effort high` in Claude Code to override one invocation.
@@ -817,7 +817,7 @@ keep using the one session store:
 ```bash
 mkdir -p ~/.config/claude-od
 cp /usr/local/share/mdt-cockpit/claude-od.d/settings.json ~/.config/claude-od/settings.json
-claude-od                                  # Github2 (default), deepseek-v4.1-flash-eco
+claude-od                                  # Github2 (default), deepseek-v4.1-flash-eco-1214
 CLAUDE_OD_ACCOUNT=volker claude-od         # the other account, same models
 claude-od --model deepseek-v4-pro --effort max   # the pro sibling at max effort
 ```

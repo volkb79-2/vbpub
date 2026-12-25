@@ -77,7 +77,7 @@ cp -- "$WORKTREE/.git/info/exclude" "$ROOT/exclude.orig"
 # silently re-select an account from this file instead of the other one.
 cat > "$CONTROLLER_ROOT/controller.local.env" <<'ENV'
 PI_ROUTE="deepseek-pi"
-PI_MODEL="deepseek-v4.1-flash-eco"
+PI_MODEL="deepseek-v4.1-flash-eco-1214"
 PI_THINKING="max"
 PI_SESSION_DIR="$HOME/.pi/agent/sessions"
 ENV
@@ -319,7 +319,7 @@ check_default_thinking_without_local_env() {
   cp -- "$env_file" "$saved"
   cat > "$env_file" <<'ENV'
 PI_ROUTE="deepseek-pi"
-PI_MODEL="deepseek-v4.1-flash-eco"
+PI_MODEL="deepseek-v4.1-flash-eco-1214"
 PI_SESSION_DIR="$HOME/.pi/agent/sessions"
 ENV
   launch rev-default-thinking none --implementer-run impl-volker || rc=$?

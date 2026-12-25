@@ -1173,7 +1173,7 @@ PI_KNOWN_RECORD_TYPES = frozenset({
 # 220000, hard 252000, controller force 300000) while the ceiling it is measured
 # AGAINST lives in the harness's own settings. Two files carry one, and they
 # disagreed on 2026-12-15: `~/.claude/settings.json` top-level 800000 with
-# `modelSettings.deepseek-v4.1-flash-eco.autoCompactWindow` 300000, and
+# `modelSettings.deepseek-v4.1-flash-eco-1214.autoCompactWindow` 300000, and
 # `~/.config/claude-od/settings.json` top-level 300000 with no modelSettings. A
 # fill number reported without the ceiling in force, and without WHICH file
 # supplied it, is the estate's recurring defect -- a number measured against a

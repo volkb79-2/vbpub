@@ -466,7 +466,7 @@ summarising request be the one that overflows.
 
 The model is pinned with `ANTHROPIC_MODEL` to the route's own id, which is why the printed name
 and the id actually answered for are the same one. The Anthropic tier aliases are retired: they
-printed `sonnet[1m]` for a `deepseek-v4.1-flash-eco` session, and the printed tier then went
+printed `sonnet[1m]` for a `deepseek-v4.1-flash-eco-1214` session, and the printed tier then went
 stale against the harness settings keyed by the real id. A tier word on `--model` is refused by
 name, and a session with no pin anywhere is refused at launch — measured, the CLI otherwise
 invents `claude-sonnet-5-5` and the gateway's 404 reads as an auth problem.
