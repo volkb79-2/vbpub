@@ -24,7 +24,7 @@ def registry_of(tmp_path: Path, *elements: str) -> accounts.AccountRegistry:
     """Build a registry, with every LIVE account's home CREATED under `tmp_path`.
 
     The homes must exist on the machine that runs this, not on the machine that wrote it:
-    `~/.codex2` exists on a developer's host and not in the gate container, and the reader
+    `~/.codex-github2` exists on a developer's host and not in the gate container, and the reader
     skips the injected query for a missing home — so a tilde fixture silently stopped
     exercising the code it exists to prove (the agctl lane caught exactly that).
     """
@@ -33,7 +33,7 @@ def registry_of(tmp_path: Path, *elements: str) -> accounts.AccountRegistry:
     home.mkdir(exist_ok=True)
     path = tmp_path / "accounts.toml"
     path.write_text(
-        HEADER + "".join(elements).replace("~/.codex2", str(home)), encoding="utf-8"
+        HEADER + "".join(elements).replace("~/.codex-github2", str(home)), encoding="utf-8"
     )
     return accounts.load(path)
 
@@ -52,7 +52,7 @@ def rate_limits(primary: dict | None, secondary: dict | None, plan: str = "plus"
 
 CODEX = element(
     "codex:github2", id="github2", harness="pi", provider="openai-codex",
-    extra='auth_home = "~/.codex2"',
+    extra='auth_home = "~/.codex-github2"',
 )
 ANTHROPIC = element(
     "anthropic:subscription", id="subscription", harness="claude", provider="anthropic",

@@ -61,7 +61,7 @@ def codex_home(path: Path, *, mode: str = "chatgpt", exp: int | None = 10_000, *
 
 
 def pair(tmp_path: Path, **kwargs) -> tuple[accounts.AccountRegistry, Path, Path]:
-    source = tmp_path / "codex2"
+    source = tmp_path / "codex-github2"
     target = tmp_path / "pi-github2"
     reg = registry_of(
         tmp_path,

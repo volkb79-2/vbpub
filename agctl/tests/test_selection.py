@@ -27,7 +27,7 @@ default_effort = "xhigh"
 
 [[provider.account]]
 id = "github2"
-auth_home = "~/.codex2"
+auth_home = "~/.codex-github2"
 
 [[provider]]
 id = "opendesign"

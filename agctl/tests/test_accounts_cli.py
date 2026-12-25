@@ -89,7 +89,7 @@ def _config(tmp_path: pathlib.Path) -> ag_config.Config:
 def _home(tmp_path: pathlib.Path, *, pi_auth: bool = True, claude_auth: bool = True) -> pathlib.Path:
     home = tmp_path / "home"
     home.mkdir()
-    pi_home = home / "codex2"
+    pi_home = home / "codex-github2"
     pi_home.mkdir()
     # pi's credential name and Claude's DIFFER, and the fixture writes each its own.
     if pi_auth:
