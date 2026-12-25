@@ -108,6 +108,7 @@ def test_apply_writes_the_archive_before_the_state_file(tmp_path, monkeypatch):
     new = content_file(tmp_path, "line.txt", "Main is a PEER.\n")
     ops = {key: [] for key in module.OPS_KEYS}
     ops["update"] = [("heading-ts:2026-12-16T04:20Z", "Main = vbpub-main-controller", str(new))]
+    ops["declare-order"] = [("ascending",)]   # DEC-018: a blockless file needs the caller's order
     preview = module.plan_state_edit(state, ops, read_cap())
     writes = []
     real = module.write_atomic
@@ -141,6 +142,7 @@ def test_a_stale_plan_id_is_refused_and_writes_nothing(tmp_path):
     state = write_state(tmp_path, STATE_FIXTURE)
     ops = {key: [] for key in module.OPS_KEYS}
     ops["remove"] = [("heading-ts:2026-12-14T09:12Z",)]
+    ops["declare-order"] = [("ascending",)]
     preview = module.plan_state_edit(state, ops, read_cap())
     state.write_text(state.read_text() + "\n## 2026-12-17T00:00Z concurrent\n\npeer write\n")
     changed = state.read_bytes()
@@ -280,6 +282,7 @@ def test_the_plan_id_does_not_depend_on_the_wall_clock(tmp_path, monkeypatch):
     new = content_file(tmp_path, "head.txt", "repointed head\n")
     ops = {key: [] for key in module.OPS_KEYS}
     ops["update-preamble"] = [("state", str(new))]
+    ops["declare-order"] = [("ascending",)]
     import pytest
     ids = []
     for stamp in ("2026-12-23T23:33Z", "2026-12-23T23:34Z"):
@@ -310,6 +313,7 @@ def test_the_stamp_is_written_at_apply_time_not_at_plan_time(tmp_path, monkeypat
     new = content_file(tmp_path, "head.txt", "repointed head\n")
     ops = {key: [] for key in module.OPS_KEYS}
     ops["update-preamble"] = [("state", str(new))]
+    ops["declare-order"] = [("ascending",)]
     monkeypatch.setattr(module, "now_utc", lambda: "2026-12-23T23:33Z")
     preview = module.plan_state_edit(state, ops, read_cap())
     monkeypatch.setattr(module, "now_utc", lambda: "2026-12-24T07:05Z")   # the apply is LATER
