@@ -19,9 +19,10 @@ each rule is in [`DESIGN-GUIDE.md`](DESIGN-GUIDE.md); the context formulas are i
 
 ## 1. Where the files are read from (do nothing for a first run)
 
-The three shipped defaults are **package data**, so a fresh install already works: create no
+The four shipped defaults are **package data**, so a fresh install already works: create no
 files and `agctl providers` / `agctl routes` load the defaults and print a `[WARN]` line naming
-the default they used.
+the default they used (`models.defaults.toml` is read the same way when a `[[role_profile]]`
+resolves its price from the model table).
 
 To **override** anything, put a file in the live-config home `~/.config/agctl/`:
 
@@ -31,6 +32,7 @@ mkdir -p ~/.config/agctl
 install -m 0644 agctl/src/agctl/providers.defaults.toml ~/.config/agctl/providers.toml
 install -m 0644 agctl/src/agctl/routes.defaults.toml    ~/.config/agctl/routes.toml
 install -m 0644 agctl/src/agctl/accounts.defaults.toml  ~/.config/agctl/accounts.toml
+install -m 0644 agctl/src/agctl/models.defaults.toml    ~/.config/agctl/models.toml
 ```
 
 One resolver reads every named file, in this order; the first match wins:
@@ -317,14 +319,24 @@ every candidate.
 session, read a checkout, contact a provider or write a sidecar. Add these tables to the
 operator-owned `~/.config/agctl/agctl.toml` (the same four layers as the registries: `AGCTL_TOML`,
 then `~/.config/agctl/`, then the legacy `$CONTROLLER_HOME/agctl.toml`, then a shipped default when
-one exists), or name a different file with `AGCTL_TOML`. The profile below is synthetic fixture data; replace the
-role/model/effort and prices with verified values before using a profile for advice.
+one exists), or name a different file with `AGCTL_TOML`. Prices live in the per-model price table
+`agctl/src/agctl/models.defaults.toml` (shipped default; override at `~/.config/agctl/models.toml`,
+resolved with the same four layers) — see `[model."<id>"]` and the per-provider override
+`[provider."<p>".model."<id>"]` there, with `input`, `output`, `cache_read` in USD per million
+tokens and an optional `factor` multiplying all rates (default 1.0). The shipped table prices the
+deepseek models (eco at `factor = 0.27`). The profile below is synthetic fixture data; replace the
+role/model/effort with verified values before using a profile for advice.
 
 ```text
 [context]
 min_growth_samples = 5
 recent_requests = 30
 min_reset_samples = 3
+
+[model."illustrative-deepseek"]
+input = 0.30
+output = 1.20
+cache_read = 0.006
 
 [[role_profile]]
 id = "impl-example"
@@ -333,21 +345,24 @@ model = "illustrative-deepseek"
 effort = "high"
 context_window = 320000
 output_reserve = 8000
-fresh = 0.30
-cache_read = 0.006
-output = 1.20
 history_miss_fraction = 0
 ```
 
 `[context]` keys are positive sample counts. If the table is absent, the loader uses exactly
 `min_growth_samples = 5`, `recent_requests = 30`, and `min_reset_samples = 3`; these are not
 token or yield limits. A `[[role_profile]]` requires `id`, `role`, `model`, `effort`,
-`context_window`, `output_reserve`, `fresh`, `cache_read`, `output`, and
-`history_miss_fraction`. Optional `cache_write` is its total per-million price and requires an
-explicit `write_fraction`; a positive `write_fraction` requires `cache_write`. The effort enum is
-`off|minimal|low|medium|high|xhigh|max`. Unknown keys or tables, duplicate profile ids,
-invalid numbers and invalid enums refuse at load with exit 2 and a message naming the file,
-table and key. If `[[role_profile]]` is absent, no model profile is assumed.
+`context_window`, `output_reserve`, and `history_miss_fraction`. It does NOT carry prices: they
+resolve from `[model."<model id>"]` in `models.toml` (or the model id's `[provider."<p>".model."<id>"]`
+override when the profile names `provider = "<p>"`), and the effective `factor`-scaled rates are
+what advice uses. A profile that repeats a price key (`fresh`, `cache_read`, `output`,
+`cache_write`, `write_fraction`) for a model the table already prices refuses (one price for one
+model has one home); explicit price keys are accepted on the profile only for a model the table
+does not declare, and an unknown model with neither a table entry nor explicit prices refuses
+naming the file, table and key. Optional `cache_write` is its total per-million price and
+requires an explicit `write_fraction`; a positive `write_fraction` requires `cache_write`. The
+effort enum is `off|minimal|low|medium|high|xhigh|max`. Unknown keys or tables, duplicate
+profile ids, invalid numbers and invalid enums refuse at load with exit 2 and a message naming
+the file, table and key. If `[[role_profile]]` is absent, no model profile is assumed.
 
 Run the verbs against the committed reference inputs:
 

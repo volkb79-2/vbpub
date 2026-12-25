@@ -1,3 +1,9 @@
+# ── STATE front-matter (written by ctl; do not edit) ───────────────
+# state-order: ascending          # newest section is the LAST one in the file
+# state-seq: 0                    # highest seq assigned so far
+# state-layout: log               # log | flat | standing+log
+# ────────────────────────────────────────────────────────────────────
+
 # Controller role: {{PROJECT}}
 
 ## What this role is for

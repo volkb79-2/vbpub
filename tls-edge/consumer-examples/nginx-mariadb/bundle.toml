@@ -1,0 +1,53 @@
+project_root = "."
+dist_dir = "dist"
+bundle_dir = "bundle"
+
+[archive]
+name_template = "nginx-mariadb-v{version}-{variant}.tar.xz"
+format = "xztar"
+version_env = "NGINX_MARIADB_VERSION"
+# The two files cmru's hard-exclude class would otherwise silently drop from a
+# stack root: `bootstrap.env` ends in `.env` and `run-gate.toml` in `.toml`, and
+# both are SOURCE here, not rendered output or a secret store. bootstrap.sh
+# refuses to run without bootstrap.env, so an unkept bundle installs a stack
+# that cannot start.
+keep = ["bootstrap.env", "run-gate.toml"]
+
+[vendor]
+requirements = ["requirements-bundle.txt"]
+platforms = ["manylinux2014_x86_64", "manylinux_2_17_x86_64", "manylinux_2_28_x86_64"]
+dest = "wheels"
+
+[stage]
+# Fetch the released ciu and cli-extended wheels through one verified path.
+# Runs from bundle_dir (dist/bundle), so `../../tools` is this project's own
+# tools/ (maintainer tooling, never bundled).
+argv = [
+  "python3", "../../tools/bundle_wheels.py", "stage",
+  "{bundle_dir}", "{variant}", "{python_version}",
+]
+
+[manifest]
+name = "manifest.json"
+
+[copy]
+# The stack and the machinery -- no webroot content, no database, no credential.
+# `vol-web-html/` is the operator's runtime slot (gitignored) and tests/, tools/,
+# dist/ and bundle/ never ship. `installer` ships because get.py resolves
+# ENTRYPOINT inside the release tree (release/tree/installer/adapter.py):
+# without it the install aborts before anything is written.
+files = [
+  "VERSION",
+  "get.py",
+  "README.md",
+  "ciu.compose.yml.j2",
+  "ciu.compose.init.yml.j2",
+  "ciu.compose.configure.yml.j2",
+  "ciu.defaults.toml.j2",
+  "ciu.global.defaults.toml.j2",
+  "bootstrap.sh",
+  "bootstrap.env",
+  "run-gate.toml",
+  ".gitignore",
+]
+dirs = ["hooks", "templates", "php", "versions", "docs", "installer"]

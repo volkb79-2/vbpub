@@ -223,6 +223,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import importlib.util
 import json
 import os
 import re
@@ -632,6 +633,46 @@ def plan_path(state: Path, role: str) -> Path:
     on-disk file is a separate, preserve-first step).
     """
     return state / role / "plan.yaml"
+
+
+def register_session_dir(state: Path, role: str, session_dir: Path) -> None:
+    """CTL-227: write/refresh this session's `sessions/index.tsv` row when a role session dir exists.
+
+    The Claude launch path (`claude-window.sh:130-133`) UNsets `CLAUDE_CODE_SESSION_ID`, so the
+    only place that knows BOTH the harness `session_id` and the role is the SessionStart hook's
+    JSON. The row is the same `role<TAB><leaf>` every reader keys on; the WRITER, its ONE-ROW-PER-
+    ROLE ordering and the seeding of the previous base STATE/HANDOFF live in ONE place --
+    `ctl-compact.py:register_session()`, loaded by path exactly as ctl-session.py does. Only when
+    the session dir is a DIRECT child of `<state>/sessions` and the role is a plain name; any
+    trouble is logged and swallowed (fail-open: a hook must never fail a session).
+    """
+    if state is None or not ROLE_NAME_RE.fullmatch(role or ""):
+        return
+    session = (session_dir.name if session_dir is not None else "")
+    if not session or not ROLE_NAME_RE.fullmatch(session):
+        return
+    try:
+        sessions = state / "sessions"
+        if not session_dir.is_dir() or session_dir.resolve().parent != sessions.resolve():
+            return
+    except OSError:
+        return
+    try:
+        spec = importlib.util.spec_from_file_location("ctl_compact_helpers",
+                                                      Path(__file__).resolve().parents[1] / "ctl-compact.py")
+        module = sys.modules.get("ctl_compact_helpers")
+        if module is None and spec is not None and spec.loader is not None:
+            module = importlib.util.module_from_spec(spec)
+            sys.modules["ctl_compact_helpers"] = module
+            spec.loader.exec_module(module)
+        if module is None:
+            return
+        result = module.register_session(state, role, session_dir)
+        if not result.get("ok"):
+            log(state / "hooks" / "ctx-hooks.log",
+                {"ev": "session-index", "ok": False, "reason": result.get("reason")})
+    except Exception:
+        pass
 
 
 def resolve_plan_role(hook: dict | None = None, state: Path | None = None) -> tuple[str, str]:
@@ -2686,6 +2727,11 @@ def run(mode: str, args: argparse.Namespace) -> int:
         # pre-compaction count (review M2; the fill itself is re-derived from the new
         # transcript, whose backward scan stops at the compact_boundary).
         drop_force_files(state, safe_id(hook.get("session_id")))
+        # CTL-227: the launch path unsets CLAUDE_CODE_SESSION_ID, so this hook is where the
+        # harness session_id and the role meet -- refresh the session's sessions/index.tsv row
+        # (via ctl-compact.register_session, fail-open) when its directory exists under sessions/.
+        if role_name and ROLE_NAME_RE.fullmatch(safe_id(hook.get("session_id"))):
+            register_session_dir(state, role_name, state / "sessions" / safe_id(hook.get("session_id")))
         # Every source (compact, resume, startup) gets the same text: a resumed
         # session needs the artifact as much as an automatically compacted one.
         # The settings matcher (`compact`) decides which events fire at all.

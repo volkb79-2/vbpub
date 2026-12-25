@@ -360,6 +360,17 @@ def apply_role(root: Path, role: str, session: str, owns: list[str]) -> list[str
         temporary.write_text(role + "\n", encoding="utf-8")
         temporary.replace(record)
         done.append(f"role recorded: {record} -> {role}")
+        # CTL-227: the session owns the role's files only when `sessions/index.tsv` REGISTERS it
+        # (ownership by registration, CTL-206). Without the row a fresh `--apply` left the session
+        # dir with a `role` marker and no row, so `ctl compact` wrote the ROLE dir instead. The
+        # canonical writer holds the ordering rule (one row per role, newest wins, seeding).
+        if ROLE_NAME_RE.fullmatch(session):
+            registered = shared_module().register_session(root, role, root / "sessions" / session)
+            if registered.get("ok"):
+                done.append(f"session registered: {role}\\t{registered['dir']} in {root / 'sessions' / 'index.tsv'}"
+                            + (f" (seeded {', '.join(registered['seeded'])})" if registered.get("seeded") else ""))
+            else:
+                done.append(f"session NOT registered (fail-open): {registered.get('reason')}")
     else:
         done.append("role NOT recorded: no usable session id (a record is what makes every later "
                     "compaction resolve here)")

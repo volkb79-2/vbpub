@@ -62,10 +62,15 @@ growth or headroom is never silently priced as zero.
 
 `agctl.toml` may carry `[context]` sampling settings. When that table is absent, the defaults
 are `min_growth_samples = 5`, `recent_requests = 30`, and `min_reset_samples = 3`. These are
-sample counts, not token thresholds. `[[role_profile]]` entries provide explicit role, model,
-effort, context window, output reserve, prices and `history_miss_fraction`; select one with
-`advise --profile ID`. Advice JSON names `pricing`, `context_window`, `output_reserve`, optional
-`pending_prompt_tokens` and `successor`; missing pending input remains unknown with a reason.
+sample counts, not token thresholds. `[[role_profile]]` entries provide role, model, effort,
+context window, output reserve and `history_miss_fraction`; prices come from the per-model price
+table (`models.defaults.toml` shipped, `~/.config/agctl/models.toml` overrides), where
+`[model."<id>"]` carries `input`/`output`/`cache_read` USD per million tokens plus an optional
+`factor` multiplying all rates, and `[provider."<p>".model."<id>"]` overrides per provider (a
+profile names `provider = "<p>"` to pick it). Select a profile with `advise --profile ID`.
+Advice JSON names `pricing` (effective, factor-applied), `context_window`, `output_reserve`,
+optional `pending_prompt_tokens` and `successor`; missing pending input remains unknown with a
+reason.
 `AGCTL_TOML` selects the file as it does for the other agctl settings.
 See the paste-ready [`CONSUMERS.md`](docs/CONSUMERS.md) example, the formulas and assumptions in
 [`CONTEXT-ECONOMICS.md`](docs/CONTEXT-ECONOMICS.md), and the reasons for these boundaries in
@@ -195,11 +200,12 @@ effort = "xhigh"
 harnesses = ["pi"]
 ```
 
-The three `providers.defaults.toml`, `routes.defaults.toml` and `accounts.defaults.toml` files
-beside the modules are the **shipped product defaults**, not examples to copy: they travel with
-the wheel, are replaced on every release, and are what a fresh install runs on. Override any of
-them per file in **`~/.config/agctl/`** (`providers.toml`, `routes.toml`, `accounts.toml`, and
-`agctl.toml` for prices, roles and selection). One resolver reads every named file, in this order:
+The four `providers.defaults.toml`, `routes.defaults.toml`, `accounts.defaults.toml` and
+`models.defaults.toml` files beside the modules are the **shipped product defaults**, not
+examples to copy: they travel with the wheel, are replaced on every release, and are what a fresh
+install runs on. Override any of them per file in **`~/.config/agctl/`** (`providers.toml`,
+`routes.toml`, `accounts.toml`, `models.toml`, and `agctl.toml` for roles and selection). One
+resolver reads every named file, in this order:
 
 1. the caller's own `--registry` / `AGCTL_TOML` value — it beats everything;
 2. `~/.config/agctl/<name>` — the live-config home, and it **wins**;

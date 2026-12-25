@@ -148,6 +148,14 @@ def controller_template(project: str) -> str:
     rendered = template.replace("{{PROJECT}}", project)
     if "{{PROJECT}}" in rendered:
         raise Refusal("packaged controller STATE template contains an unresolved project marker")
+    # DEC-018 (DECISION-state-front-matter-20261225): a fresh role SKELETON starts DECLARED, with the
+    # STATE front-matter block as its FIRST bytes and state-seq 0 (no sections yet) -- checked here,
+    # not in prose, so a template that lost the block refuses instead of minting undeclared roles.
+    header = rendered.splitlines()[0] if rendered.splitlines() else ""
+    if not header.startswith("# ── STATE front-matter"):
+        raise Refusal("packaged controller STATE template does not start with the STATE front-matter block")
+    if "# state-order: ascending" not in rendered or "# state-seq: 0 " not in template:
+        raise Refusal("packaged controller STATE template lacks the declared state-order/state-seq 0")
     return rendered
 
 

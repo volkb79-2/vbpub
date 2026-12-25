@@ -2,6 +2,7 @@
 // precedence PI_CTX_COMPACT_HINT > AGCTL_CTX_COMPACT_HINT > 60, and never touch tool results
 // that have no content list. A fake `pi` captures the handlers; no harness is started.
 import { strict as assert } from "node:assert";
+import { readFileSync } from "node:fs";
 import extension from "../pi-ctx-note-extension.js";
 
 function harness(env) {
@@ -58,6 +59,39 @@ function harness(env) {
 	assert.ok(fake);
 }
 
+// DEC-015 controller ladder: from the policy's inform/urge/force thresholds the note carries the
+// ladder texts in the SAME [ctx] line; below inform it keeps the percent hint only. Values come
+// from context-policy.json, never a literal here.
+{
+	const policy = JSON.parse(readFileSync(new URL("../context-policy.json", import.meta.url), "utf8")).controller;
+	const saved = { ...process.env };
+	for (const [key, value] of Object.entries({ PI_CTX_EVERY_CALLS: "1", PI_CTX_STEP_TOKENS: "1000", PI_CTX_COMPACT_HINT: undefined, AGCTL_CTX_COMPACT_HINT: undefined })) {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+	const make = () => {
+		const handlers = {};
+		extension({ on: (name, cb) => { handlers[name] = cb; } });
+		return (tokens) => handlers.tool_result(
+			{ content: [{ type: "text", text: "tool output" }] },
+			{ getContextUsage: () => ({ tokens, contextWindow: policy.force_tokens + 28000 }) },
+		)?.content?.[1]?.text;
+	};
+	const below = make();
+	assert.doesNotMatch(below(policy.inform_tokens - 1), /advisory|urgent|FORCE at/, "below inform the ladder texts are absent");
+	const informNote = make()(policy.inform_tokens);
+	assert.match(informNote, new RegExp(`advisory \\(${policy.inform_tokens / 1000}k\\)`));
+	assert.doesNotMatch(informNote, /consider \/compact/, "the ladder replaces the percent hint from inform on");
+	assert.match(make()(policy.urge_tokens), new RegExp(`urgent \\(${policy.urge_tokens / 1000}k\\)`));
+	const forceNote = make()(policy.force_tokens);
+	assert.match(forceNote, new RegExp(`FORCE at ${policy.force_tokens / 1000}k`));
+	assert.match(forceNote, /self-compact now: write the handover and end the turn; the compaction runs at agent_end/);
+	assert.match(forceNote, /native auto-compaction is disabled/);
+	assert.match(forceNote, new RegExp(`${policy.force_grace_calls} grace tool calls`));
+	assert.match(forceNote, /^\[ctx\] /, "the ladder text lives in the same [ctx] note line");
+	Object.assign(process.env, saved);
+}
+
 // Cadence: with the default 15 calls and a step far above the current size, only every 15th
 // call speaks. (Fresh module instance so the counter starts at zero.)
 {
@@ -77,4 +111,4 @@ function harness(env) {
 	Object.assign(process.env, saved);
 }
 
-console.log("PASS pi-ctx-note: pane n/a headless, pane/run interactive, hint precedence, cadence, content-less passthrough");
+console.log("PASS pi-ctx-note: pane n/a headless, pane/run interactive, hint precedence, DEC-015 ladder, cadence, content-less passthrough");
