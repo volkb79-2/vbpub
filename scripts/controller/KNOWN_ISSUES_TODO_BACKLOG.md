@@ -6667,3 +6667,40 @@ GREEN now. Parity PASS. (The writer `ctl-compact.session_dirs` takes last-wins a
 any-row; the "any row holding the file" rule is now the reader's too -- the ONE rule for resolution.)
 
 **Related:** CTL-208, CTL-206, CTL-164 (one rule, no drift).
+
+---
+## CTL-210 — RESUME_HANDOFF_DIR is honoured by claude+reader but had NO pi equivalent (clause-ii asymmetry)
+**status:** FIXED (2026-12-25) · **sev:** should-fix · **area:** harness parity · **filed:** 2026-12-25 · **fixed:** (this commit)
+
+**Measured (fresh review ae5c231).** `ctx-hooks.py:790` and `resume-read.sh:210` honour `RESUME_HANDOFF_DIR`
+as an EXPLICIT, UNCHECKED override ("a caller naming a file it wants read must not be second-guessed");
+`grep RESUME_HANDOFF_DIR scripts/controller/pi-ctl/` found NOTHING. So a caller who wants pi to read a
+specific handover for a one-off inspection cannot do it on pi at all -- whether the override works depends
+on which harness runs, which is exactly clause (ii). Unset anywhere in the estate today, so no live impact,
+but it is an asymmetry a caller could hit.
+
+**FIXED.** `core.mjs:handoverPointer` now honours `RESUME_HANDOFF_DIR` FIRST, before the gated candidate
+list, returning that dir's `HANDOFF.md` unchecked -- the same contract as claude + reader. Witness:
+`test-core.mjs` CTL-200 test arm (f) -- pi must name the explicit dir's HANDOFF (not an index row);
+PROVEN RED with the override neutralised (`got YOUR HANDOVER: .../regdir/HANDOFF.md`). test-core 49/49.
+
+**Related:** CTL-206 (what the export check guards), CTL-208.
+
+---
+## CTL-211 — NO cross-harness EQUIVALENCE witness: both sides asserted "the prose sentence is PRESENT", never "the same sentence"
+**status:** FIXED (2026-12-25) · **sev:** should-fix · **area:** harness parity / witness quality · **filed:** 2026-12-25 · **fixed:** (this commit)
+
+**Measured (fresh review ae5c231).** The CTL-201 fix asserted each harness's prose-leg sentence is PRESENT
+(`test-core.mjs` on pi, `test-ctx-hooks.sh` on claude), but nothing asserted the two are the SAME sentence:
+a later edit to claude's wording alone would leave every test green while pi said something different --
+the exact failure mode the `2b7aa84c1` commit's own message names as the lesson ("asserting the VERB is
+named on both sides does not assert both are told the same thing"), still not structurally enforced.
+
+**FIXED.** `test-core.mjs` arm (g) RENDERS BOTH harnesses' start blocks -- pi via its own seams, claude by
+shelling `ctx-hooks.py session-start` -- and asserts the SAME three consequential sentences appear in EACH
+("supplementary to the slices, never a replacement" / "STATE files win" / "DISAGREE that disagreement is
+the finding to report"). PROVEN to catch one-sided drift: renaming "STATE files win" -> "state files take
+precedence" in claude ONLY -> RED `"...must be IDENTICAL on both harnesses (CTL-211): ... pi=true claude=false"`.
+test-core 49/49. This is the structural equivalence pin the earlier presence-asserts lacked.
+
+**Related:** CTL-201 (the sentences this pins), the memory lesson `parity-witness-pins-content-not-token`.

@@ -2046,6 +2046,30 @@ export function createController(pi, injected = {}, overrides = {}) {
 			}
 			return false;
 		};
+		// RESUME_HANDOFF_DIR is an EXPLICIT, UNCHECKED override -- a caller naming the file it wants read
+		// must not be second-guessed (CTL-210). claude's `resolve_handoff` (`ctx-hooks.py:790`) and the
+		// reader (`resume-read.sh:210`) both honour it FIRST; pi had no equivalent, so a caller who wanted
+		// pi to read a specific handover for a one-off inspection could not do it on pi at all -- a clause
+		// (ii) asymmetry (which harness runs decides whether the override works). Same contract, both sides.
+		const explicitHdir = env.RESUME_HANDOFF_DIR;
+		if (typeof explicitHdir === "string" && explicitHdir.length > 0) {
+			const explicit = pathModule.join(explicitHdir, "HANDOFF.md");
+			let text;
+			try {
+				text = fs.readFileSync(explicit, "utf8");
+			} catch {
+				text = null;
+			}
+			if (text !== null) {
+				const numbers = [...text.matchAll(/^## RESUME HERE #(\d+)/gm)].map((match) => Number(match[1]));
+				const highest = numbers.length > 0 ? Math.max(...numbers) : 0;
+				const block = numbers.length > 0
+					? `newest block #${highest} of ${numbers.length}`
+					: "has no '## RESUME HERE #N' block yet -- read it whole, then write one";
+				return `YOUR HANDOVER: ${explicit} -- ${block}. Read it as your first file; ` +
+					"it is THIS role's, and another role's handover (including `main`'s) must never be substituted for it.";
+			}
+		}
 		const candidates = [];
 		const sessionDir = env.CTL_SESSION_DIR;
 		if (typeof sessionDir === "string" && sessionDir.length > 0 && pathModule.isAbsolute(sessionDir)) {
