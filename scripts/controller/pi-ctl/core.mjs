@@ -374,17 +374,24 @@ export function createController(pi, injected = {}, overrides = {}) {
 	// SAME state root the handover pointer uses; a value not a plain role name is SKIPPED, exactly as
 	// claude skips a malformed carrier (a path or `..` must never name a role).
 	const deriveRole = () => {
-		const skipAlias = (value) => {
+		// `vbpub-` is the MANAGED-PANE ALIAS and is stripped from `PI_CTL_NAME` ONLY, exactly as
+		// `resolve_plan_role` does -- NOT from `CTX_ROLE` and NOT from a recorded role (stripping it
+		// everywhere would derive a DIFFERENT role than claude for a `CTX_ROLE=vbpub-<role>`, a
+		// divergence in the very chain this mirrors).
+		const plain = (value) => {
 			if (typeof value !== "string") return "";
-			let v = value.trim();
-			if (v.startsWith("vbpub-")) v = v.slice("vbpub-".length);
+			const v = value.trim();
 			return isValidName(v) ? v : "";   // a malformed carrier is skipped, never repaired
 		};
-		const override = isValidName(overrides.name ?? "") ? overrides.name : "";
+		const stripAlias = (value) => {
+			const v = plain(value);
+			return v.startsWith("vbpub-") ? plain(v.slice("vbpub-".length)) : v;
+		};
+		const override = plain(overrides.name ?? "");
 		if (override) return override;
-		const fromCtx = skipAlias(env.CTX_ROLE);
+		const fromCtx = plain(env.CTX_ROLE);
 		if (fromCtx) return fromCtx;
-		const fromName = skipAlias(env.PI_CTL_NAME);
+		const fromName = stripAlias(env.PI_CTL_NAME);
 		if (fromName) return fromName;
 		// the RECORDED ROLE: <state>/sessions/<id>/role (or CTL_SESSION_DIR/role when exported).
 		const candidates = [];
@@ -400,7 +407,10 @@ export function createController(pi, injected = {}, overrides = {}) {
 		}
 		for (const candidate of candidates) {
 			try {
-				const recorded = skipAlias(fs.readFileSync(candidate, "utf8"));
+				// `plain`, NOT `stripAlias`: a RECORDED role is a plain role name (claude strips
+				// `vbpub-` only from PI_CTL_NAME). (A stale `skipAlias` reference here after the
+				// rename threw INSIDE try and was silently swallowed -- the candidate looked absent.)
+				const recorded = plain(fs.readFileSync(candidate, "utf8"));
 				if (recorded) return recorded;
 			} catch {
 				// no record at this path: try the next
