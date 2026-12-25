@@ -729,6 +729,13 @@ contains "$ROOT/ro.out" 'FIRST ACTION: none' 'the block FIRST ACTION line is pri
 contains "$ROOT/ro.out" "$ROOT/scripts/controller/resume-read.sh main" 'the main controller is pointed at resume-read.sh main'
 contains "$ROOT/ro.out" 'scripts/controller/resume-read.sh <topic>' 'a sub-controller is pointed at resume-read.sh <topic>'
 contains "$ROOT/ro.out" 'FIRST COMMAND is ONE tool call' 'resume-read.sh is the single first command'
+# CTL-201: claude's SessionStart must name the PROSE LEG (`ctl resume-prose <role>`), which pi's start
+# block already named. Before this line it lived only in the onboarding skill TEXT, so a claude
+# controller resumed without its last session's own words while a pi controller got them -- the same
+# contract, different by harness. This assertion is the parity pin (clause iv): delete the prose line
+# from ROLE_RULE and it goes RED.
+contains "$ROOT/ro.out" 'resume-prose <role>' 'CTL-201: the prose leg is named at claude start too'
+contains "$ROOT/ro.out" 'STATE files win' 'CTL-201: prose is supplementary -- state wins, disagreement is the finding'
 contains "$ROOT/ro.out" 'PRIME-main-controller.md' 'the live pointer to the main controller PRIME file is carried'
 # CTL-190: the reader serves no PROGRAM slice any more, so the role rule must not promise one.
 # A greeting that still names it sends a successor to read a slice it will never receive.

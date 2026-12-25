@@ -1099,6 +1099,15 @@ test("session-start PRIME context captures the first prompt once and survives re
 		assert.match(firstResult.message.content, new RegExp(`resume-read\\.sh\\s+${f.env.PI_CTL_NAME}`),
 			"the first command must name THIS session's role");
 		assert.match(firstResult.message.content, /ctl resume-prose/, "the prose step must be named too, so both harnesses get last-session prose");
+		// CTL-201, the OTHER DIRECTION: claude's SessionStart tells a NON-controller session not to act
+		// as one, and tells every session that a failed command's OWN error text names what is missing.
+		// pi gave NEITHER, so an implementer/reviewer started on pi could read the controller slices and
+		// act as a controller. These two assertions are the parity pin (clause iv): deleting either line
+		// from initialContextBlock flips this test RED (both markers verified absent before the fix).
+		assert.match(firstResult.message.content, /ANY OTHER SESSION \(implementer\/reviewer\).*do not act as a controller/,
+			"claude tells a non-controller session not to act as one; the same words must reach pi (CTL-201)");
+		assert.match(firstResult.message.content, /read the files named by ITS OWN ERROR TEXT/,
+			"a failed command's own error text names what is missing -- carried to pi verbatim (CTL-201)");
 		// PARITY PARTS 3+4: claude's SessionStart ALSO hands the session its OWN handover and closes
 		// with a REALITY CHECK. pi had neither, so a claude controller was told which handover to read
 		// and told to check reality first, while a pi controller was told neither. Proven necessary:

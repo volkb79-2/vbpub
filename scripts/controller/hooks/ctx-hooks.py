@@ -413,6 +413,15 @@ ROLE_RULE = (
     "call, and the skill is kept correct when the reader changes while this greeting is not. The command above is "
     "the FALLBACK, named so a harness without the skill still has a first read. **Read the headers the reader "
     "prints** -- they name the slice, its size and its cap; trust them over any list, including this one.\n"
+    # HARNESS PARITY, the PROSE LEG (CTL-201, operator 2026-12-24: "a pi session must be given identically, and
+    # the reverse"). pi's start block names the last-session prose verb `ctl resume-prose <role>`; claude's
+    # SessionStart named it NOWHERE (it lived only inside the onboarding skill TEXT, which a harness without
+    # skills never runs). So a claude controller resumed without its last session's own words while a pi
+    # controller got them -- the SAME contract, different by harness. This names it here, the START, for BOTH.
+    " THEN run `{ctl} resume-prose <role>` for the last session's OWN WORDS (operator turns, interview answers, "
+    "compaction summaries) -- supplementary to the slices, never a replacement: the STATE files win, and where "
+    "prose and state DISAGREE that disagreement is the finding to report. If it REFUSES for a role with no "
+    "recorded session id, SKIP the leg and continue from the files -- never guess an id.\n"
     # CTL-163 item 2 (the overseer fiction): this used to say "Your main controller is {main}
     # (SendMessage)" to EVERY session, stating a chain of command to a role that has been DEAD
     # since 2026-11-24 (measured: the only two sessions ever titled vbpub-main-controller last
@@ -1715,7 +1724,8 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None,
             first.append(line)
     main = os.environ.get("CTX_MAIN_CONTROLLER") or MAIN_CONTROLLER_DEFAULT
     resume_read = (repo or state.parent) / "scripts" / "controller" / "resume-read.sh"
-    role_rule = ROLE_RULE.format(main=main, state=state, rr=resume_read)
+    ctl = (repo or state.parent) / "scripts" / "controller" / "ctl"
+    role_rule = ROLE_RULE.format(main=main, state=state, rr=resume_read, ctl=ctl)
     project_roles = derived_project_roles(state)
     if project_roles:
         names = ", ".join(f"{role} (vbpub-{role})" for role in project_roles)
