@@ -297,6 +297,16 @@ test("pi DERIVES a role from the recorded <session>/role like claude's resolve_p
 		assert.ok(fs.existsSync(path.join(mc.root, "inbox", "main")),
 			`the ${carrier} carrier "vbpub-main-controller" must derive role 'main' as claude does (CTL-213)`);
 	}
+	// (e) CTL-218: the RECORDED carrier for the main alias. claude's `resolve_plan_role` normalises a
+	// recorded `vbpub-main-controller` to `main` (ctx-hooks.py:633); pi returned the raw string, so a
+	// session whose `<session>/role` file held that value (the string `ctl-session-dir.sh vbpub-main-
+	// controller --id ...` writes) resolved main's files on claude and a non-existent role on pi.
+	const mainRecDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-dr-mainrec-"));
+	fs.writeFileSync(path.join(mainRecDir, "role"), "vbpub-main-controller\n");
+	t.after(() => fs.rmSync(mainRecDir, { recursive: true, force: true }));
+	const mr = caseFor({ PI_CTL_NAME: "", CTX_ROLE: "", CTL_SESSION_DIR: mainRecDir });
+	assert.ok(fs.existsSync(path.join(mr.root, "inbox", "main")),
+		`a recorded role "vbpub-main-controller" must derive 'main' as claude does (CTL-218), not the raw string`);
 	// (c) NO carrier at all still REFUSES (absent is not a guessed role, CTL-163) -- the guard is not
 	// weakened by the derivation chain. Built BY HAND so setup interpolation is not a factor.
 	const cf = fixture();
@@ -1219,6 +1229,31 @@ test("session-start PRIME context captures the first prompt once and survives re
 			"claude tells a non-controller session not to act as one; the same words must reach pi (CTL-201)");
 		assert.match(firstResult.message.content, /read the files named by ITS OWN ERROR TEXT/,
 			"a failed command's own error text names what is missing -- carried to pi verbatim (CTL-201)");
+		// CTL-217, clause (i): claude's ROLE_RULE also names the `controller-onboarding` skill (the
+		// maintained entry point), the peer/no-superior rule, and the DERIVED PROJECT CONTROLLER role
+		// list. pi carried NONE of the three. Each assertion is the parity pin: deleting the sentence
+		// from initialContextBlock flips it RED (verified absent before the fix).
+		assert.match(firstResult.message.content, /INVOKE THE `controller-onboarding` SKILL/,
+			"the maintained onboarding entry point must be named at pi start, as at claude (CTL-217)");
+		assert.match(firstResult.message.content, /no controller is your superior to report to/,
+			"the peer/no-superior rule must reach pi, so the handover list is not a chain of command (CTL-217)");
+		// (CTL-217, third sentence) the DERIVED PROJECT CONTROLLER hint renders from on-disk STATE.md
+		// presence, exactly as claude's `derived_project_roles` does. Seed a state root with ONE role's
+		// STATE.md and assert the hint names it; a role with a symlinked STATE.md must NOT be listed.
+		{
+			const dstate = path.join(f.temp, "derived-state");
+			fs.mkdirSync(path.join(dstate, "projrole"), { recursive: true });
+			fs.writeFileSync(path.join(dstate, "projrole", "STATE.md"), "# s\n", { mode: 0o600 });
+			const handlers2 = new Map();
+			const pi2 = { on(e, fn) { handlers2.set(e, fn); }, registerTool() {}, appendEntry() {}, sendMessage() {} };
+			createController(pi2, { env: { PI_CTL_NAME: "dq", CTL_STATE_ROOT: dstate, HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "", REPO_ROOT: f.repo }, cwd: f.repo, verifySessionLock: () => 12 }, { root: path.join(f.temp, "dqroot") });
+			const dctx = { sessionManager: { getEntries: () => [] }, getContextUsage: () => undefined };
+			await handlers2.get("session_start")({ type: "session_start", reason: "startup" }, dctx);
+			const dr = handlers2.get("before_agent_start")({ messageType: "user", prompt: "go" }, dctx);
+			const dcontent = Array.isArray(dr?.message?.content) ? dr.message.content.join("\n") : String(dr?.message?.content ?? "");
+			assert.match(dcontent, /DERIVED PROJECT CONTROLLER roles .*projrole \(vbpub-projrole\)/,
+				"pi must list the DERIVED PROJECT CONTROLLER roles from on-disk state, as claude does (CTL-217)");
+		}
 		// PARITY PARTS 3+4: claude's SessionStart ALSO hands the session its OWN handover and closes
 		// with a REALITY CHECK. pi had neither, so a claude controller was told which handover to read
 		// and told to check reality first, while a pi controller was told neither. Proven necessary:
