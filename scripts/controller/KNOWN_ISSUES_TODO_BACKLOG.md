@@ -6881,6 +6881,73 @@ append convention) when TWO OR MORE dated sections share the stamp; a SINGLE dat
 sections over cap, the appended one must be SERVED ("the NEWEST end (tail)"). Neuter (revert to `head`)
 -> RED *"the NEWEST (appended) section must be SERVED"*. All three earlier CTL-156 fixtures stay green.
 
+## CTL-224 — the compaction readback requirement was TWO hand-written sentences; claude said FOUR in-flight categories, pi SEVEN
+**status:** FIXED (2026-12-25) · **sev:** BLOCKER (silent in-flight loss on a harness switch) · **area:** harness parity · **filed:** 2026-12-25 (5th fresh review a6920512, item B1; confirmed by reading both sources) · **fixed:** (this commit)
+
+**Measured.** Goal clause (i): whatever a claude session is given at compaction, a pi session must be given
+identically. The ORIGINAL-GOAL half was identical on both. The IN-FLIGHT half was not: claude's
+`summariser_note` (`ctx-hooks.py:1570-1571`) named **four** categories -- "every running job, worktree, host
+campaign and pending decision"; pi's `compactionInstructions` (`core.mjs:2333`) named **seven** (the same four
+plus "running dispatched work, pending wake-ups and active monitors"). CTL-214 corrected pi's copy ONLY, so a
+controller compacted on claude was never told to preserve dispatched work, wake-ups or monitors; resumed on pi,
+the compaction summary had dropped them -- a concrete clause-(ii) loss in the claude->pi direction.
+
+**WHY IT SURVIVED A GREEN WITNESS (the real defect).** The CTL-214(a) arm (`test-core.mjs:1160`) asserted five
+SUBSTRINGS of pi's text. A partial copy satisfies a substring scan, so the arm stayed green while the two lists
+diverged -- this is the recorded `parity-witness-pins-content-not-token` failure, its second instance. The
+defect was never "a missing sentence"; it was **two hand-maintained copies of one requirement** (clause iii:
+the rules come from ONE content source, never one file per harness).
+
+**FIX (root cause: one source, both harnesses READ it).** `controller.compaction_readback_requirement` is now a
+string key in `scripts/controller/context-policy.json` -- the file both harnesses already load (`ctx-hooks.py:232`
+`_POLICY_PATH`, `core.mjs:14`). Claude reads it via `_controller_text()` (a sibling of `_controller_value`, and
+like it REFUSES on absence rather than falling back to a stale literal); pi via `controllerText()` (sibling of
+`controllerPolicyValue`, same refusal). Neither source restates a category. What stays claude-specific is
+appended BELOW the shared clause -- `anchor` (the readback path + size) and `handoff_note` (which handover was
+read, how stale) -- because unifying those would delete claude's readback pointer, the opposite of parity.
+
+**Witness (clause iv, probe: negative).** `tests/test-pi-prime-parity.sh` arm 7 renders claude's REAL
+`summariser_note` and pi's REAL `customInstructions` (through `createController` + the `agent_end` seam) and
+asserts the shared clause appears **in both**; arm 7a asserts **neither source still carries a hand-written copy**
+(the discrimination that forbids "shared policy + a stale sentence beside it"). PROVEN RED-on-neuter **both
+ways**: neutering claude to a four-category copy fails naming claude's text; neutering pi fails naming pi's text.
+Claude-side witnesses also green (`test-ctx-hooks.sh`), pi side `test-core.mjs` 49/49.
+
+**Related:** CTL-214 (whose pi-only fix this corrects), CTL-202. Regression risk if either side re-inlines the
+sentence: arm 7a goes RED.
+
+## CTL-225 — `ctl compact`'s rotation swallows the STATE preamble; CTL-182 fixed this exact class on the SIBLING path and left it unfixed
+**status:** OPEN (live data loss; fix is small and needs no ruling) · **sev:** BLOCKER · **area:** writer persistence · **filed:** 2026-12-25 (design agent a2bebaff, verified by reading) · **fixed:** —
+
+**Mechanism (verified this turn).** `append_state_section` (`ctl-compact.py:1154`) does
+`removed = merged[:keep_from]` then `merged = pointer_text + kept`. `keep_from` is a `## ` heading offset, so
+**everything above the first `## ` heading** -- the file title and the `Role:` / authority paragraph -- lands in
+`removed`. It is then written into the archive header, so it is *rotated*, not silently dropped -- unless a
+earlier rotation already consumed it, in which case nothing carries it at all.
+
+**MEASURED (my own reading of the live estate, 2026-12-25).** 10 of 13 live `STATE.md` files begin with a title
+preamble (`# vbpub-assay STATE (…)`, `# vbpub-core STATE (…)`, `# vbpub-cmru STATE — living state, …`, …). The
+**exactly 4 that do NOT** -- `agctl`, `ciu`, `harness-audit`, `wp-aio` -- are the 4 whose line 1 is ctl compact's
+`# Sections above this line were rotated to STATE-archive.md …` pointer. The skeletons start with a title
+(`agctl/src/agctl/templates/controller-state.md` = `# Controller role: {{PROJECT}}`), so a title existed.
+`.controller-state/agctl/STATE.md` line 1 = the pointer line; `grep -c 'Controller role:'`
+`.controller-state/agctl/STATE-archive.md` = **0**. So on that role the preamble is absent from the live file and
+absent from the archive -- it survives, if at all, only in a timestamped backup.
+
+**CTL-182 ALREADY FIXED THIS CLASS ON THE SIBLING PATH.** `ctl-state-rotate.py:207-225` carries the preamble
+VERBATIM above the pointer line by default ("There is no third option: a rotation writes what it keeps or
+archives what it does not"), and `--drop-preamble` ARCHIVES it. `ctl compact`'s own rotation path was never given
+the same carve-out, which is the defect: one file, two rotation implementations, one of them correct.
+
+**FIX (no judgement needed, so it does not wait for the format decision).** Carve the preamble out of `removed`
+at `ctl-compact.py:1154` and carry it above the pointer line, exactly as `ctl-state-rotate.py:223` does. Witness:
+a fixture with `# FRONT-MATTER` + `Role:` preamble forced through a real rotation must have the preamble in the
+**live** file; neuter (remove the carve-out) -> `FRONT-MATTER in live? False` (measured today by the design
+agent).
+
+**Related:** CTL-223 (the format design must not be built on top of a preamble-eating writer), CTL-182 (the fix
+to copy).
+
 ## CTL-223 — STATE ordering is INFERRED from heading dates; a file authored in mixed order fools the reader
 **status:** OPEN (design follow-up) · **sev:** medium · **area:** reader/writer contract · **filed:** 2026-12-25 (operator asked "can we fix this structurally? a DB?") · **fixed:** —
 
