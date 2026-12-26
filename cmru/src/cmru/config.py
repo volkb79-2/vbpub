@@ -1746,11 +1746,8 @@ def _load_orchestration_config(
             f"{ORCHESTRATION_CONFIG_FILENAME}: {missing} is missing; declare both "
             "[github] and [targets], or neither for a resolve-only root"
         )
-    # E2′: [cleanup] is estate release policy. A resolve-only root (no
-    # [github]/[targets]) may omit it; a root that declares forge facts keeps
-    # the strict requirement.
-    if github is not None and raw.get("cleanup") is None:
-        _error(f"[cleanup] is required in {ORCHESTRATION_CONFIG_FILENAME}")
+    # E2′: [cleanup] is estate release policy, checked where it always was
+    # (the end of the loader) so other orchestrator errors keep their order.
     versions = _parse_versions(
         raw.get("versions"), f"{ORCHESTRATION_CONFIG_FILENAME} [versions]",
     )
@@ -1890,7 +1887,11 @@ def _load_orchestration_config(
             owner=github.owner, repo=github.repo, owner_type=github.owner_type,
             token=root_token or None, token_source=github.token_source,
         )
-    cleanup = _parse_cleanup(raw.get("cleanup")) if raw.get("cleanup") is not None else None
+    if github is None and raw.get("cleanup") is None:
+        # E2′: a resolve-only root (no [github]/[targets]) may omit [cleanup].
+        cleanup = None
+    else:
+        cleanup = _parse_cleanup(raw.get("cleanup"))
     return ForgeConfig(
         github=github, targets=targets,
         orchestration=OrchestrationConfig(
