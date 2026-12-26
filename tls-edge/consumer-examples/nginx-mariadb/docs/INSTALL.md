@@ -235,34 +235,27 @@ Renaming the instance root is supported, but the stack's CIU identity is derived
 physical path (`<root>/stack`), so a moved stack is a NEW instance with a new `INSTANCE_ID` and
 new container names.
 
-1. Stop and remove the old containers, volume and network (they belong to the OLD
-   `INSTANCE_ID`):
+1. Stop the old containers (they belong to the OLD `INSTANCE_ID`); `ciu down` preserves the
+   volumes, so run `ciu clean` too if the old instance's volume and webroot should be removed:
 
    ```bash
    OLD=/srv/nginx-mariadb-instance-tsv-spandau-1860.de
    NEW=/srv/nginx-mariadb-instance-tsv-spandau-1860.de-2
    sudo "$OLD/stack/ciu" down --dir "$OLD/stack"
+   # optional, destructs the OLD instance's db_data volume and webroot hostdir:
+   sudo "$OLD/stack/ciu" clean --dir "$OLD/stack" --yes
    ```
 
    `stack/ciu` is the installer's pinned ciu stub; `--dir` names THIS stack rather than the
-   current directory (CIU S1.2).
+   current directory (CIU S1.2). `ciu down` stops the containers but keeps the volumes;
+   `ciu clean` removes them.
 2. Move the directory:
 
    ```bash
    sudo mv "$OLD" "$NEW"
    ```
 
-3. `status --root NEW` is read-only and works immediately (it prints and runs the adapter health
-   check); it repairs nothing. The installed `ciu.env` still holds the OLD `REPO_ROOT`/
-   `PHYSICAL_REPO_ROOT`/`INSTANCE_ID`, and CIU S1.2 refuses a stale `REPO_ROOT`, so regenerate
-   the root's CIU identity inside NEW:
-
-   ```bash
-   cd "$NEW/stack"
-   sudo ./ciu env generate
-   ```
-
-4. Repair the instance at NEW with one mutating transaction; run it as the owner user (root for
+3. Repair the instance at NEW with one mutating transaction; run it as the owner user (root for
    a system-scope instance, the installing user for a user-scope instance):
 
    ```bash
@@ -274,7 +267,17 @@ new container names.
    absolute content, rewrites `bin/nginx-mariadb` with `ROOT="NEW"`, and rewrites the systemd
    timer unit (if enabled) with the NEW `ExecStart` and the same resolved scope. If the copied
    `bin/nginx-mariadb-installer` predates `--root` (pre-DEC-022), run the current release tag's
-   `get.py update --root "$NEW"` instead (it copies itself into `bin/`).
+   `get.py update --root "$NEW"` instead (it copies itself into `bin/`). Repair FIRST so
+   `stack/ciu` runs again; `status --root NEW` works read-only at any point.
+4. The installed `ciu.env` still holds the OLD `REPO_ROOT`/`PHYSICAL_REPO_ROOT`/`INSTANCE_ID`,
+   and CIU S1.2 refuses a stale `REPO_ROOT`, so regenerate the root's CIU identity inside NEW
+   (the repaired stub now runs):
+
+   ```bash
+   cd "$NEW/stack"
+   sudo ./ciu env generate
+   ```
+
 5. Bring the new instance up and re-check:
 
    ```bash
@@ -288,6 +291,7 @@ launchers, the self-locating `stack/ciu` stub text, `current/venv/bin/python` (a
 the installed console-script shebangs still name OLD, so `stack/ciu` / `bin/ciu` fail with
 "cannot execute: required file not found"; `bin/nginx-mariadb` still has `ROOT="OLD"`; the
 systemd service still has the OLD `ExecStart`; and the old `ciu.env` identity makes CIU refuse
-the stack at NEW until `ciu env generate` runs. The database volume and webroot hostdir belong
-to the OLD instance and were removed by `ciu down` (or `ciu clean`); the new instance starts
+the stack at NEW until `ciu env generate` runs (so regenerate it after the repair, which makes
+`stack/ciu` run again). The database volume and webroot hostdir belong to the OLD instance (its
+compose project): `ciu down` preserves them, `ciu clean` removes them; the new instance starts
 empty unless you copy your data across before `up`.
