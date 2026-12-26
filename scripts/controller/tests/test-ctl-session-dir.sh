@@ -253,8 +253,11 @@ else
 fi
 before_idx=$(cat "$idx")
 "$REG/scripts/controller/ctl-session-dir.sh" alpha --id sid1 >/dev/null 2>&1
-[[ $(cat "$idx") == "$before_idx" ]] && ok 'a repeated call for the same leaf is idempotent' \
-  || bad 'a repeated call rewrote the index'
+if [[ $(cat "$idx") == "$before_idx" ]]; then
+  ok 'a repeated call for the same leaf is idempotent'
+else
+  bad 'a repeated call rewrote the index'
+fi
 "$REG/scripts/controller/ctl-session-dir.sh" alpha --id sid2 >/dev/null 2>&1
 rows_alpha=$(grep -c $'^alpha\t' "$idx")
 if [[ $rows_alpha == 1 ]] && grep -qxF $'alpha\tsid2' "$idx"; then
@@ -262,9 +265,11 @@ if [[ $rows_alpha == 1 ]] && grep -qxF $'alpha\tsid2' "$idx"; then
 else
   bad "the index kept old rows or missed the new one (alpha rows=$rows_alpha): $(cat "$idx")"
 fi
-[[ -f $REG/.controller-state/sessions/sid2/STATE.md ]] \
-  && ok 'the replacement session is seeded from the session the reader served before' \
-  || bad 'the replacement session was not seeded from the previous registered session'
+if [[ -f $REG/.controller-state/sessions/sid2/STATE.md ]]; then
+  ok 'the replacement session is seeded from the session the reader served before'
+else
+  bad 'the replacement session was not seeded from the previous registered session'
+fi
 # A dir created OUTSIDE the sessions root (deeper or elsewhere) is not registered.
 deep=$REG/.controller-state/sessions/nested/alpha
 out=$(CTL_SESSION_DIR="$deep" "$REG/scripts/controller/ctl-session-dir.sh" alpha 2>/dev/null) || true

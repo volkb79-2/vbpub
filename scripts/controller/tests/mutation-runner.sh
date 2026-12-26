@@ -597,7 +597,7 @@ mutation_runner_should_stop() {
 # 'SKIPPED (out of scope: <source>)', increments the skip count and is audited apart
 # from checks=.  Unset/`all` scope leaves every row in-scope, so nothing skips.
 mutation_runner_manifest_skip_source() {
-  local wanted=$1 manifest=$MUTATION_RUNNER_ROOT/mutation-manifest.tsv row staged source status
+  local wanted=$1 manifest=$MUTATION_RUNNER_ROOT/mutation-manifest.tsv staged source status
   [[ -f $manifest ]] || return 1
   while IFS=$'\t' read -r staged source status; do
     [[ $status == skipped ]] || continue
