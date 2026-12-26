@@ -747,6 +747,16 @@ artifact policy and remain portable as standalone files by carrying those two ta
 central file exists. This prevents duplicated facts from drifting while preserving a clear
 standalone bootstrap path.
 
+**Resolve-only configs (E2′).** A stack or Dockerfile that only consumes resolved
+versions declares `[versions]` and no repository facts at all: both `[github]` and
+`[targets]` are optional together in `cmru.toml` and in `cmru.orchestration.toml`
+(a resolve-only root may also omit `[cleanup]`). `cmru versions preview|resolve|adopt`
+acts on such a config; every verb that needs forge or registry facts (release,
+publish, build, cleanup, resolve, tool-deps, installer render, abandon) fails closed
+naming the missing table. The two tables stay a pair: a config that declares one is
+refused. This keeps version resolution usable without an estate root, which is the
+precondition for the same resolver serving CIU-only trees.
+
 Where the credential comes from is a mandatory, explicit choice (KI-94): `[github] token_source`
 is `"gh"` (the user's `gh auth token --hostname github.com`, per-user so it works in every
 worktree) or `"cmru"` (the rule below). It lives in the committed `[github]` table, not the
