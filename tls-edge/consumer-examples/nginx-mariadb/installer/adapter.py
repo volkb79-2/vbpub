@@ -34,7 +34,8 @@ auto-update timer (opt-in)
     runs. When the answer is true the adapter writes
     ``nginx-mariadb-update.service`` and ``nginx-mariadb-update.timer`` (weekly,
     ``Persistent=true``) that run
-    ``/usr/bin/env python3 <root>/bin/nginx-mariadb-installer update --scope <scope>``.
+    ``/usr/bin/env python3 <root>/bin/nginx-mariadb-installer update --scope <scope>
+    --root <root>``.
     The scope is the RESOLVED scope get.py exported as ``CMRU_INSTALLER_SCOPE``
     (``system`` or ``user``), not a property of the instance path: any root --
     the default ``/srv/nginx-mariadb-instance`` or any ``--root PATH`` -- can
@@ -222,14 +223,22 @@ def _systemd_paths(instance_root: Path) -> tuple[str, Path, Path, Path]:
     )
 
 
+def _quote(value: str) -> str:
+    """Quote one ExecStart argument with systemd's own quoting rule."""
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 def _exec_start(instance_root: Path, scope: str) -> str:
     runner = instance_root / "bin" / INSTALLER_RUNNER
     if any(char in str(runner) for char in "\n\r"):
         raise ValueError(f"install root {instance_root!r} contains a control character")
     # The unit files are systemd's; a space in the path would split ExecStart
-    # arguments, so it is quoted (systemd's own quoting rule).
-    quoted = '"' + str(runner).replace("\\", "\\\\").replace('"', '\\"') + '"'
-    return f"{PYTHON_RUNNER} {quoted} update --scope {scope}"
+    # arguments, so both the runner and the instance root are quoted. --root names
+    # THIS instance: without it get.py's update targets the scope's default root.
+    return (
+        f"{PYTHON_RUNNER} {_quote(str(runner))} update --scope {scope} "
+        f"--root {_quote(str(instance_root))}"
+    )
 
 
 def _service_unit(instance_root: Path, scope: str) -> bytes:
