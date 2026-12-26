@@ -368,6 +368,60 @@ installs it into a fresh venv without system packages, and renders/compiles a
 project installer from outside the checkout. That catches both omitted package
 data and a missing bundled `cli-extended` import.
 
+### The installer root is a per-install choice; a moved instance is repaired, not relocated
+
+`[project.installer].install_dir_system` is the DEFAULT root of a `--scope system` install,
+not a property of the release (normative: SPEC S6.2, S6.4). `get.py install|update|status|
+rollback --root PATH` selects any absolute root, so one published release can be installed at
+`/srv/nginx-mariadb-instance-<site>` without editing the project config or re-rendering the
+installer. The two scope defaults (`install_dir_system`, `install_dir_user`) remain because
+scope resolution still needs a root when `--root` is absent, and V13/V14 are unchanged.
+
+**Derived scope (why euid, not the path).** `--root` names a directory but not a privilege
+model: the same path can be a root-owned system instance or an unprivileged user's own
+tree. With `--root` and no `--scope`, the scope is derived from the effective uid — `system`
+for uid 0, `user` otherwise — and an explicit `--scope` always wins. Every old adapter
+ignored this by comparing the instance root against a baked mirror of `install_dir_system`;
+that classified every custom root as `user` (so its systemd units and timer called
+`--scope user`, i.e. the XDG root, not the instance). Rejected alternatives: default always
+`system` (forces every non-root installer to repeat `--scope user`), default always `user`
+(lets a root install write user units), or keep a path-equality heuristic (encodes one
+project's default path into another product).
+
+**The resolved scope reaches the adapter through the environment.** `get.py` exports
+`CMRU_INSTALLER_SCOPE` (`system|user`) to the adapter, beside `CMRU_INSTALLER_ANSWERS`.
+Adapters of other projects do not declare a `--scope` argument, so appending a new argv flag
+would break them with argparse's "unrecognized arguments"; the environment is already the
+documented adapter channel and leaves them unchanged. An adapter invoked by hand without it
+derives its own scope from the effective uid (nginx-mariadb). Rejected: append `--scope` to
+the adapter argv (breaks existing adapters), or read a path/state file from the adapter
+(couples it to the release layout and `state.json` deliberately carries no paths).
+
+**Stubs are self-locating.** The `stable_dir` stub sits at `<root>/<stable>/<name>`; it
+resolves its own directory at run time and execs `$SELF_DIR/../current/venv/bin/<name>`
+instead of a baked absolute root. Rejected: keep quoting the absolute root and rewrite every
+stub on a move (a move before any transaction would leave them pointing at OLD). The
+`cmru installer sync` guard also compares stub CONTENT, not only the stub set, so an
+instance installed at the same tag by a pre-DEC-022 installer adopts the relative stub.
+
+**A moved root is repaired in place on the next transaction.** pip writes absolute paths
+into a venv's `bin/` console scripts (or a `#!/bin/sh` exec shim when the shebang would be
+too long), `activate*` and `pyvenv.cfg`. After `mv OLD NEW` the venv's `python` symlink
+still works, but the console scripts' shebangs name OLD. `update`/`rollback` (and an
+`install` into the root) rewrite that one old venv prefix in every kept release's `venv/bin`
+and `pyvenv.cfg` — offline, no pip, no rebuild — and re-run the adapter's `apply` when a
+venv was relocated so adapter-written launchers and systemd units name NEW. Rejected:
+treat the venv as non-relocatable and require a reinstall (the operator asked for a movable
+instance), and re-run `pip install` from the wheelhouse (correct but heavier; a prefix
+rewrite is exact for a move).
+
+**What a move does not save you from.** `status --root NEW` is read-only by contract, so it
+prints and runs the health check (presence only) but repairs nothing; the installed
+console scripts and adapter launcher/units keep the old path until a mutating verb runs,
+and a stack whose identity is path-derived (ciu's `INSTANCE_ID`) is a NEW instance at NEW.
+The user-facing steps are in CONSUMERS.md "Choosing the install root, installing as another
+user, moving an instance" and, for nginx-mariadb, `docs/INSTALL.md` section 9.
+
 ### Operator commands, adapters, and libraries have separate jobs
 
 Installed console scripts and their registered verbs are the operator
