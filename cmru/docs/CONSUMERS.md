@@ -257,6 +257,11 @@ The two snippets above are a complete loadable pair: save the project snippet as
 [`cmru.project.sample.toml`](../../cmru.project.sample.toml), which keeps its own
 `[github]` and `[targets]` facts.
 
+A **resolve-only** config needs neither table: to run `cmru versions preview|resolve|adopt`
+against a project, omit both `[github]` and `[targets]` from its `cmru.toml` (or from the
+`cmru.orchestration.toml` that selects it) and keep `[versions]`. Any other verb then exits 2
+naming the missing table.
+
 The `cmru installer render` command uses the template bundled inside the installed wheel, so an
 adopter can render an installer from any working directory after installing CMRU, and
 `cmru installer check` proves the committed file has not drifted from the template and config:

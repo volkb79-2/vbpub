@@ -244,7 +244,15 @@ def _run_resolve(args, _runtime) -> int | None:
     # Owner/repo are source facts in the strict config. ``load_config`` has
     # already resolved the one S2.4 credential contract, including a selected
     # project's local override; do not reopen a second credential precedence
-    # path here.
+    # path here. E2′: a resolve-only config omits [github] entirely.
+    if github_cfg is None:
+        raise CliFailure(
+            "cmru resolve requires [github] (owner, repo); this config omits it "
+            "(a resolve-only config declares only [versions]). Add [github] and "
+            "[targets] to the config, or pass --repo OWNER/REPO.",
+            exit_code=2,
+            show_help=True,
+        )
     owner = github_cfg.owner
     repo = github_cfg.repo
 

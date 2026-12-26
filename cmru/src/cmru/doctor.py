@@ -180,6 +180,12 @@ def check_credentials(runtime=None, args=None) -> CheckResult:
     except ValueError:
         loaded = None
     if loaded is not None:
+        if loaded[1].github is None:
+            # E2′: a resolve-only config declares no [github] and needs no token.
+            return CheckResult(
+                "skip",
+                "config omits [github] (resolve-only): no token source is declared",
+            )
         declared = getattr(loaded[1].github, "token_source", "cmru")
     else:
         nearest = _nearest_config_path()
