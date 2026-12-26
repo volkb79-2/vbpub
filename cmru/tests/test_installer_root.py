@@ -40,9 +40,10 @@ def _wheel_project(tmp_path, **kw):
     return ns
 
 
-def _release(tmp_path, tag, version):
+def _release(tmp_path, tag, version, files=None):
     wheel = make_wheel(tmp_path / "w" / tag, "demotool", version, console="demotool")
-    make_bundle(tmp_path / "b", tag, files={"README": f"readme {tag}\n".encode()},
+    make_bundle(tmp_path / "b", tag,
+                files={"README": f"readme {tag}\n".encode(), **(files or {})},
                 wheels=[("demotool", wheel)])
 
 
@@ -98,10 +99,14 @@ def test_root_expands_tilde_and_refuses_relative_or_empty(tmp_path, monkeypatch)
     with mock.patch.object(ns["os"], "geteuid", return_value=1000):
         a = argparse.Namespace(scope=None, root="~/instance")
         assert ns["_resolve_root"](a) == ("user", home / "instance")
+        # `..` and `.` are normalised so get.py and the adapter resolve one root.
+        b = argparse.Namespace(scope=None, root=str(tmp_path / "x" / ".." / "instance"))
+        assert ns["_resolve_root"](b) == ("user", tmp_path / "instance")
+        assert b.root == tmp_path / "instance"
         for bad in ("relative/root", "", "   "):
-            b = argparse.Namespace(scope=None, root=bad)
+            c = argparse.Namespace(scope=None, root=bad)
             with _exits(2):
-                ns["_resolve_root"](b)
+                ns["_resolve_root"](c)
 
 
 def test_install_with_root_creates_only_that_root(tmp_path, capsys):
@@ -199,11 +204,16 @@ def test_moved_root_status_update_rollback_repair_and_work_at_the_new_path(tmp_p
 
     # update --root NEW (to V2) repairs the old release's venv and leaves the new
     # release, stubs and launchers working at NEW.
+    v1_release = (new / "current").resolve()
     update(ns, root=str(new), version=V2, scope=None)
     assert _run_tool(new).stdout.strip() == "demotool 2.0.0"
     current = new / "current" / "venv" / "bin" / "demotool"
     assert str(new) in current.read_text(), "the repaired shebang names NEW"
     assert str(old) not in current.read_text()
+    for rel in ("pyvenv.cfg", "bin/activate", "bin/demotool"):
+        text = (v1_release / "venv" / rel).read_text()
+        assert str(old) not in text, f"V1 {rel} still names the old root"
+        assert str(new) in text, f"V1 {rel} does not name the new root"
     stub = (new / "stack" / "demotool").read_text()
     assert str(old) not in stub and "current/venv/bin/demotool" in stub
     assert os.readlink(new / "bin" / "demotool") == "../current/venv/bin/demotool"
@@ -280,3 +290,73 @@ def test_adapter_receives_the_resolved_scope_every_way(tmp_path):
 
     ns["do_status"](args(scope="user", root=str(third), version=None))
     assert (third / "adapter-env.log").read_text() == "user bootstrap\nuser health\n"
+
+
+def test_same_tag_update_runs_adapter_apply_unconditionally_and_retries_after_failure(
+    tmp_path,
+):
+    """DEC-022 fix2: a moved adapter-only root (no wheel venv) is repaired on a
+    same-tag update, and a failed adapter apply is retried even though nothing
+    changed since the first attempt."""
+    ns = render_ns(tmp_path, entrypoint="adapter.py")
+    use_bundles(ns, tmp_path / "b")
+    adapter = (
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "release = Path(sys.argv[sys.argv.index('--release-root') + 1])\n"
+        "root = release.parents[2]\n"
+        "with open(root / 'adapter-env.log', 'a') as fh:\n"
+        "    fh.write(f\"{os.environ.get('CMRU_INSTALLER_SCOPE', '')} {sys.argv[1]}\\n\")\n"
+        "if sys.argv[1] == 'apply' and (root / 'fail-apply').exists():\n"
+        "    raise SystemExit(1)\n"
+    ).encode()
+    make_bundle(tmp_path / "b", V1, files={"adapter.py": adapter, "README": b"r\n"})
+    old = tmp_path / "old-root"
+    old.mkdir()
+    install(ns, version=V1, root=str(old), scope=None)
+    assert (old / "adapter-env.log").read_text() == "system bootstrap\n"
+    new = tmp_path / "new-root"
+    old.rename(new)
+    (new / "fail-apply").write_text("", encoding="utf-8")
+    with _exits(1):
+        update(ns, version=V1, root=str(new), scope=None)
+    assert (new / "adapter-env.log").read_text() == "system bootstrap\nsystem apply\n"
+    (new / "fail-apply").unlink()
+    update(ns, version=V1, root=str(new), scope=None)  # same tag: nothing else changed
+    assert (new / "adapter-env.log").read_text() == (
+        "system bootstrap\nsystem apply\nsystem apply\n"
+    )
+
+
+_ADAPTER_RUNS_DEMOTOOL = (
+    "import sys, subprocess\n"
+    "from pathlib import Path\n"
+    "release = Path(sys.argv[sys.argv.index('--release-root') + 1])\n"
+    "root = release.parents[2]\n"
+    "with open(root / 'adapter-env.log', 'a') as fh:\n"
+    "    fh.write(f\"{sys.argv[1]}\\n\")\n"
+    "if sys.argv[1] == 'rollback':\n"
+    "    subprocess.run([str(release.parent / 'venv' / 'bin' / 'demotool')], check=True)\n"
+).encode()
+
+
+def test_rollback_as_first_mutating_verb_on_moved_root_repairs_venv_before_adapter(tmp_path):
+    """DEC-022 fix2: rolling back a moved root as the FIRST mutating verb must repair
+    the target venv before the adapter runs, so an adapter rollback that executes a
+    release console script succeeds."""
+    ns = render_ns(
+        tmp_path, stable_dir="stack", stub_launchers=["demotool"], launchers=["demotool"],
+        wheel_specs=[("vendor/demotool-*.whl", "demotool")], entrypoint="adapter.py",
+    )
+    use_bundles(ns, tmp_path / "b")
+    _release(tmp_path, V1, "1.0.0", files={"adapter.py": _ADAPTER_RUNS_DEMOTOOL})
+    _release(tmp_path, V2, "2.0.0", files={"adapter.py": _ADAPTER_RUNS_DEMOTOOL})
+    old = tmp_path / "old-root"
+    old.mkdir()
+    install(ns, version=V1, root=str(old), scope=None)
+    update(ns, version=V2, root=str(old), scope=None)
+    new = tmp_path / "new-root"
+    old.rename(new)
+    rollback(ns, root=str(new), version=None, scope=None)
+    assert (new / "adapter-env.log").read_text() == "bootstrap\napply\nrollback\n"
+    assert _run_tool(new).stdout.strip() == "demotool 1.0.0"

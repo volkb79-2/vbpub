@@ -2964,8 +2964,9 @@ get.py rollback [--version TAG] [--scope system|user] [--root PATH] [--overwrite
 `--unattended`, `--answers` and `--overwrite-local` belong to the wizard questions (S6.21) and
 the stable stack folder (S6.18); they are inert for a project that configures neither.
 
-`--root PATH` selects the install root for this run: `PATH` is expanded (`~`) and must be
-non-empty and absolute (a relative or empty value exits 2 naming the flag). Precedence:
+`--root PATH` selects the install root for this run: `PATH` is expanded (`~`), normalised
+(`..` and `.` components collapsed), and must be non-empty and absolute (a relative or empty
+value exits 2 naming the flag). Precedence:
 
 - **No `--root`**: exactly the scope default. `--scope system` (the default scope) uses
   `<install_dir_system>`; `--scope user` uses `$XDG_DATA_HOME/<install_dir_user>` /
@@ -3011,8 +3012,10 @@ The pipeline is **fail-closed** (S6.15): every verification failure is exit 1 an
 3. **Resolve** — `--version X` installs exactly X (no "latest" lookup happens). Without it the
    highest-semver `TAG_PREFIX*` release is resolved and the resolved tag is printed. The tag
    must be `<prefix><version>` made of `[A-Za-z0-9._+-]` (exit 2 otherwise). Re-running the
-   current version and variant is a no-op that re-verifies the recorded manifest digest (and
-   still applies `--config` and rewrites the launchers). `--version ""` is exit 2, never
+   current version and variant re-verifies the recorded manifest digest, still applies `--config`,
+   rewrites the launchers, repairs any moved venvs (S6.4) and runs the adapter `apply`
+   unconditionally (adapter `apply` MUST be idempotent, S6.8) before reporting nothing to do.
+   `--version ""` is exit 2, never
    "latest". An unpinned `update` whose latest release is OLDER than the installed one is
    refused (exit 1; the message says to pass `--version`); an explicit older `--version` is
    allowed and prints a downgrade notice.
@@ -3074,8 +3077,15 @@ state write, the next run reconciles `state.json` from the `current` target's ow
 - A release `venv` has absolute paths in its `bin/` console scripts (pip shebangs, or the
   `/bin/sh` exec shim when the line is too long), `activate*` and `pyvenv.cfg`. The next
   transaction rewrites the old venv prefix to the new one in every kept release venv (no
-  network, no rebuild) and, when it relocated at least one venv, runs the adapter `apply`
-  once for the active release so adapter-written launchers and service units name NEW.
+  network, no rebuild). `install`/`update` at the same tag repairs the venvs first and then
+  runs the adapter `apply` unconditionally (adapter `apply` MUST be idempotent, S6.8): a
+  failed or interrupted adapter call after the venv rewrite is completed by the next retry,
+  and a moved root with an adapter but no wheel venv is still repaired. `rollback --root NEW`
+  repairs every kept venv before invoking the adapter's `rollback`, so an adapter rollback
+  that executes a release console script sees a valid shebang.
+- Known limits of the venv prefix scan: a root path that itself contains a `/venv/bin/`
+  component, a path containing a single quote, and a venv with more than one stale prefix
+  are not handled.
 - `status --root NEW` is read-only: it prints and runs the adapter `health` check (which
   tests presence, not console-script shebangs) and never repairs.
 - NOT repaired until the mutating transaction: the console-script shebangs still name OLD,
@@ -3123,11 +3133,15 @@ SIGINT/SIGTERM handler cleans up staging dir and releases the lock.
 under the installer's own interpreter.)
 
 `<action>` ∈ `{bootstrap, apply, health, rollback}`. Non-zero adapter exit → exit 1.
+`apply` MUST be idempotent: the same-tag `install`/`update` path invokes it unconditionally
+(S6.3, S6.4), so a retry after a failed or interrupted adapter call completes the repair
+without a persisted pending-apply marker (S6.8 contract requirement for adapters).
 The GitHub token is **stripped** from the child-process environment. The resolved install
 scope (`system|user`) is exported as `CMRU_INSTALLER_SCOPE`, beside the answers path
 (`CMRU_INSTALLER_ANSWERS`, S6.21), to dependency-free adapters that need it; it is not an
 `EXTENSION_API` name, and an adapter invoked by hand without it derives its own scope
-(nginx-mariadb: euid 0 -> `system`, any other uid -> `user`).
+(nginx-mariadb: euid 0 -> `system`, any other uid -> `user`; an unset or empty value derives,
+while any other non-empty value is refused rather than silently falling back to the euid).
 
 **S6.9** The installer is Python 3 **stdlib-only** (urllib/tarfile/hashlib/argparse/fcntl);
 no third-party dependencies. The project adapter, `python3 -m venv`/`pip` (wheels, S6.16) and,
@@ -3302,14 +3316,17 @@ against the release venv, exit 1) writes `<root>/<stable_dir>/<name>`, mode 0755
 ```
 #!/bin/sh
 # cmru installer stub: runs the <name> pinned by this installation (../current); do not edit
-SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
+SELF_PATH=$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")
+SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$SELF_PATH")" && pwd -P) || exit 1
 exec "$SELF_DIR/../current/venv/bin/<name>" "$@"
 ```
 
-The stub sits at `<root>/<stable_dir>/<name>`, so it resolves its own directory at run time
-and reaches the active release through `../current`: no absolute root is baked into it and a
-moved root keeps a valid stub. (`_stub_bytes(root, name)` keeps `root` in its signature; it
-is unused except that `name` is validated for control characters.)
+The stub resolves its own script file (so an invocation through a symlink such as
+`/usr/local/bin/<name> -> <root>/<stable_dir>/<name>` still reaches that directory) and sits
+at `<root>/<stable_dir>/<name>`, so it reaches the active release through `../current`: no
+absolute root is baked into it and a moved root keeps a valid stub. (`_stub_bytes(root, name)`
+keeps `root` in its signature; it is unused except that `name` is validated for control
+characters.)
 
 Stubs are part of the synced set with `"stub": true` in the record, so the local-modification
 guard covers them and removing a stub from the config deletes it on the next sync. A stub name

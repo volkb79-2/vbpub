@@ -62,9 +62,11 @@ and routes the configured domain set to the `web` router over the internal netwo
 
 `install_dir_system` (`/srv/nginx-mariadb-instance`) is the default root of a system install, not
 a constraint: pass `--root PATH` (absolute) to install at any other path, e.g.
-`/srv/nginx-mariadb-instance-<site>`. Without `--scope`, a root install (`sudo`) derives
-`system`; a non-root install derives `user`. An explicit `--scope` wins (`--scope system` still
-requires root; `--scope user` is allowed for any uid).
+`/srv/nginx-mariadb-instance-<site>`. With `--root` and no `--scope`, the scope is derived from
+the effective uid: a root install (`sudo`) derives `system`, any other user derives `user`.
+Without `--root`, `--scope` defaults to `system`; a non-root `get.py install` then fails with
+exit 3, so pass `--scope user` for the default-root user install (see below). An explicit
+`--scope` wins (`--scope system` still requires root; `--scope user` is allowed for any uid).
 
 ```bash
 # Choose the root (default /srv/nginx-mariadb-instance; use --root for any other path).
@@ -117,7 +119,9 @@ slice (`systemctl list-units --type=slice` lists the candidates), because ciu >=
 Every stack command is the launcher, which runs `stack/bootstrap.sh` with the bundled ciu first on
 `PATH`. From anywhere:
 
-With `ROOT` set as in section 3 (the default root is `/srv/nginx-mariadb-instance`):
+With `ROOT` set as in section 3 (the default root is `/srv/nginx-mariadb-instance`). The `sudo`
+forms below assume a system-scope instance; for a user-scope instance run every command as the
+instance's owner user without `sudo`:
 
 ```bash
 sudo "$ROOT/bin/nginx-mariadb" init            # private bring-up, published NOWHERE
@@ -160,11 +164,16 @@ them also resets the data).
 
 ## 6. Updating, rolling back and the optional auto-update timer
 
+With `ROOT` set as in section 3 (the default root is `/srv/nginx-mariadb-instance`). The `sudo`
+forms assume a system-scope instance; a user-scope instance runs the same commands as its owner
+user without `sudo`:
+
 ```bash
-sudo /srv/nginx-mariadb-instance/bin/nginx-mariadb-installer update --variant py313
-sudo /srv/nginx-mariadb-instance/bin/nginx-mariadb status       # status of the stack, from the stack
-sudo /srv/nginx-mariadb-instance/bin/nginx-mariadb-installer status
-sudo /srv/nginx-mariadb-instance/bin/nginx-mariadb-installer rollback
+ROOT=/srv/nginx-mariadb-instance   # the root chosen in section 3
+sudo "$ROOT/bin/nginx-mariadb-installer" update --root "$ROOT" --variant py313
+sudo "$ROOT/bin/nginx-mariadb" status       # status of the stack, from the stack
+sudo "$ROOT/bin/nginx-mariadb-installer" status --root "$ROOT"
+sudo "$ROOT/bin/nginx-mariadb-installer" rollback --root "$ROOT"
 ```
 
 `update` installs the newest release (or `--version TAG`), keeps the previous one for rollback, and
@@ -236,6 +245,11 @@ secrets: back it up beside your data, and keep it out of any backup you hand to 
 Renaming the instance root is supported, but the stack's CIU identity is derived from the
 physical path (`<root>/stack`), so a moved stack is a NEW instance with a new `INSTANCE_ID` and
 new container names.
+
+Run every command below as the instance's owner user: root for a system-scope instance, the
+installing user for a user-scope instance (no `sudo` for a user-scope instance; from a root
+shell use `sudo -u <owner>`). The `sudo` forms shown assume a system-scope instance; the move
+itself may need root if the parent directory is not writable by the owner.
 
 1. Stop the old containers (they belong to the OLD `INSTANCE_ID`); `ciu down` preserves the
    volumes, so run `ciu clean` too if the old instance's volume and webroot should be removed:
