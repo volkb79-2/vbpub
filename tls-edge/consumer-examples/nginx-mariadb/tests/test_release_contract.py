@@ -134,8 +134,10 @@ STACK_INPUTS = (
     "hooks/init_db.sh",
     "hooks/validate_public_host.py",
     "templates/nginx-site.conf.j2",
+    "templates/nginx-site.relax.conf.j2",
     "templates/site-index.php",
     "php/Dockerfile",
+    "php/zz-site.ini",
     "versions/oci-images.json",
     "installer/adapter.py",
 )

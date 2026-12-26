@@ -1,0 +1,122 @@
+# Rendered by CIU (S5.3a) to .ciu/rendered/web/etc/nginx/conf.d/default.conf and
+# bind-mounted read-only over /etc/nginx/conf.d when the opt-in relax profile is
+# recorded (.ciu/nginx-mariadb/run/relax.env, NGINX_MARIADB_RELAX=1 in the render
+# env). It is the nginx translation of an Apache `.htaccess` SPA site: canonical
+# host redirect, sitemap.xml -> sitemap.php, SPA fallback, cache TTLs, gzip, and a
+# relaxed CSP that allows the site's inline scripts/handlers and external origins.
+# The strict default template (templates/nginx-site.conf.j2) is unchanged.
+{% set _hosts_raw = env.get('NGINX_MARIADB_PUBLIC_HOSTS', '').replace(',', ' ').split() %}
+{% set canonical = env.get('NGINX_MARIADB_CANONICAL_HOST', '') %}
+{% if not canonical %}
+{% set canonical = _hosts_raw[0] if _hosts_raw else nginx_mariadb.public_host %}
+{% endif %}
+{% set hosts = [] %}
+{% for entry in _hosts_raw %}
+{% if entry and entry.lower() not in hosts %}{% set _ = hosts.append(entry.lower()) %}{% endif %}
+{% endfor %}
+
+# conf.d is included in the http context: gzip directives are valid here.
+gzip on;
+gzip_types text/css text/plain text/xml application/xml application/javascript application/json image/svg+xml;
+
+# Cache TTLs from `.htaccess`: index no-cache, fonts 1y immutable, uploads 1y,
+# css/images 1w. nginx uses the FIRST matching regex, so uploads precedes css/img.
+map $uri $relax_cache_control {
+    default "";
+    ~^/index\.html$ "no-cache";
+    ~(?i)\.(woff2?|ttf)$ "public, max-age=31536000, immutable";
+    ~^/uploads/ "public, max-age=31536000";
+    ~(?i)\.(css|png|jpe?g|webp|svg|ico)$ "public, max-age=604800";
+}
+
+# Unmatched Host (including the compose healthcheck's 127.0.0.1:8080): answer
+# /healthz so the container healthcheck stays green, redirect everything else to
+# the canonical host (the .htaccess www -> canonical redirect).
+server {
+    listen 8080 default_server;
+    server_name _;
+
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    location / {
+        return 301 https://{{ canonical }}$request_uri;
+    }
+}
+{% for host in hosts %}
+{% if host != canonical|lower %}
+# Non-canonical configured host: 301 to the canonical host.
+server {
+    listen 8080;
+    server_name {{ host }};
+    return 301 https://{{ canonical }}$request_uri;
+}
+{% endif %}
+{% endfor %}
+
+server {
+    listen 8080;
+    server_name {{ canonical }};
+
+    root /var/www/html;
+    index index.php index.html;
+
+    server_tokens off;
+    charset utf-8;
+
+    access_log /dev/stdout main;
+    error_log /dev/stderr warn;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header X-Permitted-Cross-Domain-Policies "none" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://widgets.yolawo.de https://maps.googleapis.com https://maps.google.com; style-src 'self' 'unsafe-inline' https://widgets.yolawo.de; img-src 'self' data: https:; font-src 'self' data:; frame-src https://www.youtube.com https://maps.google.com https://maps.googleapis.com https://widgets.yolawo.de https://www.instagram.com https://app.getinsign.de https://daten.verwaltungsportal.de https://daten2.verwaltungsportal.de https://fotos.verwaltungsportal.de https://www.google.com; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://widgets.yolawo.de https://maps.googleapis.com https://daten.verwaltungsportal.de https://daten2.verwaltungsportal.de https://fotos.verwaltungsportal.de https://app.getinsign.de; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'" always;
+    add_header Cache-Control $relax_cache_control always;
+
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # Dynamic sitemap: `.htaccess` rewrote sitemap.xml to sitemap.php.
+    location = /sitemap.xml {
+        rewrite ^ /sitemap.php last;
+    }
+
+    # Uploads: static files only, no script execution, no dotfiles.
+    location ^~ /uploads/ {
+        location ~ /\.(?!well-known) {
+            deny all;
+        }
+        location ~* \.(php[0-9]?|phtml|phar|pl|py|cgi|sh)$ {
+            deny all;
+        }
+        try_files $uri =404;
+    }
+
+    location ~ /\.(?!well-known) {
+        deny all;
+    }
+
+    location ~ \.php$ {
+        try_files $uri =404;
+        fastcgi_split_path_info ^(.+\.php)(/.+)$;
+        fastcgi_pass php:9000;
+        fastcgi_index index.php;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param PATH_INFO $fastcgi_path_info;
+        fastcgi_hide_header X-Powered-By;
+        fastcgi_read_timeout 30s;
+    }
+
+    # SPA fallback: any path that is not a real file or directory serves index.html.
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
