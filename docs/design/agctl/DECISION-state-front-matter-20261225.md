@@ -59,6 +59,17 @@ of the removed prefix exactly as `ctl-state-rotate.py` already does), `ctl-state
 `ctl-state-edit.py`, `ctl-state-prune.py`, `ctl-persistence.py` (`move_state_section`), `ctl-new.py`
 (skeleton via `agctl/src/agctl/templates/controller-state.md`).
 
+**DECISIONS.md (CTL-233):** the writer is `ctl decisions declare --state-dir DIR [--order
+descending|ascending] [--remove-front-matter]`. The block is added at offset 0 by the STATE layout
+(`render_decisions_front_matter` + one blank line + body), re-declaring rewrites only the
+`decisions-order` line, `--remove-front-matter` rolls it back byte-exactly, and `ctl decisions
+archive` keeps a present block as the file's first bytes with the pointer below it (the archive
+never receives block bytes). `ctl state edit` stays STATE-only.
+
+**STATE layout (CTL-234):** `ctl state edit --declare-layout log|flat|standing+log` sets the
+advisory `state-layout` line (alone to correct an existing block, beside `--declare-order` when the
+block is added; the same value on an existing block is refused as nothing to do).
+
 Readers: `resume-read.sh` `state_body_direction` → a `state_order()` that reads the first 2 KB and
 returns `ascending|descending` + `declared|inferred`; the four date heuristics become the fallback
 only. `state_slice` keys its `tail`/`head` branches off the declared value and its WARN gains
@@ -95,10 +106,14 @@ only. `state_slice` keys its `tail`/`head` branches off the declared value and i
 ### 5. Migration
 
 Per role, via `ctl state edit --plan` with `--declare-order ascending|descending` (the tool REFUSES
-to apply without the caller's declaration because choosing the order is a judgement). Lossless
-offset-0 insertion, no content byte changes, no automatic sweep. Rollback is
-`--remove-front-matter`. The 13 live roles are migrated by the harness-audit controller after the
-verbs ship; `nginx-mariadb-cx` is messaged to agree a time and restarts with the new instructions.
+to apply without the caller's declaration because choosing the order is a judgement); add
+`--declare-layout log|flat|standing+log` where the role's STATE is standing-shaped (CTL-234).
+Lossless offset-0 insertion, no content byte changes, no automatic sweep. Rollback is
+`--remove-front-matter`. DECISIONS.md files are migrated the same way by their own verb:
+`ctl decisions declare --state-dir DIR --order ascending|descending` (rollback
+`--remove-front-matter`; re-declare rewrites only the `decisions-order` line). The 13 live roles are
+migrated by the harness-audit controller after the verbs ship; `nginx-mariadb-cx` is messaged to
+agree a time and restarts with the new instructions.
 
 ### 6. Rejected alternatives
 
