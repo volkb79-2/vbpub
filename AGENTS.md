@@ -91,10 +91,10 @@ plans use GPT-6-Sol at xhigh when directed.
 
 | Route | Launch | Model / effort | Remaining limits |
 |---|---|---|---|
-| `luna` | `CODEX_ROUTE=luna scripts/controller/codex-impl.sh <worktree> <brief> <run>` | `gpt-6-luna` / `xhigh` | `scripts/controller/ctl-limits.sh --route luna` |
+| `luna` | `CODEX_ROUTE=luna scripts/controller/codex-impl.sh <worktree> <brief> <run>` | `CODEX_MODEL_LUNA` in `.env.controller` (currently `gpt-6-luna`) / `xhigh` | `scripts/controller/ctl-limits.sh --route luna` |
 | `deepseek-volker` | `CODEX_ROUTE=deepseek-volker scripts/controller/codex-impl.sh <worktree> <brief> <run>` | `deepseek-v4.1-flash-eco-1214` / `high` | `scripts/controller/ctl-limits.sh --route deepseek-volker` |
 | `deepseek-github2` | `CODEX_ROUTE=deepseek-github2 scripts/controller/codex-impl.sh <worktree> <brief> <run>` | `deepseek-v4.1-flash-eco-1214` / `high` | `scripts/controller/ctl-limits.sh --route deepseek-github2` |
-| `sol/review` | `scripts/controller/codex-review.sh <worktree> <brief> <run>` | `gpt-6-sol` / `xhigh` | `scripts/controller/ctl-limits.sh --route sol` |
+| `sol/review` | `scripts/controller/codex-review.sh <worktree> <brief> <run>` | `CODEX_REVIEW_MODEL` in `.env.controller` (currently `gpt-6-sol`) / `xhigh` | `scripts/controller/ctl-limits.sh --route sol` |
 
 `ctl-limits.sh` is read-only and informational: a run proceeds until the
 provider's limit actually hits, and the controller chooses the route.

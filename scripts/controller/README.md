@@ -540,10 +540,11 @@ share one `auth.json`:
 Each dir has a `README.md` stating its purpose, model defaults, and the do-nots. The wrappers select
 them by route: `PI_ROUTE=openai-codex-volker` or `openai-codex-github2` for `pi-impl.sh`, and
 `--account openai-volker` / `openai-github2` for `pi-review.sh`. The model and effort come from the
-agent dir's own `settings.json` (default `gpt-6-luna` at `xhigh`), overridable per launch with
-`PI_COROUTE_MODEL` / `PI_COROUTE_THINKING`; the ambient `PI_MODEL`/`PI_THINKING` are NOT read on this
-route. A subscription route refuses (exit 2) when the dir's `auth.json` is unreadable or
-`pi auth check --provider openai-codex` is not ready.
+agent dir's own `settings.json` (ships `gpt-6-luna` at `xhigh`); when that names no model the
+wrapper falls back to `PI_SUB_MODEL` in `.env.controller` (currently `gpt-6-luna`, a refusal if the
+key is missing), and `PI_COROUTE_MODEL` / `PI_COROUTE_THINKING` override the choice per launch; the
+ambient `PI_MODEL`/`PI_THINKING` are NOT read on this route. A subscription route refuses (exit 2)
+when the dir's `auth.json` is unreadable or `pi auth check --provider openai-codex` is not ready.
 
 **Manual start on a subscription (e.g. `github2` → luna), no wrapper:**
 
@@ -879,12 +880,12 @@ there is a real gap, not a preference.
 
 | job | route | launcher | provider / account | model (default) | effort | `start_job` |
 |---|---|---|---|---|---|---|
-| implementation, large | `luna` | `codex-impl.sh` | Codex / `codex:github2` (`~/.codex-github2`, plus plan) | `gpt-6-luna` | `xhigh` | `luna` |
-| review, independent | `sol` | `codex-review.sh` | Codex / `CODEX_HOME_REVIEW` (committed default `~/.codex` = `codex:volker`, free plan) | `gpt-6-sol` | `xhigh` | `sol` |
+| implementation, large | `luna` | `codex-impl.sh` | Codex / `codex:github2` (`~/.codex-github2`, plus plan) | `CODEX_MODEL_LUNA` in `.env.controller` (currently `gpt-6-luna`) | `xhigh` | `luna` |
+| review, independent | `sol` | `codex-review.sh` | Codex / `CODEX_HOME_REVIEW` (committed default `~/.codex` = `codex:volker`, free plan) | `CODEX_REVIEW_MODEL` in `.env.controller` (currently `gpt-6-sol`; the `sol` implementer route uses `CODEX_MODEL_SOL`) | `xhigh` | `sol` |
 | implementation, cheap | `deepseek-volker`, `deepseek-github2` | `codex-impl.sh` | Open Design gateway / pinned key | `deepseek-v4.1-flash-eco-1214` | `high` | same names |
 | implementation, pi | `deepseek-pi`, `deepseek-pi-<account>` | `pi-impl.sh` | pi / Open Design (`opendesign_volker`, `opendesign_github2`) | `deepseek-v4.1-flash-eco-1214` | `high` (committed default) | `deepseek-pi`, `deepseek-pi-volker`, `deepseek-pi-github2` |
 | review, pi | `deepseek-pi-<the other account>` | `pi-review.sh` | pi / Open Design | `deepseek-v4.1-flash-eco-1214` | inherited | not exposed (`start_job` has no `pi-review` account enum for it) |
-| implementation / review on a **ChatGPT subscription** | `openai-codex-volker`, `openai-codex-github2` | `pi-impl.sh`, `pi-review.sh --account openai-<account>` | pi's built-in `openai-codex` provider / the same OAuth the codex CLI keeps in `~/.codex` and `~/.codex2` | from the agent dir's `settings.json` (`gpt-6-luna`), overridable with `PI_COROUTE_MODEL` | `PI_COROUTE_THINKING` (committed `xhigh`) | **no — the tool's route enum stops at the three `deepseek-pi-*` values** (`pi-ctl/core.mjs`'s `start_job` schema and its `pi-impl` route list), although `pi-impl.sh` implements both subscription routes and `pi-review.sh` accepts `openai-volker`/`openai-github2`. Filed as CTL-120. |
+| implementation / review on a **ChatGPT subscription** | `openai-codex-volker`, `openai-codex-github2` | `pi-impl.sh`, `pi-review.sh --account openai-<account>` | pi's built-in `openai-codex` provider / the same OAuth the codex CLI keeps in `~/.codex` and `~/.codex2` | the agent dir's `settings.json` `defaultModel` (ships `gpt-6-luna`), else `PI_SUB_MODEL` in `.env.controller` (currently `gpt-6-luna`), overridable with `PI_COROUTE_MODEL` | `PI_COROUTE_THINKING` (committed `xhigh`) | **no — the tool's route enum stops at the three `deepseek-pi-*` values** (`pi-ctl/core.mjs`'s `start_job` schema and its `pi-impl` route list), although `pi-impl.sh` implements both subscription routes and `pi-review.sh` accepts `openai-volker`/`openai-github2`. Filed as CTL-120. |
 
 How to check a row before using it:
 
