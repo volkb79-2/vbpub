@@ -1471,6 +1471,42 @@ rr ctl223dec RESUME_READ_CAP_DECISION_FILE="$DEC_CAP" RESUME_READ_CAP_STATE=$(( 
 contains "$ROOT/out" '[DECISIONS] INVALID-ORDER' 'an invalid decisions-order refuses the DECISIONS slice'
 not_contains "$ROOT/out" 'DEC-001 - rule' 'an invalid decisions-order serves neither end'
 
+# CTL-233 END-TO-END: a block written by the REAL verb (`ctl decisions declare --order`) is served.
+# The file is oldest-first over cap (so the declared-ascending tail path fires); `declare` adds the
+# block, and the reader must take the DECLARED order rather than the blockless head slice.
+if command -v python3 >/dev/null 2>&1; then
+  ctl233_dir=$STATE/ctl233declare
+  mkdir -p "$ctl233_dir"
+  printf 'PRIME KEEP\n' > "$ctl233_dir/PRIME.md"
+  cp -- "$STATE/ctl222/STATE.md" "$ctl233_dir/STATE.md"
+  {
+    printf '# Decisions (oldest first)\n\n'
+    for n in 1 2 3 4 5 6 7 8; do
+      printf '## DEC-00%d - rule number %d\n\nstatus: binding\n\n' "$n" "$n"
+      printf 'decl-%d body text repeated to make the file exceed the cap. ' "$n" | awk '{for(i=0;i<8;i++) printf "%s", $0}'
+      printf '\n\n'
+    done
+  } > "$ctl233_dir/DECISIONS.md"
+  python3 -I "$CONTROLLER_DIR/ctl-decisions.py" declare --state-dir "$ctl233_dir" \
+    --order ascending --defaults "$CONTROLLER_DIR/.env.controller" >/dev/null \
+    || fail 'CTL-233: ctl decisions declare exited non-zero'
+  first_line=$(head -n 1 "$ctl233_dir/DECISIONS.md")
+  [[ $first_line == "# ── DECISIONS front-matter (written by ctl; do not edit) "* ]] \
+    || fail "CTL-233: the declared block is not the first line: $first_line"
+  bytes=$(wc -c < "$ctl233_dir/DECISIONS.md"); DECL_DEC_CAP=$(( bytes / 2 - 50 ))
+  rr ctl233declare RESUME_READ_CAP_DECISION_FILE="$DECL_DEC_CAP" RESUME_READ_CAP_STATE=$(( $(wc -c < "$STATE/ctl233declare/STATE.md") + 100 ))
+  contains "$ROOT/out" 'DEC-008 - rule number 8' 'CTL-233: a declare-written ascending DECISIONS serves the NEWEST entries'
+  not_contains "$ROOT/out" 'DEC-001 - rule number 1' 'CTL-233: the OLDEST decision is the part omitted'
+  contains "$ROOT/out" 'DECISIONS (declared: decisions-order ascending; newest at the END)' \
+    'CTL-233: the reader names the declared order'
+  # rollback: --remove-front-matter restores the blockless file (head slice again, no declared line)
+  python3 -I "$CONTROLLER_DIR/ctl-decisions.py" declare --state-dir "$ctl233_dir" \
+    --remove-front-matter --defaults "$CONTROLLER_DIR/.env.controller" >/dev/null \
+    || fail 'CTL-233: ctl decisions declare --remove-front-matter exited non-zero'
+  rr ctl233declare RESUME_READ_CAP_DECISION_FILE="$DECL_DEC_CAP" RESUME_READ_CAP_STATE=$(( $(wc -c < "$STATE/ctl233declare/STATE.md") + 100 ))
+  contains "$ROOT/out" 'DEC-001 - rule number 1' 'CTL-233: after rollback the blockless head slice is back'
+fi
+
 # R6 PARITY: the un-marked role STATE files serve identical bytes for the un-dated case. This is a
 # FIXTURE with the real files' SHAPES (no block, mixed: a blockless dated file must serve exactly
 # what the date heuristic served before); asserted on a known-good body marker, with a positive

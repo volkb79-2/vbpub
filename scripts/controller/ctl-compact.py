@@ -357,9 +357,15 @@ def state_seq_for_write(text: str, fm: dict[str, Any], where: Any) -> int:
     return base + 1
 
 
-def state_front_matter_for_result(order: str, seq: int, fm: dict[str, Any]) -> str:
-    """Re-emitted block for a write, keeping an existing layout value (advisory) when valid."""
-    layout = fm.get("layout") if fm.get("layout") in STATE_LAYOUT_VALUES else "log"
+def state_front_matter_for_result(order: str, seq: int, fm: dict[str, Any],
+                                  layout: str | None = None) -> str:
+    """Re-emitted block for a write, keeping an existing layout value (advisory) when valid.
+
+    `layout` (CTL-234) is an explicit caller declaration (`ctl state edit --declare-layout`); when
+    given it WINS over the existing block's value, otherwise the existing valid value is kept.
+    """
+    if layout is None:
+        layout = fm.get("layout") if fm.get("layout") in STATE_LAYOUT_VALUES else "log"
     return render_state_front_matter(order, seq, layout or "log")
 
 
