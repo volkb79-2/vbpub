@@ -398,7 +398,9 @@ the adapter argv (breaks existing adapters), or read a path/state file from the 
 (couples it to the release layout and `state.json` deliberately carries no paths).
 
 **Stubs are self-locating.** The `stable_dir` stub sits at `<root>/<stable>/<name>`; it
-resolves its own directory at run time and execs `$SELF_DIR/../current/venv/bin/<name>`
+resolves its own script file (through `readlink -f` when available, so a symlink invocation
+works) and directory at run time and execs
+`$SELF_DIR/../current/venv/bin/<name>`
 instead of a baked absolute root. Rejected: keep quoting the absolute root and rewrite every
 stub on a move (a move before any transaction would leave them pointing at OLD). The
 installer's stable-dir sync (SPEC S6.18) also compares stub CONTENT, not only the stub set, so an
@@ -409,11 +411,19 @@ into a venv's `bin/` console scripts (or a `#!/bin/sh` exec shim when the sheban
 too long), `activate*` and `pyvenv.cfg`. After `mv OLD NEW` the venv's `python` symlink
 still works, but the console scripts' shebangs name OLD. `update`/`rollback` (and an
 `install` into the root) rewrite that one old venv prefix in every kept release's `venv/bin`
-and `pyvenv.cfg` — offline, no pip, no rebuild — and re-run the adapter's `apply` when a
-venv was relocated so adapter-written launchers and systemd units name NEW. Rejected:
-treat the venv as non-relocatable and require a reinstall (the operator asked for a movable
+and `pyvenv.cfg` — offline, no pip, no rebuild. On the same-tag install/update path the
+venvs are repaired first and the adapter's `apply` is then run **unconditionally**: adapter
+`apply` is idempotent by contract, so a retry after a failed or interrupted adapter call —
+or a moved adapter-only root with no wheel venv — completes the repair instead of the
+mutating `_repair_venvs` result becoming the gate. `rollback` repairs every kept venv before
+invoking the adapter's `rollback`, so an adapter rollback that executes a release console
+script sees a valid shebang. Rejected: gate the adapter on `_repair_venvs`'s return (the
+pre-fix defect: the repair consumes the detection evidence, so a retry skipped it), persist
+a pending-apply marker (extra state for what an idempotent apply already covers), treat the
+venv as non-relocatable and require a reinstall (the operator asked for a movable
 instance), and re-run `pip install` from the wheelhouse (correct but heavier; a prefix
-rewrite is exact for a move).
+rewrite is exact for a move). Known limits of the prefix scan: a root path containing
+`/venv/bin/`, a single quote, or more than one stale prefix per venv (SPEC S6.4).
 
 **What a move does not save you from.** `status --root NEW` is read-only by contract, so it
 prints and runs the health check (presence only) but repairs nothing; the installed

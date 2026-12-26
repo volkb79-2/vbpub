@@ -596,7 +596,8 @@ class TestStubLaunchers:
             "#!/bin/sh\n"
             "# cmru installer stub: runs the demotool pinned by this installation "
             "(../current); do not edit\n"
-            'SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 1\n'
+            "SELF_PATH=$(readlink -f -- \"$0\" 2>/dev/null || printf '%s' \"$0\")\n"
+            'SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$SELF_PATH")" && pwd -P) || exit 1\n'
             'exec "$SELF_DIR/../current/venv/bin/demotool" "$@"\n')
         assert str(root_of(ns)) not in stub.read_text(), "the stub must not bake the abs root"
         assert stat.S_IMODE(stub.stat().st_mode) == 0o755
@@ -609,6 +610,19 @@ class TestStubLaunchers:
         assert run().stdout.strip() == "demotool 2.0.0"
         rollback(ns)
         assert run().stdout.strip() == "demotool 1.0.0"
+
+    def test_a_symlinked_invocation_still_finds_the_active_release(self, tmp_path):
+        ns = self._project(tmp_path)
+        self._release(tmp_path, V1, "1.0.0")
+        install(ns, version=V1)
+        stub = _stable(ns) / "demotool"
+        link_dir = tmp_path / "link-bin"
+        link_dir.mkdir()
+        link = link_dir / "demotool"
+        link.symlink_to(stub)
+        env = {"PATH": os.environ["PATH"]}
+        got = subprocess.run([str(link)], capture_output=True, text=True, env=env)
+        assert got.returncode == 0 and got.stdout.strip() == "demotool 1.0.0", got
 
     def test_a_locally_edited_stub_is_guarded_like_any_other_file(self, tmp_path):
         ns = self._project(tmp_path)
@@ -657,6 +671,7 @@ class TestStubLaunchers:
         second = ns["_stub_bytes"](Path("/opt/other"), "demotool")
         assert first == second
         assert b"exec \"$SELF_DIR/../current/venv/bin/demotool\" \"$@\"" in first
+        assert b"SELF_PATH=$(readlink -f" in first
         with _exits(2):
             ns["_stub_bytes"](Path("/opt/a"), "demotool\n")
 

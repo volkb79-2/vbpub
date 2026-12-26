@@ -44,8 +44,9 @@ auto-update timer (opt-in)
     a user-scope instance gets its units in
     ``${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user`` and only the two
     ``systemctl --user`` commands printed. When ``CMRU_INSTALLER_SCOPE`` is
-    absent (the adapter run by hand, outside get.py), the scope is derived
-    from the effective uid: root -> system, any other user -> user. Without
+    absent or empty (the adapter run by hand, outside get.py), the scope is derived
+    from the effective uid: root -> system, any other user -> user; any other
+    non-empty value is refused rather than silently falling back. Without
     ``systemctl`` the unit files are still written and the command to run is
     printed; the install never fails because systemd is absent. When the answer
     is false any previously written unit files are removed.
@@ -195,12 +196,18 @@ def auto_update_enabled(instance_root: Path) -> bool:
 def install_scope(instance_root: Path) -> str:
     """The resolved install scope: the ``CMRU_INSTALLER_SCOPE`` value get.py exports
     (``system`` or ``user``), else the effective-uid derivation (root -> system,
-    any other user -> user). ``instance_root`` is unused: the path does not decide
-    the scope -- a ``--root`` install can be either."""
+    any other user -> user). An unset/empty value derives; any other non-empty value
+    is refused (defaults and fallbacks are hazards). ``instance_root`` is unused: the
+    path does not decide the scope -- a ``--root`` install can be either."""
     value = os.environ.get(SCOPE_ENV, "").strip()
+    if not value:
+        return "system" if os.geteuid() == 0 else "user"
     if value in ("system", "user"):
         return value
-    return "system" if os.geteuid() == 0 else "user"
+    raise ValueError(
+        f"{SCOPE_ENV}={value!r} is invalid; expected 'system' or 'user' "
+        "(an unset or empty value derives the scope from the effective uid)."
+    )
 
 
 def _systemd_dir(scope: str) -> Path:
@@ -224,8 +231,22 @@ def _systemd_paths(instance_root: Path) -> tuple[str, Path, Path, Path]:
 
 
 def _quote(value: str) -> str:
-    """Quote one ExecStart argument with systemd's own quoting rule."""
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    """Quote one ExecStart argument with systemd's own quoting rule.
+
+    systemd expands ``%`` specifiers and ``$`` environment variables even inside
+    double quotes, so both are doubled; ``\\`` and ``"`` follow the C-style quote
+    rule."""
+    escaped = (
+        value.replace("\\", "\\\\").replace('"', '\\"')
+        .replace("%", "%%").replace("$", "$$")
+    )
+    return '"' + escaped + '"'
+
+
+def _describe(value: Path) -> str:
+    """Escape one Description= value: systemd expands ``%`` specifiers there too,
+    while ``$`` is not expanded in a description."""
+    return str(value).replace("%", "%%")
 
 
 def _exec_start(instance_root: Path, scope: str) -> str:
@@ -244,7 +265,7 @@ def _exec_start(instance_root: Path, scope: str) -> str:
 def _service_unit(instance_root: Path, scope: str) -> bytes:
     text = (
         "[Unit]\n"
-        f"Description=nginx-mariadb bundle auto-update ({instance_root})\n"
+        f"Description=nginx-mariadb bundle auto-update ({_describe(instance_root)})\n"
         "Wants=network-online.target\n"
         "After=network-online.target docker.service\n"
         "\n"
@@ -259,7 +280,7 @@ def _service_unit(instance_root: Path, scope: str) -> bytes:
 def _timer_unit(instance_root: Path) -> bytes:
     text = (
         "[Unit]\n"
-        f"Description=Periodic nginx-mariadb bundle update ({instance_root})\n"
+        f"Description=Periodic nginx-mariadb bundle update ({_describe(instance_root)})\n"
         "\n"
         "[Timer]\n"
         f"OnCalendar={TIMER_SCHEDULE}\n"
