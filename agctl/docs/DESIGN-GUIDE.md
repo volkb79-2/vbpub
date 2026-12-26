@@ -447,4 +447,8 @@ successor will NOT otherwise have (in-flight ids, traps, operator turns, next ac
 written at the end because only then the session knows what was learned and needed;
 (4) no `fork` from a large parent context for long subtasks, and weigh a resume of a
 near-window subagent against extract-prose + fresh successor.
-Details: `docs/design/agctl/RESEARCH-2026-12-26-subagent-context-lifecycle.md`, AGC-88.
+(5) choose the run environment as a conscious decision before dispatching: an Agent-tool
+subagent inherits the parent's pinned worktree and cannot write or git in another worktree, so
+work in a different worktree is a tmux-session job launched IN that worktree (`h-claude-job.sh`,
+`pi-impl.sh`, `codex-impl.sh`); a SendMessage resume does not change the environment (AGC-89).
+Details: `docs/design/agctl/RESEARCH-2026-12-26-subagent-context-lifecycle.md`, AGC-88, AGC-89.
