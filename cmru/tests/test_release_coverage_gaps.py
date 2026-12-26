@@ -639,8 +639,10 @@ def test_getpy_render_refuses_unknown_and_non_installer(tmp_path, monkeypatch):
     cfg.write_text(_minimal_project(), encoding="utf-8")
     # The renderer's behavior is independent of repository-fact parsing; use a
     # loaded fixture so both project-level refusals are reached directly.
+    # ``github`` is present (a real ForgeConfig carries the field either way).
     from cmru import config as config_module
     monkeypatch.setattr(config_module, "load_forge_config", lambda _path: SimpleNamespace(
+        github=SimpleNamespace(owner="o", repo="r"),
         projects={"demo": SimpleNamespace(installer=None)},
     ))
     with pytest.raises(ValueError, match="not found"):
