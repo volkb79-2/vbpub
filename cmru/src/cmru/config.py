@@ -445,9 +445,16 @@ class CleanupS2Config:
 
 @dataclass(frozen=True)
 class ForgeConfig:
-    """Parsed cmru.toml (S2 schema)."""
-    github: GitHubS2Config
-    targets: TargetsConfig
+    """Parsed cmru.toml (S2 schema).
+
+    ``github`` and ``targets`` are Optional (E2′): a resolve-only config (a
+    project's ``cmru.toml`` or an orchestration root used only for
+    ``cmru versions``) may omit both tables together. A verb that needs forge
+    or registry facts fails closed before reaching them, naming the missing
+    table; nothing synthesizes a default.
+    """
+    github: Optional[GitHubS2Config]
+    targets: Optional[TargetsConfig]
     orchestration: Optional[OrchestrationConfig]
     cleanup: Optional[CleanupS2Config]
     projects: Mapping[str, ProjectS2Config]
@@ -1155,9 +1162,12 @@ def _scalar_env(
     return result
 
 
-def _github(raw: object) -> GitHubS2Config:
+def _github(raw: object) -> Optional[GitHubS2Config]:
+    """Parse ``[github]``; ``None`` when the table is absent (optional, E2′)."""
+    if raw is None:
+        return None
     if not isinstance(raw, dict):
-        _error("[github] is required")
+        _error("[github] must be a table")
     _reject_unknown(raw, {"owner", "repo", "owner_type", "token_source"}, "github")
     owner = _require(raw, "owner", "github")
     repo = _require(raw, "repo", "github")
@@ -1394,9 +1404,12 @@ def _load_repository_secrets(
     return root_token, project_tokens
 
 
-def _targets(raw: object) -> TargetsConfig:
+def _targets(raw: object) -> Optional[TargetsConfig]:
+    """Parse ``[targets]``; ``None`` when the table is absent (optional, E2′)."""
+    if raw is None:
+        return None
     if not isinstance(raw, dict):
-        _error("[targets] is required")
+        _error("[targets] must be a table")
     _reject_unknown(raw, {"host", "registry"}, "targets")
     host = _require(raw, "host", "targets")
     registry = _require(raw, "registry", "targets")
@@ -1683,15 +1696,26 @@ def _parse_cleanup(raw: object) -> CleanupS2Config:
 
 def _load_project_config(config_path: Path, *, secret_file: Path | None = None) -> ForgeConfig:
     project, github, targets = _parse_project_document(config_path)
-    assert github is not None and targets is not None
-    root_token, project_tokens = _load_repository_secrets(
-        config_path.parent, {project.name: config_path}, secret_file=secret_file,
-        token_source=github.token_source,
-    )
-    github = GitHubS2Config(
-        owner=github.owner, repo=github.repo, owner_type=github.owner_type,
-        token=root_token or None, token_source=github.token_source,
-    )
+    project_tokens: Mapping[str, str] = {}
+    if github is None or targets is None:
+        # E2′: a resolve-only project document declares neither [github] nor
+        # [targets]. One without the other is a partial declaration, not a
+        # resolve-only config: refuse it rather than guess which was meant.
+        if (github is None) != (targets is None):
+            missing = "[github]" if github is None else "[targets]"
+            _error(
+                f"{config_path}: {missing} is missing; declare both [github] and "
+                "[targets], or neither for a resolve-only config"
+            )
+    else:
+        root_token, project_tokens = _load_repository_secrets(
+            config_path.parent, {project.name: config_path}, secret_file=secret_file,
+            token_source=github.token_source,
+        )
+        github = GitHubS2Config(
+            owner=github.owner, repo=github.repo, owner_type=github.owner_type,
+            token=root_token or None, token_source=github.token_source,
+        )
     orchestration = OrchestrationConfig(
         project_order=[project.name],
         default_steps=["run-tests", "build", "push"], execution_mode="project-first",
@@ -1716,6 +1740,14 @@ def _load_orchestration_config(
         _error(f"{ORCHESTRATION_CONFIG_FILENAME}.schema_version must be exactly 1")
     github = _github(raw.get("github"))
     targets = _targets(raw.get("targets"))
+    if (github is None) != (targets is None):
+        missing = "[github]" if github is None else "[targets]"
+        _error(
+            f"{ORCHESTRATION_CONFIG_FILENAME}: {missing} is missing; declare both "
+            "[github] and [targets], or neither for a resolve-only root"
+        )
+    # E2′: [cleanup] is estate release policy, checked where it always was
+    # (the end of the loader) so other orchestrator errors keep their order.
     versions = _parse_versions(
         raw.get("versions"), f"{ORCHESTRATION_CONFIG_FILENAME} [versions]",
     )
@@ -1816,10 +1848,12 @@ def _load_orchestration_config(
         for name, project in docs.items()
     }
     known = set(docs)
-    root_token, project_tokens = _load_repository_secrets(
-        config_path.parent, paths, secret_file=secret_file,
-        token_source=github.token_source,
-    )
+    root_token, project_tokens = None, {}
+    if github is not None:
+        root_token, project_tokens = _load_repository_secrets(
+            config_path.parent, paths, secret_file=secret_file,
+            token_source=github.token_source,
+        )
     unknown =sorted(set(orch_raw["project_order"]) - known)
     if unknown:
         _error(f"orchestration.project_order names unknown project(s): {unknown}")
@@ -1848,10 +1882,16 @@ def _load_orchestration_config(
                     f"orchestration.project.{project_id}.depends_on requires {dependency!r} "
                     "to appear earlier in orchestration.project_order"
                 )
-    github = GitHubS2Config(
-        owner=github.owner, repo=github.repo, owner_type=github.owner_type,
-        token=root_token or None, token_source=github.token_source,
-    )
+    if github is not None:
+        github = GitHubS2Config(
+            owner=github.owner, repo=github.repo, owner_type=github.owner_type,
+            token=root_token or None, token_source=github.token_source,
+        )
+    if github is None and raw.get("cleanup") is None:
+        # E2′: a resolve-only root (no [github]/[targets]) may omit [cleanup].
+        cleanup = None
+    else:
+        cleanup = _parse_cleanup(raw.get("cleanup"))
     return ForgeConfig(
         github=github, targets=targets,
         orchestration=OrchestrationConfig(
@@ -1859,7 +1899,7 @@ def _load_orchestration_config(
             default_steps=list(orch_raw["default_steps"]), execution_mode=str(execution_mode),
             project_configs=paths, dependencies=dependencies,
         ),
-        cleanup=_parse_cleanup(raw.get("cleanup")), projects=docs,
+        cleanup=cleanup, projects=docs,
         repo_root=config_path.parent.resolve(), env=shared_env,
         project_tokens=project_tokens, versions=versions,
     )

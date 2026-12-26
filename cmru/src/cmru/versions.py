@@ -1583,9 +1583,11 @@ def _record_refresh_command(
 
     Joined by ``shlex``: the string is meant to be PASTED into a shell, and a
     config path or project name with a space would otherwise split into extra
-    arguments and refresh the wrong record. Project records must be refreshed
-    through the orchestration root, with the project as its positional argument;
-    a project config alone has no estate ``[github]`` facts and cannot resolve.
+    arguments and refresh the wrong record. Project records are refreshed
+    through the orchestration root when one is known (the project is the
+    positional argument); since ``[github]`` and ``[targets]`` became optional
+    for resolve-only configs (E2′), a project config alone resolves too. When
+    no root is known the caller passes no command (``refresh_record`` is null).
     """
     command = ["cmru", "versions", "resolve", "--config", str(config_path)]
     if project is not None:
