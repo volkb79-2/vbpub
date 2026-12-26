@@ -6,6 +6,20 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: release history -->
 
+## [0.2.0] - 2026-12-26
+<!-- cmru: generated -->
+<!-- cmru: source-end=7d19352da1005887d45d93b4672fe6eb231b0db8 -->
+
+### Added
+- feat(nginx-mariadb): opt-in relax profile for an Apache .htaccess SPA site (12ebcf437)
+
+### Documentation
+- docs(agctl,nginx-mariadb): dynamic compaction point (DESIGN §12, AGC-91) and the security/hardening record (84f8ec711)
+
+### Testing
+- test(nginx-mariadb): fix raw-string escape warning and SECURITY wording (a5a064eae)
+
+
 ## [0.1.1] - 2026-12-26
 <!-- cmru: generated -->
 <!-- cmru: source-end=3b66e3223e4d563e1aa36eabc9277a8fd554bb5e -->
