@@ -124,9 +124,12 @@ served (verified: `GET /sb_shared.php` returns `200 text/html` size 0 — PHP ex
 source). `nginx` / `php` / `db` containers never mount the host's `.ciu/secrets` as a
 directory readable by the world.
 
-## 5. Request-path rules (nginx template)
+## 5. Request-path rules (nginx templates)
 
-`templates/nginx-site.conf.j2` (rendered by CIU, mounted read-only at
+There are two nginx templates, selected by `ciu.defaults.toml.j2` from the
+recorded profile: `templates/nginx-site.conf.j2` (the strict default, described
+here) and `templates/nginx-site.relax.conf.j2` (the opt-in relax profile,
+§7). `templates/nginx-site.conf.j2` (rendered by CIU, mounted read-only at
 `/etc/nginx/conf.d/default.conf`): `server_tokens off`; `X-Content-Type-Options: nosniff`,
 `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`,
 `X-Permitted-Cross-Domain-Policies: none`, a strict `Content-Security-Policy` (`default-src
@@ -151,12 +154,73 @@ or loaded from external CDNs cannot run under it. The published page then render
 scripts blocked (hidden sections stay hidden). `.htaccess` is Apache-only and nginx does not
 read it: a site relying on `RewriteRule` SPA fallback (deep links 404), a `www`→canonical
 redirect, a `sitemap.xml`→`sitemap.php` rewrite or Apache `mod_deflate`/`mod_headers` needs a
-nginx `location`/`rewrite`/header translation. A separate relax mode (`configure-relax`,
-DEC-023) is the planned step for a site that needs it; in the meantime the operator should
-decide whether the site's CSP needs adjusting. The hardening of §1–§5 is independent of that
-mode: relaxing content policy never publishes db or php or opens a host port.
+nginx `location`/`rewrite`/header translation. For a site that needs this, this stack implements
+it as the opt-in **relax profile** (`bootstrap.sh configure-relax`, DEC-028, §7); it is not a
+CIU mode and strict remains the default. The hardening of §1–§5 is independent of the profile:
+relaxing content policy never publishes db or php or opens a host port, but it does weaken
+the page-level guarantees noted in §7.
 
-## 7. What to re-verify after any change
+## 7. Relax profile (opt-in)
+
+The relax profile is an explicit opt-in recorded in the checkout's ignored
+`.ciu/nginx-mariadb/run/relax.env` (`bootstrap.sh configure-relax [--domain ...]`;
+`--off` removes it and publishes strict again). Strict remains the default and
+nothing changes in a stack that has no `relax.env`.
+
+What relax changes vs strict:
+
+- **nginx template** — `templates/nginx-site.relax.conf.j2` translates an
+  Apache `.htaccess` SPA site: a canonical-host 301 from every other configured
+  host (canonical is the FIRST configured `--domain`), `sitemap.xml` →
+  `sitemap.php`, SPA fallback to `index.html`, the cache TTL map, gzip, the
+  `/uploads/` static-only rule, and the same five security headers
+  (`nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, cross-domain-policies,
+  CSP).
+- **relaxed CSP** — `script-src`/`style-src` allow `'unsafe-inline'` and the
+  site's third-party script origins (CDNs, widgets, maps), `img-src` allows
+  `https:`, `frame-src`/`connect-src` allow the site's frames, maps, video,
+  widgets and Supabase origins (`https://*.supabase.co`,
+  `wss://*.supabase.co`), with `form-action 'self'`, `frame-ancestors 'none'`,
+  `base-uri 'none'`, `object-src 'none'` kept.
+- **php egress** — `php` joins an `egress` Docker bridge network (with
+  `driver: bridge` and NO `internal: true`) so PHP can call external APIs.
+  `db` stays on the internal `private` network only, `web` keeps only its
+  `private` (+ `ingress_public` when `normal`) membership, and no host port is
+  published in either profile.
+- **php writable webroot** — `php`'s `/var/www/html` mount becomes `:rw` so
+  `uploads/` can be written; nginx's mount stays `:ro`, `web` caps/user and
+  `db` are unchanged.
+- **php image** — `php/Dockerfile` adds `gd` (freetype/jpeg/webp), `exif` and
+  `intl` and copies `php/zz-site.ini` (`display_errors = Off`,
+  `error_reporting = E_ALL & ~E_DEPRECATED`, `log_errors = On`,
+  `error_log = /proc/self/fd/2`, `expose_php = Off`, upload limits). PHP
+  errors go to the container stderr (`docker logs`) instead of response
+  bodies. The local image tag is `nginx-mariadb-php:v2`.
+
+Consequences, stated plainly:
+
+- **(a) Weaker XSS defence on this site.** Allowing `'unsafe-inline'` inline
+  scripts and handlers plus third-party script origins means a single injected
+  inline script or compromised CDN file executes in the page origin. Only an
+  operator who accepts that should enable relax.
+- **(b) PHP has outbound internet access.** The `egress` bridge is an ordinary
+  non-internal Docker network: a compromised PHP process can initiate
+  connections to arbitrary hosts. The database remains private-only and `web`
+  keeps only the external ingress it already had.
+- **(c) PHP can alter served content.** The read-write webroot mount means a
+  compromised PHP process can rewrite `index.html` or any served file in
+  `vol-web-html`.
+- **(d) The container hardening is the same in both profiles.** Both keep the
+  same `web`/`php`/`db` users, `cap_drop: ALL` (plus the documented
+  `web` root-only caps), read-only root filesystems, `no-new-privileges`,
+  secrets through `/run/secrets/*`, no published host ports, and db only on the
+  internal private network. Tests pin these in both profiles.
+- **(e) Uploads and mail.** The upload directory must be group-writable by
+  `DOCKER_GID` (mode `0775`) for php to write it; its content is operator data
+  and never ships. No mail relay is configured: PHP `mail()` has no MTA, so a
+  mail-sending page (e.g. `senden.php`) fails until an SMTP relay is supplied.
+
+## 8. What to re-verify after any change
 
 | fact | command (on the host) |
 |---|---|

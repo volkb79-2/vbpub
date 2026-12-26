@@ -28,7 +28,8 @@ the operator and are never committed.
   `versions/oci-images.json`, written by `cmru versions resolve` (nginx and PHP:
   newest stable release, age window 0 days; MariaDB: 14-day age window); the
   PHP image is built from `php/Dockerfile` (the official
-  image does not bundle `pdo_mysql`).
+  image does not bundle `pdo_mysql`; the image also carries `gd`, `exif` and
+  `intl` and the production `php/zz-site.ini` settings).
 
 ## Quick start
 
@@ -40,6 +41,9 @@ domains' DNS pointing at this host, and `ciu` on `PATH` (or
 ciu env generate                     # once per checkout: writes ignored ciu.env
 ./bootstrap.sh init                  # private bring-up; builds the local php image
 ./bootstrap.sh configure --domain a.example --domain www.a.example
+# opt-in only: an Apache-.htaccess SPA site (see "Relax profile (opt-in)" below)
+./bootstrap.sh configure-relax          # reuse the recorded domain set
+./bootstrap.sh configure-relax --off    # back to the strict default
 ./bootstrap.sh status
 ```
 
@@ -49,6 +53,16 @@ canonical domain, recorded beside the page in `site-config.json`), runs CIU mode
 `.ciu/nginx-mariadb/run/domains.env`, and only then publishes with a normal
 `ciu up` whose router rule covers exactly that set. `./bootstrap.sh up` re-ups
 with the recorded set; it refuses if the last configure receipt is not `ok`.
+
+The **relax profile** is an **opt-in** recorded in
+`.ciu/nginx-mariadb/run/relax.env` — not a CIU mode, so it applies to every
+render (`normal`, `init`, `configure`) once recorded, and `status` prints
+`profile: relax (opt-in recorded ..., applied ...)` or `profile: strict`.
+`./bootstrap.sh configure-relax [--domain HOST ...]` records it and publishes
+with the normal `ciu up` (it runs no seed job and never writes into the
+webroot); `./bootstrap.sh configure-relax --off` removes the record and
+publishes again in the strict default. `up` and `configure` honour whichever
+profile is recorded. The opt-in lives under `.ciu/`, so it survives `update`.
 
 A bare `ciu up --dir .` publishes the fallback host `nginx-mariadb.<PUBLIC_FQDN>`
 only (no configured set).
@@ -80,6 +94,10 @@ non-root consequences.
 
 ## Modes
 
+The relax profile is NOT a mode below: it is a separate opt-in recorded in
+`.ciu/nginx-mariadb/run/relax.env` and exported as `NGINX_MARIADB_RELAX=1` to
+the templates. Every mode renders whichever profile is recorded.
+
 | Mode | What it renders | Public? |
 |---|---|---|
 | `init` | base stack + `ciu.compose.init.yml.j2` receipt job (db user connect proof) | no |
@@ -90,6 +108,47 @@ Modes come from `ciu.global.defaults.toml.j2` (`[deploy.modes.*]`); the base
 template branches on `ciu.mode.name`, so `init`/`configure` carry no label and
 no ingress network (Compose cannot unpublish from an overlay — the mode decides
 the block).
+
+## Relax profile (opt-in)
+
+Strict is the secure default. `./bootstrap.sh configure-relax [--domain ...]`
+opts this stack into the relax profile for a site whose content is an Apache
+`.htaccess` SPA (inline scripts and event handlers, external CDNs, uploads,
+PHP calling external APIs). `./bootstrap.sh configure-relax --off` removes the
+opt-in and publishes strict again. What changes in relax:
+
+- **nginx** renders `templates/nginx-site.relax.conf.j2` instead of the strict
+  template: the `.htaccess` rules are translated — a canonical-host 301 from
+  every other configured host, `sitemap.xml` → `sitemap.php`, SPA fallback
+  (`try_files $uri $uri/ /index.html`), the cache TTL map (index no-cache,
+  fonts one year immutable, uploads one year, css/images one week), gzip, the
+  `/uploads/` rule (static files only, no script execution, no dotfiles), the
+  same five security headers, and a relaxed CSP allowing `'unsafe-inline'` and
+  the site's external origins (CDNs, maps, video, widgets, Supabase). The
+  canonical host for redirects is the **FIRST** `--domain` of the recorded set
+  (pass `www.<site>` first to make www canonical).
+- **compose**: php joins a normal (non-internal) `egress` bridge network so it
+  can call external APIs, and php's `/var/www/html` webroot mount is read-write
+  (`:rw`) so `uploads/` can be written; nginx's mount stays `:ro`, `db` stays
+  on the internal `private` network only, and `web` keeps its `private` (+
+  `ingress_public` when `normal`) membership. All container hardening (users,
+  capabilities, read-only root filesystems, `no-new-privileges`, secrets, no
+  host ports, db internal) is unchanged.
+- **php image**: the local image adds `gd` (freetype/jpeg/webp), `exif`, `intl`
+  and `php/zz-site.ini` (`display_errors = Off`, errors to container stderr,
+  upload limits). The image tag is `nginx-mariadb-php:v2`; bump it whenever
+  `php/Dockerfile` changes.
+
+**Webroot uploads.** The upload directory (for example `vol-web-html/uploads/`)
+must be group-writable by `DOCKER_GID` (mode `0775`, owner
+`CONTAINER_UID:DOCKER_GID`) so php (uid 82 in `DOCKER_GID`) can write into it;
+its content is operator data and is never shipped. **Mail relay** is not
+configured: PHP `mail()` has no MTA, so a page that sends mail (for example
+`senden.php`) fails until an SMTP relay is provided.
+
+Read [docs/SECURITY.md](docs/SECURITY.md) "Relax profile (opt-in)" before
+enabling it: the relaxed CSP weakens XSS defence, php can reach the internet,
+and php can modify served content.
 
 ## Secrets
 
@@ -133,16 +192,18 @@ the installed layout, the install command, moving the instance and the timer's u
 | `ciu.defaults.toml.j2` | stack config: image pins, ports, limits, secrets, hostdir, configfile |
 | `ciu.compose.yml.j2` | base compose: db, php, web (mode-aware edge surface) |
 | `ciu.compose.init.yml.j2` / `ciu.compose.configure.yml.j2` | one-shot overlay jobs |
-| `templates/nginx-site.conf.j2` | rendered nginx server config (configfile S5.3a) |
+| `templates/nginx-site.conf.j2` | rendered nginx server config, strict default (configfile S5.3a) |
+| `templates/nginx-site.relax.conf.j2` | rendered nginx server config, opt-in relax profile |
 | `templates/site-index.php` | the demo page installed into the webroot |
 | `hooks/validate_public_host.py` | `pre_compose` hook: refuses invalid public hosts |
 | `hooks/domain_set.py` | host-side `--domain` validation for `configure` |
 | `hooks/db_common.sh`, `hooks/init_db.sh`, `hooks/configure_site.sh` | the one-shot jobs |
-| `php/Dockerfile` | php-fpm base (cmru pin) + `pdo_mysql` |
-| `bootstrap.sh`, `bootstrap.env` | operator wrapper: `init`, `configure`, `up`, `status` |
+| `php/Dockerfile` | php-fpm base (cmru pin) + `pdo_mysql`, `mysqli`, `gd`, `exif`, `intl` |
+| `php/zz-site.ini` | production php.ini: `display_errors = Off`, stderr logging, upload limits |
+| `bootstrap.sh`, `bootstrap.env` | operator wrapper: `init`, `configure`, `configure-relax`, `up`, `status` |
 | `cmru.toml`, `versions/oci-images.json` | version targets, installer declaration and the resolved pins |
 | `bundle.toml`, `tools/bundle_wheels.py`, `tools/bundle_contract.py` | release bundle recipe and wheel staging |
 | `installer/adapter.py`, `get.py` | install-time adapter and the generated installer |
 | `docs/INSTALL.md` | install, operate and update an installed instance |
-| `docs/SECURITY.md` | canonical security/hardening record: trust boundaries, modes, container identities/capabilities, root vs non-root consequences, secrets, the strict-CSP PoC limits |
+| `docs/SECURITY.md` | canonical security/hardening record: trust boundaries, modes, container identities/capabilities, root vs non-root consequences, secrets, the strict-CSP PoC limits, the opt-in relax profile |
 | `tests/` | offline render, contract and installer tests |

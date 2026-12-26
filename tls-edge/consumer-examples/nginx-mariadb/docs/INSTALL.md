@@ -26,8 +26,8 @@ All examples use `example.test`, a reserved placeholder; use your own domain.
     ciu                            self-locating stub: execs the ciu pinned by `current`
     bootstrap.sh, bootstrap.env    the stack's one wrapper and its committed config
     hooks/                         the one-shot jobs and the host-side domain validation
-    templates/                     the rendered nginx site config and the demo page
-    php/Dockerfile                 the local php-fpm image (official base + pdo_mysql)
+    templates/                     the strict/relax nginx site configs and the demo page
+    php/Dockerfile, php/zz-site.ini  the local php-fpm image (official base + pdo_mysql/gd/exif/intl) and its php.ini
     versions/oci-images.json       the cmru-resolved image pins this release was built with
     .git, .gitignore               a one-commit repository so ciu can run (see 2)
     .ciu/                          ciu state: secrets, receipts, the applied domain set
@@ -143,6 +143,32 @@ edge router rule covers exactly that set. `up` re-ups at the recorded set and re
 last configure receipt is not `ok`. A configured domain set **replaces** the stack's default
 hostname.
 
+### Opt-in relax profile
+
+Strict is the secure default. For a site whose content is an Apache `.htaccess` SPA (inline
+scripts/handlers, external CDNs, uploads, PHP calling external APIs), opt in with:
+
+```bash
+sudo "$ROOT/bin/nginx-mariadb" configure-relax          # reuse the recorded domain set
+sudo "$ROOT/bin/nginx-mariadb" configure-relax --domain example.test --domain www.example.test
+sudo "$ROOT/bin/nginx-mariadb" configure-relax --off    # back to strict
+```
+
+`configure-relax` records the opt-in in `stack/.ciu/nginx-mariadb/run/relax.env` and publishes
+with a normal `ciu up` (it runs no seed job and never writes into the webroot). With `--domain`
+it validates the set exactly like `configure` and requires the last init receipt `ok`; without
+`--domain` it reuses the recorded set (run `configure` first). The **FIRST** `--domain` is the
+canonical host, and it is the host every other configured host redirects to — to serve www as
+canonical, pass `www.<domain>` first. `--off` removes the record and publishes strict again; it
+needs no `--domain`. A recorded relax profile survives `update` (`update` never touches `.ciu/`),
+and `up`/`configure` honour whichever profile is recorded; `status` prints it. Read
+[SECURITY.md](SECURITY.md) §7 for the consequences (relaxed CSP, php egress, rw webroot).
+
+In the relax profile php writes uploads into the webroot, so the upload directory (for example
+`stack/vol-web-html/uploads/`) must be group-writable by `DOCKER_GID` (mode `0775`, owner
+`CONTAINER_UID:DOCKER_GID`); its content is operator data and never ships. No mail relay is
+configured, so PHP `mail()` (e.g. `senden.php`) fails until an SMTP relay exists.
+
 The webroot is `stack/vol-web-html` (CIU's hostdir, owned by `CONTAINER_UID:DOCKER_GID`). The demo
 page (`index.php` + `site-config.json`) is seeded there by `configure`; put your own files there —
 `index.php` and `index.html` are served, `index.php` runs through PHP-FPM. Removing `index.php`
@@ -160,6 +186,7 @@ consequences.
 |---|---|
 | `bin/nginx-mariadb init` | private bring-up + db-user proof; builds the local php image |
 | `bin/nginx-mariadb configure --domain HOST ...` | seed the demo table/page, record the domain set, publish |
+| `bin/nginx-mariadb configure-relax [--domain HOST ...] [--off]` | record or clear the opt-in relax profile and publish |
 | `bin/nginx-mariadb up` | re-up at the recorded domain set |
 | `bin/nginx-mariadb status` | record, receipts and `ciu status` |
 
@@ -219,7 +246,7 @@ recreate a container whose image pin changed.
 
 ## 7. Limits
 
-- **No content ships.** The bundle carries the stack, its hooks, templates, php Dockerfile, docs and
+- **No content ships.** The bundle carries the stack, its hooks, templates, php Dockerfile and site ini, docs and
   the versions record. The operator supplies the domain set at `configure` and places their own
   files in `stack/vol-web-html/`.
 - **ciu floor.** Releases are built against the latest released `ciu`, and the floor is `7.31.1`

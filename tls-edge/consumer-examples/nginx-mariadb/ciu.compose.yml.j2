@@ -7,6 +7,10 @@
 # so the stack is never public while it is unseeded or half-seeded.
 {% set mode_name = ciu.mode.name if (ciu is defined and ciu.mode is defined) else 'normal' %}
 {% set publishing = mode_name == 'normal' %}
+# The opt-in relax profile (bootstrap.sh configure-relax writes relax.env and
+# exports NGINX_MARIADB_RELAX=1) is a property of the stack, not of the CIU mode:
+# it applies to both publishing and private renders. Strict is the default.
+{% set relax = (env.get('NGINX_MARIADB_RELAX', '') if env is defined else '') == '1' %}
 # A configured domain set (`bootstrap.sh configure`/`up` exports
 # NGINX_MARIADB_PUBLIC_HOSTS into this render) REPLACES the stack's fallback
 # host rather than extending it. With no configured set only the fallback host
@@ -102,7 +106,7 @@ services:
     secrets:
       - db_password
     volumes:
-      - "{{ nginx_mariadb.web.hostdir.html }}:/var/www/html:ro"
+      - "{{ nginx_mariadb.web.hostdir.html }}:/var/www/html:{{ 'rw' if relax else 'ro' }}"
     healthcheck:
       test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 9000) ? 0 : 1);"]
       interval: {{ nginx_mariadb.health.interval }}
@@ -110,7 +114,12 @@ services:
       retries: {{ nginx_mariadb.health.retries }}
       start_period: {{ nginx_mariadb.health.start_period }}
     networks:
+{% if relax %}
       - private
+      - egress
+{% else %}
+      - private
+{% endif %}
     mem_limit: {{ nginx_mariadb.php.mem_limit }}
     memswap_limit: {{ nginx_mariadb.php.mem_swap_limit }}
     cpus: {{ nginx_mariadb.php.cpus }}
@@ -194,6 +203,13 @@ networks:
   private:
     driver: bridge
     internal: true
+{% if relax %}
+  # Relax profile only: a normal (non-internal) bridge so php can reach the
+  # external APIs the site uses. db stays on `private` only and web keeps its
+  # ingress_public membership; nothing is published to the host.
+  egress:
+    driver: bridge
+{% endif %}
   ingress_public:
     external: true
     name: {{ nginx_mariadb.ingress_network }}
