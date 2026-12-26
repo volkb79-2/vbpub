@@ -1110,6 +1110,10 @@ def _install_wheels(tree: Path, release: Path, manifest: dict) -> None:
 # resolved at run time), but a console script started directly fails with
 # "cannot execute: required file not found". These helpers DETECT and REWRITE
 # that one old prefix in place; no network, no pip, no rebuild.
+#
+# Known limits of the prefix scan (documented in SPEC S6.4): detection takes the first
+# `/venv/bin/` match in each file, skips single-quoted paths, and rewrites one stale
+# prefix per call.
 
 def _venv_baked_prefix(venv_dir: Path) -> Optional[str]:
     """The old venv path that venv/bin scripts still name, when they name one other
@@ -1400,16 +1404,19 @@ def _derive_scope() -> str:
 def _resolve_root(args: argparse.Namespace) -> Tuple[str, Path]:
     """(scope, root) for a command. An explicit --root overrides the scope default;
     with --root and no --scope, the scope is derived (system for euid 0, else user).
-    Without --root the behaviour is unchanged: the scope default, system unless --scope."""
+    Without --root the behaviour is unchanged: the scope default, system unless --scope.
+    An explicit --root is normalised (`..` and `.` collapsed) so get.py and the adapter's
+    Path resolves agree on one root."""
     given_root = getattr(args, "root", None)
     given_scope = getattr(args, "scope", None)
     explicit_scope = given_scope if given_scope in ("system", "user") else None
     if given_root is not None:
         if not isinstance(given_root, (str, os.PathLike)) or not str(given_root).strip():
             fatal("--root requires a non-empty absolute path.", EXIT_CONFIG)
-        root = Path(str(given_root)).expanduser()
-        if not root.is_absolute():
+        expanded = os.path.expanduser(str(given_root))
+        if not os.path.isabs(expanded):
             fatal(f"--root must be an absolute path (got {str(given_root)!r}).", EXIT_CONFIG)
+        root = Path(os.path.abspath(expanded))
         scope = explicit_scope or _derive_scope()
     else:
         scope = explicit_scope or "system"
@@ -1764,13 +1771,16 @@ def _transact(
             if _sync_stale(root, tag):
                 _sync_apply(root, _sync_plan(root, current_release, tag, overwrite_local))
             _write_launchers(root)
-            if _repair_venvs(root):
-                # The root moved: the adapter's launcher/units still name the old path,
-                # so run `apply` once for the current release at its new home.
-                tree, venv_dir, manifest_path = _layout(current_release)
-                _invoke_adapter("apply", tree, root, venv_dir, token,
-                                manifest_path=manifest_path, config_path=config_arg,
-                                scope=scope)
+            # Repair every kept venv BEFORE the adapter runs, then run `apply`
+            # UNCONDITIONALLY: adapter `apply` is idempotent by contract, and the
+            # repair must not be gated on the mutating detection result. A failed or
+            # interrupted adapter call after the venv rewrite, or a moved root with an
+            # adapter but no wheel venv, is completed by retrying this path.
+            _repair_venvs(root)
+            tree, venv_dir, manifest_path = _layout(current_release)
+            _invoke_adapter("apply", tree, root, venv_dir, token,
+                            manifest_path=manifest_path, config_path=config_arg,
+                            scope=scope)
             ok(f"Already at {tag}. Nothing to do (recorded manifest re-verified).")
             return
     if legacy:
@@ -1855,10 +1865,10 @@ def _current_sha(path: Path) -> Optional[str]:
 def _stub_bytes(root: Path, name: str) -> bytes:
     """The stub for launcher `name`: runs the one pinned by this installation.
 
-    The stub locates its own directory at run time and reaches the active release
-    through the relative `../current` link, so no absolute root is baked in and a
-    moved install root keeps a valid stub. `root` is part of the signature only
-    (the stub is root-independent)."""
+    The stub locates its own script file (resolving a symlink invocation) and its
+    directory at run time, then reaches the active release through the relative
+    `../current` link, so no absolute root is baked in and a moved install root keeps
+    a valid stub. `root` is part of the signature only (the stub is root-independent)."""
     if any(ch in name for ch in "\n\r\0"):
         fatal(f"Stub launcher name {name!r} contains a control character; cannot write stubs.",
               EXIT_CONFIG)
@@ -1866,7 +1876,8 @@ def _stub_bytes(root: Path, name: str) -> bytes:
         "#!/bin/sh\n"
         f"# cmru installer stub: runs the {name} pinned by this installation "
         "(../current); do not edit\n"
-        'SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 1\n'
+        "SELF_PATH=$(readlink -f -- \"$0\" 2>/dev/null || printf '%s' \"$0\")\n"
+        'SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$SELF_PATH")" && pwd -P) || exit 1\n'
         f'exec "$SELF_DIR/../current/venv/bin/{name}" "$@"\n'
     ).encode("utf-8")
 
@@ -2524,6 +2535,10 @@ def do_rollback(args: argparse.Namespace, token: Optional[str]) -> None:
         release = _verify_release_intact(root, target)
         plan = _sync_plan(root, release, target["tag"],
                           getattr(args, "overwrite_local", False) is True)
+        # A MOVED root: repair every kept venv (including the rollback target) BEFORE
+        # the adapter runs, so an adapter rollback that executes a release console
+        # script sees a valid shebang. This is the only repair the transaction needs.
+        _repair_venvs(root)
         tree, venv_dir, manifest_path = _layout(release)
         _invoke_adapter("rollback", tree, root, venv_dir, token,
                         manifest_path=manifest_path, scope=scope)
@@ -2540,7 +2555,6 @@ def do_rollback(args: argparse.Namespace, token: Optional[str]) -> None:
         _persist_variant(root, target.get("variant"))
         _write_launchers(root)
         _prune_releases(root, _read_state(root))
-        _repair_venvs(root)  # a MOVED root: relocate the venvs kept for rollback
     ok(f"Rolled back to {target['tag']}.")
 
 

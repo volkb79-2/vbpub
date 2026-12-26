@@ -373,6 +373,35 @@ def test_timer_exec_start_names_the_instance_root_after_shlex_split(tmp_path, mo
     assert argv[argv.index("--root") + 1] == str(instance)
 
 
+def test_timer_units_escape_systemd_specifiers_and_variables(tmp_path, monkeypatch):
+    """DEC-022 fix2: `%` and `$` are expanded by systemd even inside double quotes, so
+    the quoted ExecStart arguments double them and Description doubles `%`."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    instance = tmp_path / "odd%root$name"
+    instance.mkdir()
+    answers = tmp_path / "answers.toml"
+    answers.write_text("auto_update_timer = true\n", encoding="utf-8")
+    monkeypatch.setenv(ADAPTER.ANSWERS_ENV, str(answers))
+    monkeypatch.setenv(ADAPTER.SCOPE_ENV, "user")
+    ADAPTER.configure_auto_update(instance, systemctl_available=False, out=lambda _line: None)
+    unit_dir = tmp_path / "xdg" / "systemd" / "user"
+    service = (unit_dir / "nginx-mariadb-update.service").read_text()
+    timer = (unit_dir / "nginx-mariadb-update.timer").read_text()
+    desc_escaped = str(instance).replace("%", "%%")
+    assert f"Description=nginx-mariadb bundle auto-update ({desc_escaped})" in service
+    assert f"Description=Periodic nginx-mariadb bundle update ({desc_escaped})" in timer
+    exec_line = next(line for line in service.splitlines() if line.startswith("ExecStart="))
+    exec_escaped = str(instance).replace("%", "%%").replace("$", "$$")
+    assert f'"{exec_escaped}/bin/nginx-mariadb-installer"' in exec_line
+    assert f'--root "{exec_escaped}"' in exec_line
+    argv = [part.replace("%%", "%").replace("$$", "$")
+            for part in shlex.split(exec_line[len("ExecStart="):])]
+    assert argv == [
+        "/usr/bin/env", "python3", f"{instance}/bin/nginx-mariadb-installer",
+        "update", "--scope", "user", "--root", str(instance),
+    ]
+
+
 def test_adapter_scope_comes_from_cmru_installer_scope_not_the_path(tmp_path, monkeypatch):
     """DEC-022: the resolved scope is an input, not `root == /srv/...`."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
@@ -382,6 +411,13 @@ def test_adapter_scope_comes_from_cmru_installer_scope_not_the_path(tmp_path, mo
         assert ADAPTER.install_scope(Path("/any/root")) == "system"
     with mock.patch.object(ADAPTER.os, "geteuid", return_value=1000):
         assert ADAPTER.install_scope(Path("/srv/nginx-mariadb-instance")) == "user"
+    # Empty derives too; any other non-empty value is refused, never guessed.
+    monkeypatch.setenv(ADAPTER.SCOPE_ENV, "")
+    with mock.patch.object(ADAPTER.os, "geteuid", return_value=0):
+        assert ADAPTER.install_scope(Path("/any/root")) == "system"
+    monkeypatch.setenv(ADAPTER.SCOPE_ENV, "sys")
+    with pytest.raises(ValueError, match="CMRU_INSTALLER_SCOPE"):
+        ADAPTER.install_scope(Path("/any/root"))
     monkeypatch.setenv(ADAPTER.SCOPE_ENV, "system")
     with mock.patch.object(ADAPTER.os, "geteuid", return_value=1000):
         assert ADAPTER.install_scope(Path("/srv/nginx-mariadb-instance")) == "system"
