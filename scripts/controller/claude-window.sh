@@ -30,8 +30,8 @@
 #   ARGS...           any remaining arguments are passed to the harness unchanged
 #
 # Exit codes: 0 launched (pane id printed); 2 usage refusal, unknown account, not inside tmux, or
-# the harness account env is unreadable (nothing started); 3 the window never showed a prompt box
-# within the timeout (the pane is left open and readable, NOT killed).
+# the harness account env is unreadable (nothing started); 3 the window never reached an idle
+# prompt box within the timeout (the pane is left open and readable, NOT killed).
 set -uo pipefail
 
 usage() { controller_help_page "${BASH_SOURCE[0]}"; }
@@ -172,6 +172,7 @@ tmux set-option -w -t "$pane" remain-on-exit on 2>/dev/null || {
 ready_timeout=${CTL_CLAUDE_WINDOW_READY_SECONDS:?CTL_CLAUDE_WINDOW_READY_SECONDS is not set (see .env.controller)}
 [[ $ready_timeout =~ ^[0-9]+$ ]] || { printf "ERROR: CTL_CLAUDE_WINDOW_READY_SECONDS is not a number: %s\n" "$ready_timeout" >&2; exit 2; }
 ready=0 dead=0
+frame=
 for ((tick = 0; tick < ready_timeout; tick++)); do
   state=$(tmux display-message -p -t "$pane" '#{pane_dead}' 2>/dev/null) || { dead=1; break; }
   if [[ $state == 1 ]]; then dead=1; break; fi
@@ -180,6 +181,12 @@ for ((tick = 0; tick < ready_timeout; tick++)); do
   # one of a ROTATING tips (measured 2026-14-14: a settled idle pane shows
   # `⏵⏵ bypass permissions on …` instead, so every healthy launch timed out and exited 3).
   frame=$(tmux capture-pane -p -t "$pane" 2>/dev/null) || true
+  # The real idle input row is `❯` followed by a NON-BREAKING space (measured fixture bytes e2 9d
+  # af c2 a0): resume-lib.sh explicitly maps U+00A0 to a space, and glibc's [[:space:]] does NOT
+  # match it here under any locale. Normalise NBSP before the row grep, so the launcher and
+  # resume-lib.sh agree on what an empty input row is (CTL-232: this mismatch made every real
+  # idle NBSP row fail the strict probe, while the ASCII-space fixture row passed).
+  frame=${frame//$'\xc2\xa0'/ }
   # Alternation, NOT a bracket: in a byte locale (C or POSIX, which is what a batch shell often
   # inherits) `[│>❯]` is read as a byte set and never matches the multibyte marker.
   if grep -q 'esc to interrupt' <<<"$frame"; then :            # its own turn is running
@@ -197,9 +204,29 @@ if (( ! ready )); then
   # "Not logged in · run /login" -- a CLEAR symptom that the timeout hid behind "did not
   # show its prompt box". The operator then tried again with the same account. The frame
   # is already captured above, so naming the cause costs one grep.
+  # Measured 2026-12-25 on opendesign:volker: panes timed out while the last capture held the
+  # prompt box with a startup turn running (`esc to interrupt` on the mode line), and the old
+  # generic line ("did not show its prompt box") claimed the box was missing. Classify from the
+  # last frame: the busy marker proves a turn is running; the box shape (prompt glyph + rule)
+  # without an idle row proves the box is drawn but not ready; only a frame with neither earns
+  # the old wording. Readiness itself stays strict (an idle empty prompt row, no busy marker).
   if grep -q 'Not logged in' <<<"$frame"; then
     printf 'ERROR: the claude pane %s is NOT LOGGED IN for account %s (it shows "Not logged in · run /login"); the pane is left open and readable\n' "$pane" "$account" >&2
     printf 'ERROR: pass a logged-in account instead, e.g. --account opendesign:github2 (account-home.py --list names the labels)\n' >&2
+    exit 3
+  fi
+  box_shape=0
+  if grep -qE '^(❯|>|│)' <<<"$frame" && grep -qE '^[─━]{10,}' <<<"$frame"; then box_shape=1; fi
+  if grep -q 'esc to interrupt' <<<"$frame"; then
+    if (( box_shape )); then
+      printf 'ERROR: the claude pane %s is still BUSY/STARTING after %s s: the capture shows the prompt box drawn with the esc to interrupt busy marker (a turn is running, not an idle prompt box); the pane is left open and readable (capture it: tmux capture-pane -p -t %s)\n' "$pane" "$ready_timeout" "$pane" >&2
+    else
+      printf 'ERROR: the claude pane %s is still BUSY/STARTING after %s s: the capture shows the esc to interrupt busy marker (a turn is running, not an idle prompt box); the pane is left open and readable (capture it: tmux capture-pane -p -t %s)\n' "$pane" "$ready_timeout" "$pane" >&2
+    fi
+    exit 3
+  fi
+  if (( box_shape )); then
+    printf 'ERROR: the claude pane %s shows its prompt box but NOT an idle one after %s s (the input row holds text or a placeholder/tip); the pane is left open and readable (capture it: tmux capture-pane -p -t %s)\n' "$pane" "$ready_timeout" "$pane" >&2
     exit 3
   fi
   printf 'ERROR: the claude pane %s did not show its prompt box within %s s; the pane is left open and readable (capture it before closing: tmux capture-pane -p -t %s)\n' "$pane" "$ready_timeout" "$pane" >&2
