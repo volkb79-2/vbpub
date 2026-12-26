@@ -106,11 +106,13 @@ docker ps --filter name=nginx-mariadb-          # db has no published port
 
 The stack is also published as an offline bundle per interpreter (`nginx-mariadb-v<ver>-py313.tar.xz`,
 `-py314`) with a generated `get.py` installer beside it: `get.py install --variant py313` creates
-`/srv/nginx-mariadb-instance` (or a user-scope root), the `bin/nginx-mariadb` launcher and a
-one-commit git identity in `stack/`, and `update`/`rollback` manage the instance afterwards. The
-installer asks one optional question: whether to install a weekly systemd timer that runs the
-installer `update` (default no). See [docs/INSTALL.md](docs/INSTALL.md) for the installed layout,
-the install command and the timer's units.
+`/srv/nginx-mariadb-instance` by default, or any directory with `--root PATH` (e.g.
+`--root /srv/nginx-mariadb-instance-<site>`; a non-root user's `--root` derives user scope),
+the `bin/nginx-mariadb` launcher and a one-commit git identity in `stack/`, and
+`update`/`rollback` manage the instance afterwards — including a moved instance repaired at
+its new root. The installer asks one optional question: whether to install a weekly systemd
+timer that runs the installer `update` (default no). See [docs/INSTALL.md](docs/INSTALL.md) for
+the installed layout, the install command, moving the instance and the timer's units.
 
 ## Files
 

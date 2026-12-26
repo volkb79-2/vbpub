@@ -426,6 +426,58 @@ The rendered `get.py` is a fail-closed, transactional installer you ship as a re
    `cmru.delegated.minisign_sign(...)` from a project-owned release step; `cmru release` does not
    sign automatically yet (SPEC S6.15).
 
+### Choosing the install root, installing as another user, moving an instance
+
+`install_dir_system` is the default root of a `--scope system` install, not a constraint:
+`--root PATH` (absolute) selects any root for `install`, `update`, `status` and `rollback`
+(normative: SPEC S6.2, S6.4). Without `--scope`, the scope is derived from the effective
+uid: `system` for root, `user` otherwise. An explicit `--scope` wins.
+
+```sh
+# default system root (/opt/myproj here)
+sudo python3 get.py install --scope system --version <tag>
+# any root; run as root => derived scope system
+sudo python3 get.py install --root /srv/myproj-instance-site --version <tag>
+# later maintenance names the same root
+sudo /srv/myproj-instance-site/bin/myproj-installer update --root /srv/myproj-instance-site
+sudo /srv/myproj-instance-site/bin/myproj-installer status --root /srv/myproj-instance-site
+```
+
+**Install as another user.** Run `get.py` AS that user instead of installing as root and
+chowning afterwards: `get.py` attributes ownership and scope from the effective uid, and a
+root install at a user's path would leave root-owned files and system-scope units. Create
+the root owned by that user, then run the installer and every later `update`/`status`/
+`rollback` as that user with the same `--root`:
+
+```sh
+sudo install -d -o myproj -g myproj -m 0755 /srv/myproj-instance-site
+sudo -u myproj python3 get.py install --root /srv/myproj-instance-site --version <tag>
+sudo -u myproj /srv/myproj-instance-site/bin/myproj-installer update --root /srv/myproj-instance-site
+```
+
+That non-root install derives `--scope user` and needs no root; `--scope user` may also be
+passed explicitly by any uid, while `--scope system` still requires root (exit 3).
+
+**Move an installed instance.** Rename the root, then run one mutating verb at the new
+root; `status --root NEW` is read-only and repairs nothing.
+
+```sh
+mv /srv/myproj-instance-site /srv/myproj-instance-site2
+sudo python3 /srv/myproj-instance-site2/bin/myproj-installer status --root /srv/myproj-instance-site2
+sudo python3 /srv/myproj-instance-site2/bin/myproj-installer update --root /srv/myproj-instance-site2
+# or: sudo ... rollback --root /srv/myproj-instance-site2
+```
+
+What survives the move without a transaction: `state.json`, `current`, the relative
+`bin/<cmd>` symlinks, the self-locating `stable_dir` stubs, and `current/venv/bin/python`
+(a symlink). What needs the transaction: the release venv's console-script shebangs and
+`activate*`/`pyvenv.cfg` still name OLD (so `bin/<cmd>` and the stub that execs it fail
+until repaired), and an adapter-written launcher/systemd unit still bakes OLD. The
+`update`/`rollback` transaction rewrites the old venv prefix in every kept release (no
+network, no rebuild) and re-runs the adapter's `apply` so its launcher and units name NEW.
+A stack whose identity is path-derived (ciu's `INSTANCE_ID`) is a NEW instance at NEW: follow
+its project guide, e.g. nginx-mariadb's `docs/INSTALL.md` section 9.
+
 ### Stable stack folder, stubs, self-copy and wizard questions
 
 Four optional `[project.installer]` features (normative: SPEC S6.18-S6.21) for a project that

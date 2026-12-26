@@ -846,6 +846,7 @@ class TestTransaction:
         args = mock.MagicMock()
         args.version = tag
         args.scope = "system"
+        args.root = None
         args.config = None
 
         with mock.patch.object(sys.modules.get("os", os), "geteuid", return_value=0):
@@ -873,6 +874,7 @@ class TestTransaction:
         args1 = mock.MagicMock()
         args1.version = tag1
         args1.scope = "system"
+        args1.root = None
         args1.config = None
 
         with mock.patch.object(sys.modules.get("os", os), "geteuid", return_value=0):
@@ -883,6 +885,7 @@ class TestTransaction:
         args2 = mock.MagicMock()
         args2.version = tag2
         args2.scope = "system"
+        args2.root = None
         args2.config = None
 
         with mock.patch.object(sys.modules.get("os", os), "geteuid", return_value=0):
@@ -909,6 +912,7 @@ class TestTransaction:
         args1 = mock.MagicMock()
         args1.version = tag1
         args1.scope = "system"
+        args1.root = None
         args1.config = None
         with mock.patch.object(sys.modules.get("os", os), "geteuid", return_value=0):
             ns["do_install"](args1, token=None)
@@ -917,6 +921,7 @@ class TestTransaction:
         args2 = mock.MagicMock()
         args2.version = tag2
         args2.scope = "system"
+        args2.root = None
         args2.config = None
         with mock.patch.object(sys.modules.get("os", os), "geteuid", return_value=0):
             ns["do_update"](args2, token=None)
@@ -924,6 +929,7 @@ class TestTransaction:
         args_rb = mock.MagicMock()
         args_rb.version = None
         args_rb.scope = "system"
+        args_rb.root = None
         with mock.patch.object(sys.modules.get("os", os), "geteuid", return_value=0):
             ns["do_rollback"](args_rb, token=None)
 
@@ -950,6 +956,7 @@ class TestTransaction:
         args1 = mock.MagicMock()
         args1.version = tag1
         args1.scope = "system"
+        args1.root = None
         args1.config = None
         with mock.patch.object(sys.modules.get("os", os), "geteuid", return_value=0):
             ns["do_install"](args1, token=None)
@@ -966,6 +973,7 @@ class TestTransaction:
         args2 = mock.MagicMock()
         args2.version = tag2
         args2.scope = "system"
+        args2.root = None
         args2.config = None
         with mock.patch.object(sys.modules.get("os", os), "geteuid", return_value=0):
             try:
