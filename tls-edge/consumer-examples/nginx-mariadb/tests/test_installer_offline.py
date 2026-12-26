@@ -125,11 +125,11 @@ def env(tmp_path, monkeypatch):
     docker.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")
-    # Never touch a real systemd directory from a test: the adapter's constants
-    # point at temp locations, and the temp instance root is treated as the
-    # system installation root (scope = system) unless a test says otherwise.
+    # Never touch a real systemd directory from a test. The adapter subprocess gets
+    # its scope from CMRU_INSTALLER_SCOPE; the subprocess tests below pass --scope
+    # user so its units land under the temp XDG_CONFIG_HOME. In-process adapter
+    # tests point SYSTEMD_SYSTEM_DIR at a temp directory as well.
     monkeypatch.setattr(ADAPTER, "SYSTEMD_SYSTEM_DIR", tmp_path / "systemd-system")
-    monkeypatch.setattr(ADAPTER, "SYSTEM_INSTALL_ROOT", tmp_path / "instance")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
 
     served = tmp_path / "served"
@@ -256,13 +256,12 @@ def test_no_answers_file_asks_for_variant_and_unattended_defaults_the_timer_off(
 
 
 def test_auto_update_question_answer_true_installs_the_timer_units(env, tmp_path):
-    """The adapter runs in the release subprocess: a temp root is a user-scope
-    instance (only /srv/nginx-mariadb-instance is system scope), so its units
-    land under the test's XDG_CONFIG_HOME and no systemctl is run."""
+    """Explicit --scope user: the adapter subprocess receives CMRU_INSTALLER_SCOPE=user,
+    writes its units under the test's XDG_CONFIG_HOME and no systemctl is run."""
     ns, root, _ = env
     answers = tmp_path / "answers-on.toml"
     answers.write_text("auto_update_timer = true\n", encoding="utf-8")
-    run(ns, "do_install", answers, version=TAG)
+    run(ns, "do_install", answers, version=TAG, scope="user")
     directory = tmp_path / "xdg-config" / "systemd" / "user"
     timer = directory / "nginx-mariadb-update.timer"
     service = directory / "nginx-mariadb-update.service"
@@ -281,9 +280,9 @@ def test_auto_update_answer_false_removes_a_previous_timer_unit(tmp_path, monkey
     instance = tmp_path / "instance"
     instance.mkdir()
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv(ADAPTER.SCOPE_ENV, "system")
     directory = tmp_path / "units"
     monkeypatch.setattr(ADAPTER, "SYSTEMD_SYSTEM_DIR", directory)
-    monkeypatch.setattr(ADAPTER, "SYSTEM_INSTALL_ROOT", instance)
     answers = tmp_path / "answers.toml"
     monkeypatch.setenv("CMRU_INSTALLER_ANSWERS", str(answers))
 
@@ -310,8 +309,8 @@ def test_auto_update_without_systemctl_writes_units_and_prints_the_command(tmp_p
     instance = tmp_path / "instance"
     instance.mkdir()
     directory = tmp_path / "units-no-systemd"
+    monkeypatch.setenv(ADAPTER.SCOPE_ENV, "system")
     monkeypatch.setattr(ADAPTER, "SYSTEMD_SYSTEM_DIR", directory)
-    monkeypatch.setattr(ADAPTER, "SYSTEM_INSTALL_ROOT", instance)
     answers = tmp_path / "answers.toml"
     answers.write_text("auto_update_timer = true\n", encoding="utf-8")
     monkeypatch.setenv("CMRU_INSTALLER_ANSWERS", str(answers))
@@ -326,7 +325,7 @@ def test_user_scope_timer_writes_user_units_and_prints_user_commands(tmp_path, m
     instance = tmp_path / "user-instance"
     instance.mkdir()
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setattr(ADAPTER, "SYSTEM_INSTALL_ROOT", tmp_path / "some-other-root")
+    monkeypatch.setenv(ADAPTER.SCOPE_ENV, "user")
     answers = tmp_path / "answers.toml"
     answers.write_text("auto_update_timer = true\n", encoding="utf-8")
     monkeypatch.setenv("CMRU_INSTALLER_ANSWERS", str(answers))
@@ -342,6 +341,105 @@ def test_user_scope_timer_writes_user_units_and_prints_user_commands(tmp_path, m
     assert any("systemctl --user enable --now nginx-mariadb-update.timer" in line for line in lines), lines
     service = (user_dir / "nginx-mariadb-update.service").read_text()
     assert "update --scope user" in service
+
+
+def test_adapter_scope_comes_from_cmru_installer_scope_not_the_path(tmp_path, monkeypatch):
+    """DEC-022: the resolved scope is an input, not `root == /srv/...`."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setattr(ADAPTER, "SYSTEMD_SYSTEM_DIR", tmp_path / "units")
+    monkeypatch.delenv(ADAPTER.SCOPE_ENV, raising=False)
+    with mock.patch.object(ADAPTER.os, "geteuid", return_value=0):
+        assert ADAPTER.install_scope(Path("/any/root")) == "system"
+    with mock.patch.object(ADAPTER.os, "geteuid", return_value=1000):
+        assert ADAPTER.install_scope(Path("/srv/nginx-mariadb-instance")) == "user"
+    monkeypatch.setenv(ADAPTER.SCOPE_ENV, "system")
+    with mock.patch.object(ADAPTER.os, "geteuid", return_value=1000):
+        assert ADAPTER.install_scope(Path("/srv/nginx-mariadb-instance")) == "system"
+    monkeypatch.setenv(ADAPTER.SCOPE_ENV, "user")
+    with mock.patch.object(ADAPTER.os, "geteuid", return_value=0):
+        assert ADAPTER.install_scope(Path("/srv/nginx-mariadb-instance")) == "user"
+
+    instance = tmp_path / "anywhere"
+    instance.mkdir()
+    answers = tmp_path / "answers.toml"
+    answers.write_text("auto_update_timer = true\n", encoding="utf-8")
+    monkeypatch.setenv(ADAPTER.ANSWERS_ENV, str(answers))
+    monkeypatch.setenv(ADAPTER.SCOPE_ENV, "system")
+    ADAPTER.configure_auto_update(instance, systemctl_available=False, out=lambda _line: None)
+    service = (tmp_path / "units" / "nginx-mariadb-update.service").read_text()
+    assert f'"{instance}/bin/nginx-mariadb-installer" update --scope system' in service
+
+
+def test_install_at_a_custom_root_with_user_scope_writes_launcher_and_units_there(
+    env, tmp_path,
+):
+    ns, default_root, _ = env
+    custom = tmp_path / "srv" / "nginx-mariadb-instance-custom"
+    custom.parent.mkdir()
+    answers = tmp_path / "answers-on.toml"
+    answers.write_text("auto_update_timer = true\n", encoding="utf-8")
+    run(ns, "do_install", answers, version=TAG, root=str(custom), scope="user")
+    assert not default_root.exists(), "the default root must stay untouched"
+    launcher = custom / "bin" / "nginx-mariadb"
+    assert f'ROOT="{custom}"' in launcher.read_text()
+    stub = custom / "stack" / "ciu"
+    assert str(custom) not in stub.read_text()
+    clean_env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    got = subprocess.run([str(stub)], capture_output=True, text=True, env=clean_env)
+    assert got.returncode == 0, (got.returncode, got.stdout, got.stderr)
+    assert got.stdout.strip() == "ciu 7.31.1"
+    service = (
+        tmp_path / "xdg-config" / "systemd" / "user" / "nginx-mariadb-update.service"
+    ).read_text()
+    assert (
+        f'ExecStart=/usr/bin/env python3 "{custom}/bin/nginx-mariadb-installer" '
+        "update --scope user"
+    ) in service
+
+
+def test_moved_instance_status_and_same_tag_update_repair_at_the_new_root(
+    env, tmp_path, capsys,
+):
+    ns, _default_root, _ = env
+    old = tmp_path / "old" / "instance"
+    old.parent.mkdir()
+    answers = tmp_path / "answers-on.toml"
+    answers.write_text("auto_update_timer = true\n", encoding="utf-8")
+    run(ns, "do_install", answers, version=TAG, root=str(old), scope="user")
+    assert f'ROOT="{old}"' in (old / "bin" / "nginx-mariadb").read_text()
+    service_path = (
+        tmp_path / "xdg-config" / "systemd" / "user" / "nginx-mariadb-update.service"
+    )
+    assert str(old) in service_path.read_text()
+    new = tmp_path / "new" / "instance"
+    new.parent.mkdir()
+    old.rename(new)
+    assert not old.exists()
+    clean_env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+
+    # status --root NEW prints and the adapter health check passes; it writes nothing,
+    # so the venv console scripts still carry the old path in their shebang.
+    capsys.readouterr()
+    ns["do_status"](argparse.Namespace(scope=None, root=str(new), version=None))
+    status_out = capsys.readouterr().out
+    assert f"root={new}" in status_out and "health check passed." in status_out
+    stale = subprocess.run([str(new / "stack" / "ciu")], capture_output=True,
+                           text=True, env=clean_env)
+    assert stale.returncode != 0, "stale shebang must fail before a repair"
+
+    # update --root NEW at the same tag repairs the venv and runs adapter apply, which
+    # rewrites the launcher and the timer unit for the NEW root and the user scope.
+    run(ns, "do_update", None, version=TAG, root=str(new), scope="user")
+    assert f'ROOT="{new}"' in (new / "bin" / "nginx-mariadb").read_text()
+    service_text = service_path.read_text()
+    assert str(new) in service_text and str(old) not in service_text
+    assert "update --scope user" in service_text
+    got = subprocess.run([str(new / "stack" / "ciu")], capture_output=True,
+                         text=True, env=clean_env)
+    assert got.returncode == 0 and got.stdout.strip() == "ciu 7.31.1", got
+    got_bin = subprocess.run([str(new / "bin" / "ciu"), "--version"], capture_output=True,
+                             text=True, env=clean_env)
+    assert got_bin.returncode == 0 and got_bin.stdout.strip() == "ciu 7.31.1", got_bin
 
 
 def test_adapter_bootstraps_the_stack_git_root(tmp_path, monkeypatch):

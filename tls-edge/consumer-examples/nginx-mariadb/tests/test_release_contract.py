@@ -211,7 +211,9 @@ def test_the_adapter_is_what_writes_the_nginx_mariadb_launcher():
     assert INSTALLER["stub_launchers"] == ["ciu"]
     assert adapter.LAUNCHER == "nginx-mariadb"
     assert adapter.STACK_DIR == INSTALLER["stable_dir"]
-    assert adapter.SYSTEM_INSTALL_ROOT == Path(INSTALLER["install_dir_system"])
+    # DEC-022: the adapter has no baked install root; the scope is an input.
+    assert not hasattr(adapter, "SYSTEM_INSTALL_ROOT")
+    assert adapter.SCOPE_ENV == "CMRU_INSTALLER_SCOPE"
 
 
 def test_launcher_names_are_the_ones_the_install_guide_names():
@@ -219,8 +221,10 @@ def test_launcher_names_are_the_ones_the_install_guide_names():
     for name in ("bin/ciu", "bin/nginx-mariadb", "stack/ciu"):
         assert name in install, f"INSTALL.md does not name {name}"
     assert INSTALLER["install_dir_system"] in install, (
-        "INSTALL.md must name the real system install root"
+        "INSTALL.md must name the default system install root"
     )
+    assert "--root" in install, "INSTALL.md must document installing at another root"
+    assert "Moving the instance" in install, "INSTALL.md must document moving an instance"
     assert "stack/" in install
     assert "nginx-mariadb-update" in install, "INSTALL.md must document the auto-update timer"
 

@@ -15,6 +15,11 @@ Install (system scope, requires root):
 Install (user scope):
     python3 get.py install --scope user
 
+Install into an explicit root (overrides --scope; without --scope the scope is
+derived: system when run as root, user otherwise):
+    sudo python3 get.py install --root /srv/my-instance
+    python3 get.py install --root ~/my-instance
+
 Pin a specific version (installs exactly that tag):
     sudo python3 get.py install --version ciu-v0.2.0
 
@@ -97,7 +102,8 @@ QUESTIONS: List[dict] = []
 # and the operator MUST select one at install time with --variant NAME (no silent default).
 VARIANTS: List[dict] = []  # e.g. [{"name": "py39", "label": "Python 3.9"}, ...]
 
-# Scope directories (injected)
+# Scope directories (injected). INSTALL_DIR_SYSTEM is only the DEFAULT root of a
+# `--scope system` install: `--root PATH` selects any other root.
 INSTALL_DIR_SYSTEM = "/opt/ciu"
 INSTALL_DIR_USER   = "ciu"   # leaf; expanded under XDG_DATA_HOME
 
@@ -171,14 +177,16 @@ _EXTENSIONS: List[Callable[[argparse._SubParsersAction],
 #
 # Semantics fragments may rely on:
 #   do_install(args, token)  args needs .scope, .version, .variant, .config (all
-#                            optional via getattr; so are .unattended, .answers and
+#                            optional via getattr; so are .root, .unattended, .answers and
 #                            .overwrite_local); installs/updates and returns,
 #                            or raises SystemExit on failure. The wizard answers file
 #                            path reaches fragments and the adapter as the environment
 #                            variable CMRU_INSTALLER_ANSWERS (set once answers are
 #                            resolved), not as an API name.
 #   _current_version(root)   the installed release TAG (str) or None.
-#   _root_dir(scope)         the install root Path for "system" or "user".
+#   _root_dir(scope)         the default install root Path for "system" or "user"
+#                            (the resolved root is on args.root and the resolved scope
+#                            on args.scope; the adapter gets CMRU_INSTALLER_SCOPE).
 EXTENSION_API = (
     "EXIT_CONFIG",
     "EXIT_FAIL",
@@ -1092,6 +1100,85 @@ def _install_wheels(tree: Path, release: Path, manifest: dict) -> None:
     ok(f"Installed {len(lock_lines)} wheel(s).")
 
 
+# ─── Venv relocation (a MOVED install root keeps working) ────────────────────
+#
+# pip writes ABSOLUTE paths into the venv's bin scripts (shebang
+# `#!/<root>/releases/<name>/venv/bin/python`; pip uses a `#!/bin/sh` exec shim
+# when that line would exceed the kernel's limit), into `activate*`
+# (`VIRTUAL_ENV=`) and into `pyvenv.cfg` (`command =`). Moving the install root
+# leaves them naming the old location: the venv's `python` still works (a symlink
+# resolved at run time), but a console script started directly fails with
+# "cannot execute: required file not found". These helpers DETECT and REWRITE
+# that one old prefix in place; no network, no pip, no rebuild.
+
+def _venv_baked_prefix(venv_dir: Path) -> Optional[str]:
+    """The old venv path that venv/bin scripts still name, when they name one other
+    than where the venv lives now; None when nothing is stale."""
+    current = os.path.abspath(str(venv_dir))
+    bin_dir = venv_dir / "bin"
+    if not bin_dir.is_dir():
+        return None
+    for entry in sorted(bin_dir.iterdir()):
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        try:
+            head = entry.read_bytes()[:4096].decode("utf-8", "replace")
+        except OSError:
+            continue
+        # Quoted or bare path ending in `/venv/bin/` (a long path is a sh exec shim
+        # with a quoted python path); the group stops at the `/<venv>` segment.
+        for match in re.finditer(r"[\"']?(/[^\"'\n]*?)/venv/bin/", head):
+            candidate = match.group(1) + "/venv"
+            if os.path.abspath(candidate) != current:
+                return candidate
+    return None
+
+
+def _relocate_venv(venv_dir: Path) -> Optional[str]:
+    """Repair a venv whose scripts name an earlier install root (the root was moved):
+    rewrite that old prefix to the venv's current path in every regular file of
+    venv/bin and in pyvenv.cfg. Returns the old prefix when it rewrote, else None."""
+    old = _venv_baked_prefix(venv_dir)
+    if old is None:
+        return None
+    new = os.path.abspath(str(venv_dir))
+    old_bytes, new_bytes = old.encode("utf-8"), new.encode("utf-8")
+    for entry in sorted((venv_dir / "bin").iterdir()):
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        data = entry.read_bytes()
+        if data[:4] == b"\x7fELF" or old_bytes not in data:
+            continue
+        _atomic_write(entry, data.replace(old_bytes, new_bytes),
+                      stat.S_IMODE(entry.stat().st_mode))
+    cfg = venv_dir / "pyvenv.cfg"
+    if not cfg.is_symlink() and cfg.is_file():
+        data = cfg.read_bytes()
+        if old_bytes in data:
+            _atomic_write(cfg, data.replace(old_bytes, new_bytes))
+    return old
+
+
+def _repair_venvs(root: Path) -> bool:
+    """Relocate every kept release venv under <root>/releases whose scripts still name
+    an earlier install root (the whole root was moved). Prints one line per repaired
+    venv."""
+    releases = root / "releases"
+    if not releases.is_dir():
+        return False
+    repaired = False
+    for release in sorted(releases.iterdir()):
+        if not release.is_dir() or release.is_symlink():
+            continue
+        venv_dir = release / "venv"
+        if venv_dir.is_dir() and not venv_dir.is_symlink():
+            old = _relocate_venv(venv_dir)
+            if old is not None:
+                ok(f"Repaired venv {venv_dir} after moving the install root (was {old}).")
+                repaired = True
+    return repaired
+
+
 # ─── Atomic file helpers ──────────────────────────────────────────────────────
 
 def _fsync_dir(path: Path) -> None:
@@ -1177,6 +1264,21 @@ def _python_for(venv_dir: Path) -> str:
     return str(venv_dir / "bin" / "python") if WHEEL_SPECS else sys.executable
 
 
+SCOPE_ENV = "CMRU_INSTALLER_SCOPE"
+
+
+def _adapter_env(scope: str) -> Dict[str, str]:
+    """Environment for an adapter/health child process: the RESOLVED scope as
+    CMRU_INSTALLER_SCOPE (the adapter channel beside CMRU_INSTALLER_ANSWERS, S6.8)
+    and no GitHub token (S5)."""
+    env = {
+        k: v for k, v in os.environ.items()
+        if k not in ("GITHUB_TOKEN", "CMRU_GITHUB_TOKEN", "GITHUB_PUSH_PAT")
+    }
+    env[SCOPE_ENV] = scope
+    return env
+
+
 def _invoke_adapter(
     action: str,
     release_dir: Path,
@@ -1185,10 +1287,13 @@ def _invoke_adapter(
     token: Optional[str] = None,
     manifest_path: Optional[Path] = None,
     config_path: Optional[Path] = None,
+    scope: Optional[str] = None,
 ) -> None:
     """Invoke project adapter; non-zero exit aborts before the current swap (S3.3).
 
-    ``release_dir`` is the content root (the release's ``tree/``)."""
+    ``release_dir`` is the content root (the release's ``tree/``). ``scope`` is the
+    resolved scope, exported as CMRU_INSTALLER_SCOPE; a direct caller that omits it
+    gets the euid derivation (system as root, else user)."""
     if not ENTRYPOINT:
         return  # no adapter (tls-edge minimal path)
     adapter = release_dir / ENTRYPOINT
@@ -1201,12 +1306,7 @@ def _invoke_adapter(
         "--manifest", str(manifest_path or release_dir.parent / MANIFEST_NAME),
     ]
     info(f"Invoking adapter: {action} ...")
-    # Strip GitHub token from child environment (S5)
-    child_env = {
-        k: v for k, v in os.environ.items()
-        if k not in ("GITHUB_TOKEN", "CMRU_GITHUB_TOKEN", "GITHUB_PUSH_PAT")
-    }
-    result = subprocess.run(cmd, env=child_env)
+    result = subprocess.run(cmd, env=_adapter_env(scope or _derive_scope()))
     if result.returncode != 0:
         fatal(
             f"Adapter exited {result.returncode} (action={action!r}); "
@@ -1282,11 +1382,40 @@ def _check_config_arg(args: argparse.Namespace) -> Optional[Path]:
 # ─── Scope resolution (S3.2) ─────────────────────────────────────────────────
 
 def _root_dir(scope: str) -> Path:
+    """The DEFAULT install root of a scope. `--root PATH` overrides it per run;
+    INSTALL_DIR_SYSTEM is only this default for `system`."""
     if scope == "system":
         return Path(INSTALL_DIR_SYSTEM)
     xdg = os.environ.get("XDG_DATA_HOME", "").strip()
     base = Path(xdg) if xdg else Path.home() / ".local" / "share"
     return base / INSTALL_DIR_USER
+
+
+def _derive_scope() -> str:
+    """Scope of an explicit --root when --scope was not given: system when run as
+    root (euid 0), user otherwise (an unprivileged user installing into a root it owns)."""
+    return "system" if os.geteuid() == 0 else "user"
+
+
+def _resolve_root(args: argparse.Namespace) -> Tuple[str, Path]:
+    """(scope, root) for a command. An explicit --root overrides the scope default;
+    with --root and no --scope, the scope is derived (system for euid 0, else user).
+    Without --root the behaviour is unchanged: the scope default, system unless --scope."""
+    given_root = getattr(args, "root", None)
+    given_scope = getattr(args, "scope", None)
+    explicit_scope = given_scope if given_scope in ("system", "user") else None
+    if given_root is not None:
+        if not isinstance(given_root, (str, os.PathLike)) or not str(given_root).strip():
+            fatal("--root requires a non-empty absolute path.", EXIT_CONFIG)
+        root = Path(str(given_root)).expanduser()
+        if not root.is_absolute():
+            fatal(f"--root must be an absolute path (got {str(given_root)!r}).", EXIT_CONFIG)
+        scope = explicit_scope or _derive_scope()
+    else:
+        scope = explicit_scope or "system"
+        root = _root_dir(scope)
+    args.scope, args.root = scope, root
+    return scope, root
 
 
 # ─── Exclusive lock + SIGINT/SIGTERM handler ─────────────────────────────────
@@ -1548,7 +1677,7 @@ def _build_release(
 def _commit_release(
     root: Path, release: Path, state: Optional[dict], entry: dict, action: str,
     token: Optional[str], config_arg: Optional[Path], fresh: bool,
-    plan: Optional[dict] = None,
+    plan: Optional[dict] = None, scope: str = "system",
 ) -> None:
     """Adapter, `.complete`, swap, stable-dir sync (`plan`), state. Any failure before the
     swap removes a release that this run created (never a pre-existing, verified one); a
@@ -1557,7 +1686,7 @@ def _commit_release(
     tree, venv_dir, manifest_path = _layout(release)
     try:
         _invoke_adapter(action, tree, root, venv_dir, token,
-                        manifest_path=manifest_path, config_path=config_arg)
+                        manifest_path=manifest_path, config_path=config_arg, scope=scope)
         if fresh:
             (release / ".complete").write_text("", encoding="utf-8")
             (release / ".incomplete").unlink()
@@ -1594,6 +1723,7 @@ def _commit_release(
 def _transact(
     args: argparse.Namespace, token: Optional[str], root: Path, install: bool,
     answers: Optional[Tuple[Dict[str, object], List[str]]] = None,
+    scope: str = "system",
 ) -> None:
     """The one install/update transaction (called with the exclusive lock held)."""
     global _active_staging
@@ -1634,6 +1764,13 @@ def _transact(
             if _sync_stale(root, tag):
                 _sync_apply(root, _sync_plan(root, current_release, tag, overwrite_local))
             _write_launchers(root)
+            if _repair_venvs(root):
+                # The root moved: the adapter's launcher/units still name the old path,
+                # so run `apply` once for the current release at its new home.
+                tree, venv_dir, manifest_path = _layout(current_release)
+                _invoke_adapter("apply", tree, root, venv_dir, token,
+                                manifest_path=manifest_path, config_path=config_arg,
+                                scope=scope)
             ok(f"Already at {tag}. Nothing to do (recorded manifest re-verified).")
             return
     if legacy:
@@ -1670,7 +1807,8 @@ def _transact(
             _active_staging = None
             raise
         _commit_release(root, release, state, entry, "apply" if state else "bootstrap",
-                        token, config_arg, fresh, plan)
+                        token, config_arg, fresh, plan, scope=scope)
+        _repair_venvs(root)  # a MOVED root: relocate the kept (rollback) venvs too
     if config_arg:
         _install_host_config(root, config_arg)
     _write_launchers(root)
@@ -1715,17 +1853,21 @@ def _current_sha(path: Path) -> Optional[str]:
 
 
 def _stub_bytes(root: Path, name: str) -> bytes:
-    """The stub for launcher `name`: runs the one pinned by this installation."""
-    base = os.path.abspath(str(root))
-    if any(ch in base for ch in "\n\r\0"):
-        fatal(f"Install root {base!r} contains a control character; cannot write stubs.",
+    """The stub for launcher `name`: runs the one pinned by this installation.
+
+    The stub locates its own directory at run time and reaches the active release
+    through the relative `../current` link, so no absolute root is baked in and a
+    moved install root keeps a valid stub. `root` is part of the signature only
+    (the stub is root-independent)."""
+    if any(ch in name for ch in "\n\r\0"):
+        fatal(f"Stub launcher name {name!r} contains a control character; cannot write stubs.",
               EXIT_CONFIG)
-    quoted = re.sub(r'(["\\$`])', r"\\\1", base)
     return (
         "#!/bin/sh\n"
         f"# cmru installer stub: runs the {name} pinned by this installation "
-        f"({base}/current); do not edit\n"
-        f'exec "{quoted}/current/venv/bin/{name}" "$@"\n'
+        "(../current); do not edit\n"
+        'SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 1\n'
+        f'exec "$SELF_DIR/../current/venv/bin/{name}" "$@"\n'
     ).encode("utf-8")
 
 
@@ -1779,15 +1921,24 @@ def _read_sync_record(stable: Path) -> Optional[dict]:
 
 def _sync_stale(root: Path, tag: str) -> bool:
     """True when the stable dir must be (re)synced although `current` already is `tag`:
-    never synced, synced at another tag (crash between swap and sync), or the stub set
-    changed in a re-rendered installer."""
+    never synced, synced at another tag (crash between swap and sync), the stub set
+    changed in a re-rendered installer, or a stub's CONTENT no longer matches the stub
+    this installer renders (a re-rendered stub format, or a root that was MOVED — the
+    pre-DEC-022 stub baked an absolute root path)."""
     if not STABLE_DIR:
         return False
     record = _read_sync_record(root / STABLE_DIR)
     if record is None or record["tag"] != tag:
         return True
     stubs = sorted(rel for rel, entry in record["files"].items() if entry.get("stub"))
-    return stubs != sorted(STUB_LAUNCHERS)
+    if stubs != sorted(STUB_LAUNCHERS):
+        return True
+    stable = root / STABLE_DIR
+    for name in STUB_LAUNCHERS:
+        want = hashlib.sha256(_stub_bytes(root, name)).hexdigest()
+        if _current_sha(stable / name) != want:
+            return True
+    return False
 
 
 def _sync_plan(root: Path, release: Path, tag: str, overwrite_local: bool) -> Optional[dict]:
@@ -2306,8 +2457,7 @@ def _preflight(root: Path, scope: str, verb: str) -> None:
 
 
 def do_install(args: argparse.Namespace, token: Optional[str]) -> None:
-    scope = getattr(args, "scope", "system")
-    root = _root_dir(scope)
+    scope, root = _resolve_root(args)
 
     hr()
     print(f"  {_c('BLD', 'ciu')}  install  scope={scope}  root={root}")
@@ -2316,7 +2466,7 @@ def do_install(args: argparse.Namespace, token: Optional[str]) -> None:
     _preflight(root, scope, "install")
     answers = _resolve_answers(args, root)  # may refuse; nothing has been changed yet
     with _Lock(root):
-        _transact(args, token, root, install=True, answers=answers)
+        _transact(args, token, root, install=True, answers=answers, scope=scope)
         _self_copy(root)
 
     hr()
@@ -2325,15 +2475,14 @@ def do_install(args: argparse.Namespace, token: Optional[str]) -> None:
 
 
 def do_update(args: argparse.Namespace, token: Optional[str]) -> None:
-    scope = getattr(args, "scope", "system")
-    root = _root_dir(scope)
+    scope, root = _resolve_root(args)
 
     _preflight(root, scope, "update")
     if QUESTIONS and _read_state(root, repair=False) is None:
         fatal(f"No install found at {root}. Run 'python3 get.py install' first.", EXIT_FAIL)
     answers = _resolve_answers(args, root)  # may refuse; nothing has been changed yet
     with _Lock(root):
-        _transact(args, token, root, install=False, answers=answers)
+        _transact(args, token, root, install=False, answers=answers, scope=scope)
         _self_copy(root)
 
     ok(f"Updated to {_current_version(root)}.")
@@ -2341,8 +2490,7 @@ def do_update(args: argparse.Namespace, token: Optional[str]) -> None:
 
 
 def do_rollback(args: argparse.Namespace, token: Optional[str]) -> None:
-    scope = getattr(args, "scope", "system")
-    root = _root_dir(scope)
+    scope, root = _resolve_root(args)
 
     _preflight(root, scope, "rollback")
     with _Lock(root):
@@ -2377,7 +2525,8 @@ def do_rollback(args: argparse.Namespace, token: Optional[str]) -> None:
         plan = _sync_plan(root, release, target["tag"],
                           getattr(args, "overwrite_local", False) is True)
         tree, venv_dir, manifest_path = _layout(release)
-        _invoke_adapter("rollback", tree, root, venv_dir, token, manifest_path=manifest_path)
+        _invoke_adapter("rollback", tree, root, venv_dir, token,
+                        manifest_path=manifest_path, scope=scope)
         old = state["current"]
         _atomic_swap_current(root, release)
         if plan is not None:
@@ -2391,12 +2540,12 @@ def do_rollback(args: argparse.Namespace, token: Optional[str]) -> None:
         _persist_variant(root, target.get("variant"))
         _write_launchers(root)
         _prune_releases(root, _read_state(root))
+        _repair_venvs(root)  # a MOVED root: relocate the venvs kept for rollback
     ok(f"Rolled back to {target['tag']}.")
 
 
 def do_status(args: argparse.Namespace) -> None:
-    scope = getattr(args, "scope", "system")
-    root = _root_dir(scope)
+    scope, root = _resolve_root(args)
 
     state = _read_state(root, repair=False)  # status never writes
     if state is None:
@@ -2431,7 +2580,7 @@ def do_status(args: argparse.Namespace) -> None:
             "--config", str(root / "shared" / "host.toml"),
             "--manifest", str(manifest_path),
         ]
-        result = subprocess.run(cmd)
+        result = subprocess.run(cmd, env=_adapter_env(scope))
         if result.returncode == 0:
             ok("health check passed.")
         else:
@@ -4069,9 +4218,10 @@ def main() -> None:
             "Examples:\n"
             "  sudo python3 get.py install [--config HOST.toml]\n"
             "  python3 get.py install --scope user\n"
-            "  sudo python3 get.py update [--version TAG]\n"
-            "  python3 get.py status\n"
-            "  sudo python3 get.py rollback\n"
+            "  sudo python3 get.py install --root /srv/my-instance\n"
+            "  sudo python3 get.py update [--version TAG] [--root PATH]\n"
+            "  python3 get.py status [--root PATH]\n"
+            "  sudo python3 get.py rollback [--root PATH]\n"
         ),
     )
 
@@ -4092,23 +4242,34 @@ def main() -> None:
     p_install.add_argument("--config", metavar="HOST.toml",
                            help="Host config file, installed as <root>/shared/host.toml (0600)")
     p_install.add_argument("--version", metavar="TAG", help="Pin a specific release")
-    p_install.add_argument("--scope", choices=["system", "user"], default="system",
-                           help="Install scope (default: system)")
+    p_install.add_argument("--scope", choices=["system", "user"], default=None,
+                           help="Install scope (default: system, unless --root derives it)")
+    p_install.add_argument("--root", metavar="PATH",
+                           help="Install root PATH (absolute); overrides --scope's default root")
     p_install.add_argument("--variant", metavar="NAME",
                            help="Select a per-interpreter variant (multi-variant releases)")
 
     p_update = subparsers.add_parser("update", help="Update to latest (or --version)")
     p_update.add_argument("--version", metavar="TAG")
-    p_update.add_argument("--scope", choices=["system", "user"], default="system")
+    p_update.add_argument("--scope", choices=["system", "user"], default=None,
+                          help="Install scope (default: system, unless --root derives it)")
+    p_update.add_argument("--root", metavar="PATH",
+                          help="Install root PATH (absolute); overrides --scope's default root")
     p_update.add_argument("--variant", metavar="NAME",
                           help="Override the remembered variant (multi-variant releases)")
 
     p_status = subparsers.add_parser("status", help="Show current/previous versions + health")
-    p_status.add_argument("--scope", choices=["system", "user"], default="system")
+    p_status.add_argument("--scope", choices=["system", "user"], default=None,
+                          help="Install scope (default: system, unless --root derives it)")
+    p_status.add_argument("--root", metavar="PATH",
+                          help="Install root PATH (absolute); overrides --scope's default root")
 
     p_rollback = subparsers.add_parser("rollback", help="Re-point current to the previous release")
     p_rollback.add_argument("--version", metavar="TAG", help="Roll back to a specific recorded version")
-    p_rollback.add_argument("--scope", choices=["system", "user"], default="system")
+    p_rollback.add_argument("--scope", choices=["system", "user"], default=None,
+                            help="Install scope (default: system, unless --root derives it)")
+    p_rollback.add_argument("--root", metavar="PATH",
+                            help="Install root PATH (absolute); overrides --scope's default root")
 
     for sub in (p_install, p_update, p_rollback):
         sub.add_argument("--overwrite-local", action="store_true",

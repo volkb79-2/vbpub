@@ -35,6 +35,7 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ### Added
 - Resolve-only configs (E2′): `[github]` and `[targets]` are optional together in `cmru.toml` and `cmru.orchestration.toml`; `cmru versions preview|resolve|adopt` work without them, and verbs that need forge or registry facts fail closed naming the missing table.
+- `get.py` install root is no longer baked (DEC-022): `--root PATH` selects any absolute root on `install|update|status|rollback` (without `--scope`, the scope derives from the effective uid: system for root, user otherwise), `install_dir_system` stays the default of `--scope system`, the adapter receives the resolved scope as `CMRU_INSTALLER_SCOPE`, `stable_dir` stub launchers are self-locating (relative), a stub whose content no longer matches the rendered stub is rewritten by update, and a moved install root is repaired in place by the next install/update/rollback (venv script paths rewritten, adapter `apply` re-run).
 
 <!-- cmru: pending release notes end -->
 
