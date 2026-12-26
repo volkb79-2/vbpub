@@ -68,7 +68,7 @@ requires root; `--scope user` is allowed for any uid).
 
 ```bash
 # Choose the root (default /srv/nginx-mariadb-instance; use --root for any other path).
-ROOT=/srv/nginx-mariadb-instance-tsv-spandau-1860.de
+ROOT=/srv/nginx-mariadb-instance-example
 sudo install -d -m 0755 "$ROOT"
 # Fetch get.py from the RELEASE TAG, not the moving `main` branch (it runs as root).
 TAG='nginx-mariadb-vX.Y.Z' # replace with the release tag
@@ -117,11 +117,13 @@ slice (`systemctl list-units --type=slice` lists the candidates), because ciu >=
 Every stack command is the launcher, which runs `stack/bootstrap.sh` with the bundled ciu first on
 `PATH`. From anywhere:
 
+With `ROOT` set as in section 3 (the default root is `/srv/nginx-mariadb-instance`):
+
 ```bash
-sudo /srv/nginx-mariadb-instance/bin/nginx-mariadb init            # private bring-up, published NOWHERE
-sudo /srv/nginx-mariadb-instance/bin/nginx-mariadb configure --domain example.test --domain www.example.test
-sudo /srv/nginx-mariadb-instance/bin/nginx-mariadb status
-sudo /srv/nginx-mariadb-instance/bin/nginx-mariadb up
+sudo "$ROOT/bin/nginx-mariadb" init            # private bring-up, published NOWHERE
+sudo "$ROOT/bin/nginx-mariadb" configure --domain example.test --domain www.example.test
+sudo "$ROOT/bin/nginx-mariadb" status
+sudo "$ROOT/bin/nginx-mariadb" up
 ```
 
 `init` renders `ciu up --mode init`: the stack is published **nowhere** while it initialises, it
@@ -193,7 +195,7 @@ adapter write two systemd units:
 The scope is the resolved install scope get.py exports as `CMRU_INSTALLER_SCOPE`, not a property
 of the path: the default `/srv/nginx-mariadb-instance` and any `--root PATH` can be either scope.
 The service is a one-shot `ExecStart=/usr/bin/env python3 "<root>/bin/nginx-mariadb-installer" update
---scope <scope>`; the timer runs it `OnCalendar=weekly`, `RandomizedDelaySec=6h`, `Persistent=true`.
+--scope <scope> --root "<root>"`; the timer runs it `OnCalendar=weekly`, `RandomizedDelaySec=6h`, `Persistent=true`.
 The installer is non-interactive on an update: the stored answers file (`shared/answers.toml`) covers
 the timer question. Answering **no** (or flipping the answer off on a later update) removes the unit
 files the adapter owns. The timer only updates the bundle (which moves the pinned image versions);
@@ -239,8 +241,8 @@ new container names.
    volumes, so run `ciu clean` too if the old instance's volume and webroot should be removed:
 
    ```bash
-   OLD=/srv/nginx-mariadb-instance-tsv-spandau-1860.de
-   NEW=/srv/nginx-mariadb-instance-tsv-spandau-1860.de-2
+   OLD=/srv/nginx-mariadb-instance-example
+   NEW=/srv/nginx-mariadb-instance-example-2
    sudo "$OLD/stack/ciu" down --dir "$OLD/stack"
    # optional, destructs the OLD instance's db_data volume and webroot hostdir:
    sudo "$OLD/stack/ciu" clean --dir "$OLD/stack" --yes

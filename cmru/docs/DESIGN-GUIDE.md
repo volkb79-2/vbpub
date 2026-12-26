@@ -401,7 +401,7 @@ the adapter argv (breaks existing adapters), or read a path/state file from the 
 resolves its own directory at run time and execs `$SELF_DIR/../current/venv/bin/<name>`
 instead of a baked absolute root. Rejected: keep quoting the absolute root and rewrite every
 stub on a move (a move before any transaction would leave them pointing at OLD). The
-`cmru installer sync` guard also compares stub CONTENT, not only the stub set, so an
+installer's stable-dir sync (SPEC S6.18) also compares stub CONTENT, not only the stub set, so an
 instance installed at the same tag by a pre-DEC-022 installer adopts the relative stub.
 
 **A moved root is repaired in place on the next transaction.** pip writes absolute paths

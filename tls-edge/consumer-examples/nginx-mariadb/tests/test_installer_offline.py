@@ -14,6 +14,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -271,7 +272,7 @@ def test_auto_update_question_answer_true_installs_the_timer_units(env, tmp_path
     assert "Persistent=true" in timer_text
     assert "Unit=nginx-mariadb-update.service" in timer_text
     service_text = service.read_text()
-    assert f'ExecStart=/usr/bin/env python3 "{root}/bin/nginx-mariadb-installer" update --scope user' in service_text
+    assert f'ExecStart=/usr/bin/env python3 "{root}/bin/nginx-mariadb-installer" update --scope user --root "{root}"' in service_text
     assert "Type=oneshot" in service_text
     assert not (ADAPTER.SYSTEMD_SYSTEM_DIR / "nginx-mariadb-update.timer").exists()
 
@@ -340,7 +341,36 @@ def test_user_scope_timer_writes_user_units_and_prints_user_commands(tmp_path, m
     assert not calls, "a user-scope install must not call systemctl as root"
     assert any("systemctl --user enable --now nginx-mariadb-update.timer" in line for line in lines), lines
     service = (user_dir / "nginx-mariadb-update.service").read_text()
-    assert "update --scope user" in service
+    assert f'update --scope user --root "{instance}"' in service
+
+
+def test_timer_exec_start_names_the_instance_root_after_shlex_split(tmp_path, monkeypatch):
+    """Witness: ExecStart carries --root <instance root>, quoted for systemd, so the
+    timer's update cannot target the scope default root instead of this instance."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    instance = tmp_path / "an instance with a space"
+    instance.mkdir()
+    answers = tmp_path / "answers.toml"
+    answers.write_text("auto_update_timer = true\n", encoding="utf-8")
+    monkeypatch.setenv(ADAPTER.ANSWERS_ENV, str(answers))
+    monkeypatch.setenv(ADAPTER.SCOPE_ENV, "user")
+    ADAPTER.configure_auto_update(instance, systemctl_available=False, out=lambda _line: None)
+    service = (
+        tmp_path / "xdg" / "systemd" / "user" / "nginx-mariadb-update.service"
+    ).read_text()
+    exec_line = next(line for line in service.splitlines() if line.startswith("ExecStart="))
+    argv = shlex.split(exec_line[len("ExecStart="):])
+    assert argv == [
+        "/usr/bin/env",
+        "python3",
+        f"{instance}/bin/nginx-mariadb-installer",
+        "update",
+        "--scope",
+        "user",
+        "--root",
+        str(instance),
+    ]
+    assert argv[argv.index("--root") + 1] == str(instance)
 
 
 def test_adapter_scope_comes_from_cmru_installer_scope_not_the_path(tmp_path, monkeypatch):
@@ -367,7 +397,7 @@ def test_adapter_scope_comes_from_cmru_installer_scope_not_the_path(tmp_path, mo
     monkeypatch.setenv(ADAPTER.SCOPE_ENV, "system")
     ADAPTER.configure_auto_update(instance, systemctl_available=False, out=lambda _line: None)
     service = (tmp_path / "units" / "nginx-mariadb-update.service").read_text()
-    assert f'"{instance}/bin/nginx-mariadb-installer" update --scope system' in service
+    assert f'"{instance}/bin/nginx-mariadb-installer" update --scope system --root "{instance}"' in service
 
 
 def test_install_at_a_custom_root_with_user_scope_writes_launcher_and_units_there(
@@ -393,7 +423,7 @@ def test_install_at_a_custom_root_with_user_scope_writes_launcher_and_units_ther
     ).read_text()
     assert (
         f'ExecStart=/usr/bin/env python3 "{custom}/bin/nginx-mariadb-installer" '
-        "update --scope user"
+        f'update --scope user --root "{custom}"'
     ) in service
 
 
@@ -433,7 +463,7 @@ def test_moved_instance_status_and_same_tag_update_repair_at_the_new_root(
     assert f'ROOT="{new}"' in (new / "bin" / "nginx-mariadb").read_text()
     service_text = service_path.read_text()
     assert str(new) in service_text and str(old) not in service_text
-    assert "update --scope user" in service_text
+    assert f'update --scope user --root "{new}"' in service_text
     got = subprocess.run([str(new / "stack" / "ciu")], capture_output=True,
                          text=True, env=clean_env)
     assert got.returncode == 0 and got.stdout.strip() == "ciu 7.31.1", got
