@@ -54,6 +54,8 @@ entry) — and a refusal touches nothing, both files byte-identical.
 Usage:
     ctl decisions [--state-dir DIR] [--decisions NAME] [--archive NAME] [--repo DIR] [--defaults PATH]
     ctl decisions archive <ID> --state-dir DIR [...]
+    ctl decisions declare --state-dir DIR [--decisions NAME] [--order ascending|descending]
+                              [--remove-front-matter]
 """
 
 from __future__ import annotations
@@ -151,6 +153,112 @@ _ctl_compact = _compact()
 Refusal = _ctl_compact.Refusal
 write_atomic = _ctl_compact.write_atomic
 now_utc = _ctl_compact.now_utc
+
+# DEC-018 / DECISION-state-front-matter-20261225: the DECISIONS front-matter WRITER (CTL-233). The
+# block renderer/parser live ONCE in ctl-compact.py beside the STATE block; this verb is the
+# decision file's lifecycle owner, so `declare` is its home (`ctl state edit` stays STATE-only).
+render_decisions_front_matter = _ctl_compact.render_decisions_front_matter
+parse_front_matter = _ctl_compact.parse_front_matter
+body_without_front_matter = _ctl_compact.body_without_front_matter
+compose_with_front_matter = _ctl_compact.compose_with_front_matter
+FRONT_MATTER_KEY_RE = _ctl_compact.FRONT_MATTER_KEY_RE
+FRONT_MATTER_LIMIT = _ctl_compact.FRONT_MATTER_LIMIT
+# The ONLY two values `decisions-order` may declare (the reader refuses any other).
+DECISIONS_ORDER_VALUES = ("ascending", "descending")
+DECISIONS_ORDER_VALUES_TEXT = ("ascending (newest decision LAST) or descending (newest decision FIRST)")
+
+
+def decisions_front_matter(text: str, where: Any) -> dict[str, Any]:
+    """Validated DECISIONS front-matter for a WRITER (raises Refusal naming the file on a bad block).
+
+    A block that is absent is returned as-is (`present: False`); a block that is present must be a
+    DECISIONS block, closed, within the 2 KB limit, and declare one of the two valid orders.
+    """
+    fm = parse_front_matter(text)
+    if not fm["present"]:
+        return fm
+    if fm["title"] != "DECISIONS":
+        raise Refusal(f"{where}: the block at the top is a {fm['title']} front-matter, not a "
+                      "DECISIONS front-matter")
+    if fm["unclosed"]:
+        raise Refusal(f"{where}: the DECISIONS front-matter block has no closing '# ──…' rule line")
+    if fm["too_long"]:
+        raise Refusal(f"{where}: the DECISIONS front-matter block must fit the first "
+                      f"{FRONT_MATTER_LIMIT} bytes")
+    order = fm["order_raw"]
+    if not fm["has_order_key"] or order not in DECISIONS_ORDER_VALUES:
+        raise Refusal(f"{where}: decisions-order {order!r} is not valid; the only valid values are "
+                      f"{DECISIONS_ORDER_VALUES_TEXT}")
+    return fm
+
+
+def declare_front_matter(decisions: Path, order: str | None = None, *,
+                         remove: bool = False) -> dict[str, Any]:
+    """Declare (or re-declare, or roll back) the DECISIONS front-matter block (CTL-233, DEC-018).
+
+    - add: a blockless file gets `render_decisions_front_matter(order)` at offset 0, composed the
+      STATE way (block + one blank line + original body), so `--remove-front-matter` returns the
+      original bytes exactly.
+    - re-declare: a block present with a different order has ONLY its `decisions-order` line
+      rewritten; every other byte of the block (header, terminator, padding) stays identical.
+    - remove: the block and the one blank line it owns are dropped; content bytes stay untouched.
+    Writes atomically and returns a receipt; every refusal happens before the write.
+    """
+    if order is not None and remove:
+        raise Refusal("--order and --remove-front-matter are two different declarations; name only one")
+    if order is not None and order not in DECISIONS_ORDER_VALUES:
+        raise Refusal(f"--order {order!r} is not one of the two valid values: "
+                      f"{DECISIONS_ORDER_VALUES_TEXT}")
+    try:
+        text = decisions.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise Refusal(f"there is no decision file at {decisions}; nothing to declare") from None
+    except OSError as error:
+        raise Refusal(f"cannot read {decisions}: {error}") from error
+    fm = decisions_front_matter(text, decisions)
+    if remove:
+        if not fm["present"]:
+            raise Refusal(f"{decisions} has no front-matter block to remove")
+        declared_order = fm["order_raw"]
+        new_text = body_without_front_matter(text, fm)
+        write_atomic(decisions, new_text)
+        return {"schema": "agctl-decisions-declare/1", "action": "removed",
+                "decisions_path": str(decisions), "order": declared_order,
+                "removed_block": fm["block"],
+                "receipt": f"front-matter: removed (decisions-order: {declared_order})"}
+    if order is None:
+        raise Refusal(f"declare needs --order {DECISIONS_ORDER_VALUES_TEXT} or "
+                      "--remove-front-matter")
+    if not fm["present"]:
+        block = render_decisions_front_matter(order)
+        new_text = compose_with_front_matter(block, text)
+        write_atomic(decisions, new_text)
+        return {"schema": "agctl-decisions-declare/1", "action": "added",
+                "decisions_path": str(decisions), "order": order, "block": block,
+                "receipt": block.rstrip("\n")}
+    if fm["order_raw"] == order:
+        raise Refusal(f"{decisions} already declares decisions-order: {order}; nothing to do")
+    block_lines = fm["block"].splitlines(keepends=True)
+    canonical = render_decisions_front_matter(order).splitlines()[1]
+    replaced = False
+    for index, raw_line in enumerate(block_lines):
+        line = raw_line.rstrip("\r\n")
+        found = FRONT_MATTER_KEY_RE.match(line)
+        if found and found.group(1) == "decisions-order":
+            ending = raw_line[len(line):]
+            block_lines[index] = canonical + ending
+            replaced = True
+            break
+    if not replaced:
+        raise Refusal(f"{decisions}: the DECISIONS front-matter block carries no decisions-order "
+                      "line to rewrite")
+    new_text = "".join(block_lines) + text[fm["end"]:]
+    recheck = decisions_front_matter(new_text, decisions)
+    new_block = recheck["block"]
+    write_atomic(decisions, new_text)
+    return {"schema": "agctl-decisions-declare/1", "action": "redeclared",
+            "decisions_path": str(decisions), "order": order, "block": new_block,
+            "receipt": new_block.rstrip("\n")}
 
 # The reader's cap, and the ONLY place this key is read. It is not folded into ctl-compact.py's
 # read_caps(): that function is the compact verb's own required set, and a key added there would
@@ -393,11 +501,24 @@ def plan_archive_entries(decisions: Path, archive: Path, entry_ids: list[str], *
         raise Refusal(f"cannot read {decisions}: {error}") from error
     if tracked is None:
         tracked, _ = tracked_checker(git_root(decisions.parent))
+    # DEC-018 / CTL-233: a present front-matter block is the FILE'S first bytes and stays there
+    # across every rotation; entry matching and the pointer operate on the BODY after the block,
+    # and the archive never receives a block byte. A malformed block refuses naming the defect.
+    decisions_front_matter(text, decisions)
     live_text = text
     archive_text: str | None = None
     steps: list[dict[str, Any]] = []
     for entry_id in entry_ids:
-        entries = parse_entries(live_text)
+        fm = parse_front_matter(live_text)
+        live_body = body_without_front_matter(live_text, fm)
+        block = ""
+        if fm["present"]:
+            block = fm["block"]
+            # `parse_front_matter`'s `end` consumes ONE blank line after the block when present;
+            # compose emits block + one blank line (or CRLF), so the first bytes stay exact.
+            if not block.endswith(("\n\n", "\r\n\r\n")):
+                block += "\r\n" if block.endswith("\r\n") else "\n"
+        entries = parse_entries(live_body)
         matches = [entry for entry in entries if entry.id == entry_id]
         if not matches:
             held = ", ".join(entry.id for entry in entries) or "no ids at all"
@@ -421,7 +542,7 @@ def plan_archive_entries(decisions: Path, archive: Path, entry_ids: list[str], *
                 f"{entry_id} is the only entry in {decisions}; rotating it would leave the live file "
                 "with no decision in it, which a successor reads as 'none were ever made'")
         at = now_utc()
-        remainder = live_text[:entry.start] + live_text[entry.end:]
+        remainder = live_body[:entry.start] + live_body[entry.end:]
         # CHRONOLOGICAL, and that is the point: the archive appends (`current + header + entry.text`),
         # so it is OLDEST FIRST, and the pointer says "exact text, in order" about the document it
         # names. Listing the ids in the order they were moved lets a reader match the line against the
@@ -445,7 +566,7 @@ def plan_archive_entries(decisions: Path, archive: Path, entry_ids: list[str], *
         body = remainder.rstrip("\n") + "\n" if remainder.strip() else ""
         pointer = POINTER_TEMPLATE.format(archive=archive.name, verb=VERB, at=at,
                                           ids=", ".join(moved))
-        live_new = pointer + "\n" + body
+        live_new = block + pointer + "\n" + body
         if archive_text is None:
             try:
                 archive_text = archive.read_text(encoding="utf-8") if archive.exists() else ""
@@ -539,12 +660,20 @@ def build_parser() -> argparse.ArgumentParser:
     epilog="exit 0 the report was printed or the entry rotated · 2 a refusal (nothing written). "
            "The archive is not printed by resume-read.sh: a successor reads the live file, which "
            "keeps a pointer naming what moved.")
-    parser.add_argument("command", nargs="?", default="show", choices=("show", "archive"),
+    parser.add_argument("command", nargs="?", default="show", choices=("show", "archive", "declare"),
                         help="show (default): print the report, write nothing · archive <ID>: "
-                             "rotate that one entry")
+                             "rotate that one entry · declare: write/rewrite/remove the "
+                             "DECISIONS front-matter block (decisions-order)")
     parser.add_argument("entry", nargs="?", default=None, metavar="ID",
                         help="the entry id `archive` rotates (DEC-003); there is no bulk form and "
                              "no --retired: a verb that picks which entries move is a pruner")
+    parser.add_argument("--order", choices=DECISIONS_ORDER_VALUES, metavar="ORDER",
+                        help="the `declare` ordering the DECISIONS front-matter block carries: "
+                             f"{DECISIONS_ORDER_VALUES_TEXT}. REQUIRED on a blockless file; "
+                             "re-declares an existing block (same value = refusal, nothing to do)")
+    parser.add_argument("--remove-front-matter", action="store_true",
+                        help="`declare` rollback: remove the DECISIONS front-matter block and the "
+                             "one blank line it owns; content bytes untouched")
     parser.add_argument("--state-dir", required=True, metavar="DIR",
                         help="the controller state directory holding the decision file")
     parser.add_argument("--decisions", default=DECISION_FILE, metavar="NAME",
@@ -580,13 +709,26 @@ def main(argv: list[str] | None = None) -> int:
             # The report says which key is missing rather than inventing a number to compare with.
             cap_note = str(missing)
         if args.command == "archive":
+            if args.order or args.remove_front_matter:
+                raise Refusal("--order/--remove-front-matter belong to `declare`, not `archive`")
             if not args.entry:
                 raise Refusal(
                     "archive needs the entry id to rotate (`archive DEC-003`); the controller "
                     "decides WHICH entry retires, and a bare archive would have this verb pick")
             result = archive_entry(targets["decisions"], targets["archive"], args.entry,
                                    tracked=tracked)
+        elif args.command == "declare":
+            if args.entry:
+                raise Refusal(
+                    f"`declare` takes no entry id (got {args.entry!r}); it declares the file's "
+                    "front-matter block, not one entry")
+            result = declare_front_matter(targets["decisions"], args.order,
+                                          remove=args.remove_front_matter)
+            print(result["receipt"])
+            return 0
         else:
+            if args.order or args.remove_front_matter:
+                raise Refusal("--order/--remove-front-matter belong to `declare`, not `show`")
             if args.entry:
                 raise Refusal(
                     f"the read form takes no entry id (got {args.entry!r}); `show` prints the "

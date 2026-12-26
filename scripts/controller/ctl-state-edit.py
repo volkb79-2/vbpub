@@ -77,7 +77,7 @@ prune = _load_prune_machinery()
 # DEC-018 (DECISION-state-front-matter-20261225): the front-matter block is the TOOL'S; the two
 # front-matter operations are the migration/rollback verbs, never a content edit.
 OPS_KEYS = ("remove", "pointer", "replace", "update", "update-preamble", "append", "insert-before",
-            "declare-order", "remove-front-matter")
+            "declare-order", "declare-layout", "remove-front-matter")
 fm_helpers = prune.ctl_compact
 Refusal = prune.Refusal
 section_spans = prune.section_spans
@@ -149,7 +149,15 @@ def plan_state_edit(state_file: Path, ops: dict[str, list[tuple[str, ...]],], ca
     if declared and declared_order not in fm_helpers.STATE_ORDER_VALUES:
         raise Refusal(f"--declare-order {declared_order!r} is not one of the two valid values: "
                       f"{fm_helpers.STATE_ORDER_VALUES_TEXT}")
+    declared_layout_ops = ops.get("declare-layout", [])
+    declared_layout = declared_layout_ops[0][0] if declared_layout_ops else None
+    if declared_layout is not None and declared_layout not in fm_helpers.STATE_LAYOUT_VALUES:
+        raise Refusal(f"--declare-layout {declared_layout!r} is not one of the valid values: "
+                      f"{', '.join(fm_helpers.STATE_LAYOUT_VALUES)}")
     remove_front_matter = bool(ops.get("remove-front-matter"))
+    if remove_front_matter and declared_layout is not None:
+        raise Refusal("--declare-layout cannot combine with --remove-front-matter: a removed block "
+                      "declares no layout")
     body = fm_helpers.body_without_front_matter(current, fm)
     inferred = fm_helpers.infer_state_order(body)
     # The ordering this edit will DECLARE: the caller's, else an existing block's, else inferred
@@ -158,6 +166,7 @@ def plan_state_edit(state_file: Path, ops: dict[str, list[tuple[str, ...]],], ca
     added_front_matter = False
     if fm["present"] and remove_front_matter:
         order_for_newest = fm["order_raw"]
+        layout_for_result = None
         new_block = ""
     elif fm["present"]:
         order_for_newest = declared_order or fm["order_raw"]
@@ -166,9 +175,12 @@ def plan_state_edit(state_file: Path, ops: dict[str, list[tuple[str, ...]],], ca
             fm_helpers.refuse_mixed_seqs(body, order_for_newest, state_file)
         else:
             fm_helpers.refuse_mixed_seqs(body, order_for_newest, state_file)
+        layout_for_result = declared_layout or (
+            fm.get("layout") if fm.get("layout") in fm_helpers.STATE_LAYOUT_VALUES else "log")
         new_block = fm_helpers.state_front_matter_for_result(
             order_for_newest,
-            fm["seq"] if fm["seq"] is not None else fm_helpers.highest_state_seq(body), fm)
+            fm["seq"] if fm["seq"] is not None else fm_helpers.highest_state_seq(body), fm,
+            declared_layout)
     else:
         if remove_front_matter:
             raise Refusal(f"{state_file} has no front-matter block to remove")
@@ -176,10 +188,19 @@ def plan_state_edit(state_file: Path, ops: dict[str, list[tuple[str, ...]],], ca
         # what it WOULD add from the inferred order and the caller's declaration makes it appliable
         # -- without `--declare-order` the apply is refused (see `needs_declare_order` below).
         order_for_newest = declared_order or inferred
+        layout_for_result = declared_layout or "log"
         new_block = fm_helpers.render_state_front_matter(order_for_newest,
-                                                         fm_helpers.highest_state_seq(body))
+                                                         fm_helpers.highest_state_seq(body),
+                                                         layout_for_result)
         added_front_matter = True
     needs_declare_order = (not fm["present"]) and (not remove_front_matter) and declared_order is None
+    if (fm["present"] and declared_layout is not None and not remove_front_matter
+            and declared_layout == fm.get("layout")
+            and not any(ops.get(key) for key in ("remove", "pointer", "replace", "update",
+                                                  "update-preamble", "append", "insert-before",
+                                                  "declare-order"))):
+        raise Refusal(f"{state_file} already declares state-layout: {declared_layout}; "
+                      "nothing to do")
 
     sections = section_spans(body)
     # DECISION §3 invariant 6 (R8): the "never remove the newest section" guard takes newest from
@@ -373,8 +394,7 @@ def plan_state_edit(state_file: Path, ops: dict[str, list[tuple[str, ...]],], ca
                             next_seq_value[0] if ops["append"] or ops["insert-before"] else 0,
                             fm_helpers.highest_state_seq(after_body))
             new_block = fm_helpers.render_state_front_matter(
-                order_for_newest, final_seq,
-                fm.get("layout") if fm.get("layout") in fm_helpers.STATE_LAYOUT_VALUES else "log")
+                order_for_newest, final_seq, layout_for_result or "log")
         after_text = new_block + ("\n" if new_block else "") + after_body
     else:
         after_text = after_body
@@ -419,14 +439,16 @@ def plan_state_edit(state_file: Path, ops: dict[str, list[tuple[str, ...]],], ca
     ).hexdigest()
     if added_front_matter and not remove_front_matter:
         fm_line = (f"front-matter: absent -> will add \"state-order: {order_for_newest}, "
-                   f"state-seq: {fm_helpers.highest_state_seq(after_body)}\"")
+                   f"state-seq: {fm_helpers.highest_state_seq(after_body)}, "
+                   f"state-layout: {layout_for_result or 'log'}\"")
         if needs_declare_order:
             fm_line += (" -- REFUSED to apply without --declare-order ascending|descending")
     elif remove_front_matter and fm["present"]:
         fm_line = "front-matter: present -> will remove"
     elif fm["present"]:
         fm_line = (f"front-matter: present (state-order: {order_for_newest}, state-seq: "
-                   f"{fm['seq'] if fm['seq'] is not None else fm_helpers.highest_state_seq(after_body)})")
+                   f"{fm['seq'] if fm['seq'] is not None else fm_helpers.highest_state_seq(after_body)}, "
+                   f"state-layout: {layout_for_result})")
     else:
         fm_line = "front-matter: absent (unchanged)"
     receipt = "\n".join([
@@ -447,7 +469,8 @@ def plan_state_edit(state_file: Path, ops: dict[str, list[tuple[str, ...]],], ca
             "front_matter_added": added_front_matter,
             "front_matter_removed": remove_front_matter and fm["present"],
             "needs_declare_order": needs_declare_order,
-            "inferred_order": inferred, "state_order": order_for_newest}
+            "inferred_order": inferred, "state_order": order_for_newest,
+            "state_layout": layout_for_result}
 
 
 def edit_state(state_file: Path, ops: dict[str, list[tuple[str, ...]]], cap: int,
@@ -537,6 +560,13 @@ def build_parser() -> argparse.ArgumentParser:
                               "(ascending: newest section LAST; descending: newest section FIRST). "
                               "REQUIRED to apply when the file has no block; also re-declares an "
                               "existing one (refused if the body would break it)"))
+    parser.add_argument("--declare-layout", choices=("log", "flat", "standing+log"),
+                        metavar="LAYOUT",
+                        help=("declare the advisory state-layout the STATE front-matter block "
+                              "carries (log | flat | standing+log; CTL-234). Accepted alone to "
+                              "correct an existing block's layout line; with --declare-order on a "
+                              "blockless file it is the layout the added block carries; the same "
+                              "value on an existing block is refused as nothing to do"))
     parser.add_argument("--remove-front-matter", action="store_true",
                         help="remove the STATE front-matter block (rollback of a migration); the "
                              "content bytes are untouched")
@@ -566,6 +596,7 @@ def main(argv: list[str] | None = None) -> int:
         "append": [(anchor, path) for anchor, path in args.append],
         "insert-before": [(selector, path) for selector, path in args.insert_before],
         "declare-order": [(args.declare_order,)] if args.declare_order else [],
+        "declare-layout": [(args.declare_layout,)] if args.declare_layout else [],
         "remove-front-matter": [("remove",)] if args.remove_front_matter else [],
     }
     try:
