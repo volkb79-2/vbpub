@@ -73,10 +73,10 @@ case ${1-} in
     # The REAL settled idle shape (measured on 2.1.346): the input row is `❯` + NBSP (as in the
     # sanitized real fixture tests/fixtures/keepalive/idle-agents-panel.ansi), a rule under it,
     # and the mode line. `? for shortcuts` is one rotating tip and appears only sometimes, which is
-    # why the launcher must not depend on it. ASCII-space and NBSP rows are both covered by the
-    # success cases (NBSP here; earlier cases keep the same frame); the strict probe must accept
-    # the NBSP row (CTL-232).
-    if [[ ${CW_READY:-1} == 1 ]]; then printf 'some output\n\n──────────────────────────────\n❯\xc2\xa0\n──────────────────────────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n'
+    # why the launcher must not depend on it. The strict probe must accept the NBSP row (CTL-232);
+    # the ASCII-space row is covered separately by case 12.
+    if [[ ${CW_ASCII_SPACE:-0} == 1 ]]; then printf 'some output\n\n──────────────────────────────\n❯ \n──────────────────────────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n'
+    elif [[ ${CW_READY:-1} == 1 ]]; then printf 'some output\n\n──────────────────────────────\n❯\xc2\xa0\n──────────────────────────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n'
     else printf 'login dialog\n'; fi
     exit 0 ;;
   *) exit 2 ;;
@@ -110,6 +110,7 @@ run() { # rest = verb argv; CW_ACCOUNT overrides the default label for one call
     CW_SESSION_RC="${CW_SESSION_RC:-0}" CW_DEAD="${CW_DEAD:-0}" CW_READY="${CW_READY:-1}" \
     CW_NOT_LOGGED_IN="${CW_NOT_LOGGED_IN:-0}" CW_BUSY="${CW_BUSY:-0}" \
     CW_BOX_TEXT="${CW_BOX_TEXT:-0}" CW_DELAY_TICKS="${CW_DELAY_TICKS:-0}" \
+    CW_ASCII_SPACE="${CW_ASCII_SPACE:-0}" \
     "${role_env[@]}" \
     bash "$CONTROLLER_DIR/claude-window.sh" --cwd "$ROOT/cwd" "$@"
 }
@@ -251,4 +252,10 @@ CW_ROLE="" CW_DEAD=0 CW_READY=1 CW_NOT_LOGGED_IN=1 CW_BUSY=0 CW_BOX_TEXT=0 CW_DE
 [[ $rc -eq 3 ]] || fail "a logged-out pane was not exit 3 (got $rc)"
 grep -Fq 'NOT LOGGED IN' "$ROOT/err14" || fail "a logged-out pane lost its own branch: $(cat "$ROOT/err14")"
 
-echo "PASS claude-window: detached window + remain-on-exit, resume vs new, account route, role forwarded, name-derived role, death reported, busy/placeholder/no-box/logged-out timeout reasons, delayed box ready"
+# 12. The ASCII-space prompt row (`❯ `) keeps working as before: the narrow probe must accept
+#     both the NBSP idle row (named as raw NBSP explicitly below) and the ASCII-space form.
+CW_ROLE="" CW_DEAD=0 CW_READY=1 CW_NOT_LOGGED_IN=0 CW_BUSY=0 CW_BOX_TEXT=0 CW_DELAY_TICKS=0 \
+  CW_ASCII_SPACE=1 CW_TIMEOUT=2 out=$(run --name ascii 2>"$ROOT/err15"); rc=$?
+[[ $rc -eq 0 ]] || fail "the ASCII-space prompt row was not accepted (exit $rc): $(cat "$ROOT/err15")"
+
+echo "PASS claude-window: detached window + remain-on-exit, resume vs new, account route, role forwarded, name-derived role, death reported, busy/placeholder/no-box/logged-out timeout reasons, delayed box ready, NBSP and ASCII-space prompt rows"
