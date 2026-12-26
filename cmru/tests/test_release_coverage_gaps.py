@@ -520,14 +520,34 @@ def test_cli_status_from_console_entrypoint_does_not_configure_native_logging(mo
     assert calls == []
 
 
-def test_project_loader_requires_both_repository_fact_tables(monkeypatch, tmp_path):
-    github = SimpleNamespace(owner="owner", repo="repo", owner_type="user")
-    project = SimpleNamespace(name="demo")
-    monkeypatch.setattr(config, "_parse_project_document", lambda *_args: (project, github, None))
-    monkeypatch.setattr(config, "_load_repository_secrets", lambda *_args: (None, {}))
+def test_project_loader_requires_both_repository_fact_tables(monkeypatch, tmp_path, capsys):
+    """E2′: one table without the other is a config error (exit 2), not an AssertionError.
 
-    with pytest.raises(AssertionError):
-        config._load_project_config(tmp_path / "cmru.toml")
+    Both absent loads as a resolve-only config; both present loads as before;
+    exactly one is refused with a diagnostic naming the missing table.
+    """
+    github = SimpleNamespace(owner="owner", repo="repo", owner_type="user")
+    targets = SimpleNamespace(host="github", registry=[])
+    project = SimpleNamespace(name="demo", env={})
+    monkeypatch.setattr(config, "_load_repository_secrets", lambda *_args: (None, {}))
+    path = tmp_path / "cmru.toml"
+
+    monkeypatch.setattr(config, "_parse_project_document", lambda *_args: (project, github, None))
+    with pytest.raises(SystemExit) as error:
+        config._load_project_config(path)
+    assert error.value.code == 2
+    diagnostic = capsys.readouterr().err
+    assert "[targets] is missing" in diagnostic and "declare both" in diagnostic
+
+    monkeypatch.setattr(config, "_parse_project_document", lambda *_args: (project, None, targets))
+    with pytest.raises(SystemExit) as error:
+        config._load_project_config(path)
+    assert error.value.code == 2
+    assert "[github] is missing" in capsys.readouterr().err
+
+    monkeypatch.setattr(config, "_parse_project_document", lambda *_args: (project, None, None))
+    forge = config._load_project_config(path)
+    assert forge.github is None and forge.targets is None
 
 
 def test_cli_changelog_backfill_rejects_bad_assignments(monkeypatch, tmp_path, capsys):
