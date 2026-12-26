@@ -486,3 +486,161 @@ def test_the_archive_is_not_on_the_resume_path(decisions, tmp_path):
     assert "ARCHIVED-RULE-TEXT" not in printed, "the archive's text reached the resume path"
     assert "DECISIONS-archive.md" in printed, "the pointer naming the archive did not print"
     assert "LIVE-RULE-ONE" in printed and "LIVE-RULE-THREE" in printed, printed
+
+
+# ── CTL-233 / DEC-018: the DECISIONS front-matter WRITER (`ctl decisions declare`) ──────────────
+def test_declare_adds_the_block_first_and_remove_restores_the_original_bytes(decisions, tmp_path):
+    """ORACLE: add is a lossless offset-0 insertion -- the block is the FIRST bytes, the body is
+    byte-identical, and `--remove-front-matter` returns the file's sha to the pre-add value."""
+    state, live = write_state(tmp_path, LIVE)
+    original_sha = digest(live)
+    result = decisions.declare_front_matter(live, "descending")
+    assert result["action"] == "added" and result["order"] == "descending"
+    text = live.read_text(encoding="utf-8")
+    assert text.startswith("# ── DECISIONS front-matter (written by ctl; do not edit) "), text[:80]
+    fm = decisions.parse_front_matter(text)
+    assert fm["present"] is True and fm["title"] == "DECISIONS"
+    assert fm["raw"]["decisions-order"] == "descending"
+    assert decisions.body_without_front_matter(text) == LIVE, "the original body bytes changed"
+    # the reader's first-line check (resume-read.sh `fm_first_line_is_block DECISIONS`) sees it
+    first = text.splitlines()[0]
+    assert first.startswith("# ── DECISIONS front-matter (written by ctl; do not edit) "), first
+    # the block is what the receipt printed, plus one blank line before the original body
+    assert text.startswith(decisions.render_decisions_front_matter("descending") + "\n" + LIVE)
+    # rollback: --remove-front-matter returns the original bytes exactly (same sha)
+    removed = decisions.declare_front_matter(live, remove=True)
+    assert removed["action"] == "removed"
+    assert digest(live) == original_sha, "remove did not restore the pre-add bytes"
+    assert live.read_text(encoding="utf-8") == LIVE
+
+
+def test_declare_redeclare_flips_only_the_key_line(decisions, tmp_path):
+    """Re-declare descending -> ascending: ONLY the decisions-order line changes; header,
+    terminator and the body stay byte-identical."""
+    state, live = write_state(tmp_path, LIVE)
+    decisions.declare_front_matter(live, "descending")
+    before = live.read_text(encoding="utf-8")
+    asked = decisions.declare_front_matter(live, "ascending")
+    assert asked["action"] == "redeclared"
+    after = live.read_text(encoding="utf-8")
+    before_lines = before.splitlines(keepends=True)
+    after_lines = after.splitlines(keepends=True)
+    assert len(before_lines) == len(after_lines)
+    changed = [index for index, pair in enumerate(zip(before_lines, after_lines)) if pair[0] != pair[1]]
+    assert len(changed) == 1, f"more than the decisions-order line changed: {changed}"
+    assert after_lines[changed[0]].startswith("# decisions-order: ascending")
+    assert after_lines[changed[0]].rstrip("\n").endswith("# newest decision is the LAST one in the file")
+    assert after_lines[0] == before_lines[0]
+    assert after_lines[2] == before_lines[2], "the terminator line changed"
+
+
+def test_declare_refusals_leave_the_file_byte_identical(decisions, tmp_path):
+    """Every refusal shape: no --order on a blockless file, invalid --order, wrong-title (STATE)
+    block, unclosed block, remove when absent, and same-order re-declare (nothing to do)."""
+    state, live = write_state(tmp_path, LIVE)
+    original = digest(live)
+    with pytest.raises(decisions.Refusal, match="declare needs --order"):
+        decisions.declare_front_matter(live, None)
+    assert digest(live) == original
+    with pytest.raises(decisions.Refusal, match="valid values"):
+        decisions.declare_front_matter(live, "sideways")
+    assert digest(live) == original
+    with pytest.raises(decisions.Refusal, match="no front-matter block to remove"):
+        decisions.declare_front_matter(live, remove=True)
+    assert digest(live) == original
+
+    state_wrong, wrong_live = write_state(
+        tmp_path,
+        "# ── STATE front-matter (written by ctl; do not edit) ───────────────\n"
+        "# state-order: ascending          # newest section is the LAST one in the file\n"
+        "# state-seq: 1                     # highest seq assigned so far\n"
+        "# state-layout: log               # log | flat | standing+log\n"
+        "# ────────────────────────────────────────────────────────────────────\n\n"
+        + LIVE, name="wrong")
+    wrong_before = digest(wrong_live)
+    with pytest.raises(decisions.Refusal, match="STATE front-matter, not a DECISIONS"):
+        decisions.declare_front_matter(wrong_live, "descending")
+    assert digest(wrong_live) == wrong_before
+
+    state_unclosed, unclosed_live = write_state(
+        tmp_path,
+        "# ── DECISIONS front-matter (written by ctl; do not edit) ───────────────\n"
+        "# decisions-order: descending     # newest decision is the FIRST one in the file\n"
+        + LIVE, name="unclosed")
+    unclosed_before = digest(unclosed_live)
+    with pytest.raises(decisions.Refusal, match="no closing"):
+        decisions.declare_front_matter(unclosed_live, "ascending")
+    assert digest(unclosed_live) == unclosed_before
+
+    state_same, same_live = write_state(tmp_path, LIVE, name="same")
+    decisions.declare_front_matter(same_live, "descending")
+    same_before = digest(same_live)
+    with pytest.raises(decisions.Refusal, match="nothing to do"):
+        decisions.declare_front_matter(same_live, "descending")
+    assert digest(same_live) == same_before
+
+
+def test_the_cli_declare_form_writes_the_block_and_prints_its_receipt(decisions, tmp_path):
+    """CLI: `ctl decisions declare --state-dir DIR --order descending`; refusal exit 2."""
+    state, live = write_state(tmp_path, LIVE)
+    completed = run_cli("declare", "--state-dir", str(state), "--order", "descending",
+                        "--defaults", str(DEFAULTS))
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.startswith("# ── DECISIONS front-matter")
+    assert "decisions-order: descending" in completed.stdout
+    assert live.read_text(encoding="utf-8").startswith("# ── DECISIONS front-matter")
+    # blockless without --order -> exit 2 naming the two valid values
+    state2, live2 = write_state(tmp_path, LIVE, name="noorder")
+    refused = run_cli("declare", "--state-dir", str(state2), "--defaults", str(DEFAULTS))
+    assert refused.returncode == 2, refused.stdout
+    assert "ascending" in refused.stderr and "descending" in refused.stderr
+    assert digest(live2) == digest(live2) and not live2.read_text().startswith("# ──")
+
+
+def test_archive_with_a_block_keeps_the_block_first_and_the_pointer_after_it(decisions, tmp_path):
+    """CTL-233(5): rotate an entry from a file WITH a block -- the block stays FIRST, the pointer
+    follows, the entry text is in the archive (never the block), other entries are intact, and a
+    second rotation accumulates the pointer ids as today."""
+    state, live = write_state(tmp_path, TWO_RETIRED)
+    archive = state / "DECISIONS-archive.md"
+    decisions.declare_front_matter(live, "descending")
+    block = decisions.render_decisions_front_matter("descending")
+    first = entry_text(decisions, TWO_RETIRED, "DEC-008")
+    second = entry_text(decisions, TWO_RETIRED, "DEC-007")
+    result = decisions.archive_entry(live, archive, "DEC-008", tracked=lambda path: False)
+    assert result["moved"] == ["DEC-008"]
+    live_text = live.read_text(encoding="utf-8")
+    assert live_text.startswith(block + "\n"), live_text[:200]
+    fm = decisions.parse_front_matter(live_text)
+    assert fm["present"] is True and fm["raw"]["decisions-order"] == "descending"
+    body = decisions.body_without_front_matter(live_text)
+    first_line = body.splitlines()[0]
+    assert first_line.startswith("# Decisions above this line were rotated to DECISIONS-archive.md "
+                                 "by ctl decisions at "), first_line
+    assert "Moved: DEC-008." in first_line
+    assert "RULE-SIX" in body and "RULE-SEVEN" in body, "the second retired entry must stay live"
+    assert "RULE-EIGHT" not in body, "the rotated entry stayed in the live file"
+    archive_text = archive.read_text(encoding="utf-8")
+    assert first in archive_text and "front-matter" not in archive_text
+    decisions.archive_entry(live, archive, "DEC-007", tracked=lambda path: False)
+    live_text = live.read_text(encoding="utf-8")
+    assert live_text.startswith(block + "\n"), "the block did not stay first on the second rotation"
+    body = decisions.body_without_front_matter(live_text)
+    assert body.count("# Decisions above this line") == 1
+    assert "Moved: DEC-008, DEC-007." in body.splitlines()[0]
+    archive_text = archive.read_text(encoding="utf-8")
+    assert second in archive_text and "front-matter" not in archive_text
+
+
+def test_report_with_a_block_keeps_entries_and_counts_the_block_in_bytes(decisions, tmp_path):
+    """report() with a block present: parse_entries ignores the `# ...` block lines, entries are
+    unchanged, and bytes/cap include the block."""
+    state, live = write_state(tmp_path, LIVE)
+    before = decisions.report(live, 4000, tracked=lambda path: False)
+    decisions.declare_front_matter(live, "descending")
+    after = decisions.report(live, 4000, tracked=lambda path: False)
+    assert [row["id"] for row in after["entries"]] == [row["id"] for row in before["entries"]]
+    assert dispositions(after) == dispositions(before)
+    block = decisions.render_decisions_front_matter("descending")
+    assert after["bytes"] == before["bytes"] + len(block.encode()) + 1, (before["bytes"], after["bytes"])
+    assert after["bytes"] == len(live.read_bytes())

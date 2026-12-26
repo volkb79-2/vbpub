@@ -357,3 +357,94 @@ def test_R8_newest_guard_honours_descending_and_add_needs_declare_order(tmp_path
                                 module.plan_state_edit(blockless, ops3, read_cap())["plan_id"])
     assert blockless.read_text(encoding="utf-8").startswith("# ── STATE front-matter")
     assert applied["front_matter_added"] is True
+
+
+# ── CTL-234: `--declare-layout log|flat|standing+log` ───────────────────────────────────────────
+def test_declare_layout_add_carries_the_declared_layout(tmp_path):
+    """Blockless file + --declare-order O --declare-layout L: the added block carries L (not log)."""
+    import pytest
+    module = load_module("t14")
+    state = write_state(tmp_path, STATE_FIXTURE)
+    ops = {key: [] for key in module.OPS_KEYS}
+    ops["declare-order"] = [("ascending",)]
+    ops["declare-layout"] = [("standing+log",)]
+    preview = module.plan_state_edit(state, ops, read_cap())
+    assert 'state-layout: standing+log' in preview["after_text"], preview["after_text"][:400]
+    assert "state-layout: standing+log" in preview["receipt"], preview["receipt"]
+    applied = module.edit_state(state, ops, read_cap(), preview["plan_id"])
+    assert applied["state_layout"] == "standing+log"
+    parsed = module.fm_helpers.parse_front_matter(state.read_text(encoding="utf-8"))
+    assert parsed["layout"] == "standing+log", parsed
+    assert parsed["raw"]["state-order"] == "ascending"
+    # blockless + --declare-order without --declare-layout keeps the "log" default (advisory)
+    state2 = write_state(tmp_path / "bl", STATE_FIXTURE)
+    ops2 = {key: [] for key in module.OPS_KEYS}
+    ops2["declare-order"] = [("ascending",)]
+    plan2 = module.plan_state_edit(state2, ops2, read_cap())
+    assert module.fm_helpers.parse_front_matter(plan2["after_text"])["layout"] == "log"
+
+
+def test_declare_layout_only_redeclares_an_existing_block_and_keeps_the_body(tmp_path):
+    """Layout-only re-declare on an existing block: only the layout line changes, body identical;
+    the same layout on the block is refused as nothing to do; an invalid block is refused."""
+    import pytest
+    module = load_module("t15")
+    state = write_state(tmp_path, STATE_FIXTURE)
+    ops = {key: [] for key in module.OPS_KEYS}
+    ops["declare-order"] = [("ascending",)]
+    ops["declare-layout"] = [("log",)]
+    first = module.plan_state_edit(state, ops, read_cap())
+    module.edit_state(state, ops, read_cap(), first["plan_id"])
+    body_before = module.fm_helpers.body_without_front_matter(state.read_text(encoding="utf-8"))
+    # layout-only: standing+log
+    ops2 = {key: [] for key in module.OPS_KEYS}
+    ops2["declare-layout"] = [("standing+log",)]
+    preview = module.plan_state_edit(state, ops2, read_cap())
+    assert "state-layout: standing+log" in preview["after_text"]
+    assert module.fm_helpers.body_without_front_matter(preview["after_text"]) == body_before
+    module.edit_state(state, ops2, read_cap(), preview["plan_id"])
+    after = state.read_text(encoding="utf-8")
+    assert module.fm_helpers.parse_front_matter(after)["layout"] == "standing+log"
+    assert module.fm_helpers.body_without_front_matter(after) == body_before
+    # same layout again -> refusal, nothing to do
+    with pytest.raises(module.Refusal, match="nothing to do"):
+        module.plan_state_edit(state, ops2, read_cap())
+    # a content op keeps the existing layout unless --declare-layout wins
+    new = content_file(tmp_path, "app.md", "## 2026-12-26T01:00Z added\n\nmore body\n")
+    ops3 = {key: [] for key in module.OPS_KEYS}
+    ops3["append"] = [("eof", str(new))]
+    kept = module.plan_state_edit(state, ops3, read_cap())
+    assert module.fm_helpers.parse_front_matter(kept["after_text"])["layout"] == "standing+log"
+    ops4 = {key: [] for key in module.OPS_KEYS}
+    ops4["append"] = [("eof", str(new))]
+    ops4["declare-layout"] = [("flat",)]
+    won = module.plan_state_edit(state, ops4, read_cap())
+    assert module.fm_helpers.parse_front_matter(won["after_text"])["layout"] == "flat"
+    # an invalid existing block still refuses a layout op like any STATE front-matter error
+    bad = write_state(tmp_path / "bad",
+                      "# ── STATE front-matter (written by ctl; do not edit) ───────────────\n"
+                      "# state-order: sideways            # not valid\n"
+                      "# state-seq: 0\n"
+                      "# state-layout: log\n"
+                      "# ────────────────────────────────────────────────────────────────────\n\n"
+                      + STATE_FIXTURE)
+    with pytest.raises(module.Refusal, match="state-order"):
+        module.plan_state_edit(bad, ops2, read_cap())
+
+
+def test_declare_layout_cli_accepts_only_the_three_values(tmp_path):
+    """CLI: `--declare-layout` choices are log|flat|standing+log (argparse refuses anything else)."""
+    import io
+    import contextlib
+    module = load_module("t16")
+    state = write_state(tmp_path, STATE_FIXTURE)
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        code = module.main(["--state-dir", str(tmp_path / "role"), "--plan",
+                            "--declare-order", "ascending",
+                            "--declare-layout", "standing+log"])
+    assert code == 0, buffer.getvalue()
+    assert "state-layout: standing+log" in buffer.getvalue()
+    with __import__("pytest").raises(SystemExit):
+        module.main(["--state-dir", str(tmp_path / "role"), "--plan",
+                     "--declare-layout", "bogus"])
