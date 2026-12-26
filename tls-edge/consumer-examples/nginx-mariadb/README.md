@@ -12,11 +12,18 @@ the operator and are never committed.
 - **Private**: MariaDB is reachable only on the stack's internal (`internal:
   true`) Docker network. It publishes no host port and never joins the ingress
   network. PHP-FPM is reachable only from nginx on the same private network.
-- **Hardening**: the web, php and job containers run non-root with
-  `cap_drop: ALL` and `no-new-privileges`, read-only root filesystems and small
-  tmpfs mounts; the database drops all capabilities except the five its entrypoint
-  needs. Only the two database passwords exist as secrets, generated once by CIU
-  into the ignored `.ciu/secrets` store and consumed through `/run/secrets/*`.
+- **Hardening**: `php` always runs as the image's own `www-data` (uid 82) in
+  `DOCKER_GID`, with `read_only`, `cap_drop: ALL` and `no-new-privileges`; `web`
+  runs as `CONTAINER_UID:DOCKER_GID` — as root by default (DEC-024), with
+  `cap_drop: ALL` plus the three capabilities its official entrypoint needs
+  (`CHOWN`, `SETUID`, `SETGID`) to set up its cache dirs and drop workers to
+  `nginx` (uid 101), and as a non-root user it needs none; `db` drops all
+  capabilities except the five its entrypoint needs; job containers run as
+  `CONTAINER_UID:DOCKER_GID` with `cap_drop: ALL`. All carry
+  `no-new-privileges`, and `web` and `php` use read-only root filesystems with
+  small tmpfs mounts. Only the two database passwords exist as secrets,
+  generated once by CIU into the ignored `.ciu/secrets` store and consumed
+  through `/run/secrets/*`.
 - **Images**: the nginx, mariadb and php-fpm pins come from
   `versions/oci-images.json`, written by `cmru versions resolve` (nginx and PHP:
   newest stable release, age window 0 days; MariaDB: 14-day age window); the

@@ -74,7 +74,13 @@ services:
     container_name: {{ nginx_mariadb.container_prefix }}-php
     hostname: {{ nginx_mariadb.container_prefix }}-php
     restart: unless-stopped
-    user: "{{ auto_generated.uid }}:{{ auto_generated.docker_gid }}"
+    # The official php:fpm-alpine image ships its unprivileged `www-data` user
+    # (uid 82). Running the fpm master as root with `cap_drop: ALL` cannot
+    # setgid its pool children (`failed to setgid(82)`), and a root master
+    # whose workers are www-data could not read the 0440 root:DOCKER_GID
+    # secrets file. uid 82 in group DOCKER_GID can read it, and this stays
+    # independent of CONTAINER_UID (works for the root default and non-root).
+    user: "www-data:{{ auto_generated.docker_gid }}"
     depends_on:
       db:
         condition: service_healthy
@@ -126,6 +132,16 @@ services:
     read_only: true
     cap_drop:
       - ALL
+{% if auto_generated.uid|string == "0" %}
+    # The official nginx entrypoint running as root needs CHOWN/SETUID/SETGID
+    # to set up its cache dirs and drop workers to `nginx` (uid 101); without
+    # them it crash-loops: `chown("/var/cache/nginx/client_temp", 101) failed
+    # (1: Operation not permitted)`. A non-root CONTAINER_UID needs none.
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+{% endif %}
     security_opt:
       - no-new-privileges:true
     tmpfs:
