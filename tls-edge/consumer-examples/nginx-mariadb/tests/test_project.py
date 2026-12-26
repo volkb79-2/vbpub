@@ -489,7 +489,7 @@ def test_relax_nginx_template_translates_the_htaccess_site():
     assert "location ^~ /uploads/" in text
     assert "try_files $uri $uri/ /index.html;" in text
     assert '~^/uploads/ "public, max-age=31536000";' in text
-    assert '~(?i)\.(css|png|jpe?g|webp|svg|ico)$ "public, max-age=604800";' in text
+    assert r'~(?i)\.(css|png|jpe?g|webp|svg|ico)$ "public, max-age=604800";' in text
     assert "location ~ \\.php$" in text
     assert "fastcgi_pass php:9000;" in text
     assert "fastcgi_hide_header X-Powered-By;" in text

@@ -154,7 +154,7 @@ or loaded from external CDNs cannot run under it. The published page then render
 scripts blocked (hidden sections stay hidden). `.htaccess` is Apache-only and nginx does not
 read it: a site relying on `RewriteRule` SPA fallback (deep links 404), a `www`→canonical
 redirect, a `sitemap.xml`→`sitemap.php` rewrite or Apache `mod_deflate`/`mod_headers` needs a
-nginx `location`/`rewrite`/header translation. For a site that needs this, the builder implements
+nginx `location`/`rewrite`/header translation. For a site that needs this, this stack implements
 it as the opt-in **relax profile** (`bootstrap.sh configure-relax`, DEC-028, §7); it is not a
 CIU mode and strict remains the default. The hardening of §1–§5 is independent of the profile:
 relaxing content policy never publishes db or php or opens a host port, but it does weaken
