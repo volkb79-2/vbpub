@@ -169,6 +169,22 @@ def _git_auth_for_repository(github: GitHubConfig) -> GitHubGitAuth:
     return GitHubGitAuth(owner=github.owner, repo=github.repo, token=raw_field(github, "token"))
 
 
+def _require_github_config(github: "GitHubConfig | None", verb: str) -> GitHubConfig:
+    """Return ``github`` or fail closed (exit 2) when the config omitted [github].
+
+    E2′: a resolve-only config (no [github]/[targets]) loads, and only
+    ``cmru versions`` can act on it. A verb that needs repository facts names
+    the missing table instead of crashing on ``None`` or inventing defaults.
+    """
+    if github is None:
+        raise UsageRefusal(
+            f"cmru {verb} requires [github] (owner, repo, owner_type, token_source); "
+            "this config omits it (a resolve-only config declares only [versions]). "
+            "Add [github] and [targets] to the config, or use a config that declares them."
+        )
+    return github
+
+
 def _read_origin_tag_refs(
     repo_root: Path, *, git_auth: GitHubGitAuth, context: str,
 ) -> dict[str, str]:
@@ -722,7 +738,7 @@ def load_config(
     str,
     dict[str, list[str]],
     CleanupConfig,
-    GitHubConfig,
+    GitHubConfig | None,
     ReleaseEnvConfig,
 ]:
     """Map the strict project documents into the execution model.
@@ -855,7 +871,7 @@ def load_config(
                     {"runner": runner_raw, "steps": steps_raw},
                     step_name,
                 ),
-                registries=list(forge.targets.registry),
+                registries=list(forge.targets.registry) if forge.targets else [],
             )
             for step_name in steps_raw
         }
@@ -875,8 +891,11 @@ def load_config(
             evidence_paths=tuple(parsed.evidence_paths),
             build_step=parsed.build_step,
             record_step=getattr(parsed, "record_step", ""),
-            token_source=forge.github.token_source,
-            github_token=forge.project_tokens.get(name, raw_field(forge.github, "token") or ""),
+            token_source=forge.github.token_source if forge.github is not None else "cmru",
+            github_token=(
+                forge.project_tokens.get(name, raw_field(forge.github, "token") or "")
+                if forge.github is not None else ""
+            ),
             tool_dependencies=tuple(parsed.tool_dependencies),
             auto_install=getattr(parsed, "auto_install", {}),
             remote_rollout=getattr(parsed, "remote_rollout", {}),
@@ -892,14 +911,19 @@ def load_config(
         ghcr_delete_packages=list(cleanup_raw.ghcr_delete_packages) if cleanup_raw else [],
         max_age_days=getattr(cleanup_raw, "max_age_days", None) if cleanup_raw else None,
     )
-    github_config = GitHubConfig(
-        owner=forge.github.owner, repo=forge.github.repo,
-        token=raw_field(forge.github, "token") or "", owner_type=forge.github.owner_type,
-        token_source=forge.github.token_source,
-    )
+    github_config = None
+    if forge.github is not None:
+        github_config = GitHubConfig(
+            owner=forge.github.owner, repo=forge.github.repo,
+            token=raw_field(forge.github, "token") or "", owner_type=forge.github.owner_type,
+            token_source=forge.github.token_source,
+        )
     env_config = ReleaseEnvConfig(
         env=forge.env,
-        registry_url=forge.targets.registry[0] if forge.targets.registry else None,
+        registry_url=(
+            forge.targets.registry[0]
+            if forge.targets is not None and forge.targets.registry else None
+        ),
     )
 
     return (
@@ -916,7 +940,13 @@ def load_config(
     )
 
 
-def apply_release_env(github: GitHubConfig, env_config: ReleaseEnvConfig) -> None:
+def apply_release_env(github: GitHubConfig | None, env_config: ReleaseEnvConfig) -> None:
+    """Apply a project's release environment.
+
+    ``github`` is ``None`` for a resolve-only config (E2′): the reserved-key
+    checks and declared ``env_config.env`` still apply; no GITHUB_* repository
+    facts are invented or written.
+    """
     reserved_credentials = {"GITHUB_PUSH_PAT", "GITHUB_TOKEN", "CMRU_GIT_AUTH_TOKEN"}
     configured_credentials = sorted(reserved_credentials.intersection(env_config.env))
     if configured_credentials:
@@ -930,9 +960,9 @@ def apply_release_env(github: GitHubConfig, env_config: ReleaseEnvConfig) -> Non
             "release environment key(s) are reserved for CMRU-managed protected context: "
             + ", ".join(configured_internal)
         )
-    if github.owner:
+    if github is not None and github.owner:
         os.environ["GITHUB_USERNAME"] = github.owner
-    if github.repo:
+    if github is not None and github.repo:
         os.environ["GITHUB_REPO"] = github.repo
     # Clear inherited credentials before applying ordinary declared settings.
     # Config loading has already captured an explicitly supplied environment
@@ -942,7 +972,8 @@ def apply_release_env(github: GitHubConfig, env_config: ReleaseEnvConfig) -> Non
     os.environ.pop("CMRU_GIT_AUTH_TOKEN", None)
     for ambient in _AMBIENT_GH_TOKEN_KEYS:  # L3: gh's own variables never reach a step
         os.environ.pop(ambient, None)
-    os.environ["GITHUB_OWNER_TYPE"] = github.owner_type
+    if github is not None:
+        os.environ["GITHUB_OWNER_TYPE"] = github.owner_type
     if env_config.registry_url:
         os.environ["REGISTRY"] = env_config.registry_url
 
@@ -961,7 +992,7 @@ def apply_release_env(github: GitHubConfig, env_config: ReleaseEnvConfig) -> Non
     # that merely loads the config (status, run, ...). run_project_step injects
     # it into every step's protected environment instead (same reach as the
     # process-env placement), and children get it over the credential pipe.
-    if github.token_source != "gh" and github.token:
+    if github is not None and github.token_source != "gh" and github.token:
         os.environ["GITHUB_PUSH_PAT"] = github.token
 
 
@@ -976,7 +1007,7 @@ def github_for_project(github: GitHubConfig, project: ProjectConfig) -> GitHubCo
 
 
 def apply_project_release_env(
-    github: GitHubConfig, env_config: ReleaseEnvConfig, project: ProjectConfig,
+    github: GitHubConfig | None, env_config: ReleaseEnvConfig, project: ProjectConfig,
 ) -> None:
     # The project document is the authority for project-specific process
     # settings.  An orchestration run supplies an explicit estate policy in
@@ -985,7 +1016,7 @@ def apply_project_release_env(
     project_env = dict(env_config.env)
     project_env.update(project.env)
     apply_release_env(
-        github_for_project(github, project),
+        github_for_project(github, project) if github is not None else None,
         replace(env_config, env=project_env),
     )
 
@@ -2674,6 +2705,7 @@ def _orchestrate(args=None) -> None:
         return
 
     if "push" in steps:
+        _require_github_config(github_config, "run")
         require_project_publish_credentials(configs, selected_names)
 
     log_dir = repo_root / "logs"
@@ -6461,6 +6493,7 @@ def _dispatch(args, runtime):
                 cfg_path, secret_file=selected_secret_file,
             )
         github_config, env_config = _rest[-2], _rest[-1]
+        github_config = _require_github_config(github_config, verb)
         refuse_secret_file_under_gh(selected_secret_file, github_config)
         git_auth = _git_auth_for_repository(github_config)
         apply_release_env(github_config, env_config)
@@ -6891,7 +6924,10 @@ def _dispatch(args, runtime):
                     f"{tag!r} is CMRU-managed; use ordinary cleanup policy, not "
                     "--delete-unmanaged-release-tag"
                 )
-            project_github = github_for_project(github_config, project)
+            project_github = github_for_project(
+                _require_github_config(github_config, "cleanup --delete-unmanaged-release-tag"),
+                project,
+            )
             if not project_github.token:
                 _usage_error("an explicit CMRU publish credential is required to delete a GitHub Release")
             action = lambda dry_run: delete_unmanaged_release_tag(
@@ -6931,11 +6967,13 @@ def _dispatch(args, runtime):
             # policy, so a project target would be silently ignored (CLI-05).
             if vargs.target is not None:
                 _usage_error("--remove-assets applies estate-wide [cleanup] policy; omit the target")
+            github_config = _require_github_config(github_config, "cleanup --remove-assets")
             action = lambda dry_run: remove_assets(
                 vargs.remove_assets, dry_run, cleanup, github_config, env_config,
                 plan=plan, configs=configs,
             )
         elif vargs.policy:
+            github_config = _require_github_config(github_config, "cleanup --policy")
             action = lambda dry_run: run_cleanup_verb(
                 repo_root, configs, project_order, cleanup,
                 github_config, env_config,
@@ -7015,8 +7053,13 @@ def _release_or_status(verb: str, args, rest: List[str], runtime=None) -> None:
             cfg_path, secret_file=selected_secret_file,
         )
     github_config, env_config = _rest[-2], _rest[-1]
+    if verb == "release":
+        github_config = _require_github_config(github_config, "release")
     refuse_secret_file_under_gh(selected_secret_file, github_config)
-    git_auth = _git_auth_for_repository(github_config)
+    git_auth = (
+        _git_auth_for_repository(github_config)
+        if github_config is not None else None
+    )
     transaction_child = transaction.is_transaction_child(repo_root)
     # CLI-01: only a release owns the aggregate log. ``status`` is read-only and
     # must not truncate cmru.release.log or redirect the caller's stderr.
@@ -9178,7 +9221,9 @@ def _abandon_remote_candidate(args, runtime, repo_root: Path) -> int | None:
     from cli_extended import CliFailure
 
     try:
-        github_config = load_config(_resolve_config(getattr(args, "config", None)))[8]
+        github_config = _require_github_config(
+            load_config(_resolve_config(getattr(args, "config", None)))[8], "abandon",
+        )
         git_auth = _git_auth_for_repository(github_config)
         candidate = transaction.inspect_remote_candidate(
             repo_root, args.branch, git_auth=git_auth,
@@ -9435,6 +9480,7 @@ def _abandon_locked(args, runtime, repo_root: Path) -> int:
             _default_steps, _execution_mode, _step_project_order, _cleanup,
             github_config, _env_config,
         ) = load_config(_resolve_config(getattr(args, "config", None)))
+        github_config = _require_github_config(github_config, "abandon")
         git_auth = _git_auth_for_repository(github_config)
     except _DOMAIN_ERRORS as exc:
         raise CliFailure(

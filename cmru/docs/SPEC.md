@@ -116,8 +116,9 @@ lower-versioned tags below that point are never fetched and MUST NOT be reported
 reported `STALE` together with the exact `cmru versions resolve` command that refreshes it, and
 `preview` then exits 4 (`REFUSED`) because nothing is invalid and one refresh clears it. A root
 record names its root config (`--config ROOT --target ID`); a project record names the orchestration
-root and its positional project (`--config ROOT PROJECT --target ID`) because a project config
-alone lacks the estate `[github]` facts. A dev-build record also carries `--dev-build`. When no
+root and its positional project (`--config ROOT PROJECT --target ID`) because the root holds the
+estate `[github]`/`[targets]` facts; a project config without them is resolve-only (E2′) and can
+also be refreshed through its own path. A dev-build record also carries `--dev-build`. When no
 orchestration root is known for a project record, `refresh_record` is JSON `null` rather than a
 command that cannot run. A fresh record reports `fresh`. The verdict judges the record's
 `resolved_at`, never the `age_window_days` of the target: a target with `age_window_days = 0` still
@@ -1997,6 +1998,12 @@ Docker commands; a missing or unknown kind is rejected before a runner starts.
 `[github]` and one `[targets]` table. Registered project documents omit those
 tables; duplicates are rejected. A project document used without orchestration
 keeps the tables as its standalone source of repository identity and targets.
+**Resolve-only configs (E2′):** both tables are OPTIONAL together — a project
+document or an orchestration root used only for `cmru versions
+preview|resolve|adopt` may omit both, and a config that declares one MUST
+declare both (exit 2 otherwise). Such a root MAY also omit `[cleanup]`. Every
+verb that needs forge or registry facts fails closed (exit 2) naming the
+missing table, and never invents a value.
 
 **S2.2b — Orchestration document** (`cmru.orchestration.toml`) is the central
 project registry and execution policy:
@@ -3545,11 +3552,11 @@ _This section enumerates all config validation rules. Each rule references the s
 
 | ID | Rule | Exit |
 |---|---|---|
-| V01 | `[github].owner` is present and non-empty | 2 |
-| V02 | `[github].repo` is present and non-empty | 2 |
-| V03 | `[github].owner_type` is `"user"` or `"org"` | 2 |
-| V03a | `[github].token_source` is present and exactly `"gh"` or `"cmru"` (KI-94) | 2 |
-| V04 | `[targets].host` is a known provider (S11) | 2 |
+| V01 | `[github].owner` is present and non-empty (when `[github]` is present) | 2 |
+| V02 | `[github].repo` is present and non-empty (when `[github]` is present) | 2 |
+| V03 | `[github].owner_type` is `"user"` or `"org"` (when `[github]` is present) | 2 |
+| V03a | `[github].token_source` is present and exactly `"gh"` or `"cmru"` (KI-94; when `[github]` is present) | 2 |
+| V04 | `[targets].host` is a known provider (S11; when `[targets]` is present) | 2 |
 | V05 | Each project document has a unique `prefix` in an orchestration set | 2 |
 | V06 | `artifacts` contains only `wheel\|oci-image\|tarball\|bundle` | 2 |
 | V07 | `version.strategy` is `scm`, `file:<path>`, `counter`, `external:<VAR>`, or `none` | 2 |

@@ -535,6 +535,12 @@ def render_from_config(project_name: str, config_path: Path) -> str:
     proj = config.projects.get(project_name)
     if not proj:
         raise ValueError(f"Project '{project_name}' not found in config")
+    if config.github is None:
+        raise RenderError(
+            "[github] is required to render get.py: owner/repo are baked into the "
+            "installer; this config omits it (a resolve-only config declares only "
+            "[versions]). Add [github] and [targets] to the config."
+        )
     if not proj.installer:
         raise RenderError(
             f"Project '{project_name}' has no [project.{project_name}.installer] section; "

@@ -33,6 +33,9 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: pending release notes begin -->
 
+### Added
+- Resolve-only configs (E2′): `[github]` and `[targets]` are optional together in `cmru.toml` and `cmru.orchestration.toml`; `cmru versions preview|resolve|adopt` work without them, and verbs that need forge or registry facts fail closed naming the missing table.
+
 <!-- cmru: pending release notes end -->
 
 <!-- cmru: release history -->
