@@ -2134,7 +2134,7 @@ export function createController(pi, injected = {}, overrides = {}) {
 				: pathModule.join(env.PI_CTL_REPO_ROOT || env.REPO_ROOT || process.cwd(), ".controller-state");
 			const writer = pathModule.join(pathModule.dirname(new URL(import.meta.url).pathname), "..", "ctl-compact.py");
 			const script = "import importlib.util,sys; s=importlib.util.spec_from_file_location('ctl_compact_helpers', sys.argv[1]); m=importlib.util.module_from_spec(s); sys.modules['ctl_compact_helpers']=m; s.loader.exec_module(m); r=m.register_session(sys.argv[2], sys.argv[3], sys.argv[4]); sys.exit(0 if r.get('ok') else 3)";
-			const result = spawnSync(env.PYTHON ?? "python3", ["-c", script, writer, stateRoot, name, dir], { encoding: "utf8", timeout: 5000, env });
+			const result = spawnSync("python3", ["-c", script, writer, stateRoot, name, dir], { encoding: "utf8", timeout: 5000, env });
 			if (result?.status !== 0) log("role_register_skipped", { role: name, status: result?.status ?? null });
 		} catch (error) {
 			log("role_register_error", { role: name, reason: String(error?.message ?? error) });

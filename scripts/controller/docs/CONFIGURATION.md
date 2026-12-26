@@ -135,6 +135,8 @@ Useful settings:
 | `CODEX_SQLITE_HOME` | Shared Codex session database path. |
 | `CODEX_EFFORT` | Optional Codex reasoning effort: `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; DeepSeek routes default to `max`, Luna and Sol to `xhigh`. |
 | `CODEX_AUTO_CONTINUE` | Optional non-negative Codex resume count after a reasoning-only completed turn; defaults to `0` for Luna and `2` for DeepSeek. |
+| `CODEX_MODEL_LUNA`, `CODEX_MODEL_SOL` | The model ids the `luna` and `sol` Codex routes launch with, in `.env.controller` (currently `gpt-6-luna` / `gpt-6-sol`; operator rule 2026-12-25: a model id lives in CONFIG only). `h-codex-job.sh` reads them with `${CODEX_MODEL_LUNA:?}` / `${CODEX_MODEL_SOL:?}`, so a missing key REFUSES rather than launching on a literal. An explicit `CODEX_MODEL` in the environment is still the per-launch override (`codex-review.sh` pins it to `CODEX_REVIEW_MODEL`). |
+| `PI_SUB_MODEL` | The last-resort model id for the OpenAI-subscription pi route (`openai-codex-volker`, `openai-codex-github2`), in `.env.controller` (currently `gpt-6-luna`), read by `h-pi-job.sh` with `${PI_SUB_MODEL:?}` (a missing key REFUSES on that fallback path). Precedence, highest first: `PI_COROUTE_MODEL`, the agent dir's `settings.json` `defaultModel`, then `PI_SUB_MODEL`. |
 | `CONTROLLER_OD_STATE` | Optional absolute path for key-free Open Design account state; defaults to `$CONTROLLER_RUNS_DIR/opendesign-accounts.json`. |
 | `PI_THINKING` | Optional Pi thinking level; the DeepSeek Pi routes default to `high`, from `.env.controller` (the single source: `PI_CTL_THINKING` and `PI_THINKING` are both set there, so controller and implementer launchers cannot drift). Pi records no thinking level in its `.done` marker. |
 | `PI_CODING_AGENT_DIR` | pi's own agent dir (credentials, settings, sessions). A readiness probe MUST set it: `PI_CODING_AGENT_DIR=~/.pi-codex-<account> pi auth check --provider openai-codex`. A probe with `HOME=` answers `credentials_not_configured` for a healthy account, which reads exactly like a dead route. `pi-impl.sh` sets it per subscription route; `pi-review.sh` selects the account. A stale copy after `codex login` is re-seeded with `scripts/controller/pi-auth-reseed.py --from-codex-home <codex-home> --pi-account <account>` (dry-run first; it prints no token). |
@@ -382,7 +384,7 @@ property of the model, measured in `model-defaults.json`; a role key exists only
 | `PI_CTL_THINKING` | high | derived (deepseek default high) | pending |
 | `PI_ROUTE` / `PI_MODEL` | deepseek-pi-volker / deepseek… | `CTL_ACCOUNT_JOB_OPENDESIGN` / `CTL_MODEL_JOB_OPENDESIGN` | pending |
 | `PI_THINKING` / `PI_COROUTE_THINKING` | high / xhigh | `CTL_EFFORT_JOB_OPENDESIGN` (override) | pending |
-| `CODEX_ROUTE` | luna | `CTL_MODEL_JOB_OPENAI=gpt-6-luna` | pending |
+| `CODEX_ROUTE` | luna | `CTL_MODEL_JOB_OPENAI` (model id today: `CODEX_MODEL_LUNA` / `CODEX_MODEL_SOL` in `.env.controller`) | pending |
 | `CODEX_REVIEW_MODEL` / `CODEX_REVIEW_EFFORT` | gpt-6-sol / xhigh | `CTL_MODEL_REVIEW_OPENAI` / `CTL_EFFORT_REVIEW_OPENAI` | pending |
 | `OPENCODE_PROVIDER` | opendesign_github2 | `CTL_ACCOUNT_JOB_OPENDESIGN=github2` | pending |
 
