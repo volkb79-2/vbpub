@@ -114,13 +114,14 @@ def _compose(
     public_hosts: str = "",
     mode: str = "normal",
     container_prefix: str = "nginx-mariadb-test",
+    uid: str = "1003",
 ) -> dict[str, Any]:
     config = _config(public_hosts=public_hosts)["nginx_mariadb"]
     config["container_prefix"] = container_prefix
     config["web"]["hostdir"]["html"] = "/physical/nginx-mariadb/vol-web-html"
     context = {
         "nginx_mariadb": config,
-        "auto_generated": {"uid": "1003", "gid": "994", "docker_gid": "994"},
+        "auto_generated": {"uid": uid, "gid": "994", "docker_gid": "994"},
         "ciu": {"mode": {"name": mode, "repeat": "allow"}},
         "env": {},
     }
@@ -216,7 +217,8 @@ def test_webroot_hostdir_is_the_physical_path_and_read_only():
 
 def test_php_runs_non_root_read_only_without_capabilities():
     php = _compose()["services"]["php"]
-    assert php["user"] == "1003:994"
+    # The fpm image's own www-data (uid 82) in DOCKER_GID, not CONTAINER_UID.
+    assert php["user"] == "www-data:994"
     assert php["read_only"] is True
     assert php["cap_drop"] == ["ALL"]
     assert "cap_add" not in php
@@ -224,6 +226,19 @@ def test_php_runs_non_root_read_only_without_capabilities():
     assert web["read_only"] is True
     assert web["cap_drop"] == ["ALL"]
     assert "cap_add" not in web
+
+
+def test_root_uid_grants_web_entrypoint_caps_and_php_stays_www_data():
+    services = _compose(uid="0")["services"]
+    web = services["web"]
+    assert web["user"] == "0:994"
+    assert web["cap_add"] == ["CHOWN", "SETUID", "SETGID"]
+    assert web["cap_drop"] == ["ALL"]
+    assert web["read_only"] is True
+    php = services["php"]
+    assert php["user"] == "www-data:994"
+    assert php["cap_drop"] == ["ALL"]
+    assert "cap_add" not in php
 
 
 def test_mode_overlays_never_name_the_built_php_image():
