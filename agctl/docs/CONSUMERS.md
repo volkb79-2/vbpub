@@ -461,3 +461,21 @@ Replay JSON names `pricing`, `context_window`, `output_reserve`, `current_contex
 Each normalized request event must state `fresh_input`, `cache_read`, `cache_write`, `output`,
 and `prompt_tokens`; use an explicit `cache_write = 0` when none were billed. An omitted count is
 unknown and the event file is refused rather than priced as zero.
+
+## 9. Dynamic compaction point inputs (DESIGN §12, planned)
+
+There is no paste-ready command for this yet; the shape the planned advice accepts is the one
+the model in [`CONTEXT-ECONOMICS.md`](CONTEXT-ECONOMICS.md) already reads: a per-model limit
+(`context_window`, `output_reserve`), the effective resume floor `B` after orientation, the
+recent average growth per call, and the boundary spacing `(k, d)` derived from historic
+`semantic_boundary` markers. The session message the hook will emit for any role carries the
+dynamic figures:
+
+```text
+[ctx 155k | floor 85k (harness 38k + resume 47k) | growth 1360/call | optimal compact 187k |
+ next boundary +9k (7 calls) | overshoot cheaper: continue | ceiling 1M model limit]
+```
+
+Config carries only the per-model limits; `inform`/`urge`/`force` thresholds and the optimum
+are computed per session. Do not put a second fixed token number in a script or in `agctl.toml`
+(one source, no literal defaults).

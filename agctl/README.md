@@ -72,6 +72,9 @@ Advice JSON names `pricing` (effective, factor-applied), `context_window`, `outp
 optional `pending_prompt_tokens` and `successor`; missing pending input remains unknown with a
 reason.
 `AGCTL_TOML` selects the file as it does for the other agctl settings.
+The compaction point is dynamic per session (DESIGN §12): the config carries only per-model
+limits; the session message carries the recent average growth per call, the extrapolated optimal
+point, the estimate to the next semantic boundary and the model limit.
 See the paste-ready [`CONSUMERS.md`](docs/CONSUMERS.md) example, the formulas and assumptions in
 [`CONTEXT-ECONOMICS.md`](docs/CONTEXT-ECONOMICS.md), and the reasons for these boundaries in
 [`DESIGN-GUIDE.md`](docs/DESIGN-GUIDE.md), including the

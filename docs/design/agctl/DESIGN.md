@@ -212,3 +212,39 @@ notes at every ~50k (`ctx 203k … 508k`), and a `fork` subagent started at the 
 
 AGC-88 tracks the mechanical consequences (subagent force line / deny, fork flag, prose
 checkpoint convention).
+
+## 12. Dynamic compaction point (operator 2026-12-26)
+
+The compaction point is NOT a shared token constant and not a per-role habit; it is derived per
+session from a configuration fact and three dynamic inputs:
+
+1. **Model limit is configuration, per model.** The hard window belongs to the model. Operator
+   stated 2026-12-26: `deepseek-v4.1-flash-1214` and its eco hosting variant are 1,000,000
+   tokens, and the old 328k figure was always a per-model assumption, not an estate fact. The
+   config carries only model limits; everything else is computed per session regardless of role.
+2. **Effective resume floor after resume.** The floor is the harness base + resume package +
+   the orientation reads actually performed before `ready` (`orientation_read` … `ready`), not
+   the static package alone.
+3. **Growth per call and boundary spacing.** Growth is the recent AVERAGE per tool call, not
+   session totals. Semantic boundaries are the feasible reset points; their spacing in requests
+   and tokens is estimated from historic `semantic_boundary` markers, favouring recent activity.
+4. **Overshoot window.** A compaction pays cold resume + orientation, so the optimum is over
+   boundaries, not over an arbitrary token: when the continuous optimum `x*` falls between two
+   boundaries, a later boundary `b` (the costs to reach it: `k` requests of expected growth `d`)
+   can beat compacting just below `x*` if finishing that unit fits inside the model limit minus
+   reserve. The controller must anticipate how much context is needed to reach the next
+   semantic boundary; `advise` reports the extrapolated optimal compaction point, the estimate
+   to the next boundary, and a `compact_now` vs `continue_to_boundary` verdict.
+
+The context note injected into a session (ANY role) carries the dynamic figures rather than a
+verdict: average growth per call, extrapolated optimal compaction point, the overshoot
+alternative (tokens to the next boundary and whether finishing is cheaper), and the model
+limit. The harness pressure ladder remains the mechanical stop, and its thresholds derive from
+the model limit and the cost model rather than a fixed shared token number.
+
+**Finer-grained markers are the measuring surface for trimming** (AGC-90, AGC-91): every phase
+marker should carry, or join to, the context size at the marker and the reader-slice
+attribution of the resume package (bytes per source: HANDOFF block, STATE, DECISIONS, readback
+delta, skills, AGENTS.md), so the analyzer can say which part of the floor is worth trimming
+and how many tokens remain to the next boundary. Only the user-text marker channel exists
+today; no writer verb emits live-session markers (AGC-90 item 7, AGC-91).

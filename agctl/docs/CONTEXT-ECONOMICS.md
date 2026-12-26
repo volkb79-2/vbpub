@@ -271,6 +271,42 @@ positive provider-confirmed total becomes `cost_usd`; absent cost remains
 The Claude fixture's first response is warm like a real one, so the example above names the
 start point of its cold segment (line 4) instead of asserting that a whole transcript is usable.
 
+## Dynamic compaction point: model limits, boundary spacing and the overshoot window
+
+The threshold above is a per-profile optimum for a fixed successor profile and uniform growth.
+A real session adds three facts the model must take in (operator 2026-12-26, DESIGN §12):
+
+- **Model limit.** The usable prompt limit belongs to the model, not to the estate: the config
+  carries per-model limits only (`context_window` sits on `[[role_profile]]` today; the
+  direction is a per-model limit entry, everything else derived per session, any role).
+- **Effective resume floor.** `B` is the ready prompt after a resume: harness base + resume
+  package + the orientation reads actually performed (the `orientation` ledger), not the static
+  package alone.
+- **Boundary spacing.** Semantic boundaries are the feasible reset points. Their spacing in
+  requests (`k`) and tokens (`d`) is estimated from historic `semantic_boundary` markers,
+  favouring recent activity. A reset only happens at a boundary, not at the continuous optimum
+  `x*`.
+
+At a boundary with prompt `N` and next-unit estimate `(k, d)` the local delay-excess `D` above
+compares reset-now with continuing through that unit; the overshoot decision is the same
+comparison at the boundary itself. With `growth_per_call` the recent average (not the session
+total):
+
+```
+finish_window      = k * growth_per_call                  # tokens to reach the next boundary
+overshoot_allowed  = b + finish_window <= context_window - output_reserve
+prefer_continue(b) <=> cost_continue(b, k, d, horizon) <= cost_reset_now(b, horizon)
+```
+
+`cost_continue` and `cost_reset_now` are the finite-horizon totals for the two policies that
+`replay` already compares (a boundary-resetting policy and an adaptive one); the comparison
+includes both `K` terms and the remaining horizon. The condition is a statement about the
+chosen boundary, not a fixed token count: the session message carries `growth_per_call`, the
+extrapolated `optimal_compact`, the estimate to the next boundary and whether finishing that
+unit is cheaper than a stop-compaction just below the optimum. The message is a guideline;
+the harness hard limit remains authoritative and the model cannot authorize an over-window
+request.
+
 ## JSON contracts and limits
 
 The emitted schemas are `compaction-batch/1` for `analyze`, `compaction-advice/1` for `advise`,

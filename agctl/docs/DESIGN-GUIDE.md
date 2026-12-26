@@ -452,3 +452,17 @@ subagent inherits the parent's pinned worktree and cannot write or git in anothe
 work in a different worktree is a tmux-session job launched IN that worktree (`h-claude-job.sh`,
 `pi-impl.sh`, `codex-impl.sh`); a SendMessage resume does not change the environment (AGC-89).
 Details: `docs/design/agctl/RESEARCH-2026-12-26-subagent-context-lifecycle.md`, AGC-88, AGC-89.
+
+## The compaction point is dynamic per session, not a shared token (DESIGN §12, operator 2026-12-26)
+
+Three reasons the fixed 328k window and a single shared threshold were wrong: the hard limit
+is per MODEL; `deepseek-v4.1-flash-1214` and its eco host are stated 1M; and the optimum is a
+function of the cost model, not a constant. So the config carries only per-model limits, and
+the session message (any role) carries measured, dynamic figures instead of a verdict:
+average growth per call, extrapolated optimal compaction point, the overshoot alternative and
+the model limit. The practice: at a semantic boundary, weigh finishing the next unit
+(`k * growth_per_call` tokens) against paying the cold resume + orientation; an overshoot to
+the next boundary can be cheaper than a stop below the continuous optimum when it fits the
+window. Finer-grained markers (with context size at each marker and per-source attribution of
+the resume package) are what tell the analyzer how far the next boundary is and which part of
+the floor is worth trimming (AGC-91).

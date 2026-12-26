@@ -127,6 +127,7 @@ STACK_INPUTS = (
     "run-gate.toml",
     ".gitignore",
     "docs/INSTALL.md",
+    "docs/SECURITY.md",
     "hooks/configure_site.sh",
     "hooks/db_common.sh",
     "hooks/domain_set.py",

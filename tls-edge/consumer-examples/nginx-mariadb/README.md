@@ -72,7 +72,11 @@ restart.
 Database data lives in the named Docker volume `db_data` (not a host
 directory); `ciu clean` removes it together with the stack.
 
-The webroot directory is gitignored (`vol-*/`).
+The webroot directory is gitignored (`vol-*/`). Files you place there must be readable by the
+nginx worker (uid 101) and by php (uid 82): use `0644` files and `0755` directories (the
+`configure` step seeds its own files `0644`). A restrictive umask (`0600`) or `0640 root:994`
+leaves nginx unable to read them. See [docs/SECURITY.md](docs/SECURITY.md) for the root vs
+non-root consequences.
 
 ## Modes
 
@@ -140,4 +144,5 @@ the installed layout, the install command, moving the instance and the timer's u
 | `bundle.toml`, `tools/bundle_wheels.py`, `tools/bundle_contract.py` | release bundle recipe and wheel staging |
 | `installer/adapter.py`, `get.py` | install-time adapter and the generated installer |
 | `docs/INSTALL.md` | install, operate and update an installed instance |
+| `docs/SECURITY.md` | canonical security/hardening record: trust boundaries, modes, container identities/capabilities, root vs non-root consequences, secrets, the strict-CSP PoC limits |
 | `tests/` | offline render, contract and installer tests |
