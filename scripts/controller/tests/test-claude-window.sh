@@ -252,8 +252,8 @@ CW_ROLE="" CW_DEAD=0 CW_READY=1 CW_NOT_LOGGED_IN=1 CW_BUSY=0 CW_BOX_TEXT=0 CW_DE
 [[ $rc -eq 3 ]] || fail "a logged-out pane was not exit 3 (got $rc)"
 grep -Fq 'NOT LOGGED IN' "$ROOT/err14" || fail "a logged-out pane lost its own branch: $(cat "$ROOT/err14")"
 
-# 12. The ASCII-space prompt row (`❯ `) keeps working as before: the narrow probe must accept
-#     both the NBSP idle row (named as raw NBSP explicitly below) and the ASCII-space form.
+# 12. The ASCII-space prompt row (`❯ `) keeps working alongside the real NBSP row: the probe
+#     must accept both the NBSP idle row (the default fake frame) and the ASCII-space form.
 CW_ROLE="" CW_DEAD=0 CW_READY=1 CW_NOT_LOGGED_IN=0 CW_BUSY=0 CW_BOX_TEXT=0 CW_DELAY_TICKS=0 \
   CW_ASCII_SPACE=1 CW_TIMEOUT=2 out=$(run --name ascii 2>"$ROOT/err15"); rc=$?
 [[ $rc -eq 0 ]] || fail "the ASCII-space prompt row was not accepted (exit $rc): $(cat "$ROOT/err15")"
