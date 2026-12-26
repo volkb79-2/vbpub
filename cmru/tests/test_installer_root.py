@@ -337,7 +337,7 @@ _ADAPTER_RUNS_DEMOTOOL = (
     "    fh.write(f\"{sys.argv[1]}\\n\")\n"
     "if sys.argv[1] == 'rollback':\n"
     "    subprocess.run([str(release.parent / 'venv' / 'bin' / 'demotool')], check=True)\n"
-)
+).encode()
 
 
 def test_rollback_as_first_mutating_verb_on_moved_root_repairs_venv_before_adapter(tmp_path):
