@@ -261,7 +261,7 @@ def test_auto_update_question_answer_true_installs_the_timer_units(env, tmp_path
     ns, root, _ = env
     answers = tmp_path / "answers-on.toml"
     answers.write_text("auto_update_timer = true\n", encoding="utf-8")
-    run(ns, "do_install", answers, version=TAG, scope="user")
+    run(ns, "do_install", answers, version=TAG, root=str(root), scope="user")
     directory = tmp_path / "xdg-config" / "systemd" / "user"
     timer = directory / "nginx-mariadb-update.timer"
     service = directory / "nginx-mariadb-update.service"
