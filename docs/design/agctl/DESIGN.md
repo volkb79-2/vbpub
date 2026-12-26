@@ -182,3 +182,33 @@ The tracked `scripts/controller/hooks/ctx-hooks.py` is wired (operator re-wires 
 - **Round-1 review decisions (2026-12-05):** route `effort` is required and no launch reads a provider default (§5.1/§5.4); OpenDesign usage/reset is `unknown` for milestone 1 with three named delivered facts and one named phase 1b reader (§5.3); the Codex adapter follows Claude Code deliberately while Codex wrapper parity already stands on `main` (§8); agent directories are `~/.pi-codex-volker` and `~/.pi-codex-github2`, whose `settings.json` defaults to luna at `xhigh` for *interactive* pi use — that is a harness setting, **not** a route default, and every route still restates its effort; the effort-supported set comes from the harness's own introspection, not from a config map (§5.4/§5.5).
 - **Before provider status can claim `available`:** verify the provider's documented, non-generation status request and its response semantics. A local key's presence is not account availability, an unsupported endpoint is not zero usage, and an API error is not an empty model list.
 - **Before release:** examples use the shipped schema and loader; public vocabulary, docs and anchors are checked together; the exact tuple and cached/cold resume behavior are exercised by the registered tester-unified lane.
+
+## 11. Non-controller sessions — context-economy rule (operator 2026-12-26)
+
+A subagent / spawned session receives the same `ctx` size notes, but marker-only: the
+PreToolUse forced-yield deny and the Stop backstop belong to the top-level controller.
+Measured 2026-12-25/26 (nginx-mariadb-cx): two subagents ran to ~500k total input despite
+notes at every ~50k (`ctx 203k … 508k`), and a `fork` subagent started at the parent's
+235k context on its first call. Full record: `docs/design/agctl/RESEARCH-2026-12-26-subagent-context-lifecycle.md`
+(AGC-88). The rule for a non-controller session, combining the mechanisms:
+
+1. **Self-compaction via prose + extract.** `nyxloom-harness extract` reads a session's
+   prose (a subagent's own `subagents/agent-<id>.jsonl` included). Emit probe/measurement
+   results as prose at a cadence (e.g. at each sub-goal boundary or every ~20 tool calls):
+   the lossless facts a summary would compress away. The later prose extract carries them
+   into the successor.
+2. **Self-yield at a sub-goal boundary.** Return PARTIAL with the exact next step; the
+   controller then compacts the session externally or starts a fresh successor scoped to
+   the next sub-goal. Long work is sequenced into sub-goals that each end in a handoff.
+3. **Forward-oriented successor prompt/handoff, written at the end.** Content = only what
+   the successor would NOT otherwise have given its starting information (repo files,
+   state files, readback, prior prose): in-flight identifiers, traps already hit, operator
+   turns received, the exact next action. Writing it just before the old session ends is
+   the trick — only then does the session know what was learned and what will be needed; a
+   handoff written at the start is a guess.
+4. **Fork discipline.** A `fork` inherits the parent context: do not `fork` a long subtask
+   from a controller past the soft threshold (use a fresh subagent with a brief), and treat
+   a SendMessage resume of a subagent near the window as a new cost decision.
+
+AGC-88 tracks the mechanical consequences (subagent force line / deny, fork flag, prose
+checkpoint convention).

@@ -439,3 +439,17 @@ compaction-economics engine. Durable references, so a later session does not re-
 - **The marker vocabulary is code, not a proposal.** `pi_session.py` compiles the six
   `AGCTL_STATE v1` lines (and `CONTEXT-ECONOMICS.md` documents them), and it accepts them ONLY
   in **user** messages — the constraint §1 turns into a design rule.
+
+## 6. Non-controller sessions — context economy (operator 2026-12-26; DESIGN §11)
+
+The product goal includes non-controller sessions: they receive the `ctx` size notes but
+no forced yield (measured 2026-12-25/26: two subagents ran to ~500k input; a `fork`
+starts at the parent's context). The product must let them use, in combination:
+**self-compaction via prose** (emit measurement/probe results as prose at a cadence so a
+`nyxloom-harness extract` prose readback carries them losslessly), **self-yield** at a
+sub-goal boundary (PARTIAL + exact next step → external compaction or a fresh successor
+scoped to the next sub-goal), and a **forward-oriented successor prompt/handoff written
+just before the old session ends** — containing exactly what the successor will NOT
+otherwise have (in-flight ids, traps, operator turns, next action). Combine the mechanisms
+smartly: that is the token-efficiency trick for almost-lossless resume or fresh
+continuation. AGC-88; `docs/design/agctl/RESEARCH-2026-12-26-subagent-context-lifecycle.md`.
