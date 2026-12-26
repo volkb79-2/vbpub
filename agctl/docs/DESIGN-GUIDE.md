@@ -432,3 +432,19 @@ follow-up; inventing it -- from the model name, a profile default, or the caller
 the defect this estate keeps finding, and a comparison keyed on a fabricated effort would pool
 the very distributions §4g says must stay apart. `tool_calls` follows the same rule: the literal
 `unknown` when any request in the interval omits the count (a hand-authored event file can).
+
+## Non-controller sessions — context economy (DESIGN §11, operator 2026-12-26)
+
+A subagent/spawned session gets the `ctx` notes but no forced yield (marker-only). Measured
+2026-12-25/26: two subagents ran to ~500k input; a fork starts at the parent's context.
+The combination that keeps tokens efficient with almost-lossless resume or fresh
+continuation: (1) prose checkpoints — emit measurement/probe results as prose every ~20
+tool calls or at sub-goal boundaries, since `nyxloom-harness extract` can read them later;
+(2) self-yield at a sub-goal boundary (PARTIAL + exact next step) so the controller can
+compact externally or start a fresh successor for the next sub-goal; (3) a forward-oriented
+successor prompt/handoff written just before the session ends, listing only what the
+successor will NOT otherwise have (in-flight ids, traps, operator turns, next action) —
+written at the end because only then the session knows what was learned and needed;
+(4) no `fork` from a large parent context for long subtasks, and weigh a resume of a
+near-window subagent against extract-prose + fresh successor.
+Details: `docs/design/agctl/RESEARCH-2026-12-26-subagent-context-lifecycle.md`, AGC-88.
