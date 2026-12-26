@@ -254,7 +254,7 @@ def _adapter_project(tmp_path):
         "release = Path(sys.argv[sys.argv.index('--release-root') + 1])\n"
         "root = release.parents[2]\n"
         "with open(root / 'adapter-env.log', 'a') as fh:\n"
-        "    fh.write(f\"{os.environ.get('CMRU_INSTALLER_SCOPE', '')} {sys.argv[1]}\")\n"
+        "    fh.write(f\"{os.environ.get('CMRU_INSTALLER_SCOPE', '')} {sys.argv[1]}\\n\")\n"
     ).encode()
     make_bundle(tmp_path / "b", V1, files={"adapter.py": adapter, "README": b"r\n"})
     return ns
