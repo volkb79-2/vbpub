@@ -2953,16 +2953,34 @@ plain command names for `required_commands`/`launchers`, and a 56-character base
 **S6.2** Commands emitted:
 
 ```
-get.py install  [--config HOST.toml] [--version TAG] [--scope system|user] [--variant NAME]
+get.py install  [--config HOST.toml] [--version TAG] [--scope system|user] [--root PATH]
+                [--variant NAME] [--unattended [--answers FILE]] [--overwrite-local]
+get.py update   [--version TAG] [--scope system|user] [--root PATH] [--variant NAME]
                 [--unattended [--answers FILE]] [--overwrite-local]
-get.py update   [--version TAG] [--scope system|user] [--variant NAME]
-                [--unattended [--answers FILE]] [--overwrite-local]
-get.py status   [--scope system|user]
-get.py rollback [--version TAG] [--scope system|user] [--overwrite-local]
+get.py status   [--scope system|user] [--root PATH]
+get.py rollback [--version TAG] [--scope system|user] [--root PATH] [--overwrite-local]
 ```
 
 `--unattended`, `--answers` and `--overwrite-local` belong to the wizard questions (S6.21) and
 the stable stack folder (S6.18); they are inert for a project that configures neither.
+
+`--root PATH` selects the install root for this run: `PATH` is expanded (`~`) and must be
+non-empty and absolute (a relative or empty value exits 2 naming the flag). Precedence:
+
+- **No `--root`**: exactly the scope default. `--scope system` (the default scope) uses
+  `<install_dir_system>`; `--scope user` uses `$XDG_DATA_HOME/<install_dir_user>` /
+  `~/.local/share/<install_dir_user>`. `install_dir_system` is only the DEFAULT root of a
+  system-scope install, never a constraint on where a release may be installed (`--root`
+  overrides it; the two defaults exist for scope resolution and V13/V14 remain).
+- **`--root` without `--scope`**: the scope is derived — `system` when the effective uid
+  is 0 (a root install into a root-owned root), `user` otherwise (an unprivileged user
+  installing into a root it owns).
+- **`--root` with `--scope`**: the explicit scope is honoured. `--scope system --root X`
+  as a non-root user still fails the preflight root check (exit 3); `--scope user --root
+  X` is allowed for any uid (explicit is explicit).
+
+After resolution the values are on `args.scope` and `args.root` (extension fragments keep
+`args.scope`), and the adapter receives the resolved scope as `CMRU_INSTALLER_SCOPE` (S6.8).
 
 `--config FILE` is installed as `<root>/shared/host.toml` (mode 0600, written atomically) once
 the release is live, and is handed to the adapter as `--config` during the transaction;
@@ -2982,7 +3000,8 @@ The pipeline is **fail-closed** (S6.15): every verification failure is exit 1 an
 
 1. **Pre-flight** — `required_commands`, `python3-venv` (when wheels are configured) and,
    when a `manifest_pubkey` is configured, the `minisign` binary, ALL before any network I/O
-   (exit 3 if missing). System scope needs root (exit 3).
+   (exit 3 if missing). A root install (`--scope system`, or `--root` derived `system` as
+   euid 0) needs root (exit 3); `--scope user` and a `--root` run by an unprivileged user do not.
 2. **Lock + read state** — `flock` on `<root>/.lock` (opened `O_NOFOLLOW`); as root,
    `<root>`, `releases`, `shared` and `bin` must be real directories (not symlinks) owned by
    the effective uid and not group/world-writable, and are created that way (`0755`), else
@@ -3031,7 +3050,7 @@ The pipeline is **fail-closed** (S6.15): every verification failure is exit 1 an
 ```
 <root>/releases/<tag>-<manifest12>[-<variant>]/
     tree/            # extracted bundle (the adapter's --release-root)
-    venv/            # this release's own interpreter (venvs are not relocatable)
+    venv/            # this release's own interpreter (repaired in place after a root move)
     wheelhouse/ requirements.lock    # the verified wheels and their hash lock
     manifest.json [manifest.json.minisig]   # exactly the verified bytes
     release.json     # {name, tag, variant, manifest_sha256}
@@ -3042,10 +3061,28 @@ The pipeline is **fail-closed** (S6.15): every verification failure is exit 1 an
 <root>/shared/        # preserved config/state (host.toml, .variant); never inside releases/
 ```
 
-`<root>` = `install_dir_system` (system scope) or `$XDG_DATA_HOME/<install_dir_user>` /
-`~/.local/share/<install_dir_user>` (user scope). If the process dies between the symlink swap
-and the state write, the next run reconciles `state.json` from the `current` target's own
+`<root>` = the explicit `--root PATH`, else `install_dir_system` (system scope) or
+`$XDG_DATA_HOME/<install_dir_user>` / `~/.local/share/<install_dir_user>` (user scope). The
+layout is identical for every root. If the process dies between the symlink swap and the
+state write, the next run reconciles `state.json` from the `current` target's own
 `release.json`. A corrupt `state.json` or a dangling `current` is refused (exit 1).
+
+**Moving an installed root.** `mv OLD NEW` is supported: the next mutating transaction
+(`install`, `update` or `rollback` run with `--root NEW`) repairs the instance in place.
+- `state.json`, `current`, the relative `bin/<cmd>` symlinks and the self-locating
+  `stable_dir` stubs (S6.19) contain no absolute root and survive the move unchanged.
+- A release `venv` has absolute paths in its `bin/` console scripts (pip shebangs, or the
+  `/bin/sh` exec shim when the line is too long), `activate*` and `pyvenv.cfg`. The next
+  transaction rewrites the old venv prefix to the new one in every kept release venv (no
+  network, no rebuild) and, when it relocated at least one venv, runs the adapter `apply`
+  once for the active release so adapter-written launchers and service units name NEW.
+- `status --root NEW` is read-only: it prints and runs the adapter `health` check (which
+  tests presence, not console-script shebangs) and never repairs.
+- NOT repaired until the mutating transaction: the console-script shebangs still name OLD,
+  so a `bin/<cmd>` launcher (a symlink to the console script) and the `stable_dir` stub
+  that execs it fail; adapter-written launchers/systemd units still bake OLD. A stack whose
+  identity is path-derived (e.g. ciu's `INSTANCE_ID`) is a NEW instance at NEW and needs its
+  own re-initialisation steps (project docs).
 
 **Pre-W1 layout (migration).** A host installed by the older template (`current` symlink, no
 `state.json`, content directly in `releases/<tag>/`, one shared `<root>/venv`) is **migrated
@@ -3086,7 +3123,11 @@ SIGINT/SIGTERM handler cleans up staging dir and releases the lock.
 under the installer's own interpreter.)
 
 `<action>` ∈ `{bootstrap, apply, health, rollback}`. Non-zero adapter exit → exit 1.
-The GitHub token is **stripped** from the child-process environment.
+The GitHub token is **stripped** from the child-process environment. The resolved install
+scope (`system|user`) is exported as `CMRU_INSTALLER_SCOPE`, beside the answers path
+(`CMRU_INSTALLER_ANSWERS`, S6.21), to dependency-free adapters that need it; it is not an
+`EXTENSION_API` name, and an adapter invoked by hand without it derives its own scope
+(nginx-mariadb: euid 0 -> `system`, any other uid -> `user`).
 
 **S6.9** The installer is Python 3 **stdlib-only** (urllib/tarfile/hashlib/argparse/fcntl);
 no third-party dependencies. The project adapter, `python3 -m venv`/`pip` (wheels, S6.16) and,
@@ -3230,7 +3271,8 @@ path (ciu hashes the stack's path into its INSTANCE_ID) must not run from
 path component, not `releases`, `shared`, `bin`, `current`, `venv` or `state.json`) makes the
 installer sync the ACTIVE release's file set into `<root>/<name>/` after every install, update
 and rollback (and when an update finds `current` already at the tag but the record missing, at
-another tag, or the stub set changed).
+another tag, the stub set changed, or a stub's CONTENT differs from the stub this installer
+renders — a re-rendered stub format, or a pre-DEC-022 absolute stub at a moved root).
 - File set: the bundle manifest's `files` map, minus wheels and minus `preserve` paths (the
   operator's), plus the stubs (S6.19). Files are written atomically (temp + `os.replace`) with
   the manifest `mode` masked to `0755`, verified against the manifest sha256 while copied.
@@ -3259,9 +3301,15 @@ against the release venv, exit 1) writes `<root>/<stable_dir>/<name>`, mode 0755
 
 ```
 #!/bin/sh
-# cmru installer stub: runs the <name> pinned by this installation (<root>/current); do not edit
-exec "<ABS root>/current/venv/bin/<name>" "$@"
+# cmru installer stub: runs the <name> pinned by this installation (../current); do not edit
+SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
+exec "$SELF_DIR/../current/venv/bin/<name>" "$@"
 ```
+
+The stub sits at `<root>/<stable_dir>/<name>`, so it resolves its own directory at run time
+and reaches the active release through `../current`: no absolute root is baked into it and a
+moved root keeps a valid stub. (`_stub_bytes(root, name)` keeps `root` in its signature; it
+is unused except that `name` is validated for control characters.)
 
 Stubs are part of the synced set with `"stub": true` in the record, so the local-modification
 guard covers them and removing a stub from the config deletes it on the next sync. A stub name

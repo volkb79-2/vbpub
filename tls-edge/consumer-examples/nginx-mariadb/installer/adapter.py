@@ -34,17 +34,21 @@ auto-update timer (opt-in)
     runs. When the answer is true the adapter writes
     ``nginx-mariadb-update.service`` and ``nginx-mariadb-update.timer`` (weekly,
     ``Persistent=true``) that run
-    ``/usr/bin/env python3 <root>/bin/nginx-mariadb-installer update --scope <scope>``.
-    The scope follows the instance root: the declared system install root
-    (``/srv/nginx-mariadb-instance``, ``[project.installer].install_dir_system``)
-    is a system-scope instance and its units go to ``/etc/systemd/system``
-    (enabled with ``systemctl`` when it is on PATH); any other root -- a
-    user-scope instance under ``XDG_DATA_HOME`` -- gets its units in
+    ``/usr/bin/env python3 <root>/bin/nginx-mariadb-installer update --scope <scope>
+    --root <root>``.
+    The scope is the RESOLVED scope get.py exported as ``CMRU_INSTALLER_SCOPE``
+    (``system`` or ``user``), not a property of the instance path: any root --
+    the default ``/srv/nginx-mariadb-instance`` or any ``--root PATH`` -- can
+    be a system-scope install. A system-scope instance's units go to
+    ``/etc/systemd/system`` (enabled with ``systemctl`` when it is on PATH);
+    a user-scope instance gets its units in
     ``${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user`` and only the two
-    ``systemctl --user`` commands printed. Without ``systemctl`` the unit files
-    are still written and the command to run is printed; the install never
-    fails because systemd is absent. When the answer is false any previously
-    written unit files are removed.
+    ``systemctl --user`` commands printed. When ``CMRU_INSTALLER_SCOPE`` is
+    absent (the adapter run by hand, outside get.py), the scope is derived
+    from the effective uid: root -> system, any other user -> user. Without
+    ``systemctl`` the unit files are still written and the command to run is
+    printed; the install never fails because systemd is absent. When the answer
+    is false any previously written unit files are removed.
 """
 
 from __future__ import annotations
@@ -65,10 +69,9 @@ LAUNCHER = "nginx-mariadb"
 INSTALLER_RUNNER = "nginx-mariadb-installer"
 UNIT_PREFIX = "nginx-mariadb-update"
 SYSTEMD_SYSTEM_DIR = Path("/etc/systemd/system")
-# The system-scope install root declared as [project.installer].install_dir_system
-# in cmru.toml. An instance root beside it is a system-scope install; any other
-# root is a user-scope install (--scope user expands under XDG_DATA_HOME).
-SYSTEM_INSTALL_ROOT = Path("/srv/nginx-mariadb-instance")
+# The resolved install scope get.py exports to the adapter (SPEC S6.8); the adapter
+# has no baked install root: --root can name any directory for either scope.
+SCOPE_ENV = "CMRU_INSTALLER_SCOPE"
 ANSWERS_ENV = "CMRU_INSTALLER_ANSWERS"
 AUTO_UPDATE_QUESTION = "auto_update_timer"
 TIMER_SCHEDULE = "weekly"
@@ -190,8 +193,14 @@ def auto_update_enabled(instance_root: Path) -> bool:
 
 
 def install_scope(instance_root: Path) -> str:
-    """``system`` for the declared system installation root, ``user`` otherwise."""
-    return "system" if instance_root.resolve() == SYSTEM_INSTALL_ROOT.resolve() else "user"
+    """The resolved install scope: the ``CMRU_INSTALLER_SCOPE`` value get.py exports
+    (``system`` or ``user``), else the effective-uid derivation (root -> system,
+    any other user -> user). ``instance_root`` is unused: the path does not decide
+    the scope -- a ``--root`` install can be either."""
+    value = os.environ.get(SCOPE_ENV, "").strip()
+    if value in ("system", "user"):
+        return value
+    return "system" if os.geteuid() == 0 else "user"
 
 
 def _systemd_dir(scope: str) -> Path:
@@ -214,14 +223,22 @@ def _systemd_paths(instance_root: Path) -> tuple[str, Path, Path, Path]:
     )
 
 
+def _quote(value: str) -> str:
+    """Quote one ExecStart argument with systemd's own quoting rule."""
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 def _exec_start(instance_root: Path, scope: str) -> str:
     runner = instance_root / "bin" / INSTALLER_RUNNER
     if any(char in str(runner) for char in "\n\r"):
         raise ValueError(f"install root {instance_root!r} contains a control character")
     # The unit files are systemd's; a space in the path would split ExecStart
-    # arguments, so it is quoted (systemd's own quoting rule).
-    quoted = '"' + str(runner).replace("\\", "\\\\").replace('"', '\\"') + '"'
-    return f"{PYTHON_RUNNER} {quoted} update --scope {scope}"
+    # arguments, so both the runner and the instance root are quoted. --root names
+    # THIS instance: without it get.py's update targets the scope's default root.
+    return (
+        f"{PYTHON_RUNNER} {_quote(str(runner))} update --scope {scope} "
+        f"--root {_quote(str(instance_root))}"
+    )
 
 
 def _service_unit(instance_root: Path, scope: str) -> bytes:

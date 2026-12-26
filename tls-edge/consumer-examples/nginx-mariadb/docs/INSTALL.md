@@ -16,14 +16,14 @@ All examples use `example.test`, a reserved placeholder; use your own domain.
 ## 1. What you get
 
 ```text
-/srv/nginx-mariadb-instance/       instance root (system scope)
+<root>/                           instance root (default system root: /srv/nginx-mariadb-instance)
   bin/ciu                          -> ../current/venv/bin/ciu (the bundled ciu)
   bin/nginx-mariadb                instance launcher: runs the stack's bootstrap.sh
   bin/nginx-mariadb-installer      copy of get.py for update / status / rollback
   current                          -> releases/<tag>-<sha12>-<variant>   (atomic switch)
   releases/                        previous releases kept for rollback
   stack/                           THE CIU ROOT: always run the stack from here
-    ciu                            stub: execs the ciu pinned by `current` (this is `stack/ciu`)
+    ciu                            self-locating stub: execs the ciu pinned by `current`
     bootstrap.sh, bootstrap.env    the stack's one wrapper and its committed config
     hooks/                         the one-shot jobs and the host-side domain validation
     templates/                     the rendered nginx site config and the demo page
@@ -35,9 +35,9 @@ All examples use `example.test`, a reserved placeholder; use your own domain.
 ```
 
 Container names derive from `nginx-mariadb-<INSTANCE_ID>`; `<INSTANCE_ID>` is derived from the
-physical path `/srv/nginx-mariadb-instance/stack`, which is why that path is stable. nginx publishes
-**no host port**: the host's `tls-edge` owns 80/443 and routes the configured domain set to the
-`web` router over the internal network.
+physical path `<root>/stack`, which is stable across updates **at one root** but changes if the
+root is moved (section 9). nginx publishes **no host port**: the host's `tls-edge` owns 80/443
+and routes the configured domain set to the `web` router over the internal network.
 
 ## 2. Requirements
 
@@ -60,13 +60,21 @@ physical path `/srv/nginx-mariadb-instance/stack`, which is why that path is sta
 
 ## 3. Install
 
+`install_dir_system` (`/srv/nginx-mariadb-instance`) is the default root of a system install, not
+a constraint: pass `--root PATH` (absolute) to install at any other path, e.g.
+`/srv/nginx-mariadb-instance-<site>`. Without `--scope`, a root install (`sudo`) derives
+`system`; a non-root install derives `user`. An explicit `--scope` wins (`--scope system` still
+requires root; `--scope user` is allowed for any uid).
+
 ```bash
-install -d -m 0755 /srv/nginx-mariadb-instance
+# Choose the root (default /srv/nginx-mariadb-instance; use --root for any other path).
+ROOT=/srv/nginx-mariadb-instance-example
+sudo install -d -m 0755 "$ROOT"
 # Fetch get.py from the RELEASE TAG, not the moving `main` branch (it runs as root).
 TAG='nginx-mariadb-vX.Y.Z' # replace with the release tag
 curl -fsSLO "https://raw.githubusercontent.com/volkb79-2/vbpub/${TAG}/tls-edge/consumer-examples/nginx-mariadb/get.py"
-sudo python3 get.py install --version "$TAG" --variant py313
-cd /srv/nginx-mariadb-instance/stack
+sudo python3 get.py install --root "$ROOT" --version "$TAG" --variant py313
+cd "$ROOT/stack"
 # If Docker has no group entry, use: sudo env DOCKER_GID=<gid> ./ciu env generate
 sudo ./ciu env generate
 sudo env PUBLIC_FQDN=example.test ./ciu check
@@ -82,21 +90,40 @@ The installer asks one question on a terminal: whether to install a weekly auto-
 (`auto_update_timer`, default no — see 6). In an unattended install the default (no timer) is used
 unless `--unattended --answers FILE` supplies `auto_update_timer = true`.
 
-For a `--scope user` install the root is `${XDG_DATA_HOME:-~/.local/share}/nginx-mariadb-instance`;
-run every stack command as that user and export `CGROUP_PARENT_DEV_INTERACTIVE` first, naming a
-**loaded** slice (`systemctl list-units --type=slice` lists the candidates), because ciu >= 7.28.0
-refuses `ciu up` without it.
+### Installing as a non-root user
+
+Run `get.py` **as that user**, not as root followed by a `chown`: `get.py` attributes ownership
+and scope from the effective uid, and a root install leaves root-owned files and system-scope
+units. Create the root owned by that user, run the installer with `--root`, and run every later
+`update`/`status`/`rollback` as the same user with the same `--root`:
+
+```bash
+ROOT=/srv/nginx-mariadb-instance-site
+sudo install -d -o nginxmdb -g nginxmdb -m 0755 "$ROOT"
+sudo -u nginxmdb python3 get.py install --root "$ROOT" --version "$TAG" --variant py313
+sudo -u nginxmdb "$ROOT/bin/nginx-mariadb-installer" update --root "$ROOT" --variant py313
+```
+
+A non-root `--root` derives `--scope user`: no root is needed, and the optional auto-update timer
+(if enabled) writes user units under `${XDG_CONFIG_HOME:-~/.config}/systemd/user/` and prints the
+`systemctl --user` enable commands. For a default-root user install (no `--root`), pass
+`--scope user`; the root is `${XDG_DATA_HOME:-~/.local/share}/nginx-mariadb-instance`. Run every
+stack command as that user and export `CGROUP_PARENT_DEV_INTERACTIVE` first, naming a **loaded**
+slice (`systemctl list-units --type=slice` lists the candidates), because ciu >= 7.28.0 refuses
+`ciu up` without it.
 
 ## 4. Initialise, configure, publish
 
 Every stack command is the launcher, which runs `stack/bootstrap.sh` with the bundled ciu first on
 `PATH`. From anywhere:
 
+With `ROOT` set as in section 3 (the default root is `/srv/nginx-mariadb-instance`):
+
 ```bash
-sudo /srv/nginx-mariadb-instance/bin/nginx-mariadb init            # private bring-up, published NOWHERE
-sudo /srv/nginx-mariadb-instance/bin/nginx-mariadb configure --domain example.test --domain www.example.test
-sudo /srv/nginx-mariadb-instance/bin/nginx-mariadb status
-sudo /srv/nginx-mariadb-instance/bin/nginx-mariadb up
+sudo "$ROOT/bin/nginx-mariadb" init            # private bring-up, published NOWHERE
+sudo "$ROOT/bin/nginx-mariadb" configure --domain example.test --domain www.example.test
+sudo "$ROOT/bin/nginx-mariadb" status
+sudo "$ROOT/bin/nginx-mariadb" up
 ```
 
 `init` renders `ciu up --mode init`: the stack is published **nowhere** while it initialises, it
@@ -162,11 +189,13 @@ adapter write two systemd units:
 
 | Scope | Unit files | Activation |
 |---|---|---|
-| system (`/srv/nginx-mariadb-instance`, root) | `/etc/systemd/system/nginx-mariadb-update.service`, `.timer` | the adapter runs `systemctl daemon-reload` and `systemctl enable --now nginx-mariadb-update.timer` when `systemctl` is on `PATH`; otherwise it prints the commands |
-| user (`--scope user`) | `${XDG_CONFIG_HOME:-~/.config}/systemd/user/nginx-mariadb-update.{service,timer}` | the adapter prints `systemctl --user daemon-reload && systemctl --user enable --now nginx-mariadb-update.timer` |
+| system (root install: default root or any `--root` as root) | `/etc/systemd/system/nginx-mariadb-update.service`, `.timer` | the adapter runs `systemctl daemon-reload` and `systemctl enable --now nginx-mariadb-update.timer` when `systemctl` is on `PATH`; otherwise it prints the commands |
+| user (`--scope user`, or a non-root `--root`) | `${XDG_CONFIG_HOME:-~/.config}/systemd/user/nginx-mariadb-update.{service,timer}` | the adapter prints `systemctl --user daemon-reload && systemctl --user enable --now nginx-mariadb-update.timer` |
 
+The scope is the resolved install scope get.py exports as `CMRU_INSTALLER_SCOPE`, not a property
+of the path: the default `/srv/nginx-mariadb-instance` and any `--root PATH` can be either scope.
 The service is a one-shot `ExecStart=/usr/bin/env python3 "<root>/bin/nginx-mariadb-installer" update
---scope <scope>`; the timer runs it `OnCalendar=weekly`, `RandomizedDelaySec=6h`, `Persistent=true`.
+--scope <scope> --root "<root>"`; the timer runs it `OnCalendar=weekly`, `RandomizedDelaySec=6h`, `Persistent=true`.
 The installer is non-interactive on an update: the stored answers file (`shared/answers.toml`) covers
 the timer question. Answering **no** (or flipping the answer off on a later update) removes the unit
 files the adapter owns. The timer only updates the bundle (which moves the pinned image versions);
@@ -201,3 +230,70 @@ committed, rendered into a tracked file or printed:
 They are bind-mounted read-only into the containers as files and consumed through `*_FILE`, so the
 values never enter a container environment or `docker inspect`. `.ciu/` is the only copy of these
 secrets: back it up beside your data, and keep it out of any backup you hand to someone else.
+
+## 9. Moving the instance
+
+Renaming the instance root is supported, but the stack's CIU identity is derived from the
+physical path (`<root>/stack`), so a moved stack is a NEW instance with a new `INSTANCE_ID` and
+new container names.
+
+1. Stop the old containers (they belong to the OLD `INSTANCE_ID`); `ciu down` preserves the
+   volumes, so run `ciu clean` too if the old instance's volume and webroot should be removed:
+
+   ```bash
+   OLD=/srv/nginx-mariadb-instance-example
+   NEW=/srv/nginx-mariadb-instance-example-2
+   sudo "$OLD/stack/ciu" down --dir "$OLD/stack"
+   # optional, destructs the OLD instance's db_data volume and webroot hostdir:
+   sudo "$OLD/stack/ciu" clean --dir "$OLD/stack" --yes
+   ```
+
+   `stack/ciu` is the installer's pinned ciu stub; `--dir` names THIS stack rather than the
+   current directory (CIU S1.2). `ciu down` stops the containers but keeps the volumes;
+   `ciu clean` removes them.
+2. Move the directory:
+
+   ```bash
+   sudo mv "$OLD" "$NEW"
+   ```
+
+3. Repair the instance at NEW with one mutating transaction; run it as the owner user (root for
+   a system-scope instance, the installing user for a user-scope instance):
+
+   ```bash
+   sudo "$NEW/bin/nginx-mariadb-installer" update --root "$NEW"
+   ```
+
+   This rewrites the kept release venvs in place (their console-script shebangs and `pyvenv.cfg`
+   named OLD), rewrites the self-locating `stack/ciu` stub if it still has the pre-DEC-022
+   absolute content, rewrites `bin/nginx-mariadb` with `ROOT="NEW"`, and rewrites the systemd
+   timer unit (if enabled) with the NEW `ExecStart` and the same resolved scope. If the copied
+   `bin/nginx-mariadb-installer` predates `--root` (pre-DEC-022), run the current release tag's
+   `get.py update --root "$NEW"` instead (it copies itself into `bin/`). Repair FIRST so
+   `stack/ciu` runs again; `status --root NEW` works read-only at any point.
+4. The installed `ciu.env` still holds the OLD `REPO_ROOT`/`PHYSICAL_REPO_ROOT`/`INSTANCE_ID`,
+   and CIU S1.2 refuses a stale `REPO_ROOT`, so regenerate the root's CIU identity inside NEW
+   (the repaired stub now runs):
+
+   ```bash
+   cd "$NEW/stack"
+   sudo ./ciu env generate
+   ```
+
+5. Bring the new instance up and re-check:
+
+   ```bash
+   sudo "$NEW/bin/nginx-mariadb" check
+   sudo "$NEW/bin/nginx-mariadb" up
+   ```
+
+**What keeps working without the re-run:** `state.json`, `current`, the relative `bin/<cmd>`
+launchers, the self-locating `stack/ciu` stub text, `current/venv/bin/python` (a symlink), and
+`status --root NEW` (read-only; health check passes). **What does NOT work until the re-run:**
+the installed console-script shebangs still name OLD, so `stack/ciu` / `bin/ciu` fail with
+"cannot execute: required file not found"; `bin/nginx-mariadb` still has `ROOT="OLD"`; the
+systemd service still has the OLD `ExecStart`; and the old `ciu.env` identity makes CIU refuse
+the stack at NEW until `ciu env generate` runs (so regenerate it after the repair, which makes
+`stack/ciu` run again). The database volume and webroot hostdir belong to the OLD instance (its
+compose project): `ciu down` preserves them, `ciu clean` removes them; the new instance starts
+empty unless you copy your data across before `up`.

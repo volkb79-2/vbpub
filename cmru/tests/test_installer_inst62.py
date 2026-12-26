@@ -488,13 +488,13 @@ class TestStableDir:
         capsys.readouterr()
         install(ns, version=V1)
         capsys.readouterr()
-        ns["do_status"](mock.Mock(scope="system"))
+        ns["do_status"](mock.Mock(scope="system", root=None))
         out = capsys.readouterr().out
         assert f"stable dir: {_stable(ns)}" in out
         assert f"synced tag: {V1}" in out and "locally modified files: 0" in out
         (_stable(ns) / "README").write_text("x\n")
         (_stable(ns) / "run.sh").unlink()
-        ns["do_status"](mock.Mock(scope="system"))
+        ns["do_status"](mock.Mock(scope="system", root=None))
         assert "locally modified files: 2" in capsys.readouterr().out
 
     def test_status_without_a_record_says_never_synced(self, tmp_path, capsys):
@@ -503,7 +503,7 @@ class TestStableDir:
         install(ns, version=V1)
         (_stable(ns) / ".cmru-installer-sync.json").unlink()
         capsys.readouterr()
-        ns["do_status"](mock.Mock(scope="system"))
+        ns["do_status"](mock.Mock(scope="system", root=None))
         assert "synced tag: (never synced)" in capsys.readouterr().out
 
     def test_without_a_stable_dir_nothing_is_created_and_status_is_silent(
@@ -514,7 +514,7 @@ class TestStableDir:
         install(ns, version=V1)
         assert not _stable(ns).exists()
         capsys.readouterr()
-        ns["do_status"](mock.Mock(scope="system"))
+        ns["do_status"](mock.Mock(scope="system", root=None))
         assert "stable dir" not in capsys.readouterr().out
 
 
@@ -592,12 +592,13 @@ class TestStubLaunchers:
         self._release(tmp_path, V2, "2.0.0")
         install(ns, version=V1)
         stub = _stable(ns) / "demotool"
-        root = root_of(ns)
         assert stub.read_text() == (
             "#!/bin/sh\n"
-            f"# cmru installer stub: runs the demotool pinned by this installation "
-            f"({root}/current); do not edit\n"
-            f'exec "{root}/current/venv/bin/demotool" "$@"\n')
+            "# cmru installer stub: runs the demotool pinned by this installation "
+            "(../current); do not edit\n"
+            'SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 1\n'
+            'exec "$SELF_DIR/../current/venv/bin/demotool" "$@"\n')
+        assert str(root_of(ns)) not in stub.read_text(), "the stub must not bake the abs root"
         assert stat.S_IMODE(stub.stat().st_mode) == 0o755
         assert _record(ns)["files"]["demotool"]["stub"] is True
         assert "stub" not in _record(ns)["files"]["README"]
@@ -650,12 +651,14 @@ class TestStubLaunchers:
         with _exits(1):
             install(ns, version=V1)
 
-    def test_the_stub_quotes_a_hostile_root(self, tmp_path):
+    def test_the_stub_is_root_independent_and_refuses_a_control_char_name(self, tmp_path):
         ns = self._project(tmp_path)
-        data = ns["_stub_bytes"](Path('/opt/we"ird$`x'), "demotool").decode()
-        assert 'exec "/opt/we\\"ird\\$\\`x/current/venv/bin/demotool" "$@"' in data
+        first = ns["_stub_bytes"](Path('/opt/we"ird$`x'), "demotool")
+        second = ns["_stub_bytes"](Path("/opt/other"), "demotool")
+        assert first == second
+        assert b"exec \"$SELF_DIR/../current/venv/bin/demotool\" \"$@\"" in first
         with _exits(2):
-            ns["_stub_bytes"](Path("/opt/a\nb"), "demotool")
+            ns["_stub_bytes"](Path("/opt/a"), "demotool\n")
 
 
 # ─── 4. installer self-copy ───────────────────────────────────────────────────
