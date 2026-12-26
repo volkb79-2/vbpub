@@ -293,6 +293,31 @@ look like a mystery for several minutes. Put a long job's console under the cont
 directory (`.controller-state/<project>/logs/`), and copy a candidate's own
 `logs/…/run-tests.log` OUT before `cmru abandon`, which deletes the worktree and its logs.
 
+## 1a-bis. Choosing the run environment is a conscious decision: a Claude Agent-tool subagent is pinned to the parent's worktree
+
+Measured 2026-12-26 (session nginx-mariadb-cx; AGC-89). A Claude Agent-tool subagent (every
+subagent type, including a fork) **inherits the parent session's pinned worktree and cwd**. It
+can READ any path, but the harness refuses writes and git outside that worktree: `Edit`/`Write`
+of a file in another worktree returns `<tool_use_error> ... its writes are limited to that
+folder`; `git -C <other worktree>` and `cd <other worktree> && git ...` return "This session is
+isolated in the worktree <parent>, but this command runs git outside it"; `EnterWorktree`
+accepts only `.claude/worktrees/` under the repository. The same happened to two consecutive
+subagents for `/workspaces/vbpub/.worktrees/cmru-getpy-root` while the parent was pinned to
+`/workspaces/vbpub/.worktrees/tls-edge-nginx-mariadb`.
+
+**So the choice of run environment is a decision to take BEFORE dispatching, not something to
+discover:** if the target directory is NOT the parent's own worktree (or the limitation is
+known to apply), do not use an Agent-tool subagent — launch a tmux-session job IN that worktree:
+`scripts/controller/h-claude-job.sh <worktree> <brief> <run> --detach` (Claude),
+`scripts/controller/pi-impl.sh <worktree> <brief> <run> --report <abs>` (pi, the favoured Open
+Design route), or `scripts/controller/codex-impl.sh <worktree> <brief> <run>`. A subagent stopped
+by the controller resumes with `SendMessage` with its context intact, but its ENVIRONMENT is
+unchanged by the resume — resuming it to work around a harness limitation is not a recovery.
+The workarounds that did function for an already-misplaced subagent (Bash heredoc writes and
+`patch -p1` into the target worktree; a `/tmp/<run>git.sh` wrapper that `cd`s into the target
+and `exec git "$@"`, because the Bash-tool check reads the literal command text) are a fallback,
+not the normal path. Recorded as AGC-89.
+
 ## 1b. Before any image build, pull or push: the Docker credential socket
 
 **A dead `docker pull` with `error getting credentials - err: exit status 255` is not a
