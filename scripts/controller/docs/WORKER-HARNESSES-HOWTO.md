@@ -17,10 +17,14 @@ It prints the pane id (`%NN`) on stdout; progress on stderr. Options (`--help`):
 `--new` (default), `--account`. `remain-on-exit` is on: an exited session leaves a readable,
 respawnable pane.
 
-**Known false alarm (filed as a minor issue):** for an `opendesign:volker` pane the launcher can
-print `ERROR: the claude pane %NN did not show its prompt box within 30 s` while the pane DOES come
-up with its prompt box. Do not treat that line as failure: capture the pane
-(`tmux capture-pane -p -t %NN | tail -5`) and send once the prompt box is shown.
+**Volker startup can outlast the readiness timeout (CTL-232, minor issue):** the launcher waits for
+an IDLE prompt box and exits 3 after 30 s, leaving the pane open. Its timeout message names what the
+last capture showed: `still BUSY/STARTING` (an `esc to interrupt` busy line), `shows its prompt box
+but NOT an idle one` (the box is drawn but the input row is not an empty `❯` row — text or a
+placeholder/tip is in it), `NOT LOGGED IN`, or only `did not show its prompt box` when no box shape
+is visible. An `opendesign:volker` pane can still show the prompt box shortly after that timeout: do
+not treat the line as failure; capture the pane (`tmux capture-pane -p -t %NN | tail -5`) and send
+once the box is idle (not while `esc to interrupt` is shown).
 
 ## 2. Send a prompt / steer to ANY harness pane
 
