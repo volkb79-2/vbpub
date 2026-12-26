@@ -6,6 +6,14 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: release history -->
 
+## [0.1.1] - 2026-12-26
+<!-- cmru: generated -->
+<!-- cmru: source-end=3b66e3223e4d563e1aa36eabc9277a8fd554bb5e -->
+
+### Fixed
+- fix(nginx-mariadb): run php as www-data and grant root web entrypoint caps (7e56ddf2a)
+
+
 ## [0.1.0] - 2026-12-26
 <!-- cmru: generated -->
 <!-- cmru: source-end=dc8c98a72e291b5958ef5d5ed264214baa048d50 -->
