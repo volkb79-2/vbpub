@@ -265,18 +265,18 @@ def test_adapter_receives_the_resolved_scope_every_way(tmp_path):
     first = tmp_path / "first"
     first.mkdir()
     install(ns, version=V1, root=str(first), scope=None)
-    assert (first / "adapter-env.log").read_text() == "system bootstrap"
+    assert (first / "adapter-env.log").read_text() == "system bootstrap\n"
 
     second = tmp_path / "second"
     second.mkdir()
     with mock.patch.object(ns["os"], "geteuid", return_value=1000):
         ns["do_install"](args(version=V1, scope=None, root=str(second)), None)
-    assert (second / "adapter-env.log").read_text() == "user bootstrap"
+    assert (second / "adapter-env.log").read_text() == "user bootstrap\n"
 
     third = tmp_path / "third"
     third.mkdir()
     install(ns, version=V1, root=str(third), scope="user")
-    assert (third / "adapter-env.log").read_text() == "user bootstrap"
+    assert (third / "adapter-env.log").read_text() == "user bootstrap\n"
 
     ns["do_status"](args(scope="user", root=str(third), version=None))
-    assert (third / "adapter-env.log").read_text() == "user bootstrap\nuser health"
+    assert (third / "adapter-env.log").read_text() == "user bootstrap\nuser health\n"
