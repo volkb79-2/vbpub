@@ -430,8 +430,10 @@ The rendered `get.py` is a fail-closed, transactional installer you ship as a re
 
 `install_dir_system` is the default root of a `--scope system` install, not a constraint:
 `--root PATH` (absolute) selects any root for `install`, `update`, `status` and `rollback`
-(normative: SPEC S6.2, S6.4). Without `--scope`, the scope is derived from the effective
-uid: `system` for root, `user` otherwise. An explicit `--scope` wins.
+(normative: SPEC S6.2, S6.4). With `--root` and no `--scope`, the scope is derived from the
+effective uid: `system` for root, `user` otherwise. Without `--root`, `--scope` defaults to
+`system` (a non-root `get.py install` must pass `--scope user` or `--root`). An explicit
+`--scope` wins.
 
 ```sh
 # default system root (/opt/myproj here)
@@ -459,13 +461,19 @@ That non-root install derives `--scope user` and needs no root; `--scope user` m
 passed explicitly by any uid, while `--scope system` still requires root (exit 3).
 
 **Move an installed instance.** Rename the root, then run one mutating verb at the new
-root; `status --root NEW` is read-only and repairs nothing.
+root as the instance's owner user: root for a system-scope instance, the installing user
+for a user-scope instance (no `sudo` for a user-scope instance). `status --root NEW` is
+read-only and repairs nothing. The move itself may need root if the parent directory is not
+writable by the owner.
 
 ```sh
 mv /srv/myproj-instance-site /srv/myproj-instance-site2
-sudo python3 /srv/myproj-instance-site2/bin/myproj-installer status --root /srv/myproj-instance-site2
-sudo python3 /srv/myproj-instance-site2/bin/myproj-installer update --root /srv/myproj-instance-site2
-# or: sudo ... rollback --root /srv/myproj-instance-site2
+# system-scope instance (root-owned): run as root
+sudo /srv/myproj-instance-site2/bin/myproj-installer status --root /srv/myproj-instance-site2
+sudo /srv/myproj-instance-site2/bin/myproj-installer update --root /srv/myproj-instance-site2
+# or: sudo /srv/myproj-instance-site2/bin/myproj-installer rollback --root /srv/myproj-instance-site2
+# user-scope instance (owned by the installing user): run as that user, no sudo
+sudo -u myproj /srv/myproj-instance-site2/bin/myproj-installer update --root /srv/myproj-instance-site2
 ```
 
 What survives the move without a transaction: `state.json`, `current`, the relative
@@ -473,8 +481,10 @@ What survives the move without a transaction: `state.json`, `current`, the relat
 (a symlink). What needs the transaction: the release venv's console-script shebangs and
 `activate*`/`pyvenv.cfg` still name OLD (so `bin/<cmd>` and the stub that execs it fail
 until repaired), and an adapter-written launcher/systemd unit still bakes OLD. The
-`update`/`rollback` transaction rewrites the old venv prefix in every kept release (no
-network, no rebuild) and re-runs the adapter's `apply` so its launcher and units name NEW.
+`update` transaction rewrites the old venv prefix in every kept release (no network, no
+rebuild) and, on the same-tag path, always runs the adapter's `apply` (idempotent by
+contract, so a retry after a failed apply completes the repair); `rollback` repairs the kept
+venvs before invoking the adapter's `rollback` so its launcher and units name NEW.
 A stack whose identity is path-derived (ciu's `INSTANCE_ID`) is a NEW instance at NEW: follow
 its project guide, e.g. nginx-mariadb's `docs/INSTALL.md` section 9.
 
