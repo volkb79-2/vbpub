@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 TOOL_NAME = "httpdocs-relink"
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 
 REPORT_MD = "relink-changes.md"
 PLAN_MD = "relink-changes.plan.md"
@@ -63,6 +63,10 @@ URL_RE = re.compile(
 )
 
 SCRIPT_END_RE = re.compile(r"</script\s*>", re.IGNORECASE)
+RAW_TEXT_END_RE = {
+    "script": re.compile(r"</script(?=[\s>])", re.IGNORECASE),
+    "style": re.compile(r"</style(?=[\s>])", re.IGNORECASE),
+}
 MAX_TAG_BYTES = 4096
 JSON_LOOKBACK = 1024
 BASE_RE = re.compile(r"<\s*base\b[^>]*\bhref\s*=", re.IGNORECASE)
@@ -195,7 +199,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 _TAG_NAME_START = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-_TAG_START_NEXT = _TAG_NAME_START + "/!"
+_TAG_START_NEXT = _TAG_NAME_START + "/"
 
 
 def _tag_name(tag: str) -> str:
@@ -242,6 +246,12 @@ def _tag_attrs(tag: str) -> dict[str, str]:
             else:
                 vstart = i
                 while i < length and tag[i] not in " \t\r\n\f>":
+                    if tag[i] == "/":
+                        after = i + 1
+                        while after < length and tag[after] in " \t\r\n\f":
+                            after += 1
+                        if after < length and tag[after] == ">":
+                            break
                     i += 1
                 value = tag[vstart:i]
         attrs.setdefault(name, value)
@@ -251,19 +261,48 @@ def _tag_attrs(tag: str) -> dict[str, str]:
 def _tag_spans(text: str) -> list[tuple[int, int, bool]]:
     """Return (start, end, closed) spans for markup tags, quote-aware.
 
-    A '>' inside a quoted attribute value is not a terminator. A '<' outside
-    quotes starts the next tag; a stray unquoted '<' or an over-long tag makes
-    the current tag unprovable (closed=False). Spans never overlap.
+    One linear tokenizer models the markup states explicitly:
+
+    * text (default): ordinary characters; a URL here has no enclosing tag.
+    * comment opener ``<!--``: not a tag; only the opener is consumed and the
+      interior continues in text state, so apostrophes/quotes inside a comment
+      never open attribute-quote state and never hide following markup.
+    * CDATA opener ``<![CDATA[``: same as a comment opener -- only the opener is
+      consumed, and the interior continues in text state.
+    * other declarations (``<!...>`` / ``<?...>``): consumed through the next
+      ``>`` (or to EOF when unclosed) without producing a tag span; a URL inside
+      them is text.
+    * tag: ``<`` followed by an ASCII letter or ``/``; a quote-aware scan to the
+      first ``>`` outside ``'``/``"`` quotes. A ``<`` inside a quoted attribute
+      value never starts a tag. A stray unquoted ``<`` followed by a letter or
+      ``/``, or a tag longer than MAX_TAG_BYTES, makes the tag unprovable
+      (closed=False); the over-long scan breaks at the cap.
+    * raw text: after a closed ``<script ...>`` or ``<style ...>`` start tag,
+      the body runs raw to the matching ``</script``/``</style`` (followed by
+      whitespace or ``>``, through its ``>``) or to EOF. Nothing in the body is
+      a tag, so a URL there has no enclosing tag.
+
+    Spans never overlap.
     """
     spans: list[tuple[int, int, bool]] = []
     i = 0
     length = len(text)
     while i < length:
-        if (
-            text[i] != "<"
-            or i + 1 >= length
-            or text[i + 1] not in _TAG_START_NEXT
-        ):
+        if text[i] != "<" or i + 1 >= length:
+            i += 1
+            continue
+        if text.startswith("<!--", i):
+            i += 4
+            continue
+        if text.startswith("<![CDATA[", i):
+            i += 9
+            continue
+        nxt = text[i + 1]
+        if nxt in "!?":
+            gt = text.find(">", i + 2)
+            i = length if gt == -1 else gt + 1
+            continue
+        if nxt not in _TAG_START_NEXT:
             i += 1
             continue
         start = i
@@ -290,12 +329,27 @@ def _tag_spans(text: str) -> list[tuple[int, int, bool]]:
             j += 1
             if j - start > MAX_TAG_BYTES:
                 too_long = True
+                break
         if not closed or ambiguous or too_long:
             closed = False
         end = j
         if end <= start:
             end = start + 1
         spans.append((start, end, closed))
+        if closed:
+            name = _tag_name(text[start:end])
+            end_re = RAW_TEXT_END_RE.get(name)
+            if end_re is not None:
+                match = end_re.search(text, end)
+                if match is None:
+                    break
+                gt = text.find(">", match.end())
+                if gt == -1:
+                    spans.append((match.start(), length, False))
+                    break
+                spans.append((match.start(), gt + 1, True))
+                i = gt + 1
+                continue
         i = end
     return spans
 

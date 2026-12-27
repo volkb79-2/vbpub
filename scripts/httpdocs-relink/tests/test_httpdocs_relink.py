@@ -826,3 +826,345 @@ def test_extension_filters_and_json_report_deterministic(tmp_path, capsys):
     excluded = read_json(out)
     assert "index.html" not in excluded["findings"]
     assert set(excluded["findings"]) == {"style.css"}
+
+
+def _apply_fixture(tmp_path, capsys, name, content, new_domain=None):
+    base = tmp_path / name
+    base.mkdir()
+    root, out = make_root(base, {"index.html": content})
+    args = [
+        "--root", str(root), "--old-host", "old.example", "--apply",
+        "--report-dir", str(out),
+    ]
+    if new_domain:
+        args += ["--new-domain", new_domain]
+    code, _, stderr = run(args, capsys)
+    assert code == 0, stderr
+    return root, out
+
+
+def _file_manual(report, rel="index.html"):
+    return [e for e in report["manual"] if e["file"] == rel]
+
+
+def test_comment_apostrophes_domain_bound_canonical(tmp_path, capsys):
+    html = (
+        "<!-- it's one -->\n"
+        '<link rel="canonical" href="https://old.example/canon">\n'
+        "<!-- it's two -->\n"
+    )
+    root, out = _apply_fixture(tmp_path, capsys, "no-new", html)
+    assert (root / "index.html").read_text(encoding="utf-8") == html
+    report = read_json(out)
+    assert report["findings"] == {}
+    entries = _file_manual(report)
+    assert [e["category"] for e in entries] == ["domain-bound"]
+
+    root, out = _apply_fixture(tmp_path, capsys, "with-new", html, "new.example")
+    converted = (root / "index.html").read_text(encoding="utf-8")
+    assert converted == (
+        "<!-- it's one -->\n"
+        '<link rel="canonical" href="https://new.example/canon">\n'
+        "<!-- it's two -->\n"
+    )
+    report = read_json(out)
+    findings = report["findings"]["index.html"]
+    assert [f["category"] for f in findings] == ["domain-bound"]
+    assert not _file_manual(report)
+
+
+def test_comment_apostrophes_domain_bound_og_url(tmp_path, capsys):
+    html = (
+        "<!-- it's one -->\n"
+        '<meta property="og:url" content="https://old.example/og">\n'
+        "<!-- it's two -->\n"
+    )
+    root, out = _apply_fixture(tmp_path, capsys, "no-new", html)
+    assert (root / "index.html").read_text(encoding="utf-8") == html
+    report = read_json(out)
+    assert report["findings"] == {}
+    entries = _file_manual(report)
+    assert [e["category"] for e in entries] == ["domain-bound"]
+
+    root, out = _apply_fixture(tmp_path, capsys, "with-new", html, "new.example")
+    converted = (root / "index.html").read_text(encoding="utf-8")
+    assert converted == (
+        "<!-- it's one -->\n"
+        '<meta property="og:url" content="https://new.example/og">\n'
+        "<!-- it's two -->\n"
+    )
+    report = read_json(out)
+    findings = report["findings"]["index.html"]
+    assert [f["category"] for f in findings] == ["domain-bound"]
+    assert not _file_manual(report)
+
+
+def test_single_apostrophe_comment_following_link_rewritten(tmp_path, capsys):
+    html = "<!-- it's one -->\n" '<a href="https://old.example/x">x</a>\n'
+    expected = "<!-- it's one -->\n" '<a href="/x">x</a>\n'
+    for name, new_domain in (("no-new", None), ("with-new", "new.example")):
+        root, out = _apply_fixture(tmp_path, capsys, name, html, new_domain)
+        assert (root / "index.html").read_text(encoding="utf-8") == expected
+        report = read_json(out)
+        findings = report["findings"]["index.html"]
+        assert [f["category"] for f in findings] == ["content"]
+        assert not _file_manual(report)
+
+
+def test_unclosed_comment_domain_bound_canonical(tmp_path, capsys):
+    html = (
+        "<!-- it's one\n"
+        '<link rel="canonical" href="https://old.example/canon">\n'
+    )
+    root, out = _apply_fixture(tmp_path, capsys, "no-new", html)
+    assert (root / "index.html").read_text(encoding="utf-8") == html
+    report = read_json(out)
+    assert report["findings"] == {}
+    entries = _file_manual(report)
+    assert [e["category"] for e in entries] == ["domain-bound"]
+
+    root, out = _apply_fixture(tmp_path, capsys, "with-new", html, "new.example")
+    converted = (root / "index.html").read_text(encoding="utf-8")
+    assert converted == (
+        "<!-- it's one\n"
+        '<link rel="canonical" href="https://new.example/canon">\n'
+    )
+    report = read_json(out)
+    findings = report["findings"]["index.html"]
+    assert [f["category"] for f in findings] == ["domain-bound"]
+    assert not _file_manual(report)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'for (var i=0;i<n;i++) { var u = "https://old.example/x"; }',
+        'if (a<b) { var u = "https://old.example/x"; }',
+    ],
+    ids=["lt-var", "lt-expr"],
+)
+def test_script_raw_text_comparison_is_not_a_tag(tmp_path, capsys, body):
+    html = f"<script>{body}</script>\n"
+    expected = f"<script>{body.replace('https://old.example/x', '/x')}</script>\n"
+    for name, new_domain in (("no-new", None), ("with-new", "new.example")):
+        root, out = _apply_fixture(tmp_path, capsys, name, html, new_domain)
+        assert (root / "index.html").read_text(encoding="utf-8") == expected
+        report = read_json(out)
+        findings = report["findings"]["index.html"]
+        assert [f["category"] for f in findings] == ["content"]
+        assert not _file_manual(report)
+
+
+def test_comment_text_url_and_following_link_content(tmp_path, capsys):
+    html = (
+        "<!-- https://old.example/x -->\n"
+        '<a href="https://old.example/y">y</a>\n'
+    )
+    expected = (
+        "<!-- /x -->\n"
+        '<a href="/y">y</a>\n'
+    )
+    for name, new_domain in (("no-new", None), ("with-new", "new.example")):
+        root, out = _apply_fixture(tmp_path, capsys, name, html, new_domain)
+        assert (root / "index.html").read_text(encoding="utf-8") == expected
+        report = read_json(out)
+        findings = report["findings"]["index.html"]
+        assert [f["category"] for f in findings] == ["content", "content"]
+        assert not _file_manual(report)
+
+
+def test_comment_containing_domain_bound_tag_and_link(tmp_path, capsys):
+    html = (
+        '<!-- <link rel="canonical" href="https://old.example/canon"> -->\n'
+        '<a href="https://old.example/y">y</a>\n'
+    )
+    root, out = _apply_fixture(tmp_path, capsys, "no-new", html)
+    assert (root / "index.html").read_text(encoding="utf-8") == html.replace(
+        "https://old.example/y", "/y"
+    )
+    report = read_json(out)
+    findings = report["findings"]["index.html"]
+    assert [f["category"] for f in findings] == ["content"]
+    entries = _file_manual(report)
+    assert [e["category"] for e in entries] == ["domain-bound"]
+
+    root, out = _apply_fixture(tmp_path, capsys, "with-new", html, "new.example")
+    converted = (root / "index.html").read_text(encoding="utf-8")
+    assert converted == (
+        '<!-- <link rel="canonical" href="https://new.example/canon"> -->\n'
+        '<a href="/y">y</a>\n'
+    )
+    report = read_json(out)
+    findings = report["findings"]["index.html"]
+    assert [f["category"] for f in findings] == ["domain-bound", "content"]
+    assert not _file_manual(report)
+
+
+def test_comment_containing_anchor_is_rewritten(tmp_path, capsys):
+    html = '<!-- <a href="https://old.example/x">x</a> -->\n'
+    expected = '<!-- <a href="/x">x</a> -->\n'
+    for name, new_domain in (("no-new", None), ("with-new", "new.example")):
+        root, out = _apply_fixture(tmp_path, capsys, name, html, new_domain)
+        assert (root / "index.html").read_text(encoding="utf-8") == expected
+        report = read_json(out)
+        findings = report["findings"]["index.html"]
+        assert [f["category"] for f in findings] == ["content"]
+        assert not _file_manual(report)
+
+
+def test_cdata_domain_bound_canonical(tmp_path, capsys):
+    html = '<![CDATA[ <link rel="canonical" href="https://old.example/canon"> ]]>\n'
+    root, out = _apply_fixture(tmp_path, capsys, "no-new", html)
+    assert (root / "index.html").read_text(encoding="utf-8") == html
+    report = read_json(out)
+    assert report["findings"] == {}
+    entries = _file_manual(report)
+    assert [e["category"] for e in entries] == ["domain-bound"]
+
+    root, out = _apply_fixture(tmp_path, capsys, "with-new", html, "new.example")
+    converted = (root / "index.html").read_text(encoding="utf-8")
+    assert converted == (
+        '<![CDATA[ <link rel="canonical" href="https://new.example/canon"> ]]>\n'
+    )
+    report = read_json(out)
+    findings = report["findings"]["index.html"]
+    assert [f["category"] for f in findings] == ["domain-bound"]
+    assert not _file_manual(report)
+
+
+def test_cdata_containing_anchor_is_rewritten(tmp_path, capsys):
+    html = '<![CDATA[ <a href="https://old.example/x">x</a> ]]>\n'
+    expected = '<![CDATA[ <a href="/x">x</a> ]]>\n'
+    for name, new_domain in (("no-new", None), ("with-new", "new.example")):
+        root, out = _apply_fixture(tmp_path, capsys, name, html, new_domain)
+        assert (root / "index.html").read_text(encoding="utf-8") == expected
+        report = read_json(out)
+        findings = report["findings"]["index.html"]
+        assert [f["category"] for f in findings] == ["content"]
+        assert not _file_manual(report)
+
+
+def test_cdata_text_url_is_content(tmp_path, capsys):
+    html = "<![CDATA[ https://old.example/x ]]>\n"
+    expected = "<![CDATA[ /x ]]>\n"
+    for name, new_domain in (("no-new", None), ("with-new", "new.example")):
+        root, out = _apply_fixture(tmp_path, capsys, name, html, new_domain)
+        assert (root / "index.html").read_text(encoding="utf-8") == expected
+        report = read_json(out)
+        findings = report["findings"]["index.html"]
+        assert [f["category"] for f in findings] == ["content"]
+        assert not _file_manual(report)
+
+
+def test_short_comment_before_link_is_content(tmp_path, capsys):
+    html = '<!-- c --> <a href="https://old.example/x">x</a>\n'
+    expected = '<!-- c --> <a href="/x">x</a>\n'
+    for name, new_domain in (("no-new", None), ("with-new", "new.example")):
+        root, out = _apply_fixture(tmp_path, capsys, name, html, new_domain)
+        assert (root / "index.html").read_text(encoding="utf-8") == expected
+        report = read_json(out)
+        findings = report["findings"]["index.html"]
+        assert [f["category"] for f in findings] == ["content"]
+        assert not _file_manual(report)
+
+
+def test_script_and_link_content_rewrites(tmp_path, capsys):
+    html = (
+        '<script>var u = "https://old.example/api/";</script>\n'
+        '<a href="https://old.example/y">y</a>\n'
+    )
+    expected = (
+        '<script>var u = "/api/";</script>\n'
+        '<a href="/y">y</a>\n'
+    )
+    for name, new_domain in (("no-new", None), ("with-new", "new.example")):
+        root, out = _apply_fixture(tmp_path, capsys, name, html, new_domain)
+        assert (root / "index.html").read_text(encoding="utf-8") == expected
+        report = read_json(out)
+        findings = report["findings"]["index.html"]
+        assert [f["category"] for f in findings] == ["content", "content"]
+        assert not _file_manual(report)
+
+
+def test_style_raw_text_url_is_content(tmp_path, capsys):
+    html = '<style>body { background: url("https://old.example/bg.png"); }</style>\n'
+    expected = '<style>body { background: url("/bg.png"); }</style>\n'
+    for name, new_domain in (("no-new", None), ("with-new", "new.example")):
+        root, out = _apply_fixture(tmp_path, capsys, name, html, new_domain)
+        assert (root / "index.html").read_text(encoding="utf-8") == expected
+        report = read_json(out)
+        findings = report["findings"]["index.html"]
+        assert [f["category"] for f in findings] == ["content"]
+        assert not _file_manual(report)
+
+
+def test_comment_opener_inside_quoted_attribute_is_not_a_comment(tmp_path, capsys):
+    html = '<div data-x="<!--"><a href="https://old.example/x">x</a></div>\n'
+    expected = '<div data-x="<!--"><a href="/x">x</a></div>\n'
+    for name, new_domain in (("no-new", None), ("with-new", "new.example")):
+        root, out = _apply_fixture(tmp_path, capsys, name, html, new_domain)
+        assert (root / "index.html").read_text(encoding="utf-8") == expected
+        report = read_json(out)
+        findings = report["findings"]["index.html"]
+        assert [f["category"] for f in findings] == ["content"]
+        assert not _file_manual(report)
+
+
+def test_script_literal_and_lt_inside_quoted_attributes_are_not_tags(tmp_path, capsys):
+    html = (
+        '<div data-x="<script>" title="a < b">'
+        '<a href="https://old.example/x">x</a></div>\n'
+    )
+    expected = (
+        '<div data-x="<script>" title="a < b">'
+        '<a href="/x">x</a></div>\n'
+    )
+    for name, new_domain in (("no-new", None), ("with-new", "new.example")):
+        root, out = _apply_fixture(tmp_path, capsys, name, html, new_domain)
+        assert (root / "index.html").read_text(encoding="utf-8") == expected
+        report = read_json(out)
+        findings = report["findings"]["index.html"]
+        assert [f["category"] for f in findings] == ["content"]
+        assert not _file_manual(report)
+
+
+def test_unclosed_tag_after_comment_is_manual(tmp_path, capsys):
+    html = '<!-- c -->\n<a href="https://old.example/x"\n'
+    root, out = _apply_fixture(tmp_path, capsys, "no-new", html)
+    assert (root / "index.html").read_text(encoding="utf-8") == html
+    report = read_json(out)
+    assert report["findings"] == {}
+    entries = _file_manual(report)
+    assert [e["category"] for e in entries] == ["manual-context"]
+
+
+def test_unquoted_self_closing_attribute_value_drops_slash(tmp_path, capsys):
+    html = '<meta content="https://old.example/og" property=og:url/>\n'
+    root, out = _apply_fixture(tmp_path, capsys, "no-new", html)
+    assert (root / "index.html").read_text(encoding="utf-8") == html
+    report = read_json(out)
+    assert report["findings"] == {}
+    entries = _file_manual(report)
+    assert [e["category"] for e in entries] == ["domain-bound"]
+
+    root, out = _apply_fixture(tmp_path, capsys, "with-new", html, "new.example")
+    converted = (root / "index.html").read_text(encoding="utf-8")
+    assert converted == (
+        '<meta content="https://new.example/og" property=og:url/>\n'
+    )
+    report = read_json(out)
+    findings = report["findings"]["index.html"]
+    assert [f["category"] for f in findings] == ["domain-bound"]
+    assert not _file_manual(report)
+
+
+def test_overlong_tag_stops_at_cap(tmp_path, capsys):
+    huge = "<div " + "x" * (relink.MAX_TAG_BYTES + 32) + "'\n"
+    html = huge + '<a href="https://old.example/x">x</a>\n'
+    root, out = _apply_fixture(tmp_path, capsys, "no-new", html)
+    converted = (root / "index.html").read_text(encoding="utf-8")
+    assert converted == huge + '<a href="/x">x</a>\n'
+    report = read_json(out)
+    findings = report["findings"]["index.html"]
+    assert [f["category"] for f in findings] == ["content"]
+    assert not _file_manual(report)

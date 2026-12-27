@@ -1,5 +1,9 @@
 # httpdocs-relink changes
 
+## 0.1.3
+
+- Explicit-state markup tokenizer: `<!--`/`<![CDATA[` interiors no longer open attribute-quote state or hide real tags, declarations `<!...>`/`<?...>` are skipped, `<script>`/`<style>` bodies are raw text, over-long tags stop at the `MAX_TAG_BYTES` cap, and unquoted self-closing attributes no longer keep a trailing `/`.
+
 ## 0.1.2
 
 - Quote-aware tag/LD-script scanning (`>` inside quoted attributes), `axios.<method>(...)` and nested template literal detection, and quoted `+` no longer counted as fetch concatenation.
