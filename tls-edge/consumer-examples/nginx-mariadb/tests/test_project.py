@@ -51,7 +51,7 @@ _DYNAMIC_VALUE = re.compile(r"\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|\$\([^)]*\)|{
 # identity. The shipped fallback host is derived from PUBLIC_FQDN, never literal.
 _DOMAIN_LITERAL = re.compile(
     r"(?<![A-Za-z0-9-])(?:\*\.)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+"
-    r"(?:de|com|net|org|io|co|info|biz|eu|at|ch|uk|us|app|dev|cloud|site|online|shop|test|example)\b",
+    r"(?:de|com|net|org|io|co|info|biz|eu|at|ch|uk|us|app|dev|cloud|online|shop|test|example)\b",
     re.IGNORECASE,
 )
 _ALLOWED_DOMAIN_SUFFIXES = (".example", ".test")
