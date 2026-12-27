@@ -277,7 +277,10 @@ def test_web_runs_as_www_data_read_only_without_capabilities_or_cap_add():
         assert web["read_only"] is True
         assert web["security_opt"] == ["no-new-privileges:true"]
         assert web["tmpfs"] == ["/tmp:size=16M,mode=1777"]
-        assert web["command"] == ["-f", "/etc/apache2/httpd.conf"]
+        # The official httpd image has no Entrypoint (its CMD is
+        # `httpd-foreground`), and compose `command:` REPLACES CMD: the
+        # script name must be the first element or docker execs `-f`.
+        assert web["command"] == ["httpd-foreground", "-f", "/etc/apache2/httpd.conf"]
         assert web["healthcheck"]["test"] == [
             "CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"
         ]

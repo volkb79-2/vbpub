@@ -124,10 +124,14 @@ Rejected because:
   `/uploads/x.php` → 403 via the uploads `FilesMatch` deny; `/uploads/.htaccess`
   → 403 via the dotfile rule; `/sitemap.xml` (rewritten by `.htaccess` to
   `sitemap.php`) and `/sitemap.php` both return 200 PHP output.
-- The official httpd image's entrypoint is `httpd-foreground`, which runs
+- The official httpd image has NO `Entrypoint`: its `CMD` is
+  `["httpd-foreground"]`, and compose `command:` REPLACES the image `CMD`. The
+  stack's command is therefore `["httpd-foreground", "-f",
+  "/etc/apache2/httpd.conf"]`; `httpd-foreground` runs
   `httpd -DFOREGROUND "$@"` after `rm -f /usr/local/apache2/logs/httpd.pid`
   (a no-op with `-f` as non-root on a read-only rootfs; measured `RM_RC=0`).
-  `command: ["-f", "/etc/apache2/httpd.conf"]` is passed to it.
+  (A bare `["-f", ...]` command fails at container start with
+  `exec: "-f": executable file not found in $PATH`.)
 - The rendered config files are mode `0444`: owned by the run user but read by
   uid 82 (`www-data`); the default `0440` would not be readable by the Apache
   worker (measured necessity).
@@ -137,7 +141,8 @@ Rejected because:
 ### Official `httpd` image + separate `php-fpm`, not `php:apache`
 
 The official `httpd:2.4.72-alpine` image is the upstream reference Apache build
-with its own `httpd-foreground` entrypoint, and it is small. The PHP-FPM image
+with its own `httpd-foreground` start script (its image `CMD`, no
+`Entrypoint`), and it is small. The PHP-FPM image
 stays the official `php:8.5.14-fpm-alpine` (plus the extensions the site needs:
 `pdo_mysql`, `mysqli`, `gd`, `exif`, `intl` and `php/zz-site.ini`). PHP runs as
 `www-data` on its own container — the same isolation pattern as

@@ -132,7 +132,11 @@ services:
     # files are mode 0444 for it (a root master dropping to www-data is not
     # used).
     user: "www-data:{{ auto_generated.docker_gid }}"
-    command: ["-f", "/etc/apache2/httpd.conf"]
+    # The official httpd image has NO Entrypoint: its CMD is `httpd-foreground`.
+    # Compose `command:` REPLACES the image CMD, so it must name that script
+    # itself; `["-f", ...]` alone made docker exec `-f` ("executable file not
+    # found"). httpd-foreground appends "$@" to `httpd -DFOREGROUND`.
+    command: ["httpd-foreground", "-f", "/etc/apache2/httpd.conf"]
     depends_on:
       php:
         condition: service_healthy
