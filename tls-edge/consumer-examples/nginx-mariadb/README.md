@@ -41,6 +41,8 @@ domains' DNS pointing at this host, and `ciu` on `PATH` (or
 ciu env generate                     # once per checkout: writes ignored ciu.env
 ./bootstrap.sh init                  # private bring-up; builds the local php image
 ./bootstrap.sh configure --domain a.example --domain www.a.example
+# or import your own content folder or .zip (under imports/, gitignored):
+./bootstrap.sh configure --domain a.example --import imports/site.zip
 # opt-in only: an Apache-.htaccess SPA site (see "Relax profile (opt-in)" below)
 ./bootstrap.sh configure-relax          # reuse the recorded domain set
 ./bootstrap.sh configure-relax --off    # back to the strict default
@@ -51,8 +53,10 @@ ciu env generate                     # once per checkout: writes ignored ciu.env
 canonical domain, recorded beside the page in `site-config.json`), runs CIU mode
 `configure` with **no edge surface**, waits for the seed job's receipt, records the applied set under
 `.ciu/nginx-mariadb/run/domains.env`, and only then publishes with a normal
-`ciu up` whose router rule covers exactly that set. `./bootstrap.sh up` re-ups
-with the recorded set; it refuses if the last configure receipt is not `ok`.
+`ciu up` whose router rule covers exactly that set. `--import PATH` stages a
+content folder or `.zip` into the webroot and derives the CSP from it instead of
+installing the demo page (see below). `./bootstrap.sh up` re-ups with the recorded
+set; it refuses if the last configure receipt is not `ok`.
 
 The **relax profile** is an **opt-in** recorded in
 `.ciu/nginx-mariadb/run/relax.env` — not a CIU mode, so it applies to every
@@ -76,12 +80,14 @@ in `ciu.defaults.toml.j2` as `vol-web-html` beside this file
 (no path is hardcoded); `web` and `php` mount it read-only at `/var/www/html`.
 
 **To serve your own site, put the files in `vol-web-html/`** — `index.php` and
-`index.html` are served by nginx, `index.php` runs through PHP-FPM. The
-`configure` step seeds a demo page (`index.php` + `site-config.json`) into the
-webroot and a demo table into the database; the page mirrors the request's
-`Host` header and reads the demo rows when you click "Read demo rows". Removing
-`index.php` and adding your own content replaces it. Content changes need no
-restart.
+`index.html` are served by nginx, `index.php` runs through PHP-FPM — or import a
+folder or `.zip` with `configure --import PATH`. The `configure` step installs a
+demo page (`index.php` + `site-config.json`) into the webroot and a demo table
+into the database (the demo page mirrors the request's `Host` header and reads
+the demo rows when you click "Read demo rows") unless content was imported.
+Removing `index.php` and adding your own content replaces it. Content changes
+need no restart; re-run `configure` to re-derive the CSP after changing the
+webroot content.
 
 Database data lives in the named Docker volume `db_data` (not a host
 directory); `ciu clean` removes it together with the stack.
@@ -123,8 +129,10 @@ opt-in and publishes strict again. What changes in relax:
   (`try_files $uri $uri/ /index.html`), the cache TTL map (index no-cache,
   fonts one year immutable, uploads one year, css/images one week), gzip, the
   `/uploads/` rule (static files only, no script execution, no dotfiles), the
-  same five security headers, and a relaxed CSP allowing `'unsafe-inline'` and
-  the site's external origins (CDNs, maps, video, widgets, Supabase). The
+  same five security headers, and a derived CSP: the scanner in
+  `hooks/content_csp.py` derives the content's external origins and inline
+  script/style needs from the webroot, and with no content or no recorded
+  `csp.env` the template emits the generic strict-equivalent default. The
   canonical host for redirects is the **FIRST** `--domain` of the recorded set
   (pass `www.<site>` first to make www canonical).
 - **compose**: php joins a normal (non-internal) `egress` bridge network so it
@@ -149,6 +157,57 @@ configured: PHP `mail()` has no MTA, so a page that sends mail (for example
 Read [docs/SECURITY.md](docs/SECURITY.md) "Relax profile (opt-in)" before
 enabling it: the relaxed CSP weakens XSS defence, php can reach the internet,
 and php can modify served content.
+
+## Generic content import: `configure --import PATH` and the derived CSP
+
+The stack ships no site content and no fixed third-party origins. To serve
+arbitrary content without hand-copying it into the webroot:
+
+```sh
+mkdir -p imports                 # gitignored, beside bootstrap.sh
+cp -r /path/to/your-site imports/site
+./bootstrap.sh init              # once, if not already done
+./bootstrap.sh configure --domain a.example --domain www.a.example --import imports/site
+# or a zip (a single shared top-level directory is stripped):
+./bootstrap.sh configure --domain a.example --import imports/site.zip
+```
+
+`PATH` must live **inside this CIU root** (for example under `imports/`,
+which is gitignored); a path outside the root is refused. The import may be a
+folder or a `.zip`. Zip members must be relative, `..`-free and regular files or
+directories (no symlinks); escaping symlinks in a folder are refused; an empty
+import is refused. Staged entries are normalised to `0644` files and `0755`
+directories so nginx (uid 101) and php (uid 82) can read them. The webroot
+content (`vol-web-html/`) is **replaced** by the import, and
+`.ciu/nginx-mariadb/run/import.env` records the source (`SOURCED_FROM`, `KIND`,
+`IMPORTED_AT`, `ENTRIES`). The seed job still seeds the demo database table but
+does not install the demo page or `site-config.json`.
+
+After staging (and for a plain `configure` after the seed step, from whatever
+content the webroot then holds), `hooks/content_csp.py` scans the webroot and
+writes `.ciu/nginx-mariadb/run/csp.env` (`CSP=...`, `EXPORTED_AT=...`, mode
+`0600`) plus a human-readable `csp-report.txt` listing each directive's origins,
+counts and example files. The policy starts with `default-src 'self'`, names
+each external origin as `scheme://host[:port]` (keeping wildcards only where the
+content uses one), puts `'unsafe-inline'` in `script-src` only when inline
+scripts/event handlers are present, in `style-src` when inline styles are
+present, and ends with `form-action 'self'; frame-ancestors 'none'; base-uri
+'none'; object-src 'none'`. Own configured hosts are never listed (`'self'`
+covers them). An empty webroot records no `csp.env` and the relax template uses
+its generic default:
+
+```text
+default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;
+form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'
+```
+
+`bootstrap.sh` exports `NGINX_MARIADB_CSP` from `csp.env` to every render and
+clears any inherited value when none is recorded; the strict profile ignores it
+and keeps its fixed strict CSP. `configure-relax` reuses a recorded `csp.env`
+when present; re-run `configure` after changing the webroot content to re-derive
+it. `status` prints `csp: derived (N origins) from csp.env` or `csp: default
+(none recorded)` and the recorded import source. Both `csp.env` and `import.env`
+live under `.ciu/`, so they survive `update`.
 
 ## Secrets
 
@@ -197,6 +256,8 @@ the installed layout, the install command, moving the instance and the timer's u
 | `templates/site-index.php` | the demo page installed into the webroot |
 | `hooks/validate_public_host.py` | `pre_compose` hook: refuses invalid public hosts |
 | `hooks/domain_set.py` | host-side `--domain` validation for `configure` |
+| `hooks/content_csp.py` | host-side webroot scanner and derived-CSP CLI |
+| `hooks/import_content.py` | host-side folder/zip staging for `configure --import` |
 | `hooks/db_common.sh`, `hooks/init_db.sh`, `hooks/configure_site.sh` | the one-shot jobs |
 | `php/Dockerfile` | php-fpm base (cmru pin) + `pdo_mysql`, `mysqli`, `gd`, `exif`, `intl` |
 | `php/zz-site.ini` | production php.ini: `display_errors = Off`, stderr logging, upload limits |

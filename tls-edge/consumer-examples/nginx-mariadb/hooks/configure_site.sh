@@ -69,6 +69,15 @@ INSERT INTO demo_items (name) VALUES
 fi
 DB_ROWS=$(db_sql "SELECT COUNT(*) FROM demo_items;") || fail_step "could not count the demo rows after seeding"
 
+if [ "${NGINX_MARIADB_IMPORTED:-}" = "1" ]; then
+    step="imported-content"
+    # bootstrap.sh configure --import staged content host-side; do not overwrite
+    # it with the demo page or site-config.json. The demo table is still seeded.
+    [ -d "$NGINX_MARIADB_WEBROOT" ] || fail_step "webroot directory $NGINX_MARIADB_WEBROOT does not exist"
+    finish ok "demo table ready ($DB_ROWS rows) and imported content preserved"
+    exit 0
+fi
+
 step="install-page"
 [ -d "$NGINX_MARIADB_WEBROOT" ] || fail_step "webroot directory $NGINX_MARIADB_WEBROOT does not exist"
 [ -r /nginx-mariadb/templates/site-index.php ] || fail_step "page template /nginx-mariadb/templates/site-index.php is missing"

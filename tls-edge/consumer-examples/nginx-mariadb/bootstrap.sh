@@ -49,8 +49,10 @@ usage: bootstrap.sh <init|configure|configure-relax|up|status> [options]
              local php image, start the stack privately, wait for the receipt
              that proves the application database user can connect.
   configure  seed the demo table with the application user, install the demo
-             page into the webroot, then publish the stack at the domain set.
+             page into the webroot (or import your content), then publish the
+             stack at the domain set and derive the CSP from the content.
              options: --domain HOST  required, repeatable (bare hostnames)
+                      --import PATH   content folder or .zip inside this root
   configure-relax  OPT-IN relax profile for an Apache `.htaccess` SPA site
              (strict is the default; see docs/SECURITY.md for the consequences).
              options: --domain HOST (repeatable; the FIRST is canonical),
@@ -66,9 +68,12 @@ EOF
 
 usage_configure() {
     cat <<'EOF'
-usage: bootstrap.sh configure --domain HOST [--domain HOST ...]
+usage: bootstrap.sh configure --domain HOST [--domain HOST ...] [--import PATH]
 
-Validates the domain set as bare DNS hostnames, runs CIU mode `configure`
+Validates the domain set as bare DNS hostnames, optionally stages content from
+PATH (a content folder or .zip that lives inside this CIU root, for example the
+gitignored imports/ directory beside the project) into the webroot and derives
+the Content-Security-Policy from it, runs CIU mode `configure`
 (private: the base render has no edge label and no ingress network) to seed the
 demo table and install the demo page, waits for the receipt, records the
 applied set in .ciu/nginx-mariadb/run/domains.env, and then publishes the stack
@@ -81,6 +86,13 @@ published set becomes exactly this --domain set; the stack's fallback host
 `init` must have succeeded first. The applied set is recorded only after the
 job's receipt says ok; `up` refuses to publish while the last configure receipt
 is not ok.
+
+With --import the webroot content is replaced by the import and the demo page is
+not installed (the demo table is still seeded); the derived CSP is written to
+csp.env and exported to the relax template. Without --import the seed job
+installs the demo page as before and the CSP is re-derived from whatever content
+the webroot then holds. An empty webroot records no csp.env and the relax
+template falls back to its generic strict-equivalent default.
 EOF
 }
 
@@ -160,6 +172,52 @@ export_profile_env() {
     fi
 }
 
+# Refuse a CSP value unsafe for the quoted nginx directive / Jinja template.
+validate_csp_value() { # <policy>
+    "$NGINX_MARIADB_PYTHON" "$HERE/hooks/content_csp.py" --validate "$1" >/dev/null 2>&1
+}
+
+# Export the derived CSP recorded in csp.env when present, and clear it otherwise
+# so an inherited NGINX_MARIADB_CSP never leaks into a render. The strict template
+# ignores this value and keeps its own fixed strict CSP.
+export_csp_env() {
+    if [ -f "$RUN_DIR/csp.env" ]; then
+        local csp
+        csp=$(receipt_value "$RUN_DIR/csp.env" CSP)
+        if [ -z "$csp" ]; then
+            die "refusing $RUN_DIR/csp.env: it records no CSP value"
+        fi
+        if ! validate_csp_value "$csp"; then
+            die "refusing an invalid CSP in $RUN_DIR/csp.env (run content_csp.py --validate on it)"
+        fi
+        export NGINX_MARIADB_CSP="$csp"
+    else
+        export NGINX_MARIADB_CSP=""
+    fi
+}
+
+# Derive RUN_DIR/csp.env from the webroot content. An empty webroot records no
+# csp.env, so the relax template uses its generic strict-equivalent default.
+derive_csp_env() { # <hosts>
+    local hosts=$1
+    local content_root="$HERE/vol-web-html"
+    local host
+    local -a own_args=()
+    if [ -d "$content_root" ] && [ -n "$(find "$content_root" \( -type f -o -type l \) -print -quit 2>/dev/null)" ]; then
+        for host in $hosts; do
+            own_args+=(--own-host "$host")
+        done
+        ensure_state_dir
+        say "deriving CSP from webroot content at $content_root"
+        "$NGINX_MARIADB_PYTHON" "$HERE/hooks/content_csp.py" \
+            --root "$content_root" --domains "$hosts" "${own_args[@]}" \
+            --write "$RUN_DIR/csp.env" >/dev/null ||
+            die "could not derive a Content-Security-Policy from $content_root"
+    else
+        rm -f "$RUN_DIR/csp.env" "$RUN_DIR/csp-report.txt"
+    fi
+}
+
 show_job_log() { # <mode>
     if [ -f "$RUN_DIR/$1.log" ]; then
         say "last $NGINX_MARIADB_LOG_TAIL lines of $RUN_DIR/$1.log:"
@@ -223,17 +281,20 @@ cmd_init() {
     export NGINX_MARIADB_DOMAINS=""
     export NGINX_MARIADB_CANONICAL_HOST=""
     export_profile_env
+    export_csp_env
     run_mode init "$NGINX_MARIADB_INIT_TIMEOUT"
     say "init finished; run 'bootstrap.sh configure --domain <host>' to publish"
 }
 
 cmd_configure() {
     local -a domains=()
-    local joined="" rendered canonical hosts init_status
+    local joined="" rendered canonical hosts init_status import_path=""
     while [ "$#" -gt 0 ]; do
         case $1 in
             --domain) [ "$#" -ge 2 ] || die "configure: --domain needs a hostname"; domains+=("$2"); shift 2 ;;
             --domain=*) domains+=("${1#*=}"); shift ;;
+            --import) [ "$#" -ge 2 ] || die "configure: --import needs a path"; import_path=$2; shift 2 ;;
+            --import=*) import_path=${1#*=}; shift ;;
             --help|-h) usage_configure; return 0 ;;
             *) die "configure: unknown argument '$1' (see 'bootstrap.sh configure --help')" ;;
         esac
@@ -262,11 +323,32 @@ cmd_configure() {
         die "configure: the last init did not succeed (STATUS=$init_status at step '$(receipt_value "$RUN_DIR/init.receipt" STEP)'); run 'bootstrap.sh init' first"
     fi
     ensure_state_dir
+    if [ -n "$import_path" ]; then
+        case $import_path in
+            /*) ;;
+            *) import_path="$HERE/$import_path" ;;
+        esac
+        "$NGINX_MARIADB_PYTHON" "$HERE/hooks/import_content.py" \
+            --project-root "$HERE" --import "$import_path" \
+            --webroot "$HERE/vol-web-html" --run-dir "$RUN_DIR" ||
+            die "configure: could not import '$import_path' (it must be a folder or .zip inside this CIU root, for example $HERE/imports/)"
+        export NGINX_MARIADB_IMPORTED=1
+        derive_csp_env "$hosts"
+    else
+        export NGINX_MARIADB_IMPORTED=""
+        rm -f "$RUN_DIR/import.env"
+    fi
     export NGINX_MARIADB_DOMAINS="$hosts"
     export NGINX_MARIADB_CANONICAL_HOST="$canonical"
     export NGINX_MARIADB_PUBLIC_HOSTS="$hosts"
     export_profile_env
+    export_csp_env
     run_mode configure "$NGINX_MARIADB_CONFIGURE_TIMEOUT"
+    if [ -z "$import_path" ]; then
+        derive_csp_env "$hosts"
+    fi
+    export NGINX_MARIADB_IMPORTED=""
+    export_csp_env
     ( umask 077 && printf 'CANONICAL=%s\nHOSTS=%s\nAPPLIED_AT=%s\n' \
         "$canonical" "$hosts" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$RUN_DIR/domains.env.tmp" ) ||
         die "could not write $RUN_DIR/domains.env"
@@ -297,6 +379,7 @@ cmd_configure_relax() {
         ensure_php_image
         rm -f "$RUN_DIR/relax.env"
         export_profile_env
+        export_csp_env
         if [ -f "$RUN_DIR/domains.env" ]; then
             canonical=$(receipt_value "$RUN_DIR/domains.env" CANONICAL)
             hosts=$(receipt_value "$RUN_DIR/domains.env" HOSTS)
@@ -355,6 +438,7 @@ cmd_configure_relax() {
         die "configure-relax: could not write $RUN_DIR/relax.env"
     mv "$RUN_DIR/relax.env.tmp" "$RUN_DIR/relax.env"
     export_profile_env
+    export_csp_env
     export NGINX_MARIADB_CANONICAL_HOST="$canonical"
     export NGINX_MARIADB_DOMAINS="$hosts"
     export NGINX_MARIADB_PUBLIC_HOSTS="$hosts"
@@ -374,6 +458,7 @@ cmd_up() {
     done
     ensure_php_image
     export_profile_env
+    export_csp_env
     if [ -f "$RUN_DIR/domains.env" ]; then
         configure_status=$(receipt_field "$RUN_DIR/configure.receipt" STATUS)
         if [ "$configure_status" != "ok" ]; then
@@ -395,7 +480,7 @@ cmd_up() {
 }
 
 cmd_status() {
-    local f status step detail configure_status canonical hosts
+    local f status step detail configure_status canonical hosts _csp _origins
     while [ "$#" -gt 0 ]; do
         case $1 in
             --help|-h) usage_status; return 0 ;;
@@ -409,6 +494,22 @@ cmd_status() {
         say "profile: relax (opt-in recorded $RUN_DIR/relax.env, applied $(receipt_value "$RUN_DIR/relax.env" APPLIED_AT))"
     else
         say "profile: strict"
+    fi
+    if [ -f "$RUN_DIR/csp.env" ]; then
+        _csp=$(receipt_value "$RUN_DIR/csp.env" CSP)
+        if [ -n "$_csp" ]; then
+            _origins=$("$NGINX_MARIADB_PYTHON" "$HERE/hooks/content_csp.py" --count-origins "$_csp" 2>/dev/null || printf '?')
+            say "csp: derived ($_origins origins) from csp.env"
+        else
+            say "csp: default (none recorded)"
+        fi
+    else
+        say "csp: default (none recorded)"
+    fi
+    if [ -f "$RUN_DIR/import.env" ]; then
+        say "imported: $(receipt_value "$RUN_DIR/import.env" SOURCED_FROM) (kind=$(receipt_value "$RUN_DIR/import.env" KIND), entries=$(receipt_value "$RUN_DIR/import.env" ENTRIES), imported $(receipt_value "$RUN_DIR/import.env" IMPORTED_AT))"
+    else
+        say "imported: none"
     fi
     if [ -f "$RUN_DIR/domains.env" ]; then
         configure_status=$(receipt_field "$RUN_DIR/configure.receipt" STATUS)

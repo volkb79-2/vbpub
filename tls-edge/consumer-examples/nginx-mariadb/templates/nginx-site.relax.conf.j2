@@ -4,6 +4,8 @@
 # env). It is the nginx translation of an Apache `.htaccess` SPA site: canonical
 # host redirect, sitemap.xml -> sitemap.php, SPA fallback, cache TTLs, gzip, and a
 # relaxed CSP that allows the site's inline scripts/handlers and external origins.
+# The CSP is derived from the imported webroot content (NGINX_MARIADB_CSP); with
+# no imported content it is the generic strict-equivalent default below.
 # The strict default template (templates/nginx-site.conf.j2) is unchanged.
 {% set _hosts_raw = env.get('NGINX_MARIADB_PUBLIC_HOSTS', '').replace(',', ' ').split() %}
 {% set canonical = env.get('NGINX_MARIADB_CANONICAL_HOST', '') %}
@@ -14,6 +16,9 @@
 {% for entry in _hosts_raw %}
 {% if entry and entry.lower() not in hosts %}{% set _ = hosts.append(entry.lower()) %}{% endif %}
 {% endfor %}
+{% set _derived_csp = env.get('NGINX_MARIADB_CSP', '') %}
+{% set _default_csp = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'" %}
+{% set csp = _derived_csp if _derived_csp else _default_csp %}
 
 # conf.d is included in the http context: gzip directives are valid here.
 gzip on;
@@ -74,7 +79,7 @@ server {
     add_header X-Frame-Options "DENY" always;
     add_header Referrer-Policy "no-referrer" always;
     add_header X-Permitted-Cross-Domain-Policies "none" always;
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://widgets.yolawo.de https://maps.googleapis.com https://maps.google.com; style-src 'self' 'unsafe-inline' https://widgets.yolawo.de; img-src 'self' data: https:; font-src 'self' data:; frame-src https://www.youtube.com https://maps.google.com https://maps.googleapis.com https://widgets.yolawo.de https://www.instagram.com https://app.getinsign.de https://daten.verwaltungsportal.de https://daten2.verwaltungsportal.de https://fotos.verwaltungsportal.de https://www.google.com; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://widgets.yolawo.de https://maps.googleapis.com https://daten.verwaltungsportal.de https://daten2.verwaltungsportal.de https://fotos.verwaltungsportal.de https://app.getinsign.de; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'" always;
+    add_header Content-Security-Policy "{{ csp }}" always;
     add_header Cache-Control $relax_cache_control always;
 
     location = /healthz {

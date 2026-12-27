@@ -18,3 +18,5 @@ ciu.worktree-instance.json
 
 # CIU hostdir: the operator-owned webroot (vol-web-html).
 vol-*/
+# Operator content staged for `configure --import` (never committed).
+imports/

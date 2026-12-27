@@ -117,12 +117,11 @@ container environment, in a compose file, in the bundle or in the repository. Ro
 database passwords also resets the database: `ciu secrets reset --dir . --yes`, `ciu clean
 --dir . --yes`, then `init` + `configure` again (README "Secrets").
 
-The site content may itself contain a secret (the evaluated site's `sb_shared.php` holds a
-Supabase service key). That is operator content placed in the webroot, never committed; the
-nginx template blocks dotfiles and executes `.php` through php-fpm, so the source is not
-served (verified: `GET /sb_shared.php` returns `200 text/html` size 0 — PHP executed, not
-source). `nginx` / `php` / `db` containers never mount the host's `.ciu/secrets` as a
-directory readable by the world.
+The site content may itself contain a secret (for example a third-party API key in a
+PHP configuration file). That is operator content placed in the webroot, never committed;
+the nginx template blocks dotfiles and executes `.php` through php-fpm, so the source is not
+served (a PHP file executes rather than its source being returned). `nginx` / `php` /
+`db` containers never mount the host's `.ciu/secrets` as a directory readable by the world.
 
 ## 5. Request-path rules (nginx templates)
 
@@ -176,12 +175,31 @@ What relax changes vs strict:
   `/uploads/` static-only rule, and the same five security headers
   (`nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, cross-domain-policies,
   CSP).
-- **relaxed CSP** — `script-src`/`style-src` allow `'unsafe-inline'` and the
-  site's third-party script origins (CDNs, widgets, maps), `img-src` allows
-  `https:`, `frame-src`/`connect-src` allow the site's frames, maps, video,
-  widgets and Supabase origins (`https://*.supabase.co`,
-  `wss://*.supabase.co`), with `form-action 'self'`, `frame-ancestors 'none'`,
-  `base-uri 'none'`, `object-src 'none'` kept.
+- **derived CSP** — the relax CSP is **not a fixed origin list**. It is derived
+  from the imported/webroot content by `hooks/content_csp.py` into
+  `.ciu/nginx-mariadb/run/csp.env` and exported as `NGINX_MARIADB_CSP` (see
+  "Generic content import" below). With no content or no recorded `csp.env` the
+  template emits the generic strict-equivalent default:
+  `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;
+  form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src
+  'none'`. Every derived policy starts with `default-src 'self'` and always ends
+  with the fixed tail `form-action 'self'; frame-ancestors 'none'; base-uri
+  'none'; object-src 'none'`; own configured hosts are never listed (`'self'`
+  covers them). External origins appear only for sources the content actually
+  references, classified per directive (`script-src`, `style-src`, `img-src`,
+  `font-src`, `frame-src`, `connect-src` including `ws://`/`wss://`,
+  `media-src`). `'unsafe-inline'` appears in `script-src` only when inline
+  script content or event-handler attributes were found, and in `style-src`
+  only for inline styles. The strict profile ignores the derived value and
+  keeps its fixed strict CSP.
+- **generic content import** — `bootstrap.sh configure --import PATH` stages a
+  content folder or `.zip` from inside the CIU root (for example the ignored
+  `imports/` directory) into `vol-web-html/`, replacing its content, refusing
+  absolute/`..` zip members, symlinks and empty imports, and normalising modes
+  to `0644`/`0755`. The seed job skips the demo page when content was imported
+  (`NGINX_MARIADB_IMPORTED=1`) but still seeds the demo table. The source is
+  recorded in `.ciu/nginx-mariadb/run/import.env`; both `csp.env` and `import.env`
+  live under `.ciu/` and survive `update`.
 - **php egress** — `php` joins an `egress` Docker bridge network (with
   `driver: bridge` and NO `internal: true`) so PHP can call external APIs.
   `db` stays on the internal `private` network only, `web` keeps only its
@@ -197,12 +215,22 @@ What relax changes vs strict:
   errors go to the container stderr (`docker logs`) instead of response
   bodies. The local image tag is `nginx-mariadb-php:v2`.
 
+CSP value safety: before export and before any render, the policy is validated
+and refused if it contains `"`, CR/LF, a backslash, `$`, a control character or
+a Jinja delimiter (`{{`, `{%`, `{#`), because it lands inside a quoted nginx
+`add_header` directive in a Jinja-rendered template.
+
 Consequences, stated plainly:
 
-- **(a) Weaker XSS defence on this site.** Allowing `'unsafe-inline'` inline
-  scripts and handlers plus third-party script origins means a single injected
-  inline script or compromised CDN file executes in the page origin. Only an
-  operator who accepts that should enable relax.
+- **(a) Weaker XSS defence on this site.** The derived policy allows external
+  origins the scanned content names, and allows `'unsafe-inline'` in
+  `script-src` whenever inline scripts or event handlers were detected (and in
+  `style-src` for inline styles). The scanner is heuristic source discovery,
+  not a sandbox: a single injected inline script (when inline was detected) or
+  a compromised third-party origin the content references executes in the page
+  origin. Origins the scanner did not recognise are blocked by the policy, not
+  allowed, but only an operator who accepts the derived relax policy should
+  enable relax.
 - **(b) PHP has outbound internet access.** The `egress` bridge is an ordinary
   non-internal Docker network: a compromised PHP process can initiate
   connections to arbitrary hosts. The database remains private-only and `web`

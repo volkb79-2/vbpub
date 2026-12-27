@@ -44,6 +44,7 @@ services:
       NGINX_MARIADB_CANONICAL_HOST: "{{ canonical }}"
       NGINX_MARIADB_STATE_DIR: "/nginx-mariadb-state"
       NGINX_MARIADB_WEBROOT: "/var/www/html"
+      NGINX_MARIADB_IMPORTED: "{{ env.get('NGINX_MARIADB_IMPORTED', '') }}"
     secrets:
       - db_password
     volumes:
