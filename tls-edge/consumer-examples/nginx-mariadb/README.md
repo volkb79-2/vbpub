@@ -201,8 +201,22 @@ content uses one), puts `'unsafe-inline'` in `script-src` only when inline
 scripts/event handlers are present, in `style-src` when inline styles are
 present, and ends with `form-action 'self'; frame-ancestors 'none'; base-uri
 'none'; object-src 'none'`. Own configured hosts are never listed (`'self'`
-covers them). An empty webroot records no `csp.env` and the relax template uses
-its generic default:
+covers them). Runtime-injected resources in script code are classified by
+context with `'`, `"` or backtick template-literal quoting
+(`createElement('script')`/`createElement('iframe')` `src`/`setAttribute`
+assignments and `<script src>`/`<iframe src>` tag strings are
+`script-src`/`frame-src`). `<script>` bodies are scanned as JavaScript only
+when the type is absent/empty, `module`, or a MIME type ending in
+`javascript`/`ecmascript`; data blocks such as `application/ld+json` or
+`text/template` contribute no directive. A plain URL literal in script code
+gets no directive by default: it is classified only by `ws://`/`wss://`,
+runtime-injection context, fetch/XHR/WebSocket/EventSource/sendBeacon/axios/
+ajax or `import()`/`importScripts()` context, a connect-only API host suffix,
+or an asset extension (`.js`/`.mjs`, `.css`, image, font or media). Plain-text
+content (`.json`, and `.txt`/`.xml` without an actual `<script>`, `<link>` or
+`<img>` tag) contributes no origins, so license text and sitemap `<loc>` URLs
+never enter the policy. An empty webroot records no `csp.env` and
+the relax template uses its generic default:
 
 ```text
 default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;

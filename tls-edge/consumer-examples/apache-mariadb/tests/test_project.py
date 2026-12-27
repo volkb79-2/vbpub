@@ -805,6 +805,105 @@ def test_content_csp_hosted_backend_api_suffix_goes_to_connect_src(tmp_path):
     assert "https://cdn.example.test" not in policy
 
 
+def test_content_csp_runtime_injected_scripts_and_frames(tmp_path):
+    root = tmp_path / "runtime"
+    root.mkdir()
+    (root / "index.html").write_text(
+        """<!doctype html>
+<html><body>
+<script>
+  var s = document.createElement('script');
+  s.src = 'https://widgets.example.test/assets/script.js';
+  document.head.appendChild(s);
+  var m = document.createElement('script');
+  m.src = 'https://maps.example.test/maps/api/js?key=demo&libraries=places';
+  var f = document.createElement('iframe');
+  f.src = 'https://frame.example.test/embed';
+  var inlineScriptUrl = 'https://inline.example.test/bootstrap.js';
+  var moduleUrl = 'https://module.example.test/app.mjs';
+  import('https://dynamic.example.test/chunk.js');
+</script>
+</body></html>
+""",
+        encoding="utf-8",
+    )
+    (root / "loader.js").write_text(
+        "const loader = 'https://loader.example.test/maps/api/js?key=abc&libraries=places';\n"
+        "const other = 'https://ignored.example.test/vendor.js';\n",
+        encoding="utf-8",
+    )
+    policy = content_csp.policy_from(content_csp.scan(root))
+    directives = _parse_policy(policy)
+    for origin in (
+        "https://widgets.example.test",
+        "https://maps.example.test",
+        "https://inline.example.test",
+        "https://module.example.test",
+        "https://dynamic.example.test",
+        "https://loader.example.test",
+    ):
+        assert origin in directives["script-src"], origin
+    assert "https://frame.example.test" in directives["frame-src"]
+    assert "https://ignored.example.test" not in policy
+
+
+def test_content_csp_runtime_backtick_template_literals(tmp_path):
+    root = tmp_path / "runtime-backtick"
+    root.mkdir()
+    (root / "index.html").write_text(
+        """<!doctype html>
+<html><body>
+<script>
+  var s=document.createElement(`script`);s.src=`https://maps.example.test/maps/api/js?key=demo&libraries=places`;
+  var f=document.createElement(`iframe`);f.src=`https://frame.example.test/embed`;
+  var a=document.createElement(`script`);a.setAttribute(`src`,`https://attr.example.test/loader`);
+</script>
+</body></html>
+""",
+        encoding="utf-8",
+    )
+    policy = content_csp.policy_from(content_csp.scan(root))
+    directives = _parse_policy(policy)
+    for origin in (
+        "https://maps.example.test",
+        "https://attr.example.test",
+    ):
+        assert origin in directives["script-src"], origin
+    assert "https://frame.example.test" in directives["frame-src"]
+
+
+def test_content_csp_plain_text_and_sitemap_literals_give_no_origins(tmp_path):
+    root = tmp_path / "text"
+    root.mkdir()
+    (root / "LICENSE-1.txt").write_text(
+        "font license http://scripts.example.test/ofl\n"
+        'plain text fetch("https://textapi.example.test/data")\n'
+        "ws://textsocket.example.test/live\n",
+        encoding="utf-8",
+    )
+    (root / "sitemap.xml").write_text(
+        '<?xml version="1.0"?>\n'
+        "<urlset><url><loc>https://sitemap.example.test/page</loc></url>"
+        "<url><loc>https://loaderxml.example.test/maps/api/js?libraries=places</loc></url>"
+        "</urlset>\n",
+        encoding="utf-8",
+    )
+    (root / "embed.xml").write_text(
+        '<feed><iframe src="https://xmlframe.example.test/embed"/></feed>\n',
+        encoding="utf-8",
+    )
+    policy = content_csp.policy_from(content_csp.scan(root))
+    for origin in (
+        "scripts.example.test",
+        "textapi.example.test",
+        "textsocket.example.test",
+        "sitemap.example.test",
+        "loaderxml.example.test",
+        "xmlframe.example.test",
+    ):
+        assert origin not in policy, origin
+
+
 def test_content_csp_policy_validation_rejects_dangerous_values():
     good = content_csp.policy_from(content_csp.Findings())
     assert content_csp.validate_csp(good) == good

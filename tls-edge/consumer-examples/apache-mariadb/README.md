@@ -174,7 +174,17 @@ cp -r /path/to/httpdocs imports/httpdocs
   URLs and `<link as=font>` → `font-src`; `<iframe>/<embed>/<object>` →
   `frame-src`; `<video>/<audio>/<source>` → `media-src`; `ws://`/`wss://` and
   fetch/XHR/WebSocket/PHP cURL URLs and hosted-backend API hosts →
-  `connect-src`. `'unsafe-inline'` appears in `script-src` only when inline
+  `connect-src`. Runtime-injected scripts and frames in script code are also
+  recognised, with `'`, `"` or backtick template-literal quoting:
+  `createElement('script')` with a `src`/`setAttribute('src', ...)`
+  assignment, a `<script src>` tag string, or a `.js`/`.mjs` literal in inline
+  `<script>` code (and `import()`/`importScripts()`) → `script-src`;
+  `createElement('iframe'/'frame')` with a `src` assignment or an `<iframe
+  src>` tag string in code → `frame-src`. Plain text is not swept: `.json`
+  contributes no origins, and `.txt`/`.xml` contribute none unless they contain
+  an actual `<script>`, `<link>` or `<img>` tag (which is scanned as markup),
+  so license text and sitemap `<loc>` URLs enter no directive.
+  `'unsafe-inline'` appears in `script-src` only when inline
   `<script>` content or `on*=` handlers exist, and in `style-src` only when
   `<style>` blocks or `style=` attributes exist; `data:` appears in `img-src`
   only for `data:image/` occurrences and in `font-src` only for data fonts.
