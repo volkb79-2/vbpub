@@ -92,8 +92,8 @@ _DATA_FONT_RE = re.compile(
     r"data:(?:font/|application/(?:x-)?font|application/vnd\.ms-fontobject)", re.IGNORECASE
 )
 _RAW_TAG_RE = re.compile(
-    r"<\s*(?P<tag>script|img|link|iframe|frame|source|video|audio|track|image|input|object|meta)\b"
-    r"(?P<attrs>[^<>]*?)(?P<slash>/?)>",
+    r"<\s*(?P<tag>[A-Za-z][A-Za-z0-9:-]*)\b"
+    r"(?P<attrs>(?:\"[^\"]*\"|'[^']*'|[^>\"'])*)>",
     re.IGNORECASE | re.DOTALL,
 )
 _RAW_ATTR_RE = re.compile(
@@ -552,13 +552,15 @@ def _raw_tag_exclude_spans(text: str) -> list[tuple[int, int]]:
 
 
 def _scan_raw_php_tags(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
-    """Scan asset tags in PHP text that the HTML parser swallowed.
+    """Scan every markup start tag in PHP text with raw extraction.
 
-    A PHP ``echo '<script src=...>'`` tag can be hidden inside ``<?php ... ?>``
-    where HTMLParser treats it as part of a declaration; raw tag extraction
-    ensures PHP-emitted asset tags still contribute their origins. Tags inside
-    a non-JavaScript ``<script type>`` data block (or a script body) are not
-    markup and are skipped.
+    PHP ``echo '<tag ...>'`` markup can be hidden inside ``<?php ... ?>``
+    where HTMLParser treats ``<?`` as a processing instruction ending at the
+    first ``>`` and swallows the emitted opener. Raw tag extraction over the
+    PHP file keeps asset tags, ``embed``/``a``/``area`` and ``on*``/``style``
+    attributes visible to PHP-emitted markup too. Tags inside a non-JavaScript
+    ``<script type>`` data block or a JavaScript script body are not markup
+    and are skipped.
     """
     exclude = _raw_tag_exclude_spans(text)
     helper = _MarkupScanner(rel, findings, own_hosts)
@@ -583,13 +585,22 @@ def _scan_php_api_urls(text: str, rel: str, findings: dict, own_hosts: set[str])
             _record_origin(findings, "connect-src", match.group(1), rel, own_hosts)
 
 
-def _scan_php_inline_scripts(text: str, rel: str, findings: dict) -> None:
-    """Detect inline JS ``<script>`` bodies emitted from PHP code."""
+def _scan_php_scripts(
+    text: str, rel: str, findings: dict, own_hosts: set[str]
+) -> None:
+    """Scan JavaScript ``<script>`` blocks in PHP text as script code.
+
+    Non-JavaScript ``<script type>`` data blocks contribute nothing. A JS
+    block without ``src`` and with a non-empty body adds ``'unsafe-inline'``;
+    its body literals are classified by :func:`_scan_js` (and a ``<style>``
+    block inside the body is not markup).
+    """
     for _start, _body_start, _end, is_js, attrs, body in _script_blocks(text):
-        if not is_js:
+        if not is_js or not body.strip():
             continue
-        if "src" not in attrs and body.strip():
+        if "src" not in attrs:
             _record(findings, "script-src", "'unsafe-inline'", rel)
+        _scan_js(body, rel, findings, own_hosts)
 
 
 def _scan_php_style_blocks(
@@ -766,18 +777,23 @@ def scan(root: os.PathLike[str] | str, own_hosts: object = None) -> dict:
                     _record(findings, "img-src", "data:", rel)
                 if _DATA_FONT_RE.search(text):
                     _record(findings, "font-src", "data:", rel)
-            if suffix in (".html", ".htm", ".php", ".svg"):
+            if suffix == ".php":
+                # HTMLParser's PI tokenization (``<?php ... >`` ending at the
+                # first ``>``) swallows PHP-emitted tag openers and mis-reads
+                # script-block data as markup. PHP files use raw extraction
+                # for markup, style and script blocks instead, matching the
+                # shared contract in apache-mariadb.
+                _scan_raw_php_tags(text, rel, findings, own)
+                _scan_php_style_blocks(text, rel, findings, own)
+                _scan_php_scripts(text, rel, findings, own)
+                _scan_php_api_urls(text, rel, findings, own)
+            elif suffix in (".html", ".htm", ".svg"):
                 parser = _MarkupScanner(rel, findings, own)
                 try:
                     parser.feed(text)
                     parser.close()
                 except Exception:  # malformed markup: keep what was parsed
                     pass
-                if suffix == ".php":
-                    _scan_raw_php_tags(text, rel, findings, own)
-                    _scan_php_api_urls(text, rel, findings, own)
-                    _scan_php_inline_scripts(text, rel, findings)
-                    _scan_php_style_blocks(text, rel, findings, own)
             elif suffix == ".css":
                 _scan_css(text, rel, findings, own)
             elif suffix in (".js", ".mjs"):

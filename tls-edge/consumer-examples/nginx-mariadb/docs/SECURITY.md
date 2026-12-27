@@ -252,10 +252,13 @@ What relax changes vs strict:
   API-call and code-context scanning, including in PHP files; a `<style>` block
   inside a JS script body is likewise not markup (its URL literals follow the
   script-code asset-extension rule, so a `.css` literal adds the `style-src`
-  origin without `'unsafe-inline'`). PHP files
-  additionally undergo raw markup-tag scanning and API-call/raw inline JS
-  `<script>` and `<style>` block detection for tags, calls, inline scripts and
-  style blocks emitted by PHP code (outside non-JS data spans), so a
+  origin without `'unsafe-inline'`). PHP files are scanned by raw markup
+  extraction (all start tags, `<style>` blocks, JS `<script>` blocks and API
+  calls) over the whole file instead of `html.parser` (whose `<?php ... >`
+  processing-instruction tokenization ends at the first `>` and would swallow
+  PHP-emitted openers), excluding non-JS data spans and JS script bodies from
+  markup scanning; PHP-emitted non-script tags such as `embed`, `a`/`area`
+  `javascript:` links and `on*`/`style` attributes are detected too, and a
   PHP-emitted inline JS script or `<style>` block adds `'unsafe-inline'` in
   both scanners. `data:image/` and `data:font/` add `data:` to `img-src`/`font-src`;
   `.json` and tag-free `.txt`/`.xml` contribute no origins or `data:`. There is

@@ -1015,6 +1015,137 @@ def test_content_csp_style_blocks_inside_script_spans_contribute_nothing(tmp_pat
     assert "https://phpsty.example.test" in php_dirs["style-src"]
 
 
+def _scan_php_fixture(tmp_path, name, source):
+    root = tmp_path / name
+    root.mkdir()
+    (root / "index.php").write_text(source, encoding="utf-8")
+    return _csp_directives(content_csp.policy_from(content_csp.scan(root)))
+
+
+def test_content_csp_php_embedded_non_js_script_markup_contributes_nothing(tmp_path):
+    fixtures = {
+        "d1-double-single": (
+            "https://t1.example.test",
+            "<?php echo \"<script type='text/template'><img src='https://t1.example.test/x.png'></script>\"; ?>",
+        ),
+        "s1-single-double": (
+            "https://t1b.example.test",
+            "<?php echo '<script type=\"text/template\"><img src=\"https://t1b.example.test/x.png\"></script>'; ?>",
+        ),
+        "d2-double-single": (
+            "https://t2.example.test",
+            "<?php echo \"<script type='text/template'><style>@import url(https://t2.example.test/x.css);</style></script>\"; ?>",
+        ),
+        "s2-single-double": (
+            "https://t2b.example.test",
+            "<?php echo '<script type=\"text/template\"><style>@import url(https://t2b.example.test/x.css);</style></script>'; ?>",
+        ),
+        "d7-iframe": (
+            "https://t7.example.test",
+            "<?php echo \"<script type='text/template'><iframe src='https://t7.example.test/f'></iframe></script>\"; ?>",
+        ),
+        "d8-link": (
+            "https://t8.example.test",
+            "<?php echo \"<script type='text/template'><link rel='stylesheet' href='https://t8.example.test/s.css'></script>\"; ?>",
+        ),
+        "jp6-short-echo": (
+            "https://j6.example.test",
+            "<?= '<script type=\"text/template\"><style>@import url(https://j6.example.test/x.css);</style></script>' ?>",
+        ),
+        "e2-split-php": (
+            "https://e2.example.test",
+            "<?php echo '<script type=\"text/template\">'; ?><style>@import url(https://e2.example.test/x.css);</style><?php echo '</script>'; ?>",
+        ),
+        "jp9-unclosed-script": (
+            "https://j9.example.test",
+            "<?php echo \"<script type='text/template'><style>@import url(https://j9.example.test/x.css);</style>\"; ?>",
+        ),
+    }
+    for name, (origin, source) in fixtures.items():
+        directives = _scan_php_fixture(tmp_path, name, source)
+        policy_origins = " ".join(token for tokens in directives.values() for token in tokens)
+        assert origin not in policy_origins, name
+        assert origin not in directives.get("img-src", []), name
+        assert origin not in directives.get("style-src", []), name
+        assert origin not in directives.get("frame-src", []), name
+        assert "'unsafe-inline'" not in directives.get("script-src", []), name
+        assert "'unsafe-inline'" not in directives.get("style-src", []), name
+
+
+def test_content_csp_php_js_script_body_is_scanned_as_script_code(tmp_path):
+    js_style = _scan_php_fixture(
+        tmp_path,
+        "d3-js-style",
+        "<?php echo \"<script>var s='<style>@import url(https://t3.example.test/x.css);</style>';</script>\"; ?>",
+    )
+    assert "'unsafe-inline'" in js_style["script-src"]
+    assert "'unsafe-inline'" not in js_style.get("style-src", [])
+    assert "https://t3.example.test" in js_style["style-src"]
+
+    s3_style = _scan_php_fixture(
+        tmp_path,
+        "s3-js-style-single",
+        "<?php echo '<script>var s=\"<style>@import url(https://t3b.example.test/x.css);</style>\";</script>'; ?>",
+    )
+    assert "'unsafe-inline'" in s3_style["script-src"]
+    assert "'unsafe-inline'" not in s3_style.get("style-src", [])
+    assert "https://t3b.example.test" in s3_style["style-src"]
+
+    d4_js_literal = _scan_php_fixture(
+        tmp_path,
+        "d4-js-literal",
+        "<?php echo \"<script>var u='https://t4.example.test/app.js';</script>\"; ?>",
+    )
+    assert "'unsafe-inline'" in d4_js_literal["script-src"]
+    assert "https://t4.example.test" in d4_js_literal["script-src"]
+
+    s4_js_literal = _scan_php_fixture(
+        tmp_path,
+        "s4-js-literal",
+        "<?php echo '<script>var u=\"https://t4b.example.test/app.js\";</script>'; ?>",
+    )
+    assert "'unsafe-inline'" in s4_js_literal["script-src"]
+    assert "https://t4b.example.test" in s4_js_literal["script-src"]
+
+
+def test_content_csp_php_emitted_non_script_markup_parity(tmp_path):
+    javascript_link = _scan_php_fixture(
+        tmp_path,
+        "jp1-javascript-link",
+        "<?php echo '<a href=\"javascript:void(0)\">x</a>'; ?>",
+    )
+    assert "'unsafe-inline'" in javascript_link["script-src"]
+
+    area_link = _scan_php_fixture(
+        tmp_path,
+        "areajs-area-link",
+        "<?php echo '<area href=\"javascript:go()\">'; ?>",
+    )
+    assert "'unsafe-inline'" in area_link["script-src"]
+
+    embed = _scan_php_fixture(
+        tmp_path,
+        "emb-embed",
+        "<?php echo '<embed src=\"https://emb.example.test/x.swf\">'; ?>",
+    )
+    assert "https://emb.example.test" in embed["frame-src"]
+
+    style_attr = _scan_php_fixture(
+        tmp_path,
+        "styleattr-div-style",
+        "<?php echo '<div style=\"background:url(https://sa.example.test/i.png)\">x</div>'; ?>",
+    )
+    assert "'unsafe-inline'" in style_attr["style-src"]
+    assert "https://sa.example.test" in style_attr["img-src"]
+
+    on_attr = _scan_php_fixture(
+        tmp_path,
+        "onatt-div-onclick",
+        "<?php echo '<div onclick=\"go()\">x</div>'; ?>",
+    )
+    assert "'unsafe-inline'" in on_attr["script-src"]
+
+
 def test_content_csp_css_url_classification_matches_shared_contract(tmp_path):
     root = tmp_path / "css"
     root.mkdir()
