@@ -1093,8 +1093,10 @@ def test_docs_cover_import_and_derived_csp_and_no_old_origin():
     install = (PROJECT / "docs" / "INSTALL.md").read_text(encoding="utf-8")
     security = (PROJECT / "docs" / "SECURITY.md").read_text(encoding="utf-8")
     design = (PROJECT / "docs" / "DESIGN.md").read_text(encoding="utf-8")
+    flat_readme = re.sub(r"\s+", " ", readme)
     for needle in ("configure --import PATH", "strict generic default", "content_csp.py"):
-        assert needle in readme, needle
+        assert needle in flat_readme, needle
+    assert "## Generic content import: `configure --import PATH` and the derived CSP" in readme
     assert "scripts/httpdocs-relink" in readme
     assert "--import" in install
     assert "derived" in install.lower()
