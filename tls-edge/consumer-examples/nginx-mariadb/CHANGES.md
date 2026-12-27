@@ -6,6 +6,21 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: release history -->
 
+## [0.3.3] - 2026-12-27
+<!-- cmru: generated -->
+<!-- cmru: source-end=0b0e12965882ff67ddf05379899f729c71cc121a -->
+
+### Fixed
+- fix(tls-edge): close remaining scanner/import parity gaps found in self-review (c8698c53c)
+- fix(tls-edge): address DEC-033 review B1-B4 and hardening items (468b0b523)
+
+### Documentation
+- docs(test): tidy nginx test name and security wording (7038c226a)
+
+### Testing
+- test(nginx-mariadb): allow installer tooling host in docs domain oracle (c61b7bd24)
+
+
 ## [0.3.2] - 2026-12-27
 <!-- cmru: generated -->
 <!-- cmru: source-end=12f09d1341b77464db8bda51d53bb8452c147e74 -->
