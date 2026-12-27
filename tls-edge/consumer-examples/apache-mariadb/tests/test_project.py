@@ -1101,7 +1101,7 @@ def test_docs_cover_import_and_derived_csp_and_no_old_origin():
     assert "--import" in install
     assert "derived" in install.lower()
     assert "derived" in security.lower()
-    assert "object-src 'none'" in security
+    assert "object-src 'none'" in re.sub(r"\s+", " ", security)
     assert "configure" in design and "CSP" in design
     for path in (PROJECT / "README.md", *sorted((PROJECT / "docs").glob("*.md"))):
         body = path.read_text(encoding="utf-8")
