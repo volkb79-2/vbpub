@@ -160,9 +160,14 @@ sudo "$ROOT/bin/nginx-mariadb" configure --domain example.test --import imports/
 A path outside the CIU root (`stack/`) is refused. A zip with absolute or `..` members, symlinks or
 special files is refused; a single shared top-level directory is stripped; an empty import is
 refused. Importing **replaces** the webroot content in `stack/vol-web-html/` and normalises entries
-to `0644` files and `0755` directories so nginx (uid 101) and php (uid 82) can read them. The seed
-job still seeds the demo table but does not install the demo page. The imported source is recorded
-in `stack/.ciu/nginx-mariadb/run/import.env`.
+to `0644` files and `0755` directories so nginx (uid 101) and php (uid 82) can read them. The
+top-level `uploads/` directory is preserved: an existing `stack/vol-web-html/uploads/` keeps its
+group and `0775` write bit for php, and a newly imported `uploads/` becomes `0775`. The importer
+accepts an optional `--docker-gid GID` to set that directory's group to `DOCKER_GID` (best
+effort); `bootstrap.sh configure --import` passes the stack's gid when known
+(`ciu.instance.generated.toml`, the rendered global config, or the environment). The seed job
+still seeds the demo table but does not install the demo page. The imported source is recorded in
+`stack/.ciu/nginx-mariadb/run/import.env`.
 
 `configure` also derives the Content-Security-Policy from the webroot content with
 `stack/hooks/content_csp.py`, writing `stack/.ciu/nginx-mariadb/run/csp.env` (mode `0600`) and
@@ -197,7 +202,9 @@ and `up`/`configure` honour whichever profile is recorded; `status` prints it. R
 
 In the relax profile php writes uploads into the webroot, so the upload directory (for example
 `stack/vol-web-html/uploads/`) must be group-writable by `DOCKER_GID` (mode `0775`, owner
-`CONTAINER_UID:DOCKER_GID`); its content is operator data and never ships. No mail relay is
+`CONTAINER_UID:DOCKER_GID`); its content is operator data and never ships. `configure --import`
+preserves a pre-existing top-level `uploads/` directory's group and `0775` write bit, and passes
+the stack's `DOCKER_GID` to the importer's `--docker-gid` option when known. No mail relay is
 configured, so PHP `mail()` (e.g. `senden.php`) fails until an SMTP relay exists.
 
 The webroot is `stack/vol-web-html` (CIU's hostdir, owned by `CONTAINER_UID:DOCKER_GID`). The demo

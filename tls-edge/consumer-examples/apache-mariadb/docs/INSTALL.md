@@ -154,7 +154,12 @@ beside `bootstrap.sh`, because the host Docker daemon resolves the bind source o
 filesystem). The import **replaces** the webroot content, strips a single common top-level
 directory from a zip, refuses symlinks/absolute/`..`/backslash zip members, normalises modes to
 `0644` files and `0755` directories, records `run/import.env`, and makes the configure job skip the
-demo page (the demo table is still seeded). A second `--import` replaces the content again.
+demo page (the demo table is still seeded). The top-level `uploads/` directory is preserved: an
+existing `vol-web-html/uploads/` keeps its group and `0775` write bit for php, and a newly
+imported `uploads/` becomes `0775`. The importer accepts an optional `--docker-gid GID` to set
+that directory's group to `DOCKER_GID` (best effort); `bootstrap.sh configure --import` passes
+the stack's gid when known (`ciu.instance.generated.toml`, the rendered global config, or the
+environment). A second `--import` replaces the content again.
 
 The Content-Security-Policy is **derived at configure time** from the content in the webroot
 (imported or placed there before `configure`) by `stack/hooks/content_csp.py`, recorded in
@@ -176,7 +181,9 @@ Read [SECURITY.md](SECURITY.md) §6 for the consequences.
 The webroot is `stack/vol-web-html` (CIU's hostdir, owned by `CONTAINER_UID:DOCKER_GID`).
 `configure --import PATH` takes a folder or `.zip` under this CIU root, replaces the webroot
 content (a single common top-level zip directory is stripped; symlinks, absolute and traversing
-members are refused; modes become `0644`/`0755`), and derives the CSP from what it finds; the
+members are refused; modes become `0644`/`0755` except a preserved top-level `uploads/`, which
+keeps its group and `0775` write bit and takes `--docker-gid` when supplied), and derives the CSP
+from what it finds; the
 configured hosts are excluded (`--own-host HOST` repeatable). The demo page (`index.php` +
 `site-config.json`) is seeded by `configure` unless `--import` was used (then the demo page is
 skipped and imported content is kept); you can also put your own files there before `configure`
@@ -195,7 +202,9 @@ rows.
 
 The upload directory (for example `stack/vol-web-html/uploads/`) must be group-writable by
 `DOCKER_GID` (mode `0775`, owner `CONTAINER_UID:DOCKER_GID`) for php (uid 82 in `DOCKER_GID`) to
-write it; its content is operator data and never ships. No mail relay is configured, so PHP
+write it; its content is operator data and never ships. `configure --import` preserves a
+pre-existing top-level `uploads/` directory's group and `0775` write bit, and passes the stack's
+`DOCKER_GID` to the importer's `--docker-gid` option when known. No mail relay is configured, so PHP
 `mail()` (e.g. `senden.php`) fails until an SMTP relay exists.
 
 Files you place in `stack/vol-web-html/` must be readable by the Apache worker (uid 82) and by

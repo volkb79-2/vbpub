@@ -40,6 +40,20 @@ RUN_DIR=$NGINX_MARIADB_RUN_DIR
 say() { printf 'nginx-mariadb: %s\n' "$*"; }
 die() { printf 'nginx-mariadb: %s\n' "$*" >&2; exit 2; }
 
+resolve_docker_gid() {
+    local gid="${DOCKER_GID:-${CONTAINER_GID:-}}"
+    if [ -z "$gid" ] && [ -f "$HERE/ciu.instance.generated.toml" ]; then
+        gid=$(awk -F'"' '/^[[:space:]]*docker_gid[[:space:]]*=/ {print $2; exit}' "$HERE/ciu.instance.generated.toml")
+    fi
+    if [ -z "$gid" ] && [ -f "$HERE/ciu.global.toml" ]; then
+        gid=$(awk -F'"' '/^[[:space:]]*(DOCKER_GID|CONTAINER_GID)[[:space:]]*=/ {print $2; exit}' "$HERE/ciu.global.toml")
+    fi
+    case "$gid" in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+    printf '%s' "$gid"
+}
+
 usage_main() {
     cat <<'EOF'
 usage: bootstrap.sh <init|configure|configure-relax|up|status> [options]
@@ -93,7 +107,9 @@ not installed (the demo table is still seeded); the derived CSP is written to
 csp.env and exported to the relax template. Without --import the seed job
 installs the demo page as before and the CSP is re-derived from whatever content
 the webroot then holds. An empty webroot records no csp.env and the relax
-template falls back to its generic strict-equivalent default.
+template falls back to its generic strict-equivalent default. The import
+preserves a pre-existing top-level uploads/ directory and its 0775 write bit
+(the stack's DOCKER_GID is passed when known).
 EOF
 }
 
@@ -288,8 +304,8 @@ cmd_init() {
 }
 
 cmd_configure() {
-    local -a domains=()
-    local joined="" rendered canonical hosts init_status import_path=""
+    local -a domains=() gid_args=()
+    local joined="" rendered canonical hosts init_status import_path="" docker_gid
     while [ "$#" -gt 0 ]; do
         case $1 in
             --domain) [ "$#" -ge 2 ] || die "configure: --domain needs a hostname"; domains+=("$2"); shift 2 ;;
@@ -329,9 +345,14 @@ cmd_configure() {
             /*) ;;
             *) import_path="$HERE/$import_path" ;;
         esac
+        docker_gid=$(resolve_docker_gid)
+        if [ -n "$docker_gid" ]; then
+            gid_args=(--docker-gid "$docker_gid")
+        fi
         "$NGINX_MARIADB_PYTHON" "$HERE/hooks/import_content.py" \
             --project-root "$HERE" --import "$import_path" \
-            --webroot "$HERE/vol-web-html" --run-dir "$RUN_DIR" ||
+            --webroot "$HERE/vol-web-html" --run-dir "$RUN_DIR" \
+            "${gid_args[@]}" ||
             die "configure: could not import '$import_path' (it must be a folder or .zip inside this CIU root, for example $HERE/imports/)"
         export NGINX_MARIADB_IMPORTED=1
         derive_csp_env "$hosts"
