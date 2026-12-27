@@ -1286,6 +1286,8 @@ def test_bootstrap_wires_import_and_csp_and_configure_skips_demo_page():
         assert needle in configure_body, needle
     assert 'chmod 0750 "$RUN_DIR"' in bootstrap
     assert 'chmod 1777 "$RUN_DIR"' not in bootstrap
+    import_eq = configure_body.split("--import=*)", 1)[1].splitlines()[0]
+    assert '[ -n "${1#*=}" ]' in import_eq
     assert configure_body.index("derive_content_csp") < configure_body.index(
         "run_mode configure"
     )
@@ -1409,13 +1411,20 @@ def test_content_csp_shared_classification_contract(tmp_path):
     root = tmp_path / "shared"
     root.mkdir()
     (root / "ext.js").write_text(
-        'const preload = "//proto.example.test/a.js";\n', encoding="utf-8"
+        'const preload = "//proto.example.test/a.js";\n'
+        'const events = new EventSource("https://events.example.test/sse");\n'
+        '$.ajax("https://ajax.example.test/data");\n',
+        encoding="utf-8",
     )
     (root / "logo.svg").write_text(
         '<svg><image href="https://svg.example.test/pic.png"/></svg>', encoding="utf-8"
     )
     (root / "emit.php").write_text(
-        "<?php echo '<script src=\"https://cdn2.example.test/app.js\"></script>'; ?>\n",
+        "<?php\n"
+        '$ch = curl_init("https://curlap.example.test/api");\n'
+        'curl_setopt($ch, CURLOPT_URL, "https://curlop.example.test/v2");\n'
+        "echo '<script src=\"https://cdn2.example.test/app.js\"></script>';\n"
+        "?>\n",
         encoding="utf-8",
     )
     (root / "fonts.css").write_text(
@@ -1429,6 +1438,9 @@ def test_content_csp_shared_classification_contract(tmp_path):
 </picture>
 <link as="script" href="https://norel.example.test/app.js">
 <link rel="preload" as="script" href="https://preloads.example.test/app.js">
+<object data="https://object.example.test/doc.pdf"></object>
+<frame src="https://frametag.example.test/view">
+<meta property="og:image" content="https://ogmeta.example.test/pic.png">
 <a href="javascript:void(0)">x</a>
 """,
         encoding="utf-8",
@@ -1436,11 +1448,18 @@ def test_content_csp_shared_classification_contract(tmp_path):
     policy = content_csp.policy_from(content_csp.scan(root))
     directives = _parse_policy(policy)
     assert "https://proto.example.test" in directives["script-src"]
+    assert "https://events.example.test" in directives["connect-src"]
+    assert "https://ajax.example.test" in directives["connect-src"]
+    assert "https://curlap.example.test" in directives["connect-src"]
+    assert "https://curlop.example.test" in directives["connect-src"]
     assert "https://svg.example.test" in directives["img-src"]
+    assert "https://ogmeta.example.test" in directives["img-src"]
     assert "https://cdn2.example.test" in directives["script-src"]
     assert directives["font-src"] == ["'self'", "data:"]
     assert "https://srcimg.example.test" in directives["img-src"]
     assert "https://srcvid.example.test" in directives["media-src"]
+    assert "https://object.example.test" in directives["frame-src"]
+    assert "https://frametag.example.test" in directives["frame-src"]
     assert "https://norel.example.test" not in policy
     assert "https://preloads.example.test" in directives["script-src"]
     assert "'unsafe-inline'" in directives["script-src"]

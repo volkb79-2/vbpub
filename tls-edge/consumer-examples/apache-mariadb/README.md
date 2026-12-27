@@ -185,9 +185,9 @@ cp -r /path/to/httpdocs imports/httpdocs
   `style-src`; `<img src/srcset>`, CSS image `url()`, `<link rel=icon>`,
   `og:image`, video poster and SVG `<image href/xlink:href>` → `img-src`;
   `@font-face`/font URLs and preload `as=font` → `font-src`;
-  `<iframe>/<embed>/<object>` → `frame-src`; `<video>/<audio>/<track src>` and
+  `<iframe>/<embed>/<frame>/<object>` → `frame-src`; `<video>/<audio>/<track src>` and
   a non-image `<source src>` → `media-src`; `ws://`/`wss://` and
-  fetch/XHR/WebSocket/EventSource/sendBeacon/axios/`createClient(...)` (any
+  fetch/XHR/WebSocket/EventSource/sendBeacon/axios/ajax/`createClient(...)` (any
   quote form)/PHP cURL URLs → `connect-src`. `data:image/...` adds `data:` to
   `img-src`; `data:font/...` adds `data:` to `font-src`. Runtime-injected
   scripts and frames in script code are also recognised, with `'`, `"` or

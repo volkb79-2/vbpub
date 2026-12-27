@@ -290,7 +290,7 @@ cmd_configure() {
             --domain) [ "$#" -ge 2 ] || die "configure: --domain needs a hostname"; domains+=("$2"); shift 2 ;;
             --domain=*) domains+=("${1#*=}"); shift ;;
             --import) [ "$#" -ge 2 ] || die "configure: --import needs a content folder or .zip path"; [ -z "$import_path" ] || die "configure: only one --import may be given"; import_path=$2; shift 2 ;;
-            --import=*) [ -z "$import_path" ] || die "configure: only one --import may be given"; import_path=${1#*=}; shift ;;
+            --import=*) [ -z "$import_path" ] || die "configure: only one --import may be given"; [ -n "${1#*=}" ] || die "configure: --import needs a content folder or .zip path"; import_path=${1#*=}; shift ;;
             --help|-h) usage_configure; return 0 ;;
             *) die "configure: unknown argument '$1' (see 'bootstrap.sh configure --help')" ;;
         esac

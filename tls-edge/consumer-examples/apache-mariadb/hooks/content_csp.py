@@ -22,11 +22,11 @@ Scanning rules
   ``<meta property="og:image">``, ``<video poster>`` and SVG
   ``<image href/xlink:href>`` -> ``img-src``; ``@font-face`` URLs, font-file
   URLs and preload ``as=font`` -> ``font-src``; ``<iframe src>``,
-  ``<embed src>`` and ``<object data>`` -> ``frame-src``;
+  ``<embed src>``, ``<frame src>`` and ``<object data>`` -> ``frame-src``;
   ``<video/audio/track src>`` and ``<source src>`` when it is not an image
   -> ``media-src``; ``ws://`` / ``wss://`` literals and URLs found in fetch /
-  XHR / axios / WebSocket / EventSource / sendBeacon / ``createClient(...)``
-  (any quote form) / PHP cURL calls -> ``connect-src``.
+  XHR / axios / ajax / WebSocket / EventSource / sendBeacon /
+  ``createClient(...)`` (any quote form) / PHP cURL calls -> ``connect-src``.
 * Runtime-injected resources written in inline/script code are recognised:
   a URL literal assigned to ``src`` (``.src=``, ``setAttribute('src', ...)``
   or ``src:``) on an element created with ``createElement('script')`` or
@@ -138,6 +138,8 @@ _API_PATTERNS = (
     re.compile(r"\bnew\s+WebSocket\s*\(\s*[`'\"]([^`'\"\s]+)", re.I),
     re.compile(r"\.open\s*\(\s*['\"][A-Za-z]+['\"]\s*,\s*[`'\"]([^`'\"\s]+)", re.I),
     re.compile(r"\bsendBeacon\s*\(\s*[`'\"]([^`'\"\s]+)", re.I),
+    re.compile(r"\bnew\s+EventSource\s*\(\s*[`'\"]([^`'\"\s]+)", re.I),
+    re.compile(r"\.ajax\s*\(\s*[`'\"]([^`'\"\s]+)", re.I),
     re.compile(r"\bcurl_init\s*\(\s*['\"]([^'\"]+)", re.I),
     re.compile(r"\bCURLOPT_URL\s*(?:=>|,)\s*['\"]([^'\"]+)", re.I),
     re.compile(r"\bcurl_setopt\s*\([^;,\n]+,\s*CURLOPT_URL\s*,\s*['\"]([^'\"]+)", re.I),
@@ -458,7 +460,7 @@ def _scan_markup(text: str, rel: str, findings: Findings, own_hosts: set[str]) -
             if tag == "video":
                 for url in _urls_in_value(attrs.get("poster", "")):
                     findings.add("img-src", origin_of(url), rel, own_hosts)
-        elif tag in ("iframe", "embed"):
+        elif tag in ("iframe", "embed", "frame"):
             for url in _urls_in_value(attrs.get("src", "")):
                 findings.add("frame-src", origin_of(url), rel, own_hosts)
         elif tag == "object":

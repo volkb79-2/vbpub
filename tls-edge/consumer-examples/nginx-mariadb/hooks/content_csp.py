@@ -24,8 +24,9 @@ protocol-relative ``//host/...`` literal follows the same rule with an
 ``https`` origin. A ``javascript:`` link on ``<a>``/``<area>`` counts as
 inline script; SVG ``<image href>`` is ``img-src``; ``<source src>`` is
 ``img-src`` when it is an image (extension or ``type=image/...``) else
-``media-src``. ``.php`` markup is additionally scanned for raw asset tags so a
-tag emitted from PHP code still contributes its origin. ``data:image/...``
+``media-src``. ``.php`` text is additionally scanned for raw asset tags and for
+fetch/axios/WebSocket/ajax/cURL/``createClient(...)`` URL literals, so a tag or
+API call emitted from PHP code still contributes its origin. ``data:image/...``
 adds ``data:`` to ``img-src`` and ``data:font/...`` adds ``data:`` to
 ``font-src``.
 
@@ -83,13 +84,26 @@ _DATA_FONT_RE = re.compile(
     r"data:(?:font/|application/(?:x-)?font|application/vnd\.ms-fontobject)", re.IGNORECASE
 )
 _RAW_TAG_RE = re.compile(
-    r"<\s*(?P<tag>script|img|link|iframe|frame|source|video|audio|track|image|input)\b"
+    r"<\s*(?P<tag>script|img|link|iframe|frame|source|video|audio|track|image|input|object|meta)\b"
     r"(?P<attrs>[^<>]*?)(?P<slash>/?)>",
     re.IGNORECASE | re.DOTALL,
 )
 _RAW_ATTR_RE = re.compile(
     r"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'>]+))",
     re.DOTALL,
+)
+_PHP_API_PATTERNS = (
+    re.compile(r"\bfetch\s*\(\s*[`'\"]([^`'\"\s]+)", re.IGNORECASE),
+    re.compile(r"\baxios(?:\.[a-z]+)?\s*\(\s*[`'\"]([^`'\"\s]+)", re.IGNORECASE),
+    re.compile(r"\bnew\s+WebSocket\s*\(\s*[`'\"]([^`'\"\s]+)", re.IGNORECASE),
+    re.compile(r"\.open\s*\(\s*['\"][A-Za-z]+['\"]\s*,\s*[`'\"]([^`'\"\s]+)", re.IGNORECASE),
+    re.compile(r"\bnew\s+EventSource\s*\(\s*[`'\"]([^`'\"\s]+)", re.IGNORECASE),
+    re.compile(r"\.ajax\s*\(\s*[`'\"]([^`'\"\s]+)", re.IGNORECASE),
+    re.compile(r"\bsendBeacon\s*\(\s*[`'\"]([^`'\"\s]+)", re.IGNORECASE),
+    re.compile(r"\bcreateClient\s*\(\s*[`'\"]([^`'\"\s]+)", re.IGNORECASE),
+    re.compile(r"\bcurl_init\s*\(\s*['\"]([^'\"]+)", re.IGNORECASE),
+    re.compile(r"\bCURLOPT_URL\s*(?:=>|,)\s*['\"]([^'\"]+)", re.IGNORECASE),
+    re.compile(r"\bcurl_setopt\s*\([^;,\n]+,\s*CURLOPT_URL\s*,\s*['\"]([^'\"]+)", re.IGNORECASE),
 )
 _CREATE_ELEMENT_RE = re.compile(
     r"createElement\s*\(\s*['\"`](?P<tag>script|iframe|frame)['\"`]\s*\)", re.IGNORECASE
@@ -418,6 +432,13 @@ class _MarkupScanner(html.parser.HTMLParser):
         elif tag == "embed":
             if attrs.get("src"):
                 self._url("frame-src", attrs["src"])
+        elif tag == "object":
+            if attrs.get("data"):
+                self._url("frame-src", attrs["data"])
+        elif tag == "meta":
+            key = (attrs.get("property", "") or attrs.get("name", "")).lower()
+            if key in ("og:image", "og:image:url", "twitter:image"):
+                self._url("img-src", attrs.get("content", ""))
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
@@ -475,6 +496,13 @@ def _scan_raw_php_tags(text: str, rel: str, findings: dict, own_hosts: set[str])
                 value = attr.group(4) or ""
             attrs[name] = value
         helper._handle_attrs(match.group("tag").lower(), attrs)
+
+
+def _scan_php_api_urls(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
+    """Classify fetch/axios/WebSocket/ajax/cURL/createClient URLs in PHP code."""
+    for entry in _PHP_API_PATTERNS:
+        for match in entry.finditer(text):
+            _record_origin(findings, "connect-src", match.group(1), rel, own_hosts)
 
 
 def _trim_url(url: str) -> str:
@@ -636,6 +664,7 @@ def scan(root: os.PathLike[str] | str, own_hosts: object = None) -> dict:
                     pass
                 if suffix == ".php":
                     _scan_raw_php_tags(text, rel, findings, own)
+                    _scan_php_api_urls(text, rel, findings, own)
             elif suffix == ".css":
                 _scan_css(text, rel, findings, own)
             elif suffix in (".js", ".mjs"):

@@ -219,11 +219,12 @@ What relax changes vs strict:
 - **Derived CSP scanner: shared classification contract** (the same rules as
   `apache-mariadb`, with a shared fixture in both test suites): resource
   attributes map to directives (`<script src>`, `<link rel=stylesheet>`,
-  `<iframe>/<embed>/<object>`, `<img>/<video>/<audio>/<track>`, SVG
+  `<iframe>/<embed>/<frame>/<object>`, `<img>/<video>/<audio>/<track>`, `<meta property=og:image>`,
+  SVG
   `<image href>`, `<source src>` as `img-src` when image by extension or
   `type=image/...` else `media-src`); `<link as=...>` is honoured only with
   `rel=preload` (`modulepreload` for scripts); `ws://`/`wss://`, fetch/XHR/
-  WebSocket/EventSource/sendBeacon/axios/PHP cURL and `createClient(...)`
+  WebSocket/EventSource/sendBeacon/axios/ajax/PHP cURL and `createClient(...)`
   first arguments are `connect-src`; a plain URL literal in script code
   (inline or external, protocol-relative `//host` included) is classified only
   by asset extension (`.js`/`.mjs`, `.css`, image, font, media) and a bare URL
