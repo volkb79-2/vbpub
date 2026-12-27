@@ -149,17 +149,19 @@ last configure receipt is not `ok`. A configured domain set **replaces** the sta
 hostname.
 
 `configure --domain HOST [...] --import PATH` imports a content folder or a `.zip` into the
-webroot: `PATH` must live inside this CIU root (for example under the ignored `imports/` directory
-beside `bootstrap.sh`, because the host Docker daemon resolves the bind source on the host
-filesystem). The import **replaces** the webroot content, strips a single common top-level
-directory from a zip, refuses symlinks/absolute/`..`/backslash zip members, normalises modes to
-`0644` files and `0755` directories, records `run/import.env`, and makes the configure job skip the
-demo page (the demo table is still seeded). The top-level `uploads/` directory is preserved: an
-existing `vol-web-html/uploads/` keeps its group and `0775` write bit for php, and a newly
-imported `uploads/` becomes `0775`. The importer accepts an optional `--docker-gid GID` to set
+webroot: `PATH` must live strictly inside this CIU root (for example under the ignored `imports/`
+directory beside `bootstrap.sh`; the root itself and outside paths are refused, because the host
+Docker daemon resolves the bind source on the host filesystem). The import **replaces** the
+webroot content, strips a single common top-level directory from a zip, refuses
+symlinks/absolute/`..`/backslash/duplicate/special-file/conflicting zip members, normalises modes
+to `0644` files and `0755` directories, records `run/import.env`, and makes the configure job skip
+the demo page (the demo table is still seeded). The top-level `uploads/` directory itself is
+preserved in place (its inode, group and `0775` write bit for php) while existing files inside
+`uploads/` are removed by the replacement; a newly imported `uploads/` becomes `0775`. The importer accepts an optional `--docker-gid GID` to set
 that directory's group to `DOCKER_GID` (best effort); `bootstrap.sh configure --import` passes
 the stack's gid when known (`ciu.instance.generated.toml`, the rendered global config, or the
-environment). A second `--import` replaces the content again.
+environment). Give `--import` at most once per invocation; a later `configure` invocation replaces
+the content again.
 
 The Content-Security-Policy is **derived at configure time** from the content in the webroot
 (imported or placed there before `configure`) by `stack/hooks/content_csp.py`, recorded in
@@ -203,8 +205,9 @@ rows.
 The upload directory (for example `stack/vol-web-html/uploads/`) must be group-writable by
 `DOCKER_GID` (mode `0775`, owner `CONTAINER_UID:DOCKER_GID`) for php (uid 82 in `DOCKER_GID`) to
 write it; its content is operator data and never ships. `configure --import` preserves a
-pre-existing top-level `uploads/` directory's group and `0775` write bit, and passes the stack's
-`DOCKER_GID` to the importer's `--docker-gid` option when known. No mail relay is configured, so PHP
+pre-existing top-level `uploads/` directory itself (its inode, group and `0775` write bit) while
+removing existing files inside it, and passes the stack's `DOCKER_GID` to the importer's
+`--docker-gid` option when known. No mail relay is configured, so PHP
 `mail()` (e.g. `senden.php`) fails until an SMTP relay exists.
 
 Files you place in `stack/vol-web-html/` must be readable by the Apache worker (uid 82) and by

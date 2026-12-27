@@ -257,6 +257,21 @@ def _extract_zip(archive: Path, staged: Path) -> int:
     try:
         with zipfile.ZipFile(archive) as zf:
             entries = _zip_entries(zf)
+            by_path: dict[tuple[str, ...], bool] = {}
+            for info, parts, is_dir in entries:
+                key = tuple(parts)
+                prior = by_path.get(key)
+                if prior is not None:
+                    if prior != is_dir:
+                        raise ValueError(f"refusing conflicting zip member: {info.filename!r}")
+                    if not is_dir:
+                        raise ValueError(f"refusing duplicate zip member: {info.filename!r}")
+                else:
+                    by_path[key] = is_dir
+            for info, parts, is_dir in entries:
+                for cut in range(1, len(parts)):
+                    if by_path.get(tuple(parts[:cut])) is False:
+                        raise ValueError(f"refusing conflicting zip member: {info.filename!r}")
             files = 0
             for info, parts, is_dir in entries:
                 target = staged.joinpath(*parts)
@@ -271,7 +286,7 @@ def _extract_zip(archive: Path, staged: Path) -> int:
                 with zf.open(info) as source, open(target, "wb") as destination:
                     shutil.copyfileobj(source, destination)
                 files += 1
-    except zipfile.BadZipFile as exc:
+    except (zipfile.BadZipFile, RuntimeError) as exc:
         raise ValueError(f"not a readable zip archive: {archive}") from exc
     if files == 0:
         raise ValueError("refusing empty import (zip has no files)")

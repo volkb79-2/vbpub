@@ -185,8 +185,11 @@ Apache `.htaccess` SPA site needs:
 - **Content-derived CSP**: no CSP origin is committed to the template. At
   `configure` time `hooks/content_csp.py` scans the webroot content (imported
   or placed there) and derives the policy recorded in
-  `.ciu/apache-mariadb/run/csp.env`; `bootstrap.sh` validates it (no `"`,
-  CR/LF, backslash or `$`) and exports `APACHE_MARIADB_CSP` for every render.
+  `.ciu/apache-mariadb/run/csp.env` in the operator-owned run directory
+  (`0750`, with a `0700` parent, so another local user cannot plant the trusted
+  render inputs `csp.env`/`import.env`/`domains.env`); `bootstrap.sh` validates
+  it (no `"`, CR/LF, backslash, `$`, Jinja delimiters `{{`/`{%`/`{#` or
+  control characters) and exports `APACHE_MARIADB_CSP` for every render.
   The policy always starts with `default-src 'self'` and always ends with
   `form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src
   'none'`; directives with no sources beyond `'self'` are omitted. The site's
@@ -196,28 +199,56 @@ Apache `.htaccess` SPA site needs:
   attributes; `data:` is added to `img-src` only for `data:image/` occurrences
   and to `font-src` only for data fonts. Runtime-injected script and frame URLs
   in script code (including backtick template-literal quoting) are classified
-  into `script-src`/`frame-src`, and plain-text content (`.json`, and
-  `.txt`/`.xml` without an actual asset tag) contributes no origins. With no
-  content and no recorded `csp.env`, the template renders the strict generic
-  default:
+  into `script-src`/`frame-src`; non-JavaScript `<script type>` data blocks
+  contribute no origins; a plain URL literal in script code is classified by
+  asset extension; `createClient(...)` first arguments are `connect-src`; and
+  plain-text content (`.json`, and `.txt`/`.xml` without an actual asset tag)
+  contributes no origins. With no content and no recorded `csp.env`, the
+  template renders the strict generic default:
   `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;
-  form-action 'self'; frame-ancestors 'none'; base-uri 'none'`. The trust
+  form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src
+  'none'` (the same fixed tail as every derived policy). The trust
   boundary is unchanged: the scanner reads host-side content the operator
   already controls and never expands what the container may reach.
 - **generic content import**: `bootstrap.sh configure --import PATH` stages a
-  content folder or `.zip` from inside the CIU root into `vol-web-html/`,
-  replacing its content and normalising modes to `0644`/`0755`, except the
-  top-level `uploads/` directory. A pre-existing `uploads/` is preserved in
-  place with its group and `0775` write bit so php can write it; a newly
-  imported `uploads/` is `0775`. The importer's optional `--docker-gid GID`
-  sets that directory's group to `DOCKER_GID` (best effort), and `bootstrap.sh
-  configure --import` passes the stack's gid when known.
+  content folder or `.zip` from strictly inside the CIU root (the root itself
+  and paths outside it are refused) into `vol-web-html/`, replacing its
+  content and normalising modes to `0644`/`0755`, except the top-level
+  `uploads/` directory. Zip members are refused when absolute, traversing,
+  backslashed, symlinked, special-file, duplicate (including after the shared
+  top-level directory is stripped) or conflicting file-vs-directory; staging is
+  refused when its parent would be inside the source tree. A pre-existing
+  `uploads/` directory itself is preserved in place (its inode, group and
+  `0775` write bit so php can write it) while existing files inside it are
+  removed by the replacement; a newly imported `uploads/` is `0775`. The
+  importer's optional `--docker-gid GID` sets that directory's group to
+  `DOCKER_GID` (best effort), and `bootstrap.sh configure --import` passes the
+  stack's gid when known.
 - **php egress**: `php` joins an `egress` Docker bridge network (`driver:
   bridge`, no `internal: true`) so PHP can call external APIs. `db` stays on the
   internal `private` network only and `web` keeps only its `private` (+
   `ingress_public` when `normal`) membership. No host port is published.
 - **php writable webroot**: `php` mounts `/var/www/html` read-write so
   `uploads/` can be written; `web`'s mount stays `:ro`.
+- **Derived CSP scanner: shared classification contract** (the same rules as
+  `nginx-mariadb`, with a shared fixture in both test suites): resource
+  attributes map to directives (`<script src>`, `<link rel=stylesheet>`,
+  `<iframe>/<embed>/<object>`, `<img>/<video>/<audio>/<track>`, SVG
+  `<image href>`, `<source src>` as `img-src` when image by extension or
+  `type=image/...` else `media-src`); `<link as=...>` is honoured only with
+  `rel=preload` (`modulepreload` for scripts); `ws://`/`wss://`, fetch/XHR/
+  WebSocket/EventSource/sendBeacon/axios/PHP cURL and `createClient(...)`
+  first arguments are `connect-src`; a plain URL literal in script code
+  (inline or external, protocol-relative `//host` included) is classified only
+  by asset extension (`.js`/`.mjs`, `.css`, image, font, media) and a bare URL
+  gets no directive; non-JavaScript `<script type>` blocks are data and
+  contribute no `'unsafe-inline'` or origins; `javascript:` links on
+  `<a>`/`<area>` add `script-src 'unsafe-inline'`; `data:image/` and
+  `data:font/` add `data:` to `img-src`/`font-src`; PHP files also undergo raw
+  markup-tag scanning for tags emitted by PHP code; `.json` and tag-free
+  `.txt`/`.xml` contribute no origins or `data:`. There is no third-party host
+  or loader-path allowlist in either scanner; both are generic and differ only
+  in parser implementation.
 - **php image**: `php/Dockerfile` adds `gd` (freetype/jpeg/webp), `exif`, `intl`
   and copies `php/zz-site.ini` (`display_errors = Off`, `error_reporting = E_ALL
   & ~E_DEPRECATED`, `log_errors = On`, `error_log = /proc/self/fd/2`,

@@ -16,9 +16,18 @@ resources are classified: a ``src`` assignment on an element created with
 or backtick template-literal quoting), is ``script-src`` / ``frame-src``.
 Only JavaScript ``<script>`` blocks (no type, ``module``, or a
 ``javascript``/``ecmascript`` MIME type) are scanned as code. A plain URL
-literal in script code gets no directive by default; it is classified only by
-``ws://``/``wss://``, runtime-injection or import/connection context, a
-connect-only API host suffix, or an asset extension.
+literal in script code (inline or external) gets no directive by default; it
+is classified only by ``ws://``/``wss://``, runtime-injection or
+import/connection context, a ``createClient(...)`` first-argument call, or an
+asset extension (``.js``/``.mjs``, ``.css``, image, font, media). A
+protocol-relative ``//host/...`` literal follows the same rule with an
+``https`` origin. A ``javascript:`` link on ``<a>``/``<area>`` counts as
+inline script; SVG ``<image href>`` is ``img-src``; ``<source src>`` is
+``img-src`` when it is an image (extension or ``type=image/...``) else
+``media-src``. ``.php`` markup is additionally scanned for raw asset tags so a
+tag emitted from PHP code still contributes its origin. ``data:image/...``
+adds ``data:`` to ``img-src`` and ``data:font/...`` adds ``data:`` to
+``font-src``.
 
 Stdlib only, pure Python. Importable API:
 
@@ -65,11 +74,23 @@ GENERIC_DEFAULT_CSP = (
 )
 
 _FONT_EXT = (".woff2", ".woff", ".ttf", ".otf", ".eot")
-_CONNECT_API_SUFFIXES = (".".join(("supabase", "co")),)
 _IMAGE_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".bmp", ".avif")
 _MEDIA_EXT = (".mp4", ".webm", ".ogg", ".mp3", ".wav", ".m4a", ".m3u8", ".mov", ".oga")
-_SCHEME_URL_RE = re.compile(r"(?:https?|wss?)://[^\s\"'<>`\)\]\\]+", re.IGNORECASE)
+_SCHEME_URL_RE = re.compile(r"(?:(?:https?|wss?):)?//[^\s\"'<>`\)\]\\]+", re.IGNORECASE)
 _ASSET_TAG_RE = re.compile(r"<\s*(?:script|link|img)\b", re.IGNORECASE)
+_DATA_IMAGE_RE = re.compile(r"data:image/[a-z0-9.+-]+", re.IGNORECASE)
+_DATA_FONT_RE = re.compile(
+    r"data:(?:font/|application/(?:x-)?font|application/vnd\.ms-fontobject)", re.IGNORECASE
+)
+_RAW_TAG_RE = re.compile(
+    r"<\s*(?P<tag>script|img|link|iframe|frame|source|video|audio|track|image|input)\b"
+    r"(?P<attrs>[^<>]*?)(?P<slash>/?)>",
+    re.IGNORECASE | re.DOTALL,
+)
+_RAW_ATTR_RE = re.compile(
+    r"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'>]+))",
+    re.DOTALL,
+)
 _CREATE_ELEMENT_RE = re.compile(
     r"createElement\s*\(\s*['\"`](?P<tag>script|iframe|frame)['\"`]\s*\)", re.IGNORECASE
 )
@@ -320,7 +341,7 @@ class _MarkupScanner(html.parser.HTMLParser):
         as_value = attrs.get("as", "").lower()
         if "stylesheet" in rel_tokens:
             self._url("style-src", href)
-        elif rel_tokens & {"icon", "apple-touch-icon", "shortcut"}:
+        elif rel_tokens & {"icon", "apple-touch-icon", "shortcut", "mask-icon"}:
             self._url("img-src", href)
         elif "modulepreload" in rel_tokens:
             self._url("script-src", href)
@@ -435,6 +456,27 @@ class _MarkupScanner(html.parser.HTMLParser):
             self._style_buf.append(data)
 
 
+def _scan_raw_php_tags(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
+    """Scan asset tags in PHP text that the HTML parser swallowed.
+
+    A PHP ``echo '<script src=...>'`` tag can be hidden inside ``<?php ... ?>``
+    where HTMLParser treats it as part of a declaration; raw tag extraction
+    ensures PHP-emitted asset tags still contribute their origins.
+    """
+    helper = _MarkupScanner(rel, findings, own_hosts)
+    for match in _RAW_TAG_RE.finditer(text):
+        attrs: dict[str, str] = {}
+        for attr in _RAW_ATTR_RE.finditer(match.group("attrs")):
+            name = attr.group(1).lower()
+            value = attr.group(2)
+            if value is None:
+                value = attr.group(3)
+            if value is None:
+                value = attr.group(4) or ""
+            attrs[name] = value
+        helper._handle_attrs(match.group("tag").lower(), attrs)
+
+
 def _trim_url(url: str) -> str:
     return url.rstrip(".,;:")
 
@@ -450,20 +492,6 @@ def _is_js_script_type(raw_type: str) -> bool:
     if not value or value == "module":
         return True
     return value.endswith(("javascript", "ecmascript"))
-
-
-def _host_matches_connect_api(url: str) -> bool:
-    """True when a URL's host is a connect-only API host suffix."""
-    try:
-        host = (urlsplit(url).hostname or "").lower().rstrip(".")
-    except ValueError:
-        return False
-    if not host:
-        return False
-    return any(
-        host == suffix or host.endswith("." + suffix)
-        for suffix in _CONNECT_API_SUFFIXES
-    )
 
 
 def _scan_js(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
@@ -485,7 +513,7 @@ def _scan_js(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
             before[-80:],
         ):
             directive = "connect-src"
-        elif _host_matches_connect_api(url):
+        elif re.search(r"createclient\s*\(\s*['\"`]?$", before):
             directive = "connect-src"
         else:
             directive = _classify_by_extension(url)
@@ -592,6 +620,13 @@ def scan(root: os.PathLike[str] | str, own_hosts: object = None) -> dict:
                 continue
             text = data.decode("utf-8", errors="ignore")
             findings["files_scanned"] += 1
+            if suffix != ".json" and (
+                suffix not in (".xml", ".txt") or _ASSET_TAG_RE.search(text)
+            ):
+                if _DATA_IMAGE_RE.search(text):
+                    _record(findings, "img-src", "data:", rel)
+                if _DATA_FONT_RE.search(text):
+                    _record(findings, "font-src", "data:", rel)
             if suffix in (".html", ".htm", ".php", ".svg"):
                 parser = _MarkupScanner(rel, findings, own)
                 try:
@@ -599,6 +634,8 @@ def scan(root: os.PathLike[str] | str, own_hosts: object = None) -> dict:
                     parser.close()
                 except Exception:  # malformed markup: keep what was parsed
                     pass
+                if suffix == ".php":
+                    _scan_raw_php_tags(text, rel, findings, own)
             elif suffix == ".css":
                 _scan_css(text, rel, findings, own)
             elif suffix in (".js", ".mjs"):

@@ -186,7 +186,8 @@ and `up`). The scanner classifies only origins it actually finds by context
 site's configured own hosts, and keeps a fixed tail: `default-src 'self'`
 first and `form-action 'self'; frame-ancestors 'none'; base-uri 'none';
 object-src 'none'` last. With no content and no recorded `csp.env` the template
-renders the strict generic default. The derivation is host-side because the
+renders the strict generic default, which carries the same fixed tail
+including `object-src 'none'`. The derivation is host-side because the
 scanner only needs read access to the webroot and must not run as a container
 privilege; the trust boundary (who may write the webroot) does not change.
 

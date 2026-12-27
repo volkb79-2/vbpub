@@ -10,11 +10,16 @@ tested offline without Docker.
 
 Safety rules:
 
-* The source must live inside the CIU root (``--root``): the host Docker daemon
-  resolves the webroot bind source on the host filesystem, so a path elsewhere
-  cannot be mounted. A symlink source, or any symlink inside a folder import,
-  is refused. Symlinks in a zip are refused. Zip members that are absolute,
-  carry ``..`` traversal components, or use a backslash are refused.
+* The source must live strictly inside the CIU root (``--root``, not the root
+  itself): the host Docker daemon resolves the webroot bind source on the host
+  filesystem, so a path elsewhere cannot be mounted. Staging is created beside
+  the webroot and must be outside the source tree, so a source that is an
+  ancestor of the staging parent is refused. A symlink source, or any symlink
+  inside a folder import, is refused. Symlinks in a zip are refused. Zip
+  members that are absolute, carry ``..`` traversal components, use a
+  backslash, duplicate another member (including after a shared top-level
+  directory is stripped), conflict as a file and a directory, or carry a
+  special file type (not regular file or directory) are refused.
 * A zip (or folder) whose every member shares one single top-level directory
   has that directory stripped, so a typical exported archive lands its files
   directly in the webroot. An empty folder/zip is refused.
@@ -129,6 +134,11 @@ def _check_inside(source: Path, allowed_root: Path | None) -> None:
         raise ValueError(
             f"source {str(source)!r} is outside the CIU root {str(root)!r}"
         ) from exc
+    if resolved == root:
+        raise ValueError(
+            f"source {str(source)!r} is the CIU root itself; import content must "
+            f"live strictly inside it (for example under imports/)"
+        )
 
 
 def validate_source(source: os.PathLike[str] | str, allowed_root: os.PathLike[str] | str | None = None) -> str:
@@ -171,58 +181,74 @@ def _safe_zip_name(raw: str) -> PurePosixPath:
     return pure
 
 
-def _strip_top_dir(names: list[PurePosixPath]) -> list[PurePosixPath]:
-    """Strip one shared top-level directory from every member, else unchanged."""
-    firsts = {name.parts[0] for name in names}
-    if len(firsts) != 1:
-        return names
-    top = next(iter(firsts))
-    if all(len(name.parts) == 1 for name in names):
-        # Every member is the top entry itself (a single file or empty dirs):
-        # nothing to strip into the webroot.
-        return names
-    return [PurePosixPath(*name.parts[1:]) if len(name.parts) > 1 else name for name in names]
-
-
 def _stage_zip(source: Path, staging: Path) -> int:
-    with zipfile.ZipFile(source) as archive:
-        infos = archive.infolist()
-        file_infos: list[tuple[PurePosixPath, zipfile.ZipInfo]] = []
-        dir_paths: list[PurePosixPath] = []
-        all_names: list[PurePosixPath] = []
-        for info in infos:
-            pure = _safe_zip_name(info.filename)
-            mode = info.external_attr >> 16
-            if stat.S_ISLNK(mode):
-                raise ValueError(f"refusing symlink zip member: {info.filename!r}")
-            all_names.append(pure)
-            if info.is_dir():
-                dir_paths.append(pure)
-                continue
-            file_infos.append((pure, info))
-        if not file_infos:
-            raise ValueError(f"source zip {str(source)!r} is empty")
-        all_stripped = _strip_top_dir(all_names)
-        stripped_names = {orig: new for orig, new in zip(all_names, all_stripped)}
-        stripped_top = all_names[0].parts[0] if all_stripped != all_names else None
-        for pure in dir_paths:
-            if stripped_top is not None and pure.parts == (stripped_top,):
-                continue
-            dest_rel = stripped_names[pure]
-            staging.joinpath(*dest_rel.parts).mkdir(parents=True, exist_ok=True)
-        staged_paths: list[PurePosixPath] = []
-        for pure, info in file_infos:
-            dest_rel = stripped_names[pure]
-            staged_paths.append(dest_rel)
-            target = staging.joinpath(*dest_rel.parts)
-            try:
-                target.relative_to(staging)
-            except ValueError as exc:
-                raise ValueError(f"refusing escaping zip member: {info.filename!r}") from exc
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with archive.open(info) as reader, open(target, "wb") as writer:
-                shutil.copyfileobj(reader, writer)
-            os.chmod(target, FILE_MODE)
+    try:
+        with zipfile.ZipFile(source) as archive:
+            infos = archive.infolist()
+            if not infos:
+                raise ValueError(f"source zip {str(source)!r} is empty")
+            parsed: list[tuple[zipfile.ZipInfo, tuple[str, ...], bool]] = []
+            for info in infos:
+                pure = _safe_zip_name(info.filename)
+                file_type = stat.S_IFMT(info.external_attr >> 16)
+                is_dir = info.is_dir() or file_type == stat.S_IFDIR
+                if file_type:
+                    if file_type == stat.S_IFLNK:
+                        raise ValueError(f"refusing symlink zip member: {info.filename!r}")
+                    if file_type not in (stat.S_IFREG, stat.S_IFDIR):
+                        raise ValueError(f"refusing special zip member: {info.filename!r}")
+                parsed.append((info, tuple(pure.parts), bool(is_dir)))
+            file_parts = [parts for _, parts, is_dir in parsed if not is_dir]
+            if not file_parts:
+                raise ValueError(f"source zip {str(source)!r} is empty")
+            firsts = {parts[0] for parts in file_parts}
+            shared_top = (
+                next(iter(firsts))
+                if len(firsts) == 1 and all(len(parts) > 1 for parts in file_parts)
+                else None
+            )
+            entries: list[tuple[zipfile.ZipInfo, tuple[str, ...], bool]] = []
+            for info, parts, is_dir in parsed:
+                if shared_top is not None and parts and parts[0] == shared_top:
+                    parts = parts[1:]
+                if not parts:
+                    continue
+                entries.append((info, parts, is_dir))
+            by_path: dict[tuple[str, ...], bool] = {}
+            for info, parts, is_dir in entries:
+                prior = by_path.get(parts)
+                if prior is not None:
+                    if prior != is_dir:
+                        raise ValueError(f"refusing conflicting zip member: {info.filename!r}")
+                    if not is_dir:
+                        raise ValueError(f"refusing duplicate zip member: {info.filename!r}")
+                else:
+                    by_path[parts] = is_dir
+            for info, parts, is_dir in entries:
+                for cut in range(1, len(parts)):
+                    if by_path.get(parts[:cut]) is False:
+                        raise ValueError(f"refusing conflicting zip member: {info.filename!r}")
+            staged_paths: list[tuple[str, ...]] = []
+            for info, parts, is_dir in entries:
+                target = staging.joinpath(*parts)
+                try:
+                    target.relative_to(staging)
+                except ValueError as exc:
+                    raise ValueError(f"refusing escaping zip member: {info.filename!r}") from exc
+                if is_dir:
+                    if target.exists() and not target.is_dir():
+                        raise ValueError(f"refusing conflicting zip member: {info.filename!r}")
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                if target.exists():
+                    raise ValueError(f"refusing duplicate zip member: {info.filename!r}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(info) as reader, open(target, "wb") as writer:
+                    shutil.copyfileobj(reader, writer)
+                os.chmod(target, FILE_MODE)
+                staged_paths.append(parts)
+    except (zipfile.BadZipFile, RuntimeError) as exc:
+        raise ValueError(f"not a readable zip archive: {source}: {exc}") from exc
     for dirpath, dirnames, _ in os.walk(staging):
         for name in dirnames:
             os.chmod(Path(dirpath) / name, DIR_MODE)
@@ -321,8 +347,27 @@ def stage(
     detected = kind or validate_source(src, allowed_root)
     if not staging_parent.exists() or not staging_parent.is_dir():
         raise ValueError(f"staging parent {str(staging_parent)!r} is not a directory")
+    src_real = src.resolve()
+    parent_real = staging_parent.resolve()
+    try:
+        parent_real.relative_to(src_real)
+    except ValueError:
+        pass
+    else:
+        raise ValueError(
+            f"staging parent {str(staging_parent)!r} must be outside the source tree "
+            f"{str(src_real)!r}"
+        )
     staging = Path(tempfile.mkdtemp(prefix=".import-", dir=str(staging_parent)))
     try:
+        try:
+            staging.resolve().relative_to(src_real)
+        except ValueError:
+            pass
+        else:
+            raise ValueError(
+                f"staging {str(staging)!r} must be outside the source tree {str(src_real)!r}"
+            )
         if detected == "dir":
             entries = _stage_dir(src, staging)
         else:
@@ -337,6 +382,7 @@ def stage(
 def write_import_env(run_dir: os.PathLike[str] | str, source: Path, kind: str, entries: int) -> Path:
     """Record ``import.env`` (mode 0600) under ``run_dir`` and return its path."""
     target = Path(run_dir) / "import.env"
+    target.parent.mkdir(parents=True, exist_ok=True)
     stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     data = (
         f"SOURCED_FROM={source.name}\n"
