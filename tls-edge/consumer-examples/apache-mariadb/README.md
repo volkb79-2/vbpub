@@ -220,7 +220,14 @@ cp -r /path/to/httpdocs imports/httpdocs
   `<style>` block adds `'unsafe-inline'`. Each `<link>`
   uses `as=` only when `rel` includes `preload` (or `modulepreload` for
   scripts). PHP files are scanned for raw asset tags too, so a tag emitted
-  from PHP code still contributes its origin. Plain text is not swept: `.json`
+  from PHP code still contributes its origin. Markup tokenization is quote-,
+  comment- and CDATA-aware in both markup and PHP: comments, CDATA and
+  declarations contribute nothing; a `>` or `<script>`/`<style>` literal
+  inside a quoted attribute value is not a tag or block; unclosed
+  `<script>`/`<style>` blocks run to EOF and are classified when non-empty; a
+  `src` attribute present with any value (including valueless `src`) suppresses
+  the fallback body's `'unsafe-inline'`; and CSS quoted URLs may contain `)`.
+  Plain text is not swept: `.json`
   contributes no origins, and `.txt`/`.xml` contribute none unless they contain
   an actual `<script>`, `<link>` or `<img>` tag (which is scanned as markup),
   so license text and sitemap `<loc>` URLs enter no directive.

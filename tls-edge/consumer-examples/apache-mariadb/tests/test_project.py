@@ -122,6 +122,19 @@ def _literal_secret_lines(text: str) -> list[int]:
     return findings
 
 
+def _domain_findings(text: str) -> list[str]:
+    found: list[str] = []
+    for match in _DOMAIN_LITERAL.finditer(text):
+        token = match.group(0).rstrip(".")
+        bare = _bare_domain_token(token)
+        if bare.endswith(_ALLOWED_DOMAIN_SUFFIXES):
+            continue
+        if bare in _REGISTRY_HOSTS | _TOOLING_HOSTS:
+            continue
+        found.append(token)
+    return found
+
+
 def test_no_literal_credentials_in_tracked_files():
     findings: list[str] = []
     for path in TRACKED_TEMPLATES:
@@ -139,13 +152,7 @@ def test_no_committed_domain():
     for path in TRACKED_TEMPLATES + DOC_FILES + hook_py + (Path(__file__),):
         if not path.is_file():
             continue
-        for match in _DOMAIN_LITERAL.finditer(path.read_text(encoding="utf-8")):
-            token = match.group(0).rstrip(".")
-            bare = _bare_domain_token(token)
-            if bare.endswith(_ALLOWED_DOMAIN_SUFFIXES):
-                continue
-            if bare in _REGISTRY_HOSTS | _TOOLING_HOSTS:
-                continue
+        for token in _domain_findings(path.read_text(encoding="utf-8")):
             findings.append(f"{path.name}:{token}")
     assert findings == [], "a concrete domain is committed: " + ", ".join(findings)
     for path in hook_py + DOC_FILES:
@@ -158,29 +165,17 @@ def test_no_committed_domain():
 
 
 def test_domain_oracle_catches_wildcards_case_tlds_and_assembled_old_origins():
-    def flagged(text: str) -> list[str]:
-        found = []
-        for match in _DOMAIN_LITERAL.finditer(text):
-            token = match.group(0).rstrip(".")
-            bare = _bare_domain_token(token)
-            if bare.endswith(_ALLOWED_DOMAIN_SUFFIXES):
-                continue
-            if bare in _REGISTRY_HOSTS | _TOOLING_HOSTS:
-                continue
-            found.append(token)
-        return found
-
     wildcard = ".".join(("*.evil", "example", "com"))
     uppercase = ".".join(("CDN", "EXAMPLE", "COM"))
     tld = ".".join(("api", "foo", "co"))
     assembled = ".".join(("maps", "google", "com"))
-    assert flagged(wildcard) == [wildcard]
-    assert flagged(uppercase) == [uppercase]
-    assert flagged(tld) == [tld]
-    assert flagged(f"https://{assembled}/maps") == [assembled]
-    assert "google" in _OLD_ORIGIN_MARKERS
-    assert flagged("*.site.example *.app.test") == []
-    assert flagged("docker.io/library/httpd raw.githubusercontent.com/x/y") == []
+    assert _domain_findings(wildcard) == [wildcard]
+    assert _domain_findings(uppercase) == [uppercase]
+    assert _domain_findings(tld) == [tld]
+    assert _domain_findings(f"https://{assembled}/maps") == [assembled]
+    assert _domain_findings(assembled) == [assembled]
+    assert _domain_findings("*.site.example *.app.test") == []
+    assert _domain_findings("docker.io/library/httpd raw.githubusercontent.com/x/y") == []
 
 
 _RENDER_ENV = lambda: jinja2.Environment(  # noqa: E731
@@ -1411,6 +1406,98 @@ def test_content_csp_validation_rejects_jinja_and_control_chars(tmp_path, capsys
         assert expected in capsys.readouterr().err
 
 
+_R3_CSP_TAIL = (
+    "form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+)
+
+
+def _r3_csp(*segments: str) -> str:
+    return "; ".join(("default-src 'self'", *segments, _R3_CSP_TAIL))
+
+
+# Shared contract fixture table, mirrored verbatim in both consumer-example
+# test suites so both scanners must derive byte-identical policies.
+_QUOTE_AWARE_CSP_FIXTURES = (
+    # 1 quoted '>' before type must not turn a data block into JS (parent: RED apache .html, both .php)
+    ("html1", "index.html", '<script data-note="a > b" type="text/template"><img src="https://x.example.test/a.png"></script>', _r3_csp()),
+    ("php1", "index.php", '<script data-note="a > b" type="text/template"><img src="https://x.example.test/a.png"></script>', _r3_csp()),
+    # 2 style/import inside a data block contributes nothing (parent: RED apache .html, both .php)
+    ("html2", "index.html", '<script data-note="a > b" type="text/template"><style>@import url(https://x.example.test/a.css);</style></script>', _r3_csp()),
+    ("php2", "index.php", '<script data-note="a > b" type="text/template"><style>@import url(https://x.example.test/a.css);</style></script>', _r3_csp()),
+    # 3 quoted '>' before src keeps the src origin and suppresses fallback inline (parent: RED apache .html, both .php)
+    ("html3", "index.html", '<script data-note="a > b" src="https://cdn.example.test/a.js"></script>', _r3_csp("script-src 'self' https://cdn.example.test")),
+    ("php3", "index.php", '<script data-note="a > b" src="https://cdn.example.test/a.js"></script>', _r3_csp("script-src 'self' https://cdn.example.test")),
+    # 4 quoted '>' before type=text/javascript still classifies the JS body; parent: GUARD
+    ("html4", "index.html", '<script data-note="a > b" type="text/javascript">fetch("https://js.example.test/a")</script>', _r3_csp("script-src 'self' 'unsafe-inline'", "connect-src 'self' https://js.example.test")),
+    ("php4", "index.php", '<script data-note="a > b" type="text/javascript">fetch("https://js.example.test/a")</script>', _r3_csp("script-src 'self' 'unsafe-inline'", "connect-src 'self' https://js.example.test")),
+    # 5 quoted '>' in a style tag; parent: GUARD
+    ("html5", "index.html", '<style data-note="a > b">@import url(https://s.example.test/x.css);</style>', _r3_csp("style-src 'self' 'unsafe-inline' https://s.example.test")),
+    ("php5", "index.php", '<style data-note="a > b">@import url(https://s.example.test/x.css);</style>', _r3_csp("style-src 'self' 'unsafe-inline' https://s.example.test")),
+    # 6 a <script> literal inside a quoted attribute is not a tag (parent: RED apache .html, both .php)
+    ("html6", "index.html", '<div title="<script>"></div><style>@import url(https://s.example.test/x.css);</style>', _r3_csp("style-src 'self' 'unsafe-inline' https://s.example.test")),
+    ("php6", "index.php", '<div title="<script>"></div><style>@import url(https://s.example.test/x.css);</style>', _r3_csp("style-src 'self' 'unsafe-inline' https://s.example.test")),
+    # 7 an <img> literal inside a quoted attribute is not a tag (parent: RED apache .html and .php; nginx .php GUARD)
+    ("html7", "index.html", '<div data-x="<img src=\'https://a.example.test/x.png\'>"></div>', _r3_csp()),
+    ("php7", "index.php", '<div data-x="<img src=\'https://a.example.test/x.png\'>"></div>', _r3_csp()),
+    # 8 comments and CDATA are inactive (parent: RED apache .html and both .php)
+    ("html8", "index.html", '<!-- <img src="https://c.example.test/a.png"> --><![CDATA[<img src="https://c.example.test/a.png">]]>', _r3_csp()),
+    ("php8", "index.php", '<?php ?><!-- <img src="https://c.example.test/a.png"> -->', _r3_csp()),
+    ("php8cdata", "index.php", '<![CDATA[<img src="https://c.example.test/a.png">]]>', _r3_csp()),
+    # 9 a <style> block inside a comment is inactive (parent: RED apache .html and both .php)
+    ("html9", "index.html", '<!-- <style>@import url(https://c.example.test/x.css);</style> -->', _r3_csp()),
+    ("php9", "index.php", '<?php ?><!-- <style>@import url(https://c.example.test/x.css);</style> -->', _r3_csp()),
+    # 10 prose fetch() in html is not API code; parent: RED apache .html
+    ("html10", "index.html", '<p>fetch("https://t.example.test/api")</p>', _r3_csp()),
+    # 11 unclosed non-JS data block to EOF contributes nothing; parent: RED apache .html
+    ("html11", "index.html", '<script data-note="a > b" type="text/template">unclosed to EOF', _r3_csp()),
+    # 12 unclosed inline JS script runs to EOF and is classified (parent: RED nginx .html; both .php GUARD)
+    ("html12", "index.html", '<script>fetch("https://x.example.test/a")', _r3_csp("script-src 'self' 'unsafe-inline'", "connect-src 'self' https://x.example.test")),
+    ("php12", "index.php", '<script>fetch("https://x.example.test/a")', _r3_csp("script-src 'self' 'unsafe-inline'", "connect-src 'self' https://x.example.test")),
+    # 13 unclosed style runs to EOF and is classified uniformly (parent: RED both .html and apache .php; nginx .php GUARD)
+    ("html13", "index.html", '<style>@import url(https://s.example.test/x.css);', _r3_csp("style-src 'self' 'unsafe-inline' https://s.example.test")),
+    ("php13", "index.php", '<style>@import url(https://s.example.test/x.css);', _r3_csp("style-src 'self' 'unsafe-inline' https://s.example.test")),
+    # 14 boolean src counts as present so fallback() adds no unsafe-inline (parent: RED apache .html, both .php)
+    ("html14", "index.html", '<script src>fallback()</script>', _r3_csp()),
+    ("php14", "index.php", '<script src>fallback()</script>', _r3_csp()),
+    # 15 existing guard rows; parent: GUARD
+    ("html15a", "index.html", '<script src="https://cdn.example.test/a.js">fallback()</script>', _r3_csp("script-src 'self' https://cdn.example.test")),
+    ("html15b", "index.html", '<script>inline()</script>', _r3_csp("script-src 'self' 'unsafe-inline'")),
+    ("html15c", "index.html", '<script>var tpl = \'<video src="https://jstag.example.test/noext">\';</script>', _r3_csp("script-src 'self' 'unsafe-inline'")),
+    ("html15d", "index.html", '<template><img src="https://tpl.example.test/a.png"></template>', _r3_csp("img-src 'self' https://tpl.example.test")),
+    # 16 quoted ')' inside a CSS URL; parent: RED nginx .css
+    ("css16", "site.css", '@import url("https://st.example.test/a)b.css");\nbody{background:url("https://st.example.test/a)b.png")}', _r3_csp("style-src 'self' https://st.example.test", "img-src 'self' https://st.example.test")),
+    # 18 onclick fetch(): html only sets unsafe-inline, php keeps the whole-file API scan (parent: RED apache .html; .php GUARD)
+    ("html18", "index.html", '<button onclick="fetch(\'https://oc.example.test/x\')">b</button>', _r3_csp("script-src 'self' 'unsafe-inline'")),
+    ("php18", "index.php", '<button onclick="fetch(\'https://oc.example.test/x\')">b</button>', _r3_csp("script-src 'self' 'unsafe-inline'", "connect-src 'self' https://oc.example.test")),
+    # tokenizer pinning: <script/> is raw-text (/> does not self-close), duplicate attrs first wins,
+    # unquoted '<' followed by a letter makes the tag unprovable and later tags stay scannable
+    # <script/> is raw-text, not self-closing (parent: RED nginx .html)
+    ("html_selfclose", "index.html", '<script/>fetch("https://sc.example.test/a")</script>', _r3_csp("script-src 'self' 'unsafe-inline'", "connect-src 'self' https://sc.example.test")),
+    # duplicate attributes: first wins (parent: RED both .html)
+    ("html_dup_attr", "index.html", '<script type="text/javascript" type="text/template">fetch("https://dup.example.test/a")</script>', _r3_csp("script-src 'self' 'unsafe-inline'", "connect-src 'self' https://dup.example.test")),
+    # duplicate attributes: first src wins (parent: RED both .html)
+    ("html_dup_src", "index.html", '<img src="https://first.example.test/a.png" src="https://second.example.test/b.png">', _r3_csp("img-src 'self' https://first.example.test")),
+    ("html_unquoted_lt", "index.html", '<div foo=<img src="https://after.example.test/a.png">', _r3_csp("img-src 'self' https://after.example.test")),
+)
+
+
+@pytest.mark.parametrize(
+    ("case_id", "filename", "content", "expected_csp"),
+    _QUOTE_AWARE_CSP_FIXTURES,
+    ids=[case[0] for case in _QUOTE_AWARE_CSP_FIXTURES],
+)
+def test_content_csp_quote_comment_cdata_and_unclosed_markup_table(
+    tmp_path, case_id, filename, content, expected_csp
+):
+    root = tmp_path / case_id
+    root.mkdir()
+    (root / filename).write_text(content, encoding="utf-8")
+    policy = content_csp.policy_from(
+        content_csp.scan(root, own_hosts=["own.example"])
+    )
+    assert policy == expected_csp
+
+
 def test_content_csp_ignores_non_js_script_blocks(tmp_path):
     root = tmp_path / "script-types"
     root.mkdir()
@@ -1972,6 +2059,25 @@ def test_import_content_refuses_in_tree_folder_symlinks(tmp_path):
         assert (webroot / "keep.txt").read_text(encoding="utf-8") == "keep"
 
 
+def test_import_content_refuses_top_level_symlink_source(tmp_path):
+    root = tmp_path / "root"
+    real = root / "imports" / "real"
+    real.mkdir(parents=True)
+    (real / "index.html").write_text("x", encoding="utf-8")
+    link = root / "imports" / "link"
+    link.symlink_to(real)
+    webroot = root / "vol-web-html"
+    webroot.mkdir()
+    (webroot / "keep.txt").write_text("keep", encoding="utf-8")
+    with pytest.raises(ValueError) as excinfo:
+        import_content.validate_source(link, root)
+    assert "symlink" in str(excinfo.value)
+    with pytest.raises(ValueError) as excinfo:
+        import_content.stage(link, webroot, webroot.parent, allowed_root=root)
+    assert "symlink" in str(excinfo.value)
+    assert (webroot / "keep.txt").read_text(encoding="utf-8") == "keep"
+
+
 def _configure_probe_script(tmp_path: Path, functions: tuple[str, ...]):
     here = tmp_path / "here"
     (here / "vol-web-html").mkdir(parents=True)
@@ -2045,6 +2151,14 @@ def test_configure_arguments_and_import_env_behaviour(tmp_path):
     empty.mkdir()
     result, _run_dir, _log, _here = _run_configure_probe(
         empty, ["--domain", "a.example", "--import", ""]
+    )
+    assert result.returncode == 2
+    assert "configure: --import needs a non-empty path" in result.stderr
+
+    empty_flag = tmp_path / "empty-flag"
+    empty_flag.mkdir()
+    result, _run_dir, _log, _here = _run_configure_probe(
+        empty_flag, ["--domain", "a.example", "--import="]
     )
     assert result.returncode == 2
     assert "configure: --import needs a non-empty path" in result.stderr

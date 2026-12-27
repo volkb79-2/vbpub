@@ -56,7 +56,6 @@ and a human-readable ``csp-report.txt`` beside it.
 from __future__ import annotations
 
 import argparse
-import html.parser
 import json
 import os
 import re
@@ -91,15 +90,10 @@ _DATA_IMAGE_RE = re.compile(r"data:image/[a-z0-9.+-]+", re.IGNORECASE)
 _DATA_FONT_RE = re.compile(
     r"data:(?:font/|application/(?:x-)?font|application/vnd\.ms-fontobject)", re.IGNORECASE
 )
-_RAW_TAG_RE = re.compile(
-    r"<\s*(?P<tag>[A-Za-z][A-Za-z0-9:-]*)\b"
-    r"(?P<attrs>(?:\"[^\"]*\"|'[^']*'|[^>\"'])*)>",
-    re.IGNORECASE | re.DOTALL,
-)
-_RAW_ATTR_RE = re.compile(
-    r"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'>]+))",
-    re.DOTALL,
-)
+_RAW_TEXT_CLOSE = {
+    "script": re.compile(r"</script(?=[\s>])", re.IGNORECASE),
+    "style": re.compile(r"</style(?=[\s>])", re.IGNORECASE),
+}
 _PHP_API_PATTERNS = (
     re.compile(r"\bfetch\s*\(\s*[`'\"]([^`'\"\s]+)", re.IGNORECASE),
     re.compile(r"\baxios(?:\.[a-z]+)?\s*\(\s*[`'\"]([^`'\"\s]+)", re.IGNORECASE),
@@ -133,19 +127,16 @@ _SRC_ASSIGN_RE = re.compile(
     re.IGNORECASE,
 )
 _CSS_URL_RE = re.compile(
-    r"url\s*\(\s*(?P<q>[\"']?)(?P<url>[^\"')]+)(?P=q)\s*\)", re.IGNORECASE
+    r"url\s*\(\s*(?:\"(?P<dq>[^\"]*)\"|'(?P<sq>[^']*)'|(?P<uq>[^)\"'\s]+))\s*\)",
+    re.IGNORECASE,
 )
 _CSS_IMPORT_RE = re.compile(
-    r"@import\s+(?:url\s*\(\s*)?(?P<q>[\"']?)(?P<url>[^\"'\)\s;]+)(?P=q)",
+    r"@import\s+(?:url\s*\(\s*)?"
+    r"(?:\"(?P<dq>[^\"]*)\"|'(?P<sq>[^']*)'|(?P<uq>[^)\"'\s;]+))"
+    r"\s*\)?",
     re.IGNORECASE,
 )
 _FONT_FACE_RE = re.compile(r"@font-face\s*\{[^}]*\}", re.IGNORECASE)
-_SCRIPT_BLOCK_RE = re.compile(
-    r"<script\b([^>]*)>(.*?)(?:</script\s*>|\Z)", re.IGNORECASE | re.DOTALL
-)
-_STYLE_BLOCK_RE = re.compile(
-    r"<style\b[^>]*>(.*?)(?:</style\s*>|\Z)", re.IGNORECASE | re.DOTALL
-)
 _HOST_RE = re.compile(r"^[a-z0-9*._-]+$")
 _FORBIDDEN_POLICY_SUBSTRINGS = (
     ('"', 'a double quote'),
@@ -279,12 +270,8 @@ def _record_data_image(findings: dict, raw: str, rel: str) -> bool:
     return False
 
 
-def _classify_by_extension(url: str) -> str:
-    """Classify a URL literal by its asset extension, else none.
-
-    The ``connect-src`` return is a sentinel for "no asset extension": callers
-    skip a bare literal rather than treating it as a connection.
-    """
+def _classify_by_extension(url: str) -> str | None:
+    """Classify a URL literal by its asset extension, or ``None`` when it has none."""
     path = urlsplit(url).path.lower()
     if path.endswith(_FONT_EXT):
         return "font-src"
@@ -296,7 +283,7 @@ def _classify_by_extension(url: str) -> str:
         return "script-src"
     if path.endswith(".css"):
         return "style-src"
-    return "connect-src"
+    return None
 
 
 def _element_tag_for_var(text: str, before_pos: int, obj: str) -> str | None:
@@ -343,284 +330,348 @@ def _runtime_url_directive(text: str, start: int) -> str | None:
     return None
 
 
-class _MarkupScanner(html.parser.HTMLParser):
-    def __init__(self, rel: str, findings: dict, own_hosts: set[str]) -> None:
-        super().__init__(convert_charrefs=True)
-        self.rel = rel
-        self.findings = findings
-        self.own_hosts = own_hosts
-        self._script_buf: list[str] = []
-        self._style_buf: list[str] = []
-        self._in_script = False
-        self._script_is_js = False
-        self._script_has_src = False
-        self._in_style = False
-
-    def _url(self, directive: str, raw: str) -> None:
-        if _record_data_image(self.findings, raw, self.rel):
-            return
-        _record_origin(self.findings, directive, raw, self.rel, self.own_hosts)
-
-    def _srcset(self, directive: str, raw: str) -> None:
-        for candidate in raw.split(","):
-            token = candidate.strip().split()
-            if token:
-                self._url(directive, token[0])
-
-    def _classify_link(self, attrs: dict[str, str]) -> None:
-        href = attrs.get("href", "")
-        if not href:
-            return
-        rel_tokens = set(attrs.get("rel", "").lower().split())
-        as_value = attrs.get("as", "").lower()
-        if "stylesheet" in rel_tokens:
-            self._url("style-src", href)
-        elif rel_tokens & {"icon", "apple-touch-icon", "shortcut", "mask-icon"}:
-            self._url("img-src", href)
-        elif "modulepreload" in rel_tokens:
-            self._url("script-src", href)
-        elif "preload" in rel_tokens:
-            mapping = {
-                "script": "script-src",
-                "style": "style-src",
-                "font": "font-src",
-                "image": "img-src",
-                "audio": "media-src",
-                "video": "media-src",
-                "track": "media-src",
-                "fetch": "connect-src",
-                "document": "frame-src",
-            }
-            directive = mapping.get(as_value)
-            if directive:
-                self._url(directive, href)
-
-    def _handle_attrs(self, tag: str, attrs: dict[str, str]) -> None:
-        for name, value in attrs.items():
-            if name.startswith("on") and len(name) > 2 and value.strip():
-                _record(self.findings, "script-src", "'unsafe-inline'", self.rel)
-            elif name == "style" and value.strip():
-                _record(self.findings, "style-src", "'unsafe-inline'", self.rel)
-                _scan_css(value, self.rel, self.findings, self.own_hosts)
-
-        if tag == "script":
-            if attrs.get("src"):
-                self._url("script-src", attrs["src"])
-        elif tag in ("iframe", "frame"):
-            if attrs.get("src"):
-                self._url("frame-src", attrs["src"])
-        elif tag == "img":
-            if attrs.get("src"):
-                self._url("img-src", attrs["src"])
-            if attrs.get("srcset"):
-                self._srcset("img-src", attrs["srcset"])
-        elif tag == "input":
-            if attrs.get("type", "").lower() == "image" and attrs.get("src"):
-                self._url("img-src", attrs["src"])
-        elif tag == "link":
-            self._classify_link(attrs)
-        elif tag == "video":
-            if attrs.get("src"):
-                self._url("media-src", attrs["src"])
-            if attrs.get("poster"):
-                self._url("img-src", attrs["poster"])
-        elif tag == "audio":
-            if attrs.get("src"):
-                self._url("media-src", attrs["src"])
-        elif tag == "source":
-            if attrs.get("src"):
-                directive = (
-                    "img-src"
-                    if urlsplit(attrs["src"]).path.lower().endswith(_IMAGE_EXT)
-                    or attrs.get("type", "").lower().startswith("image/")
-                    else "media-src"
-                )
-                self._url(directive, attrs["src"])
-            if attrs.get("srcset"):
-                self._srcset("img-src", attrs["srcset"])
-        elif tag == "track":
-            if attrs.get("src"):
-                self._url("media-src", attrs["src"])
-        elif tag == "image":  # SVG <image href=...>
-            href = attrs.get("href") or attrs.get("xlink:href")
-            if href:
-                self._url("img-src", href)
-        elif tag in ("a", "area"):
-            href = attrs.get("href", "").strip().lower()
-            if href.startswith("javascript:"):
-                _record(self.findings, "script-src", "'unsafe-inline'", self.rel)
-        elif tag == "embed":
-            if attrs.get("src"):
-                self._url("frame-src", attrs["src"])
-        elif tag == "object":
-            if attrs.get("data"):
-                self._url("frame-src", attrs["data"])
-        elif tag == "meta":
-            key = (attrs.get("property", "") or attrs.get("name", "")).lower()
-            if key in ("og:image", "og:image:url", "twitter:image"):
-                self._url("img-src", attrs.get("content", ""))
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        tag = tag.lower()
-        cleaned = {name.lower(): (value or "") for name, value in attrs}
-        if tag == "script":
-            self._in_script = True
-            self._script_is_js = _is_js_script_type(cleaned.get("type", ""))
-            self._script_has_src = "src" in cleaned
-            self._script_buf = []
-            if not self._script_is_js:
-                # A non-JavaScript <script type> data block contributes neither
-                # 'unsafe-inline' nor origins, including its opening tag attrs.
-                return
-        elif tag == "style":
-            self._in_style = True
-            self._style_buf = []
-        self._handle_attrs(tag, cleaned)
-
-    def handle_endtag(self, tag: str) -> None:
-        tag = tag.lower()
-        if tag == "script" and self._in_script:
-            content = "".join(self._script_buf)
-            if self._script_is_js and content.strip():
-                if not self._script_has_src:
-                    _record(self.findings, "script-src", "'unsafe-inline'", self.rel)
-                _scan_js(content, self.rel, self.findings, self.own_hosts)
-            self._in_script = False
-            self._script_is_js = False
-            self._script_has_src = False
-            self._script_buf = []
-        elif tag == "style" and self._in_style:
-            content = "".join(self._style_buf)
-            if content.strip():
-                _record(self.findings, "style-src", "'unsafe-inline'", self.rel)
-                _scan_css(content, self.rel, self.findings, self.own_hosts)
-            self._in_style = False
-            self._style_buf = []
-
-    def handle_data(self, data: str) -> None:
-        if self._in_script:
-            self._script_buf.append(data)
-        elif self._in_style:
-            self._style_buf.append(data)
+def _css_match_value(match: re.Match[str]) -> str:
+    """Return the quoted or unquoted URL capture of a CSS regex match."""
+    for key in ("dq", "sq", "uq"):
+        value = match.group(key)
+        if value is not None:
+            return value
+    return ""
 
 
-def _parse_raw_attrs(raw: str) -> dict[str, str]:
+def _parse_start_tag(text: str, start: int):
+    """Parse one start tag at ``start`` (``text[start] == '<'``).
+
+    Quote-aware: a quoted attribute value may contain ``>``, ``<``, ``=`` and
+    any other character without ending or breaking the tag. Returns
+    ``((name, attrs, end), next_pos)`` or ``(None, next_pos)`` for an
+    incomplete/unprovable tag: no closing ``>`` before EOF, an unterminated
+    quote (consumes to EOF), or an unquoted ``<`` followed by a letter or
+    ``/`` (scanning resumes at the nested ``<`` so the text after stays
+    scannable). Attributes are lower-cased, first occurrence wins, and a
+    boolean attribute is recorded with an empty value.
+    """
+    n = len(text)
+    index = start + 1
+    while index < n and text[index] not in " \t\r\n\f/>":
+        index += 1
+    name = text[start + 1:index].lower()
+    if not name:
+        return None, start + 1
     attrs: dict[str, str] = {}
-    for attr in _RAW_ATTR_RE.finditer(raw):
-        name = attr.group(1).lower()
-        value = attr.group(2)
-        if value is None:
-            value = attr.group(3)
-        if value is None:
-            value = attr.group(4) or ""
-        attrs[name] = value
-    return attrs
+    while True:
+        while index < n and text[index] in " \t\r\n\f/":
+            index += 1
+        if index >= n:
+            return None, n
+        char = text[index]
+        if char == ">":
+            return (name, attrs, index + 1), index + 1
+        if char == "<":
+            nxt = text[index + 1] if index + 1 < n else ""
+            if nxt.isascii() and (nxt.isalpha() or nxt == "/"):
+                return None, index
+            index += 1
+            continue
+        attr_start = index
+        while index < n and text[index] not in " \t\r\n\f=/><":
+            index += 1
+        attr_name = text[attr_start:index].lower()
+        if not attr_name:
+            index += 1
+            continue
+        probe = index
+        while probe < n and text[probe] in " \t\r\n\f":
+            probe += 1
+        if probe < n and text[probe] == "=":
+            probe += 1
+            while probe < n and text[probe] in " \t\r\n\f":
+                probe += 1
+            if probe >= n:
+                return None, n
+            if text[probe] in "\"'":
+                quote = text[probe]
+                close = text.find(quote, probe + 1)
+                if close == -1:
+                    return None, n
+                value = text[probe + 1:close]
+                index = close + 1
+            else:
+                value_start = probe
+                while probe < n and text[probe] not in " \t\r\n\f>":
+                    if text[probe] == "<":
+                        nxt = text[probe + 1] if probe + 1 < n else ""
+                        if nxt.isascii() and (nxt.isalpha() or nxt == "/"):
+                            return None, probe
+                    probe += 1
+                value = text[value_start:probe]
+                index = probe
+            if attr_name not in attrs:
+                attrs[attr_name] = value
+        else:
+            if attr_name not in attrs:
+                attrs[attr_name] = ""
+            index = probe
 
 
-def _script_blocks(text: str) -> list[tuple[int, int, int, bool, dict[str, str], str]]:
-    """Return ``(block_start, body_start, block_end, is_js, attrs, body)``."""
-    blocks = []
-    for match in _SCRIPT_BLOCK_RE.finditer(text):
-        attrs = _parse_raw_attrs(match.group(1))
-        is_js = _is_js_script_type(attrs.get("type", ""))
-        blocks.append(
-            (match.start(), match.start(2), match.end(), is_js, attrs, match.group(2))
-        )
-    return blocks
+def _tokenize_markup(text: str, php: bool = False):
+    """Tokenize markup quote-, comment- and CDATA-aware.
+
+    Returns ``(events, inactive_spans)``. Events are ``("tag", name, attrs,
+    start, end)``, ``("script", attrs, body, closed, start, end)`` or
+    ``("style", attrs, body, closed, start, end)``. ``inactive_spans`` covers
+    comments, CDATA, declarations, HTML processing instructions (outside PHP)
+    and non-JavaScript ``<script type>`` blocks so API-call sweeps mask them.
+    In ``.php`` mode ``<?``/``<?php``/``<?=`` are ordinary text so tags and
+    blocks emitted by PHP code are still extracted.
+    """
+    n = len(text)
+    events: list[tuple] = []
+    inactive: list[tuple[int, int]] = []
+    index = 0
+    while index < n:
+        char = text[index]
+        if char != "<":
+            index += 1
+            continue
+        if text.startswith("<!--", index):
+            close = text.find("-->", index + 4)
+            end = n if close == -1 else close + 3
+            inactive.append((index, end))
+            index = end
+            continue
+        if text.startswith("<![CDATA[", index):
+            close = text.find("]]>", index + 9)
+            end = n if close == -1 else close + 3
+            inactive.append((index, end))
+            index = end
+            continue
+        if text.startswith("<!", index):
+            close = text.find(">", index + 2)
+            end = n if close == -1 else close + 1
+            inactive.append((index, end))
+            index = end
+            continue
+        if not php and text.startswith("<?", index):
+            close = text.find(">", index + 2)
+            end = n if close == -1 else close + 1
+            inactive.append((index, end))
+            index = end
+            continue
+        nxt = text[index + 1] if index + 1 < n else ""
+        if nxt.isascii() and nxt.isalpha():
+            tag, next_index = _parse_start_tag(text, index)
+            if tag is None:
+                index = next_index if next_index > index else index + 1
+                continue
+            name, attrs, end = tag
+            if name in _RAW_TEXT_CLOSE:
+                body_start = end
+                close_match = _RAW_TEXT_CLOSE[name].search(text, body_start)
+                if close_match is None:
+                    body = text[body_start:]
+                    block_end = n
+                    closed = False
+                else:
+                    close_gt = text.find(">", close_match.end())
+                    if close_gt == -1:
+                        body = text[body_start:]
+                        block_end = n
+                        closed = False
+                    else:
+                        body = text[body_start:close_match.start()]
+                        block_end = close_gt + 1
+                        closed = True
+                events.append((name, attrs, body, closed, index, block_end))
+                if name == "script" and not _is_js_script_type(attrs.get("type", "")):
+                    inactive.append((index, block_end))
+                index = block_end
+                continue
+            events.append(("tag", name, attrs, index, end))
+            index = end
+            continue
+        if (
+            nxt == "/"
+            and index + 2 < n
+            and text[index + 2].isascii()
+            and text[index + 2].isalpha()
+        ):
+            close = text.find(">", index + 2)
+            index = n if close == -1 else close + 1
+            continue
+        index += 1
+    return events, inactive
 
 
 def _in_spans(pos: int, spans: list[tuple[int, int]]) -> bool:
     return any(start <= pos < end for start, end in spans)
 
 
-def _non_js_script_spans(text: str) -> list[tuple[int, int]]:
-    return [
-        (block_start, block_end)
-        for block_start, _body_start, block_end, is_js, _attrs, _body in _script_blocks(text)
-        if not is_js
-    ]
+def _record_markup_url(
+    findings: dict, directive: str, raw: str, rel: str, own_hosts: set[str]
+) -> None:
+    if _record_data_image(findings, raw, rel):
+        return
+    _record_origin(findings, directive, raw, rel, own_hosts)
 
 
-def _raw_tag_exclude_spans(text: str) -> list[tuple[int, int]]:
-    spans = []
-    for block_start, body_start, block_end, is_js, _attrs, _body in _script_blocks(text):
-        if is_js:
-            spans.append((body_start, block_end))
-        else:
-            spans.append((block_start, block_end))
-    return spans
+def _record_srcset(
+    findings: dict, directive: str, raw: str, rel: str, own_hosts: set[str]
+) -> None:
+    for candidate in raw.split(","):
+        token = candidate.strip().split()
+        if token:
+            _record_markup_url(findings, directive, token[0], rel, own_hosts)
 
 
-def _scan_raw_php_tags(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
-    """Scan every markup start tag in PHP text with raw extraction.
+def _classify_link(
+    attrs: dict[str, str], findings: dict, rel: str, own_hosts: set[str]
+) -> None:
+    href = attrs.get("href", "")
+    if not href:
+        return
+    rel_tokens = set(attrs.get("rel", "").lower().split())
+    as_value = attrs.get("as", "").lower()
+    if "stylesheet" in rel_tokens:
+        _record_markup_url(findings, "style-src", href, rel, own_hosts)
+    elif rel_tokens & {"icon", "apple-touch-icon", "shortcut", "mask-icon"}:
+        _record_markup_url(findings, "img-src", href, rel, own_hosts)
+    elif "modulepreload" in rel_tokens:
+        _record_markup_url(findings, "script-src", href, rel, own_hosts)
+    elif "preload" in rel_tokens:
+        mapping = {
+            "script": "script-src",
+            "style": "style-src",
+            "font": "font-src",
+            "image": "img-src",
+            "audio": "media-src",
+            "video": "media-src",
+            "track": "media-src",
+            "fetch": "connect-src",
+            "document": "frame-src",
+        }
+        directive = mapping.get(as_value)
+        if directive:
+            _record_markup_url(findings, directive, href, rel, own_hosts)
 
-    PHP ``echo '<tag ...>'`` markup can be hidden inside ``<?php ... ?>``
-    where HTMLParser treats ``<?`` as a processing instruction ending at the
-    first ``>`` and swallows the emitted opener. Raw tag extraction over the
-    PHP file keeps asset tags, ``embed``/``a``/``area`` and ``on*``/``style``
-    attributes visible to PHP-emitted markup too. Tags inside a non-JavaScript
-    ``<script type>`` data block or a JavaScript script body are not markup
-    and are skipped.
-    """
-    exclude = _raw_tag_exclude_spans(text)
-    helper = _MarkupScanner(rel, findings, own_hosts)
-    for match in _RAW_TAG_RE.finditer(text):
-        if _in_spans(match.start(), exclude):
-            continue
-        attrs = _parse_raw_attrs(match.group("attrs"))
-        helper._handle_attrs(match.group("tag").lower(), attrs)
+
+def _handle_tag_attrs(
+    tag: str, attrs: dict[str, str], rel: str, findings: dict, own_hosts: set[str]
+) -> None:
+    for name, value in attrs.items():
+        if name.startswith("on") and len(name) > 2 and value.strip():
+            _record(findings, "script-src", "'unsafe-inline'", rel)
+        elif name == "style" and value.strip():
+            _record(findings, "style-src", "'unsafe-inline'", rel)
+            _scan_css(value, rel, findings, own_hosts)
+
+    if tag == "script":
+        if attrs.get("src"):
+            _record_markup_url(findings, "script-src", attrs["src"], rel, own_hosts)
+    elif tag in ("iframe", "frame"):
+        if attrs.get("src"):
+            _record_markup_url(findings, "frame-src", attrs["src"], rel, own_hosts)
+    elif tag == "img":
+        if attrs.get("src"):
+            _record_markup_url(findings, "img-src", attrs["src"], rel, own_hosts)
+        if attrs.get("srcset"):
+            _record_srcset(findings, "img-src", attrs["srcset"], rel, own_hosts)
+    elif tag == "input":
+        if attrs.get("type", "").lower() == "image" and attrs.get("src"):
+            _record_markup_url(findings, "img-src", attrs["src"], rel, own_hosts)
+    elif tag == "link":
+        _classify_link(attrs, findings, rel, own_hosts)
+    elif tag == "video":
+        if attrs.get("src"):
+            _record_markup_url(findings, "media-src", attrs["src"], rel, own_hosts)
+        if attrs.get("poster"):
+            _record_markup_url(findings, "img-src", attrs["poster"], rel, own_hosts)
+    elif tag == "audio":
+        if attrs.get("src"):
+            _record_markup_url(findings, "media-src", attrs["src"], rel, own_hosts)
+    elif tag == "source":
+        if attrs.get("src"):
+            directive = (
+                "img-src"
+                if urlsplit(attrs["src"]).path.lower().endswith(_IMAGE_EXT)
+                or attrs.get("type", "").lower().startswith("image/")
+                else "media-src"
+            )
+            _record_markup_url(findings, directive, attrs["src"], rel, own_hosts)
+        if attrs.get("srcset"):
+            _record_srcset(findings, "img-src", attrs["srcset"], rel, own_hosts)
+    elif tag == "track":
+        if attrs.get("src"):
+            _record_markup_url(findings, "media-src", attrs["src"], rel, own_hosts)
+    elif tag == "image":  # SVG <image href=...>
+        href = attrs.get("href") or attrs.get("xlink:href")
+        if href:
+            _record_markup_url(findings, "img-src", href, rel, own_hosts)
+    elif tag in ("a", "area"):
+        href = attrs.get("href", "").strip().lower()
+        if href.startswith("javascript:"):
+            _record(findings, "script-src", "'unsafe-inline'", rel)
+    elif tag == "embed":
+        if attrs.get("src"):
+            _record_markup_url(findings, "frame-src", attrs["src"], rel, own_hosts)
+    elif tag == "object":
+        if attrs.get("data"):
+            _record_markup_url(findings, "frame-src", attrs["data"], rel, own_hosts)
+    elif tag == "meta":
+        key = (attrs.get("property", "") or attrs.get("name", "")).lower()
+        if key in ("og:image", "og:image:url", "twitter:image"):
+            _record_markup_url(findings, "img-src", attrs.get("content", ""), rel, own_hosts)
 
 
-def _scan_php_api_urls(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
+def _scan_markup(
+    text: str, rel: str, findings: dict, own_hosts: set[str], *, php: bool = False
+) -> list[tuple[int, int]]:
+    events, inactive = _tokenize_markup(text, php=php)
+    for event in events:
+        kind = event[0]
+        if kind == "tag":
+            _handle_tag_attrs(event[1], event[2], rel, findings, own_hosts)
+        elif kind == "script":
+            _kind, attrs, body, _closed, _start, _end = event
+            if not _is_js_script_type(attrs.get("type", "")):
+                continue
+            _handle_tag_attrs("script", attrs, rel, findings, own_hosts)
+            if body.strip():
+                if "src" not in attrs:
+                    _record(findings, "script-src", "'unsafe-inline'", rel)
+                _scan_js(body, rel, findings, own_hosts)
+        elif kind == "style":
+            _kind, attrs, body, _closed, _start, _end = event
+            _handle_tag_attrs("style", attrs, rel, findings, own_hosts)
+            if body.strip():
+                _record(findings, "style-src", "'unsafe-inline'", rel)
+                _scan_css(body, rel, findings, own_hosts)
+    return inactive
+
+
+def _scan_php_api_urls(
+    text: str,
+    inactive_spans: list[tuple[int, int]],
+    rel: str,
+    findings: dict,
+    own_hosts: set[str],
+) -> None:
     """Classify fetch/axios/WebSocket/ajax/cURL/createClient URLs in PHP code.
 
-    Non-JavaScript ``<script type>`` data spans are excluded: they are data,
-    not code.
+    Inactive spans (comments, CDATA, declarations and non-JavaScript
+    ``<script type>`` data blocks) are skipped.
     """
-    non_js_spans = _non_js_script_spans(text)
     for entry in _PHP_API_PATTERNS:
         for match in entry.finditer(text):
-            if _in_spans(match.start(), non_js_spans):
+            if _in_spans(match.start(), inactive_spans):
                 continue
             _record_origin(findings, "connect-src", match.group(1), rel, own_hosts)
-
-
-def _scan_php_scripts(
-    text: str, rel: str, findings: dict, own_hosts: set[str]
-) -> None:
-    """Scan JavaScript ``<script>`` blocks in PHP text as script code.
-
-    Non-JavaScript ``<script type>`` data blocks contribute nothing. A JS
-    block without ``src`` and with a non-empty body adds ``'unsafe-inline'``;
-    its body literals are classified by :func:`_scan_js` (and a ``<style>``
-    block inside the body is not markup).
-    """
-    for _start, _body_start, _end, is_js, attrs, body in _script_blocks(text):
-        if not is_js or not body.strip():
+    for match in _SCHEME_URL_RE.finditer(text):
+        if _in_spans(match.start(), inactive_spans):
             continue
-        if "src" not in attrs:
-            _record(findings, "script-src", "'unsafe-inline'", rel)
-        _scan_js(body, rel, findings, own_hosts)
-
-
-def _scan_php_style_blocks(
-    text: str, rel: str, findings: dict, own_hosts: set[str]
-) -> None:
-    """Detect inline ``<style>`` blocks emitted from PHP code.
-
-    Mirrors apache's raw markup-tag scanning for tags emitted by PHP: the HTML
-    parser can swallow a ``<style>`` inside ``<?php ... ?>``, so raw extraction
-    records its ``'unsafe-inline'`` flag and CSS origins. Matches inside a
-    non-JavaScript ``<script type>`` data block or a script body are excluded.
-    """
-    exclude = _raw_tag_exclude_spans(text)
-    for match in _STYLE_BLOCK_RE.finditer(text):
-        if _in_spans(match.start(), exclude):
-            continue
-        body = match.group(1)
-        if body.strip():
-            _record(findings, "style-src", "'unsafe-inline'", rel)
-            _scan_css(body, rel, findings, own_hosts)
+        url = match.group(0)
+        if url.lower().startswith(("ws://", "wss://")):
+            _record_origin(findings, "connect-src", _trim_url(url), rel, own_hosts)
 
 
 def _trim_url(url: str) -> str:
@@ -669,7 +720,7 @@ def _scan_js(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
             continue
         else:
             directive = _classify_by_extension(url)
-            if directive == "connect-src":
+            if directive is None:
                 # A plain JS URL literal gets no directive by default.
                 continue
         _record_origin(findings, directive, url, rel, own_hosts)
@@ -679,7 +730,7 @@ def _scan_css(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
     import_spans: list[tuple[int, int]] = []
     for match in _CSS_IMPORT_RE.finditer(text):
         import_spans.append((match.start(), match.end()))
-        raw = match.group("url").strip()
+        raw = _css_match_value(match).strip()
         if _record_data_image(findings, raw, rel):
             continue
         _record_origin(findings, "style-src", raw, rel, own_hosts)
@@ -692,7 +743,7 @@ def _scan_css(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
     for match in _CSS_URL_RE.finditer(text):
         if in_spans(match.start(), import_spans):
             continue
-        raw = match.group("url").strip()
+        raw = _css_match_value(match).strip()
         if _record_data_image(findings, raw, rel):
             continue
         origin = _origin_from_url(raw)
@@ -778,34 +829,21 @@ def scan(root: os.PathLike[str] | str, own_hosts: object = None) -> dict:
                 if _DATA_FONT_RE.search(text):
                     _record(findings, "font-src", "data:", rel)
             if suffix == ".php":
-                # HTMLParser's PI tokenization (``<?php ... >`` ending at the
-                # first ``>``) swallows PHP-emitted tag openers and mis-reads
-                # script-block data as markup. PHP files use raw extraction
-                # for markup, style and script blocks instead, matching the
-                # shared contract in apache-mariadb.
-                _scan_raw_php_tags(text, rel, findings, own)
-                _scan_php_style_blocks(text, rel, findings, own)
-                _scan_php_scripts(text, rel, findings, own)
-                _scan_php_api_urls(text, rel, findings, own)
+                # PHP files use the same quote/comment/CDATA-aware tokenizer as
+                # HTML but treat ``<?``/``<?php``/``<?=`` as plain PHP text
+                # (not declarations), so tags, scripts and styles emitted from
+                # PHP code are still extracted; comments/CDATA stay inactive.
+                inactive = _scan_markup(text, rel, findings, own, php=True)
+                _scan_php_api_urls(text, inactive, rel, findings, own)
             elif suffix in (".html", ".htm", ".svg"):
-                parser = _MarkupScanner(rel, findings, own)
-                try:
-                    parser.feed(text)
-                    parser.close()
-                except Exception:  # malformed markup: keep what was parsed
-                    pass
+                _scan_markup(text, rel, findings, own)
             elif suffix == ".css":
                 _scan_css(text, rel, findings, own)
             elif suffix in (".js", ".mjs"):
                 _scan_js(text, rel, findings, own)
             elif suffix in (".xml", ".txt") and _ASSET_TAG_RE.search(text):
                 # Text-only by default; only an actual asset tag makes it markup.
-                parser = _MarkupScanner(rel, findings, own)
-                try:
-                    parser.feed(text)
-                    parser.close()
-                except Exception:  # malformed markup: keep what was parsed
-                    pass
+                _scan_markup(text, rel, findings, own)
             # .json and tag-free .xml/.txt contribute no CSP origins.
     return findings
 

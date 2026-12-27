@@ -332,6 +332,8 @@ def stage_import(
     raw_import = Path(import_path)
     if not raw_import.is_absolute():
         raw_import = root / raw_import
+    if raw_import.is_symlink():
+        raise ValueError(f"refusing symlink source {str(raw_import)!r}")
     resolved = raw_import.resolve()
     if not _within(resolved, root) or resolved == root:
         raise ValueError(

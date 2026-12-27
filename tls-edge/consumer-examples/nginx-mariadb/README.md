@@ -236,7 +236,13 @@ href>` is `img-src`, a `<source src>` is `img-src` when image by extension or
 `type=image/...` else `media-src`, a `javascript:` link on `<a>`/`<area>`
 counts as inline script, and `.php` markup is also scanned for raw asset tags,
 API calls, inline JS `<script>` bodies and `<style>` blocks emitted from PHP
-code (the latter two add `'unsafe-inline'`). These
+code (the latter two add `'unsafe-inline'`). Markup tokenization is quote-,
+comment- and CDATA-aware in both markup and PHP: comments, CDATA and
+declarations contribute nothing; a `>` or `<script>`/`<style>` literal inside a
+quoted attribute value is not a tag or block; unclosed `<script>`/`<style>`
+blocks run to EOF and are classified when non-empty; a `src` attribute present
+with any value (including valueless `src`) suppresses the fallback body's
+`'unsafe-inline'`; and CSS quoted URLs may contain `)`. These
 are the same classification rules as `apache-mariadb` (the shared contract in
 `docs/SECURITY.md`). Plain-text content (`.json`, and `.txt`/`.xml` without an
 actual `<script>`, `<link>` or `<img>` tag) contributes no origins, so license
