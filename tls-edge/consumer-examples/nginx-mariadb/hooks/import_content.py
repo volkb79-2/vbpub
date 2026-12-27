@@ -6,7 +6,11 @@ inside the CIU root (for example the ignored ``imports/`` directory beside the
 project). Zip members are validated (no absolute paths, no ``..``, no symlinks
 or special files), a single shared top-level directory is stripped, and staged
 entries are normalised to ``0644`` files / ``0755`` directories so nginx (uid
-101) and php (uid 82) can read them.
+101) and php (uid 82) can read them. The top-level ``uploads/`` directory is
+the exception: a pre-existing one is preserved in place with its group and at
+least mode ``0775`` (so php can write uploads), and a newly imported one is
+``0775``. An optional ``--docker-gid GID`` supplies ``DOCKER_GID`` and sets
+that directory's group best-effort (a refused chown is ignored).
 
 Importable API:
 
@@ -14,7 +18,8 @@ Importable API:
 
 CLI:
 
-    import_content.py --project-root DIR --import PATH --webroot DIR [--run-dir DIR]
+    import_content.py --project-root DIR --import PATH --webroot DIR
+                      [--run-dir DIR] [--docker-gid GID]
 """
 from __future__ import annotations
 
@@ -30,6 +35,71 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
+UPLOADS_NAME = "uploads"
+UPLOADS_MODE = 0o775
+
+
+def _non_negative_gid(raw: str) -> int:
+    try:
+        gid = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"invalid gid {raw!r}: expected an integer"
+        ) from exc
+    if gid < 0:
+        raise argparse.ArgumentTypeError(f"invalid gid {raw!r}: must be non-negative")
+    return gid
+
+
+def _coerce_gid(value: int | str | None) -> int | None:
+    if value is None:
+        return None
+    gid = int(value)
+    if gid < 0:
+        raise ValueError(f"docker gid must be a non-negative integer, got {value!r}")
+    return gid
+
+
+def _is_real_dir(path: Path) -> bool:
+    return path.is_dir() and not path.is_symlink()
+
+
+def _snapshot_dir(path: Path) -> tuple[int, int, int] | None:
+    if not _is_real_dir(path):
+        return None
+    st = path.stat()
+    return (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode))
+
+
+def _clear_children(path: Path) -> None:
+    with os.scandir(path) as iterator:
+        entries = list(iterator)
+    for entry in entries:
+        if entry.is_dir(follow_symlinks=False):
+            shutil.rmtree(entry.path)
+        else:
+            os.unlink(entry.path)
+
+
+def _restore_uploads(
+    webroot: Path, snapshot: tuple[int, int, int] | None, docker_gid: int | None
+) -> None:
+    uploads = webroot / UPLOADS_NAME
+    if not _is_real_dir(uploads):
+        return
+    if snapshot is not None:
+        mode = max(snapshot[2], UPLOADS_MODE)
+        gid = docker_gid if docker_gid is not None else snapshot[1]
+    else:
+        mode = UPLOADS_MODE
+        gid = docker_gid
+    if gid is not None:
+        try:
+            os.chown(uploads, -1, gid)
+        except OSError:
+            # Best effort: a non-root importer may not be allowed to change gid.
+            pass
+    os.chmod(uploads, mode)
 
 
 def _now() -> str:
@@ -61,7 +131,11 @@ def _clear_dir(path: Path) -> None:
     with os.scandir(path) as iterator:
         entries = list(iterator)
     for entry in entries:
-        if entry.is_dir(follow_symlinks=False):
+        if entry.name == UPLOADS_NAME and entry.is_dir(follow_symlinks=False):
+            # Preserve the top-level uploads directory itself (its inode and
+            # ownership are the operator's source of truth); replace its content.
+            _clear_children(Path(entry.path))
+        elif entry.is_dir(follow_symlinks=False):
             shutil.rmtree(entry.path)
         else:
             os.unlink(entry.path)
@@ -236,14 +310,18 @@ def stage_import(
     webroot_parent: os.PathLike[str] | str,
     *,
     run_dir: os.PathLike[str] | str | None = None,
+    docker_gid: int | None = None,
 ) -> dict:
     """Replace the webroot content with a folder or zip import.
 
     ``project_root`` is the CIU root (``$HERE``); the import must resolve to a
-    strict descendant of it (for example ``imports/site.zip``). Returns
-    ``{"sourced_from", "kind", "imported_at", "entries", "webroot"}`` and,
-    when ``run_dir`` is given, records ``RUN_DIR/import.env`` (mode 0600).
+    strict descendant of it (for example ``imports/site.zip``). A pre-existing
+    top-level ``uploads/`` directory is preserved in place with its group and at
+    least mode ``0775``; ``docker_gid`` sets that directory's group best-effort.
+    Returns ``{"sourced_from", "kind", "imported_at", "entries", "webroot"}``
+    and, when ``run_dir`` is given, records ``RUN_DIR/import.env`` (mode 0600).
     """
+    gid = _coerce_gid(docker_gid)
     root = Path(project_root).resolve()
     if not root.is_dir():
         raise ValueError(f"project root is not a directory: {root}")
@@ -266,6 +344,7 @@ def stage_import(
     if webroot.exists() and not webroot.is_dir():
         raise ValueError(f"webroot is not a directory: {webroot}")
     webroot_abs = webroot.resolve() if webroot.exists() else webroot.absolute()
+    uploads_snapshot = _snapshot_dir(webroot_abs / UPLOADS_NAME)
     parent_dir = webroot_abs.parent
     parent_dir.mkdir(parents=True, exist_ok=True)
     staged = Path(tempfile.mkdtemp(prefix=".import-stage-", dir=parent_dir))
@@ -289,9 +368,22 @@ def stage_import(
             webroot_abs.mkdir(mode=0o775, parents=True, exist_ok=True)
         else:
             _clear_dir(webroot_abs)
+        preserved_uploads = (
+            webroot_abs / UPLOADS_NAME if uploads_snapshot is not None else None
+        )
         for child in sorted(staged.iterdir(), key=lambda item: item.name):
+            if preserved_uploads is not None and child.name == UPLOADS_NAME:
+                if child.is_dir() and not child.is_symlink():
+                    for nested in sorted(child.iterdir(), key=lambda item: item.name):
+                        shutil.move(
+                            str(nested), str(preserved_uploads / nested.name)
+                        )
+                    continue
+                shutil.rmtree(preserved_uploads)
+                preserved_uploads = None
             shutil.move(str(child), str(webroot_abs / child.name))
         _normalise_modes(webroot_abs)
+        _restore_uploads(webroot_abs, uploads_snapshot, gid)
     finally:
         shutil.rmtree(staged, ignore_errors=True)
 
@@ -313,6 +405,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--import", dest="import_path", required=True)
     parser.add_argument("--webroot", required=True)
     parser.add_argument("--run-dir", default="")
+    parser.add_argument(
+        "--docker-gid",
+        type=_non_negative_gid,
+        default=None,
+        help="gid for the top-level uploads directory when known (DOCKER_GID)",
+    )
     args = parser.parse_args(argv)
     try:
         result = stage_import(
@@ -320,6 +418,7 @@ def main(argv: list[str] | None = None) -> int:
             args.import_path,
             Path(args.webroot),
             run_dir=Path(args.run_dir) if args.run_dir else None,
+            docker_gid=args.docker_gid,
         )
     except (ValueError, OSError, zipfile.BadZipFile) as exc:
         print(f"import refused: {exc}", file=sys.stderr)

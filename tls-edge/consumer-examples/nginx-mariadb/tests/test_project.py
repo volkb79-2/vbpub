@@ -939,6 +939,81 @@ def test_import_content_folder_copy_replaces_webroot_and_normalises_modes(tmp_pa
     assert stat.S_IMODE((run_dir / "import.env").stat().st_mode) == 0o600
 
 
+def test_import_content_preserves_existing_uploads_directory(tmp_path):
+    project = tmp_path / "project"
+    source = project / "imports" / "site"
+    (source / "assets").mkdir(parents=True)
+    (source / "index.html").write_text("<h1>site</h1>", encoding="utf-8")
+    (source / "assets" / "app.js").write_text("console.log(1);", encoding="utf-8")
+    webroot = project / "vol-web-html"
+    uploads = webroot / "uploads"
+    uploads.mkdir(parents=True)
+    (uploads / "old.bin").write_text("old", encoding="utf-8")
+    os.chmod(uploads, 0o775)
+    alt_gid = 54321
+    if os.geteuid() == 0:
+        os.chown(uploads, -1, alt_gid)
+    inode_before = uploads.stat().st_ino
+
+    result = import_content.stage_import(project, source, webroot)
+    assert result["entries"] == 2
+    assert uploads.is_dir() and not uploads.is_symlink()
+    assert uploads.stat().st_ino == inode_before, "existing uploads directory must be kept in place"
+    assert stat.S_IMODE(uploads.stat().st_mode) == 0o775
+    if os.geteuid() == 0:
+        assert uploads.stat().st_gid == alt_gid
+    assert not (uploads / "old.bin").exists()
+    assert stat.S_IMODE((webroot / "assets").stat().st_mode) == 0o755
+    assert stat.S_IMODE((webroot / "index.html").stat().st_mode) == 0o644
+
+    # A second import without uploads keeps the same directory at 0775.
+    import_content.stage_import(project, source, webroot)
+    assert uploads.is_dir()
+    assert uploads.stat().st_ino == inode_before
+    assert stat.S_IMODE(uploads.stat().st_mode) == 0o775
+    if os.geteuid() == 0:
+        assert uploads.stat().st_gid == alt_gid
+
+
+def test_import_content_cli_docker_gid_sets_uploads_group(tmp_path, capsys):
+    project = tmp_path / "project"
+    source = project / "imports" / "site"
+    (source / "uploads").mkdir(parents=True)
+    (source / "index.html").write_text("cli", encoding="utf-8")
+    (source / "uploads" / "note.txt").write_text("note", encoding="utf-8")
+    webroot = project / "vol-web-html"
+    webroot.mkdir()
+    run_dir = project / ".ciu" / "run"
+    gid = 54321
+    argv = [
+        "--project-root", str(project),
+        "--import", "imports/site",
+        "--webroot", str(webroot),
+        "--run-dir", str(run_dir),
+        "--docker-gid", str(gid),
+    ]
+
+    assert import_content.main(argv) == 0
+    capsys.readouterr()
+    uploads = webroot / "uploads"
+    assert uploads.is_dir()
+    assert stat.S_IMODE(uploads.stat().st_mode) == 0o775
+    if os.geteuid() == 0:
+        assert uploads.stat().st_gid == gid
+    assert stat.S_IMODE((uploads / "note.txt").stat().st_mode) == 0o644
+
+    # A now pre-existing uploads directory is set to the supplied gid as well.
+    if os.geteuid() == 0:
+        other_gid = 54322
+        assert import_content.main([
+            *argv[:-2], "--docker-gid", str(other_gid),
+        ]) == 0
+        capsys.readouterr()
+        assert uploads.is_dir()
+        assert stat.S_IMODE(uploads.stat().st_mode) == 0o775
+        assert uploads.stat().st_gid == other_gid
+
+
 def test_import_content_zip_extract_strips_a_single_top_level_dir(tmp_path):
     project = tmp_path / "project"
     (project / "imports").mkdir(parents=True)
@@ -1069,7 +1144,7 @@ def test_bootstrap_supports_import_and_derived_csp():
     for needle in (
         "--import", "import.env", "NGINX_MARIADB_CSP", "NGINX_MARIADB_IMPORTED",
         "hooks/content_csp.py", "hooks/import_content.py", "imports/",
-        "derive_csp_env", "export_csp_env",
+        "resolve_docker_gid", "--docker-gid", "derive_csp_env", "export_csp_env",
     ):
         assert needle in text, needle
     usage = text.split("usage_configure() {", 1)[1].split("\nusage_configure_relax() {", 1)[0]
@@ -1077,7 +1152,7 @@ def test_bootstrap_supports_import_and_derived_csp():
     configure_body = text.split("cmd_configure() {", 1)[1].split("\ncmd_configure_relax() {", 1)[0]
     for needle in (
         "hooks/import_content.py", "import.env", "NGINX_MARIADB_IMPORTED=1",
-        "derive_csp_env", "export_csp_env",
+        "--docker-gid", "derive_csp_env", "export_csp_env",
     ):
         assert needle in configure_body, needle
     derive_body = text.split("derive_csp_env() {", 1)[1].split("\n}\n", 1)[0]

@@ -40,6 +40,20 @@ RUN_DIR=$APACHE_MARIADB_RUN_DIR
 say() { printf 'apache-mariadb: %s\n' "$*"; }
 die() { printf 'apache-mariadb: %s\n' "$*" >&2; exit 2; }
 
+resolve_docker_gid() {
+    local gid="${DOCKER_GID:-${CONTAINER_GID:-}}"
+    if [ -z "$gid" ] && [ -f "$HERE/ciu.instance.generated.toml" ]; then
+        gid=$(awk -F'"' '/^[[:space:]]*docker_gid[[:space:]]*=/ {print $2; exit}' "$HERE/ciu.instance.generated.toml")
+    fi
+    if [ -z "$gid" ] && [ -f "$HERE/ciu.global.toml" ]; then
+        gid=$(awk -F'"' '/^[[:space:]]*(DOCKER_GID|CONTAINER_GID)[[:space:]]*=/ {print $2; exit}' "$HERE/ciu.global.toml")
+    fi
+    case "$gid" in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+    printf '%s' "$gid"
+}
+
 usage_main() {
     cat <<'USAGE'
 usage: bootstrap.sh <init|configure|up|status> [options]
@@ -82,7 +96,8 @@ PATH must live inside this CIU root (put it under imports/ beside this script,
 gitignored): the host Docker daemon resolves the webroot bind source on the host
 filesystem. The import REPLACES the webroot content (a single common top-level
 directory in a zip is stripped; symlinks, absolute and traversing zip members
-are refused; modes are normalised to 0644/0755), records
+are refused; modes are normalised to 0644/0755 except a preserved top-level
+uploads/ directory, which keeps its group and 0775 write bit), records
 .ciu/apache-mariadb/run/import.env, and skips the demo page in the configure
 job. Repeatable: a second --import replaces the webroot again.
 
@@ -259,9 +274,9 @@ cmd_init() {
 }
 
 cmd_configure() {
-    local -a domains=()
+    local -a domains=() gid_args=()
     local joined="" rendered canonical hosts init_status
-    local import_path="" imported=0 _import_dir _import_real _msg
+    local import_path="" imported=0 _import_dir _import_real _msg docker_gid
     while [ "$#" -gt 0 ]; do
         case $1 in
             --domain) [ "$#" -ge 2 ] || die "configure: --domain needs a hostname"; domains+=("$2"); shift 2 ;;
@@ -312,9 +327,13 @@ cmd_configure() {
             "$HERE"/*) ;;
             *) die "configure --import: '$import_path' is outside this CIU root ($HERE); put the content folder or .zip under $HERE/imports/ (ignored by git) so the host Docker daemon can bind-mount the webroot" ;;
         esac
+        docker_gid=$(resolve_docker_gid)
+        if [ -n "$docker_gid" ]; then
+            gid_args=(--docker-gid "$docker_gid")
+        fi
         _msg=$("$APACHE_MARIADB_PYTHON" "$HERE/hooks/import_content.py" \
             --source "$_import_real" --webroot "$HERE/vol-web-html" \
-            --root "$HERE" --run-dir "$RUN_DIR" 2>&1) ||
+            --root "$HERE" --run-dir "$RUN_DIR" "${gid_args[@]}" 2>&1) ||
             die "configure --import: $_msg"
         say "$_msg"
         imported=1

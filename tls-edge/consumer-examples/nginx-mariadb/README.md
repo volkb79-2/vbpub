@@ -185,11 +185,16 @@ which is gitignored); a path outside the root is refused. The import may be a
 folder or a `.zip`. Zip members must be relative, `..`-free and regular files or
 directories (no symlinks); escaping symlinks in a folder are refused; an empty
 import is refused. Staged entries are normalised to `0644` files and `0755`
-directories so nginx (uid 101) and php (uid 82) can read them. The webroot
-content (`vol-web-html/`) is **replaced** by the import, and
-`.ciu/nginx-mariadb/run/import.env` records the source (`SOURCED_FROM`, `KIND`,
-`IMPORTED_AT`, `ENTRIES`). The seed job still seeds the demo database table but
-does not install the demo page or `site-config.json`.
+directories so nginx (uid 101) and php (uid 82) can read them. The top-level
+`uploads/` directory is the exception: a pre-existing `vol-web-html/uploads/`
+is kept in place and keeps its group and `0775` write bit for php, and a newly
+imported `uploads/` is `0775`. The importer's optional `--docker-gid GID` sets
+that directory's group to `DOCKER_GID` (best effort); `bootstrap.sh configure
+--import` passes the stack's gid when it is known (`ciu.instance.generated.toml`
+or the environment). The webroot content (`vol-web-html/`) is **replaced** by
+the import, and `.ciu/nginx-mariadb/run/import.env` records the source
+(`SOURCED_FROM`, `KIND`, `IMPORTED_AT`, `ENTRIES`). The seed job still seeds the
+demo database table but does not install the demo page or `site-config.json`.
 
 After staging (and for a plain `configure` after the seed step, from whatever
 content the webroot then holds), `hooks/content_csp.py` scans the webroot and

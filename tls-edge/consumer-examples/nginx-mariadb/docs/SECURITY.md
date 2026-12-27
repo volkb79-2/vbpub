@@ -203,10 +203,15 @@ What relax changes vs strict:
   content folder or `.zip` from inside the CIU root (for example the ignored
   `imports/` directory) into `vol-web-html/`, replacing its content, refusing
   absolute/`..` zip members, symlinks and empty imports, and normalising modes
-  to `0644`/`0755`. The seed job skips the demo page when content was imported
-  (`NGINX_MARIADB_IMPORTED=1`) but still seeds the demo table. The source is
-  recorded in `.ciu/nginx-mariadb/run/import.env`; both `csp.env` and `import.env`
-  live under `.ciu/` and survive `update`.
+  to `0644`/`0755` except the top-level `uploads/` directory. A pre-existing
+  `uploads/` is preserved in place with its group and `0775` write bit for php;
+  a newly imported `uploads/` is `0775`. The importer's optional `--docker-gid
+  GID` sets that directory's group to `DOCKER_GID` (best effort), and
+  `bootstrap.sh configure --import` passes the stack's gid when known. The seed
+  job skips the demo page when content was imported (`NGINX_MARIADB_IMPORTED=1`)
+  but still seeds the demo table. The source is recorded in
+  `.ciu/nginx-mariadb/run/import.env`; both `csp.env` and `import.env` live under
+  `.ciu/` and survive `update`.
 - **php egress** — `php` joins an `egress` Docker bridge network (with
   `driver: bridge` and NO `internal: true`) so PHP can call external APIs.
   `db` stays on the internal `private` network only, `web` keeps only its
@@ -251,8 +256,11 @@ Consequences, stated plainly:
   secrets through `/run/secrets/*`, no published host ports, and db only on the
   internal private network. Tests pin these in both profiles.
 - **(e) Uploads and mail.** The upload directory must be group-writable by
-  `DOCKER_GID` (mode `0775`) for php to write it; its content is operator data
-  and never ships. No mail relay is configured: PHP `mail()` has no MTA, so a
+  `DOCKER_GID` (mode `0775`) for php to write it; `configure --import`
+  preserves a pre-existing top-level `uploads/` directory's group and `0775`
+  write bit (and takes the stack's `DOCKER_GID` via the importer's
+  `--docker-gid` flag when known); its content is operator data and never
+  ships. No mail relay is configured: PHP `mail()` has no MTA, so a
   mail-sending page (e.g. `senden.php`) fails until an SMTP relay is supplied.
 
 ## 8. What to re-verify after any change

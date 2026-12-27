@@ -128,8 +128,9 @@ readable by the Apache worker (uid 82) and by php (uid 82): use `0644` files
 and `0755` directories (the `configure` step seeds its own files `0644`). A
 restrictive umask (`0600`) or `0640 root:994` leaves Apache unable to read them.
 See [docs/SECURITY.md](docs/SECURITY.md) for the consequences. `configure
---import PATH` stages content in place and normalises modes to `0644`/`0755`;
-see the next section for the import flow and the derived CSP.
+--import PATH` stages content in place and normalises modes to `0644`/`0755`
+while preserving a top-level `uploads/` directory's group and `0775` write
+bit; see the next section for the import flow and the derived CSP.
 
 ## Generic content import: `configure --import PATH` and the derived CSP
 
@@ -155,8 +156,14 @@ cp -r /path/to/httpdocs imports/httpdocs
   stripped, absolute paths, `..` traversal and backslash members are refused,
   and symlinks (in the zip or the folder) are refused. Modes are normalised to
   files `0644` / directories `0755` so the Apache worker and php (both uid 82)
-  can read them regardless of the host umask. An empty import is refused.
-  A repeatable import replaces the webroot and re-derives the CSP.
+  can read them regardless of the host umask. The top-level `uploads/`
+  directory is the exception: a pre-existing `vol-web-html/uploads/` is kept in
+  place and keeps its group and `0775` write bit for php; a newly imported
+  `uploads/` is created `0775`. The importer's optional `--docker-gid GID` sets
+  that directory's group to `DOCKER_GID` (best effort); `bootstrap.sh configure
+  --import` passes the stack's gid when it is known (`ciu.instance.generated.toml`
+  or the environment). An empty import is refused. A repeatable import replaces
+  the webroot and re-derives the CSP.
 - The plan is recorded in `.ciu/apache-mariadb/run/import.env` (`SOURCED_FROM`,
   `KIND=dir|zip`, `IMPORTED_AT`, `ENTRIES`) and the configure job skips the demo
   page (`demo page skipped: imported content present`); the demo table is still
@@ -218,9 +225,11 @@ cp -r /path/to/httpdocs imports/httpdocs
 - Check the derived policy in `.ciu/apache-mariadb/run/csp-report.txt` (which
   files contributed each origin) and the response header with `curl -sSI
   https://example.test/` after publishing.
-- Upload directories that PHP must write must still be group-writable by
-  `DOCKER_GID` (mode `0775`); the import normalises everything else to
-  `0644`/`0755`.
+- The import preserves a pre-existing top-level `uploads/` directory's group
+  and `0775` write bit; `bootstrap.sh configure --import` passes the stack's
+  `DOCKER_GID` via the importer's `--docker-gid` flag when known. If no gid is
+  known, verify `uploads/` is group-owned by `DOCKER_GID` (mode `0775`); the
+  import normalises everything else to `0644`/`0755`.
 
 ## Modes
 

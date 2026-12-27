@@ -204,6 +204,14 @@ Apache `.htaccess` SPA site needs:
   form-action 'self'; frame-ancestors 'none'; base-uri 'none'`. The trust
   boundary is unchanged: the scanner reads host-side content the operator
   already controls and never expands what the container may reach.
+- **generic content import**: `bootstrap.sh configure --import PATH` stages a
+  content folder or `.zip` from inside the CIU root into `vol-web-html/`,
+  replacing its content and normalising modes to `0644`/`0755`, except the
+  top-level `uploads/` directory. A pre-existing `uploads/` is preserved in
+  place with its group and `0775` write bit so php can write it; a newly
+  imported `uploads/` is `0775`. The importer's optional `--docker-gid GID`
+  sets that directory's group to `DOCKER_GID` (best effort), and `bootstrap.sh
+  configure --import` passes the stack's gid when known.
 - **php egress**: `php` joins an `egress` Docker bridge network (`driver:
   bridge`, no `internal: true`) so PHP can call external APIs. `db` stays on the
   internal `private` network only and `web` keeps only its `private` (+
@@ -237,8 +245,11 @@ Consequences, stated plainly:
   `no-new-privileges`, secrets through `/run/secrets/*`, no published host
   ports, and db only on the internal private network.
 - **(e) Uploads and mail.** The upload directory must be group-writable by
-  `DOCKER_GID` (mode `0775`) for php to write it; its content is operator data
-  and never ships. No mail relay is configured: PHP `mail()` has no MTA, so a
+  `DOCKER_GID` (mode `0775`) for php to write it; `configure --import`
+  preserves a pre-existing top-level `uploads/` directory's group and `0775`
+  write bit (and takes the stack's `DOCKER_GID` via the importer's
+  `--docker-gid` flag when known); its content is operator data and never
+  ships. No mail relay is configured: PHP `mail()` has no MTA, so a
   mail-sending page (e.g. `senden.php`) fails until an SMTP relay is supplied.
 
 ## 7. What to re-verify after any change

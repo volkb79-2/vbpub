@@ -1026,6 +1026,87 @@ def test_import_content_dir_replaces_webroot_normalises_modes_and_records_env(tm
     assert webroot.is_dir()
 
 
+def test_import_content_preserves_existing_uploads_directory(tmp_path, capsys):
+    root = tmp_path / "root"
+    source = root / "imports" / "site"
+    (source / "assets").mkdir(parents=True)
+    (source / "index.html").write_text("<h1>new</h1>", encoding="utf-8")
+    (source / "assets" / "a.css").write_text("body{}", encoding="utf-8")
+    webroot = root / "vol-web-html"
+    uploads = webroot / "uploads"
+    uploads.mkdir(parents=True)
+    (uploads / "old.bin").write_text("old", encoding="utf-8")
+    os.chmod(uploads, 0o775)
+    alt_gid = 54321
+    if os.geteuid() == 0:
+        os.chown(uploads, -1, alt_gid)
+    inode_before = uploads.stat().st_ino
+    run_dir = root / ".ciu" / "apache-mariadb" / "run"
+    run_dir.mkdir(parents=True)
+    argv = [
+        "--source", str(source), "--webroot", str(webroot),
+        "--root", str(root), "--run-dir", str(run_dir),
+    ]
+
+    assert import_content.main(argv) == 0
+    capsys.readouterr()
+    assert uploads.is_dir() and not uploads.is_symlink()
+    assert uploads.stat().st_ino == inode_before, "existing uploads directory must be kept in place"
+    assert stat.S_IMODE(uploads.stat().st_mode) == 0o775
+    if os.geteuid() == 0:
+        assert uploads.stat().st_gid == alt_gid
+    assert not (uploads / "old.bin").exists()
+    assert stat.S_IMODE((webroot / "assets").stat().st_mode) == 0o755
+    assert stat.S_IMODE((webroot / "index.html").stat().st_mode) == 0o644
+
+    # A second import without uploads keeps the same directory at 0775.
+    assert import_content.main(argv) == 0
+    capsys.readouterr()
+    assert uploads.is_dir()
+    assert uploads.stat().st_ino == inode_before
+    assert stat.S_IMODE(uploads.stat().st_mode) == 0o775
+    if os.geteuid() == 0:
+        assert uploads.stat().st_gid == alt_gid
+
+
+def test_import_content_docker_gid_sets_uploads_group(tmp_path, capsys):
+    root = tmp_path / "root"
+    source = root / "imports" / "site"
+    (source / "uploads").mkdir(parents=True)
+    (source / "index.html").write_text("cli", encoding="utf-8")
+    (source / "uploads" / "note.txt").write_text("note", encoding="utf-8")
+    webroot = root / "vol-web-html"
+    webroot.mkdir()
+    run_dir = root / ".ciu" / "apache-mariadb" / "run"
+    run_dir.mkdir(parents=True)
+    gid = 54321
+    argv = [
+        "--source", str(source), "--webroot", str(webroot),
+        "--root", str(root), "--run-dir", str(run_dir),
+        "--docker-gid", str(gid),
+    ]
+
+    assert import_content.main(argv) == 0
+    capsys.readouterr()
+    uploads = webroot / "uploads"
+    assert uploads.is_dir()
+    assert stat.S_IMODE(uploads.stat().st_mode) == 0o775
+    if os.geteuid() == 0:
+        assert uploads.stat().st_gid == gid
+    assert stat.S_IMODE((uploads / "note.txt").stat().st_mode) == 0o644
+
+    # A now pre-existing uploads directory is set to the supplied gid as well.
+    if os.geteuid() == 0:
+        other_gid = 54322
+        assert import_content.main([
+            *argv[:-2], "--docker-gid", str(other_gid),
+        ]) == 0
+        capsys.readouterr()
+        assert uploads.is_dir()
+        assert stat.S_IMODE(uploads.stat().st_mode) == 0o775
+        assert uploads.stat().st_gid == other_gid
+
+
 def test_import_content_zip_strips_single_top_dir_and_refuses_unsafe(tmp_path, capsys):
     root = tmp_path / "root"
     imports = root / "imports"
@@ -1126,6 +1207,8 @@ def test_bootstrap_wires_import_and_csp_and_configure_skips_demo_page():
         "csp-report.txt",
         "APACHE_MARIADB_IMPORTED",
         "APACHE_MARIADB_CSP",
+        "resolve_docker_gid",
+        "--docker-gid",
         "derive_content_csp",
         "export_csp_env",
         "--own-host=",
@@ -1148,6 +1231,7 @@ def test_bootstrap_wires_import_and_csp_and_configure_skips_demo_page():
         "APACHE_MARIADB_IMPORTED=1",
         "APACHE_MARIADB_IMPORTED=\"\"",
         "import_content.py",
+        "--docker-gid",
         "run_mode configure",
     ):
         assert needle in configure_body, needle
