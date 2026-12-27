@@ -205,7 +205,7 @@ What relax changes vs strict:
   content folder or `.zip` from strictly inside the CIU root (the root itself
   and paths outside it are refused, for example the ignored `imports/`
   directory) into `vol-web-html/`, replacing its content, refusing
-  absolute/`..`/duplicate/special-file/conflicting/ symlink zip members and
+  absolute/`..`/duplicate/special-file/conflicting/symlink zip members and
   empty imports, and normalising modes to `0644`/`0755` except the top-level
   `uploads/` directory. A pre-existing `uploads/` directory itself is preserved
   in place (its inode, group and `0775` write bit for php) while existing files

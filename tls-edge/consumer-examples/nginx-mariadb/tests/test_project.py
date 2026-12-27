@@ -1357,7 +1357,7 @@ def test_import_content_refuses_project_root_itself_and_duplicates_special_confl
     assert (webroot / "keep.txt").read_text(encoding="utf-8") == "keep"
 
 
-def test_import_content_cli_refuses_encrypted_and_duplicate_zip(tmp_path, capsys):
+def test_import_content_cli_refuses_encrypted_zip(tmp_path, capsys):
     project = tmp_path / "project"
     (project / "imports").mkdir(parents=True)
     webroot = project / "vol-web-html"
