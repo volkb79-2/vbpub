@@ -6,6 +6,26 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: release history -->
 
+## [0.2.0] - 2026-12-27
+<!-- cmru: generated -->
+<!-- cmru: source-end=aab3e68bbcf34d7053c310307871d7808ec18ef6 -->
+
+### Added
+- feat(scripts): add generic httpdocs-relink scanner/converter (DEC-034) (4d7b6cc53)
+- feat(apache-mariadb): derive CSP from imported content, add configure --import (363bfda66)
+
+### Changed
+- chore(apache-mariadb): ignore imports/, point Webroot at import section (0f0db322d)
+
+### Documentation
+- docs(apache-mariadb): spell out --import and own-host in INSTALL webroot section (0d7ec2a2c)
+
+### Testing
+- test(apache-mariadb): normalise SECURITY.md whitespace in docs oracle (bd4452e63)
+- test(apache-mariadb): match wrapped README phrase in docs oracle (a4e9642e3)
+- test(apache-mariadb): accept the web command and built-web-image contract (7508e18fd)
+
+
 ## [0.1.2] - 2026-12-27
 <!-- cmru: generated -->
 <!-- cmru: source-end=d18289ce51be073c54f1996cb16cdfcdc761b73f -->
