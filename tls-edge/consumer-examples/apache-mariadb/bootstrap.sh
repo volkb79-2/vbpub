@@ -46,7 +46,10 @@ resolve_docker_gid() {
         gid=$(awk -F'"' '/^[[:space:]]*docker_gid[[:space:]]*=/ {print $2; exit}' "$HERE/ciu.instance.generated.toml")
     fi
     if [ -z "$gid" ] && [ -f "$HERE/ciu.global.toml" ]; then
-        gid=$(awk -F'"' '/^[[:space:]]*(DOCKER_GID|CONTAINER_GID)[[:space:]]*=/ {print $2; exit}' "$HERE/ciu.global.toml")
+        gid=$(awk -F'"' '/^[[:space:]]*DOCKER_GID[[:space:]]*=/ {print $2; exit}' "$HERE/ciu.global.toml")
+        if [ -z "$gid" ]; then
+            gid=$(awk -F'"' '/^[[:space:]]*CONTAINER_GID[[:space:]]*=/ {print $2; exit}' "$HERE/ciu.global.toml")
+        fi
     fi
     case "$gid" in
         ''|*[!0-9]*) return 0 ;;
@@ -97,9 +100,11 @@ gitignored): the host Docker daemon resolves the webroot bind source on the host
 filesystem. The import REPLACES the webroot content (a single common top-level
 directory in a zip is stripped; symlinks, absolute and traversing zip members
 are refused; modes are normalised to 0644/0755 except a preserved top-level
-uploads/ directory, which keeps its group and 0775 write bit), records
+uploads/ directory itself, which keeps its group and 0775 write bit; existing
+files inside uploads/ are removed by the replacement), records
 .ciu/apache-mariadb/run/import.env, and skips the demo page in the configure
-job. Repeatable: a second --import replaces the webroot again.
+job. Give --import at most once per invocation; a later configure invocation
+replaces the webroot again.
 
 The Content-Security-Policy is derived at configure time from the content in the
 webroot (imported or placed there manually) by hooks/content_csp.py, recorded in
@@ -139,14 +144,17 @@ init/configure receipts, and `ciu status`.
 USAGE
 }
 
-# The one-shot jobs run as the checkout user and write receipts under RUN_DIR.
+# The one-shot jobs run as the checkout user (the same uid as the operator)
+# and write receipts under RUN_DIR. RUN_DIR also holds the trusted render
+# inputs csp.env/import.env/domains.env, so it is owner-writable but not
+# group/world-writable (0750); the parent stays private (0700).
 ensure_state_dir() {
     local parent
     parent=$(dirname -- "$RUN_DIR")
     mkdir -p "$parent"
     chmod 0700 "$parent"
     mkdir -p "$RUN_DIR"
-    chmod 1777 "$RUN_DIR"
+    chmod 0750 "$RUN_DIR"
 }
 
 receipt_value() { # <file> <key>
@@ -282,7 +290,7 @@ cmd_configure() {
             --domain) [ "$#" -ge 2 ] || die "configure: --domain needs a hostname"; domains+=("$2"); shift 2 ;;
             --domain=*) domains+=("${1#*=}"); shift ;;
             --import) [ "$#" -ge 2 ] || die "configure: --import needs a content folder or .zip path"; [ -z "$import_path" ] || die "configure: only one --import may be given"; import_path=$2; shift 2 ;;
-            --import=*) [ -z "$import_path" ] || die "configure: only one --import may be given"; import_path=${1#*=}; shift ;;
+            --import=*) [ -z "$import_path" ] || die "configure: only one --import may be given"; [ -n "${1#*=}" ] || die "configure: --import needs a content folder or .zip path"; import_path=${1#*=}; shift ;;
             --help|-h) usage_configure; return 0 ;;
             *) die "configure: unknown argument '$1' (see 'bootstrap.sh configure --help')" ;;
         esac
@@ -318,6 +326,10 @@ cmd_configure() {
     export APACHE_MARIADB_PUBLIC_HOSTS="$hosts"
 
     if [ -n "$import_path" ]; then
+        case $import_path in
+            /*) ;;
+            *) import_path="$HERE/$import_path" ;;
+        esac
         [ -e "$import_path" ] ||
             die "configure --import: '$import_path' does not exist; put the content folder or .zip under $HERE/imports/"
         _import_dir=$(cd -- "$(dirname -- "$import_path")" 2>/dev/null && pwd -P) ||
@@ -341,6 +353,7 @@ cmd_configure() {
         derive_content_csp
     else
         export APACHE_MARIADB_IMPORTED=""
+        rm -f "$RUN_DIR/import.env"
         export_csp_env
     fi
 

@@ -78,7 +78,7 @@ RewriteRule "(^|/)\.(?!well-known)" - [F]
     Header always set X-Frame-Options "DENY"
     Header always set Referrer-Policy "no-referrer"
     Header always set X-Permitted-Cross-Domain-Policies "none"
-    Header always set Content-Security-Policy "{% if env is defined and env.get('APACHE_MARIADB_CSP', '') %}{{ env.get('APACHE_MARIADB_CSP', '') }}{% else %}default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'{% endif %}"
+    Header always set Content-Security-Policy "{% if env is defined and env.get('APACHE_MARIADB_CSP', '') %}{{ env.get('APACHE_MARIADB_CSP', '') }}{% else %}default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'{% endif %}"
     Header always unset X-Powered-By
     RequestHeader unset Proxy early
 </IfModule>

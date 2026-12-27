@@ -180,14 +180,17 @@ cp -r /path/to/your-site imports/site
 ./bootstrap.sh configure --domain a.example --import imports/site.zip
 ```
 
-`PATH` must live **inside this CIU root** (for example under `imports/`,
-which is gitignored); a path outside the root is refused. The import may be a
-folder or a `.zip`. Zip members must be relative, `..`-free and regular files or
-directories (no symlinks); escaping symlinks in a folder are refused; an empty
+`PATH` must live **strictly inside this CIU root** (for example under
+`imports/`, which is gitignored); the root itself and a path outside it are
+refused, and a relative path resolves against the CIU root. The import may be a
+folder or a `.zip`. Zip members must be relative, `..`-free, regular files or
+directories (no symlinks, special files, duplicates or conflicting
+file/directory members); escaping symlinks in a folder are refused; an empty
 import is refused. Staged entries are normalised to `0644` files and `0755`
 directories so nginx (uid 101) and php (uid 82) can read them. The top-level
 `uploads/` directory is the exception: a pre-existing `vol-web-html/uploads/`
-is kept in place and keeps its group and `0775` write bit for php, and a newly
+directory is kept in place (its inode, group and `0775` write bit for php) while
+existing files inside `uploads/` are removed by the replacement, and a newly
 imported `uploads/` is `0775`. The importer's optional `--docker-gid GID` sets
 that directory's group to `DOCKER_GID` (best effort); `bootstrap.sh configure
 --import` passes the stack's gid when it is known (`ciu.instance.generated.toml`
@@ -195,6 +198,8 @@ or the environment). The webroot content (`vol-web-html/`) is **replaced** by
 the import, and `.ciu/nginx-mariadb/run/import.env` records the source
 (`SOURCED_FROM`, `KIND`, `IMPORTED_AT`, `ENTRIES`). The seed job still seeds the
 demo database table but does not install the demo page or `site-config.json`.
+Give `--import` at most once per invocation; a later `configure` invocation
+replaces the webroot again.
 
 After staging (and for a plain `configure` after the seed step, from whatever
 content the webroot then holds), `hooks/content_csp.py` scans the webroot and
@@ -216,11 +221,18 @@ when the type is absent/empty, `module`, or a MIME type ending in
 `text/template` contribute no directive. A plain URL literal in script code
 gets no directive by default: it is classified only by `ws://`/`wss://`,
 runtime-injection context, fetch/XHR/WebSocket/EventSource/sendBeacon/axios/
-ajax or `import()`/`importScripts()` context, a connect-only API host suffix,
-or an asset extension (`.js`/`.mjs`, `.css`, image, font or media). Plain-text
-content (`.json`, and `.txt`/`.xml` without an actual `<script>`, `<link>` or
-`<img>` tag) contributes no origins, so license text and sitemap `<loc>` URLs
-never enter the policy. An empty webroot records no `csp.env` and
+ajax or `createClient(...)`/`import()`/`importScripts()` context, or an asset
+extension (`.js`/`.mjs`, `.css`, image, font or media); a protocol-relative
+`//host/...` literal follows the same rule. SVG `<image href>` is `img-src`, a
+`<source src>` is `img-src` when image by extension or `type=image/...` else
+`media-src`, a `javascript:` link on `<a>`/`<area>` counts as inline script, and
+`.php` markup is also scanned for raw asset tags emitted from PHP code. These
+are the same classification rules as `apache-mariadb` (the shared contract in
+`docs/SECURITY.md`). Plain-text content (`.json`, and `.txt`/`.xml` without an
+actual `<script>`, `<link>` or `<img>` tag) contributes no origins, so license
+text and sitemap `<loc>` URLs never enter the policy. `data:image/...` and
+`data:font/...` add `data:` to `img-src`/`font-src`. An empty webroot records
+no `csp.env` and
 the relax template uses its generic default:
 
 ```text
@@ -228,8 +240,10 @@ default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;
 form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'
 ```
 
-`bootstrap.sh` exports `NGINX_MARIADB_CSP` from `csp.env` to every render and
-clears any inherited value when none is recorded; the strict profile ignores it
+`csp.env` lives in the operator-owned run directory (`0750`, with a `0700`
+parent — not world-writable); `bootstrap.sh` exports `NGINX_MARIADB_CSP` from
+`csp.env` to every render and clears any inherited value when none is recorded;
+the strict profile ignores it
 and keeps its fixed strict CSP. `configure-relax` reuses a recorded `csp.env`
 when present; re-run `configure` after changing the webroot content to re-derive
 it. `status` prints `csp: derived (N origins) from csp.env` or `csp: default

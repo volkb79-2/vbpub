@@ -16,32 +16,39 @@ Scanning rules
   .xml .svg .php .txt``. Binary files are skipped. Symlinks are never followed.
   ``.git`` and dot-directories (except ``.well-known``) are skipped.
 * Exact resource attributes are classified into their directive:
-  ``<script src>`` (and preload ``as=script``) -> ``script-src``;
-  ``<link rel=stylesheet>``, ``@import`` and preload ``as=style`` ->
-  ``style-src``; ``<img src/srcset>``, ``<source srcset>``, CSS ``url()`` in
-  image contexts, ``<link rel=icon>``, ``<meta property="og:image">`` and
-  ``<video poster>`` -> ``img-src``; ``@font-face`` URLs, font-file URLs and
-  preload ``as=font`` -> ``font-src``; ``<iframe src>``, ``<embed src>`` and
-  ``<object data>`` -> ``frame-src``; ``<video/audio/source/track src>`` ->
-  ``media-src``; ``ws://`` / ``wss://`` literals and URLs found in fetch / XHR
-  / axios / WebSocket / sendBeacon / PHP cURL calls -> ``connect-src``.
-  Hosted-backend API hosts whose name is reserved for connect-only use are
-  included in ``connect-src`` wherever they appear as a URL literal.
-  A known script-loader path carrying a ``libraries=`` query parameter is
-  classified as ``script-src``.
+  ``<script src>`` -> ``script-src``; ``<link rel=stylesheet>``, ``@import`` and
+  preload ``as=style`` -> ``style-src``; ``<img src/srcset>``,
+  ``<source srcset>``, CSS ``url()`` in image contexts, ``<link rel=icon>``,
+  ``<meta property="og:image">``, ``<video poster>`` and SVG
+  ``<image href/xlink:href>`` -> ``img-src``; ``@font-face`` URLs, font-file
+  URLs and preload ``as=font`` -> ``font-src``; ``<iframe src>``,
+  ``<embed src>``, ``<frame src>`` and ``<object data>`` -> ``frame-src``;
+  ``<video/audio/track src>`` and ``<source src>`` when it is not an image
+  -> ``media-src``; ``ws://`` / ``wss://`` literals and URLs found in fetch /
+  XHR / axios / ajax / WebSocket / EventSource / sendBeacon /
+  ``createClient(...)`` (any quote form) / PHP cURL calls -> ``connect-src``.
 * Runtime-injected resources written in inline/script code are recognised:
   a URL literal assigned to ``src`` (``.src=``, ``setAttribute('src', ...)``
   or ``src:``) on an element created with ``createElement('script')`` or
   ``createElement('iframe'/'frame')``, and a ``<script src=...>`` or
   ``<iframe ... src=...>`` tag string inside script code, are classified as
   ``script-src`` or ``frame-src`` respectively. Single, double and backtick
-  template-literal quotes are accepted. A URL literal ending in ``.js`` or
-  ``.mjs`` in inline ``<script>`` code is ``script-src``, and
-  ``import()``/``importScripts()`` URLs are ``script-src``.
+  template-literal quotes are accepted. ``import()``/``importScripts()``
+  URLs are ``script-src``. Non-JavaScript ``<script type>`` data blocks
+  (``application/ld+json``, ``application/json``, ``text/template``, ...)
+  contribute neither ``'unsafe-inline'`` nor origins. A plain URL literal in
+  script code (inline or external) is classified only by its asset extension
+  (``.js``/``.mjs`` -> ``script-src``, ``.css`` -> ``style-src``, image ->
+  ``img-src``, font -> ``font-src``, media -> ``media-src``); a
+  protocol-relative ``//host/...`` literal follows the same rule with an
+  ``https`` origin. A ``javascript:`` link on ``<a>``/``<area>`` counts as
+  inline script.
 * Plain text is never swept for URL literals: ``.json`` produces no origins,
   and ``.txt``/``.xml`` only when they contain an actual asset tag
   (``<script>``, ``<link>`` or ``<img>``), so license text and sitemap ``<loc>``
-  URLs never enter the policy. ``.svg`` is scanned as markup.
+  URLs never enter the policy. ``.svg`` is scanned as markup, and ``.php``
+  files are scanned for raw markup tags too, so a tag emitted from PHP code
+  still contributes its origin.
 * Protocol-relative ``//host`` URLs in HTML attributes are treated as
   ``https://host``. Only concrete origins (``scheme://host[:port]``) are
   emitted, one per directive, deduplicated and sorted. A leading ``*.`` is
@@ -51,11 +58,12 @@ Scanning rules
   ``--domains``) are excluded from every directive: ``'self'`` covers the same
   origin, so an absolute link to a configured host is not repeated.
 * ``'unsafe-inline'`` is added to ``script-src`` only when a non-empty inline
-  ``<script>`` block without ``src`` or an inline ``on*=`` attribute exists,
+  ``<script>`` block without ``src`` (or a ``javascript:`` link) or an inline
+  ``on*=`` attribute exists,
   and to ``style-src`` only when a non-empty ``<style>`` block or a non-empty
   ``style=`` attribute exists. ``data:`` is added to ``img-src`` only when a
-  ``data:image/...`` occurrence exists, and to ``font-src`` only when a data
-  font occurrence exists.
+  ``data:image/...`` occurrence exists in scanned markup/script/style content,
+  and to ``font-src`` only when a data font occurrence exists.
 * Directive order: ``default-src 'self'`` first, then (only when they carry
   sources beyond ``'self'``) ``script-src``, ``style-src``, ``img-src``,
   ``font-src``, ``frame-src``, ``connect-src``, ``media-src``, and always the
@@ -82,6 +90,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 TEXT_SUFFIXES = frozenset({
     ".html", ".htm", ".css", ".js", ".mjs", ".json", ".xml", ".svg", ".php", ".txt",
@@ -97,10 +106,8 @@ DIRECTIVE_ORDER = (
     "script-src", "style-src", "img-src", "font-src", "frame-src", "connect-src", "media-src",
 )
 _FONT_EXTENSIONS = (".woff", ".woff2", ".ttf", ".otf", ".eot")
-# Hosted-backend API hosts that are connect-only wherever they appear as a URL
-# literal. Kept as assembled fragments so no third-party origin is committed
-# as a literal in a tracked file.
-_CONNECT_API_SUFFIXES = (".".join(("supabase", "co")),)
+_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".bmp", ".avif")
+_MEDIA_EXTENSIONS = (".mp4", ".webm", ".ogg", ".mp3", ".wav", ".m4a", ".m3u8", ".mov", ".oga")
 
 _ORIGIN_RE = re.compile(r"^(?:(?P<scheme>https?|wss?)://|//)(?P<authority>[^/?#\s]+)", re.I)
 _HOST_RE = re.compile(
@@ -131,12 +138,12 @@ _API_PATTERNS = (
     re.compile(r"\bnew\s+WebSocket\s*\(\s*[`'\"]([^`'\"\s]+)", re.I),
     re.compile(r"\.open\s*\(\s*['\"][A-Za-z]+['\"]\s*,\s*[`'\"]([^`'\"\s]+)", re.I),
     re.compile(r"\bsendBeacon\s*\(\s*[`'\"]([^`'\"\s]+)", re.I),
+    re.compile(r"\bnew\s+EventSource\s*\(\s*[`'\"]([^`'\"\s]+)", re.I),
+    re.compile(r"\.ajax\s*\(\s*[`'\"]([^`'\"\s]+)", re.I),
     re.compile(r"\bcurl_init\s*\(\s*['\"]([^'\"]+)", re.I),
     re.compile(r"\bCURLOPT_URL\s*(?:=>|,)\s*['\"]([^'\"]+)", re.I),
     re.compile(r"\bcurl_setopt\s*\([^;,\n]+,\s*CURLOPT_URL\s*,\s*['\"]([^'\"]+)", re.I),
-)
-_LOADER_RE = re.compile(
-    r"https?://[^\s\"'`<>()]+?/maps/api/js(?:\?[^\s\"'`<>()]*)?", re.I
+    re.compile(r"\bcreateClient\s*\(\s*[`'\"]([^`'\"\s]+)", re.I),
 )
 _CREATE_ELEMENT_RE = re.compile(
     r"createElement\s*\(\s*['\"`](?P<tag>script|iframe|frame)['\"`]\s*\)", re.I
@@ -303,9 +310,33 @@ def _is_font_url(url: str) -> bool:
     return path.endswith(_FONT_EXTENSIONS)
 
 
-def _is_script_literal(url: str) -> bool:
-    path = url.split("?", 1)[0].split("#", 1)[0].lower()
-    return path.endswith((".js", ".mjs"))
+def _classify_by_extension(url: str) -> str:
+    """Classify a URL literal by its asset extension (else connect-src)."""
+    path = urlsplit(url).path.lower()
+    if path.endswith(_FONT_EXTENSIONS):
+        return "font-src"
+    if path.endswith(_IMAGE_EXTENSIONS):
+        return "img-src"
+    if path.endswith(_MEDIA_EXTENSIONS):
+        return "media-src"
+    if path.endswith((".js", ".mjs")):
+        return "script-src"
+    if path.endswith(".css"):
+        return "style-src"
+    return "connect-src"
+
+
+def _is_js_script_type(raw_type: str) -> bool:
+    """True when a ``<script>`` type attribute names executable JavaScript.
+
+    An absent/empty type, ``module`` and any MIME type ending in
+    ``javascript`` or ``ecmascript`` execute; data blocks such as
+    ``application/ld+json``, ``application/json`` or ``text/template`` do not.
+    """
+    value = (raw_type or "").split(";", 1)[0].strip().lower()
+    if not value or value == "module":
+        return True
+    return value.endswith(("javascript", "ecmascript"))
 
 
 def _element_tag_for_var(text: str, before_pos: int, obj: str) -> str | None:
@@ -375,11 +406,13 @@ def _scan_css(text: str, rel: str, findings: Findings, own_hosts: set[str]) -> N
 def _scan_markup(text: str, rel: str, findings: Findings, own_hosts: set[str]) -> None:
     for match in _SCRIPT_BLOCK_RE.finditer(text):
         attrs = _parse_attrs(match.group(1))
+        if not _is_js_script_type(attrs.get("type", "")):
+            continue
         if "src" not in attrs and match.group(2).strip():
             findings.inline_script = True
         _scan_code_context(
             text=match.group(2), rel=rel, findings=findings, own_hosts=own_hosts,
-            js_literals=True, inline_js=True,
+            js_literals=True,
         )
     for match in _STYLE_BLOCK_RE.finditer(text):
         if match.group(2).strip():
@@ -413,14 +446,21 @@ def _scan_markup(text: str, rel: str, findings: Findings, own_hosts: set[str]) -
             for url in _urls_in_value(attrs.get("srcset", ""), srcset=True):
                 findings.add("img-src", origin_of(url), rel, own_hosts)
             for url in _urls_in_value(attrs.get("src", "")):
-                findings.add("media-src", origin_of(url), rel, own_hosts)
+                url_type = attrs.get("type", "").lower()
+                path = urlsplit(url).path.lower()
+                directive = (
+                    "img-src"
+                    if path.endswith(_IMAGE_EXTENSIONS) or url_type.startswith("image/")
+                    else "media-src"
+                )
+                findings.add(directive, origin_of(url), rel, own_hosts)
         elif tag in ("video", "audio", "track"):
             for url in _urls_in_value(attrs.get("src", "")):
                 findings.add("media-src", origin_of(url), rel, own_hosts)
             if tag == "video":
                 for url in _urls_in_value(attrs.get("poster", "")):
                     findings.add("img-src", origin_of(url), rel, own_hosts)
-        elif tag in ("iframe", "embed"):
+        elif tag in ("iframe", "embed", "frame"):
             for url in _urls_in_value(attrs.get("src", "")):
                 findings.add("frame-src", origin_of(url), rel, own_hosts)
         elif tag == "object":
@@ -434,6 +474,13 @@ def _scan_markup(text: str, rel: str, findings: Findings, own_hosts: set[str]) -
         elif tag == "input" and attrs.get("type", "").lower() == "image":
             for url in _urls_in_value(attrs.get("src", "")):
                 findings.add("img-src", origin_of(url), rel, own_hosts)
+        elif tag in ("a", "area") and attrs.get("href", "").strip().lower().startswith("javascript:"):
+            findings.inline_script = True
+        elif tag == "image":
+            href = attrs.get("href") or attrs.get("xlink:href")
+            if href:
+                for url in _urls_in_value(href):
+                    findings.add("img-src", origin_of(url), rel, own_hosts)
 
 
 def _scan_link(
@@ -445,18 +492,22 @@ def _scan_link(
     directive: str | None = None
     if "stylesheet" in link_rel:
         directive = "style-src"
-    elif "modulepreload" in link_rel or as_value == "script":
+    elif any(token in link_rel for token in ("icon", "apple-touch-icon", "shortcut", "mask-icon")):
+        directive = "img-src"
+    elif "modulepreload" in link_rel:
         directive = "script-src"
-    elif as_value == "style":
-        directive = "style-src"
-    elif as_value == "font":
-        directive = "font-src"
-    elif as_value == "image":
-        directive = "img-src"
-    elif as_value == "fetch":
-        directive = "connect-src"
-    elif any(token in link_rel for token in ("icon", "apple-touch-icon", "mask-icon")):
-        directive = "img-src"
+    elif "preload" in link_rel:
+        directive = {
+            "script": "script-src",
+            "style": "style-src",
+            "font": "font-src",
+            "image": "img-src",
+            "audio": "media-src",
+            "video": "media-src",
+            "track": "media-src",
+            "fetch": "connect-src",
+            "document": "frame-src",
+        }.get(as_value)
     if directive is None:
         return
     for url in _urls_in_value(href):
@@ -465,7 +516,7 @@ def _scan_link(
 
 def _scan_code_context(
     text: str, rel: str, findings: Findings, own_hosts: set[str], *,
-    js_literals: bool = False, inline_js: bool = False,
+    js_literals: bool = False,
 ) -> None:
     for entry in _API_PATTERNS:
         for match in entry.finditer(text):
@@ -490,8 +541,10 @@ def _scan_code_context(
             continue
         if _CONNECT_CONTEXT_RE.search(before[-80:]):
             continue
-        if inline_js and _is_script_literal(url):
-            findings.add("script-src", origin_of(url), rel, own_hosts)
+        literal_directive = _classify_by_extension(url)
+        if literal_directive == "connect-src":
+            continue
+        findings.add(literal_directive, origin_of(url), rel, own_hosts)
 
 
 def _scan_file(text: str, suffix: str, rel: str, findings: Findings, own_hosts: set[str]) -> None:
@@ -518,20 +571,6 @@ def _scan_file(text: str, suffix: str, rel: str, findings: Findings, own_hosts: 
         return
     else:
         return
-    for match in _EXT_URL_RE.finditer(text):
-        url = _clean_url(match.group(0))
-        origin = origin_of(url)
-        if origin is None:
-            continue
-        host = host_of(origin)
-        if any(
-            host == api_suffix or host.endswith("." + api_suffix)
-            for api_suffix in _CONNECT_API_SUFFIXES
-        ):
-            findings.add("connect-src", origin, rel, own_hosts)
-    for match in _LOADER_RE.finditer(text):
-        if "libraries=" in match.group(0).lower():
-            findings.add("script-src", origin_of(match.group(0)), rel, own_hosts)
 
 
 def scan(
@@ -597,9 +636,10 @@ def policy_from(findings: Findings) -> str:
 def validate_csp(value: str) -> str:
     """Validate a generated CSP value and return it.
 
-    The value is rendered inside a quoted Apache directive, so ``"``, CR/LF,
-    backslash and ``$`` are refused. It must start with ``default-src 'self'``
-    and end with the non-negotiable tail.
+    The value is rendered inside a quoted Apache directive and a Jinja
+    template, so quotes, CR/LF, backslash, ``$``, Jinja delimiters and control
+    characters are refused. It must start with ``default-src 'self'`` and end
+    with the non-negotiable tail.
     """
     if not isinstance(value, str) or not value:
         raise ValueError("CSP value is empty")
@@ -609,9 +649,14 @@ def validate_csp(value: str) -> str:
         ("\n", "a newline"),
         ("\\", "a backslash"),
         ("$", "a dollar sign"),
+        ("{{", "the Jinja opener '{{'"),
+        ("{%", "the Jinja opener '{%'"),
+        ("{#", "the Jinja opener '{#'"),
     ):
         if char in value:
             raise ValueError(f"CSP value contains {label}")
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise ValueError("CSP value contains a control character")
     if not value.startswith("default-src 'self'"):
         raise ValueError("CSP value must start with \"default-src 'self'\"")
     if not value.endswith("; " + CSP_TAIL):

@@ -146,24 +146,30 @@ cp -r /path/to/httpdocs imports/httpdocs
 ./bootstrap.sh configure --domain example.test --import imports/site.zip
 ```
 
-- **The path must live inside this CIU root** (for example under the ignored
-  `imports/` directory beside `bootstrap.sh`). The host Docker daemon resolves
-  bind-mount sources on the host filesystem, so a path outside the root cannot
-  be mounted; `configure --import` refuses it with a message naming `imports/`.
+- **The path must live strictly inside this CIU root** (for example under the
+  ignored `imports/` directory beside `bootstrap.sh`); the CIU root itself and
+  a path outside it are refused with a message naming `imports/`. Relative
+  paths resolve against the CIU root, not the caller's working directory. The
+  host Docker daemon resolves bind-mount sources on the host filesystem, so a
+  path outside the root cannot be mounted.
 - **A folder or a `.zip`** is accepted. The import **replaces the webroot
   content** (`vol-web-html/` is content, not state; the CIU-owned webroot
   directory itself is kept). For a zip, a single common top-level directory is
-  stripped, absolute paths, `..` traversal and backslash members are refused,
-  and symlinks (in the zip or the folder) are refused. Modes are normalised to
-  files `0644` / directories `0755` so the Apache worker and php (both uid 82)
-  can read them regardless of the host umask. The top-level `uploads/`
-  directory is the exception: a pre-existing `vol-web-html/uploads/` is kept in
-  place and keeps its group and `0775` write bit for php; a newly imported
-  `uploads/` is created `0775`. The importer's optional `--docker-gid GID` sets
-  that directory's group to `DOCKER_GID` (best effort); `bootstrap.sh configure
-  --import` passes the stack's gid when it is known (`ciu.instance.generated.toml`,
-  the rendered global config, or the environment). An empty import is refused.
-  A repeatable import replaces the webroot and re-derives the CSP.
+  stripped, absolute paths, `..` traversal, backslash, duplicate, conflicting
+  file/directory and special-file (non-regular, non-directory) members are
+  refused, and symlinks (in the zip or the folder) are refused. Modes are
+  normalised to files `0644` / directories `0755` so the Apache worker and php
+  (both uid 82) can read them regardless of the host umask. The top-level
+  `uploads/` directory is the exception: a pre-existing `vol-web-html/uploads/`
+  directory is kept in place (its inode, group and `0775` write bit for php),
+  while existing files inside `uploads/` are removed by the replacement; a
+  newly imported `uploads/` is created `0775`. The importer's optional
+  `--docker-gid GID` sets that directory's group to `DOCKER_GID` (best effort);
+  `bootstrap.sh configure --import` passes the stack's gid when it is known
+  (`ciu.instance.generated.toml`, the rendered global config, or the
+  environment). An empty import is refused. Give `--import` at most once per
+  invocation; a later `configure` invocation replaces the webroot again and
+  re-derives the CSP.
 - The plan is recorded in `.ciu/apache-mariadb/run/import.env` (`SOURCED_FROM`,
   `KIND=dir|zip`, `IMPORTED_AT`, `ENTRIES`) and the configure job skips the demo
   page (`demo page skipped: imported content present`); the demo table is still
@@ -174,42 +180,55 @@ cp -r /path/to/httpdocs imports/httpdocs
   `--domains` the configured host set, `--own-host` each configured host). It
   scans text content only (`.html .htm .css .js .mjs .json .xml .svg .php
   .txt`, 2 MiB cap, skipping binaries, `.git` and dot-directories other than
-  `.well-known`) and classes external origins by context: `<script src>`,
-  `<link rel=stylesheet>`, `@import`, known loader paths with `libraries=` →
-  `script-src`/`style-src`; `<img src/srcset>`, CSS image `url()`,
-  `<link rel=icon>`, `og:image`, video poster → `img-src`; `@font-face`/font
-  URLs and `<link as=font>` → `font-src`; `<iframe>/<embed>/<object>` →
-  `frame-src`; `<video>/<audio>/<source>` → `media-src`; `ws://`/`wss://` and
-  fetch/XHR/WebSocket/PHP cURL URLs and hosted-backend API hosts →
-  `connect-src`. Runtime-injected scripts and frames in script code are also
-  recognised, with `'`, `"` or backtick template-literal quoting:
-  `createElement('script')` with a `src`/`setAttribute('src', ...)`
-  assignment, a `<script src>` tag string, or a `.js`/`.mjs` literal in inline
-  `<script>` code (and `import()`/`importScripts()`) → `script-src`;
-  `createElement('iframe'/'frame')` with a `src` assignment or an `<iframe
-  src>` tag string in code → `frame-src`. Plain text is not swept: `.json`
+  `.well-known`) and classes external origins by context: `<script src>` →
+  `script-src`; `<link rel=stylesheet>`, `@import` and preload `as=style` →
+  `style-src`; `<img src/srcset>`, CSS image `url()`, `<link rel=icon>`,
+  `og:image`, video poster and SVG `<image href/xlink:href>` → `img-src`;
+  `@font-face`/font URLs and preload `as=font` → `font-src`;
+  `<iframe>/<embed>/<frame>/<object>` → `frame-src`; `<video>/<audio>/<track src>` and
+  a non-image `<source src>` → `media-src`; `ws://`/`wss://` and
+  fetch/XHR/WebSocket/EventSource/sendBeacon/axios/ajax/`createClient(...)` (any
+  quote form)/PHP cURL URLs → `connect-src`. `data:image/...` adds `data:` to
+  `img-src`; `data:font/...` adds `data:` to `font-src`. Runtime-injected
+  scripts and frames in script code are also recognised, with `'`, `"` or
+  backtick template-literal quoting: `createElement('script')` with a
+  `src`/`setAttribute('src', ...)` assignment or a `<script src>` tag string →
+  `script-src`; `createElement('iframe'/'frame')` with a `src` assignment or
+  an `<iframe src>` tag string → `frame-src`; `import()`/`importScripts()`
+  URLs → `script-src`. A plain URL literal in script code (inline or external,
+  including a protocol-relative `//host/...` URL) is classified only by its
+  asset extension (`.js`/`.mjs` → `script-src`, `.css` → `style-src`, image →
+  `img-src`, font → `font-src`, media → `media-src`); a bare URL with no asset
+  extension gets no directive. `<script type>` blocks that are not JavaScript
+  (no/empty type, `module`, or a MIME type ending in `javascript`/`ecmascript`)
+  are data blocks and contribute neither `'unsafe-inline'` nor origins. A
+  `javascript:` link on `<a>`/`<area>` counts as inline script. Each `<link>`
+  uses `as=` only when `rel` includes `preload` (or `modulepreload` for
+  scripts). PHP files are scanned for raw asset tags too, so a tag emitted
+  from PHP code still contributes its origin. Plain text is not swept: `.json`
   contributes no origins, and `.txt`/`.xml` contribute none unless they contain
   an actual `<script>`, `<link>` or `<img>` tag (which is scanned as markup),
   so license text and sitemap `<loc>` URLs enter no directive.
-  `'unsafe-inline'` appears in `script-src` only when inline
-  `<script>` content or `on*=` handlers exist, and in `style-src` only when
-  `<style>` blocks or `style=` attributes exist; `data:` appears in `img-src`
-  only for `data:image/` occurrences and in `font-src` only for data fonts.
-  Origins are deduplicated, sorted, concrete (`scheme://host[:port]`; a leading
-  `*.` only when the source text itself used a wildcard), and never invented.
-  Every configured domain and each `--own-host` is excluded (`'self'` already
-  covers the site's own hosts).
+  `'unsafe-inline'` appears in `script-src` only when a non-empty inline
+  `<script>` block without `src`, an `on*=` handler or a `javascript:` link
+  exists, and in `style-src` only when `<style>` blocks or `style=` attributes
+  exist. Origins are deduplicated, sorted, concrete (`scheme://host[:port]`; a
+  leading `*.` only when the source text itself used a wildcard), and never
+  invented. Every configured domain and each `--own-host` is excluded
+  (`'self'` already covers the site's own hosts).
 - The emitted policy always starts with `default-src 'self'` and always ends
   with `form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src
   'none'`; directives with no sources beyond `'self'` are omitted. The value is
-  recorded in `.ciu/apache-mariadb/run/csp.env` (mode 0600) with a human
-  report in `csp-report.txt`, validated (no `"`, CR/LF, backslash or `$`), and
-  exported as `APACHE_MARIADB_CSP` on every render (`configure` and `up`). A
-  re-`up` therefore keeps the derived CSP for the configured content.
+  recorded in `.ciu/apache-mariadb/run/csp.env` (mode 0600, in the operator-owned
+  `0750` run directory — not world-writable — with a `0700` parent) with a human
+  report in `csp-report.txt`, validated (no `"`, CR/LF, backslash, `$`, Jinja
+  delimiters `{{`/`{%`/`{#` or control characters), and exported as
+  `APACHE_MARIADB_CSP` on every render (`configure` and `up`). A re-`up`
+  therefore keeps the derived CSP for the configured content.
 - **With no content and no recorded `csp.env`** the template renders the strict
   generic default: `default-src 'self'; style-src 'self' 'unsafe-inline';
   img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri
-  'none'`. `configure` without `--import` and with an already-populated webroot
+  'none'; object-src 'none'`. `configure` without `--import` and with an already-populated webroot
   also derives the CSP from whatever is in the webroot after the seed step, so
   place-then-configure works too. `./bootstrap.sh status` reports the imported
   source and whether the CSP is recorded, absent, its origin count and mtime.
@@ -225,9 +244,10 @@ cp -r /path/to/httpdocs imports/httpdocs
 - Check the derived policy in `.ciu/apache-mariadb/run/csp-report.txt` (which
   files contributed each origin) and the response header with `curl -sSI
   https://example.test/` after publishing.
-- The import preserves a pre-existing top-level `uploads/` directory's group
-  and `0775` write bit; `bootstrap.sh configure --import` passes the stack's
-  `DOCKER_GID` via the importer's `--docker-gid` flag when known. If no gid is
+- The import preserves a pre-existing top-level `uploads/` directory itself
+  (its inode, group and `0775` write bit) while removing existing files inside
+  it; `bootstrap.sh configure --import` passes the stack's `DOCKER_GID` via
+  the importer's `--docker-gid` flag when known. If no gid is
   known, verify `uploads/` is group-owned by `DOCKER_GID` (mode `0775`); the
   import normalises everything else to `0644`/`0755`.
 

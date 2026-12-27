@@ -192,26 +192,50 @@ What relax changes vs strict:
   (including backtick template-literal quoting) are classified into
   `script-src`/`frame-src`; non-JavaScript `<script type>` data blocks are not
   scanned as code; and a plain URL literal in script code gets no directive by
-  default (only ws/wss, runtime/import/connection context, a connect-only API
-  host suffix, or an asset extension classifies it). Plain-text content
-  (`.json`, and `.txt`/`.xml` without an actual asset tag) contributes no
-  origins. `'unsafe-inline'` appears in `script-src` only when inline script
-  content or event-handler attributes were found, and in `style-src` only for
-  inline styles. The strict profile ignores the derived value and keeps its
-  fixed strict CSP.
+  default (only ws/wss, runtime/import/connection context, a
+  `createClient(...)` first argument, or an asset extension classifies it; a
+  protocol-relative `//host/...` literal follows the same rule). Plain-text
+  content (`.json`, and `.txt`/`.xml` without an actual asset tag) contributes
+  no origins. `data:image/...` adds `data:` to `img-src` and `data:font/...`
+  adds `data:` to `font-src`. `'unsafe-inline'` appears in `script-src` only
+  when inline script content, event-handler attributes or a `javascript:` link
+  were found, and in `style-src` only for inline styles. The strict profile
+  ignores the derived value and keeps its fixed strict CSP.
 - **generic content import** — `bootstrap.sh configure --import PATH` stages a
-  content folder or `.zip` from inside the CIU root (for example the ignored
-  `imports/` directory) into `vol-web-html/`, replacing its content, refusing
-  absolute/`..` zip members, symlinks and empty imports, and normalising modes
-  to `0644`/`0755` except the top-level `uploads/` directory. A pre-existing
-  `uploads/` is preserved in place with its group and `0775` write bit for php;
-  a newly imported `uploads/` is `0775`. The importer's optional `--docker-gid
-  GID` sets that directory's group to `DOCKER_GID` (best effort), and
-  `bootstrap.sh configure --import` passes the stack's gid when known. The seed
-  job skips the demo page when content was imported (`NGINX_MARIADB_IMPORTED=1`)
-  but still seeds the demo table. The source is recorded in
-  `.ciu/nginx-mariadb/run/import.env`; both `csp.env` and `import.env` live under
-  `.ciu/` and survive `update`.
+  content folder or `.zip` from strictly inside the CIU root (the root itself
+  and paths outside it are refused, for example the ignored `imports/`
+  directory) into `vol-web-html/`, replacing its content, refusing
+  absolute/`..`/duplicate/special-file/conflicting/symlink zip members and
+  empty imports, and normalising modes to `0644`/`0755` except the top-level
+  `uploads/` directory. A pre-existing `uploads/` directory itself is preserved
+  in place (its inode, group and `0775` write bit for php) while existing files
+  inside it are removed by the replacement; a newly imported `uploads/` is
+  `0775`. The importer's optional `--docker-gid GID` sets that directory's
+  group to `DOCKER_GID` (best effort), and `bootstrap.sh configure --import`
+  passes the stack's gid when known. The seed job skips the demo page when
+  content was imported (`NGINX_MARIADB_IMPORTED=1`) but still seeds the demo
+  table. The source is recorded in `.ciu/nginx-mariadb/run/import.env`; both
+  `csp.env` and `import.env` live under `.ciu/` and survive `update`.
+- **Derived CSP scanner: shared classification contract** (the same rules as
+  `apache-mariadb`, with a shared fixture in both test suites): resource
+  attributes map to directives (`<script src>`, `<link rel=stylesheet>`,
+  `<iframe>/<embed>/<frame>/<object>`, `<img>/<video>/<audio>/<track>`, `<meta property=og:image>`,
+  SVG
+  `<image href>`, `<source src>` as `img-src` when image by extension or
+  `type=image/...` else `media-src`); `<link as=...>` is honoured only with
+  `rel=preload` (`modulepreload` for scripts); `ws://`/`wss://`, fetch/XHR/
+  WebSocket/EventSource/sendBeacon/axios/ajax/PHP cURL and `createClient(...)`
+  first arguments are `connect-src`; a plain URL literal in script code
+  (inline or external, protocol-relative `//host` included) is classified only
+  by asset extension (`.js`/`.mjs`, `.css`, image, font, media) and a bare URL
+  gets no directive; non-JavaScript `<script type>` blocks are data and
+  contribute no `'unsafe-inline'` or origins; `javascript:` links on
+  `<a>`/`<area>` add `script-src 'unsafe-inline'`; `data:image/` and
+  `data:font/` add `data:` to `img-src`/`font-src`; PHP files also undergo raw
+  markup-tag scanning for tags emitted by PHP code; `.json` and tag-free
+  `.txt`/`.xml` contribute no origins or `data:`. There is no third-party host
+  or loader-path allowlist in either scanner; both are generic and differ only
+  in parser implementation.
 - **php egress** — `php` joins an `egress` Docker bridge network (with
   `driver: bridge` and NO `internal: true`) so PHP can call external APIs.
   `db` stays on the internal `private` network only, `web` keeps only its
@@ -230,7 +254,10 @@ What relax changes vs strict:
 CSP value safety: before export and before any render, the policy is validated
 and refused if it contains `"`, CR/LF, a backslash, `$`, a control character or
 a Jinja delimiter (`{{`, `{%`, `{#`), because it lands inside a quoted nginx
-`add_header` directive in a Jinja-rendered template.
+`add_header` directive in a Jinja-rendered template. `csp.env`/`import.env`/
+`domains.env` live in the operator-owned run directory (`0750`, with a `0700`
+parent, not world-writable), so another local user cannot plant trusted render
+inputs.
 
 Consequences, stated plainly:
 

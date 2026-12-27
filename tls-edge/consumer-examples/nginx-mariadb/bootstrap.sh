@@ -46,7 +46,10 @@ resolve_docker_gid() {
         gid=$(awk -F'"' '/^[[:space:]]*docker_gid[[:space:]]*=/ {print $2; exit}' "$HERE/ciu.instance.generated.toml")
     fi
     if [ -z "$gid" ] && [ -f "$HERE/ciu.global.toml" ]; then
-        gid=$(awk -F'"' '/^[[:space:]]*(DOCKER_GID|CONTAINER_GID)[[:space:]]*=/ {print $2; exit}' "$HERE/ciu.global.toml")
+        gid=$(awk -F'"' '/^[[:space:]]*DOCKER_GID[[:space:]]*=/ {print $2; exit}' "$HERE/ciu.global.toml")
+        if [ -z "$gid" ]; then
+            gid=$(awk -F'"' '/^[[:space:]]*CONTAINER_GID[[:space:]]*=/ {print $2; exit}' "$HERE/ciu.global.toml")
+        fi
     fi
     case "$gid" in
         ''|*[!0-9]*) return 0 ;;
@@ -108,8 +111,11 @@ csp.env and exported to the relax template. Without --import the seed job
 installs the demo page as before and the CSP is re-derived from whatever content
 the webroot then holds. An empty webroot records no csp.env and the relax
 template falls back to its generic strict-equivalent default. The import
-preserves a pre-existing top-level uploads/ directory and its 0775 write bit
-(the stack's DOCKER_GID is passed when known).
+replaces the webroot content (including existing files inside uploads/); a
+pre-existing top-level uploads/ directory itself, its group and its 0775 write
+bit are preserved (the stack's DOCKER_GID is passed when known). Give --import
+at most once per invocation; a later configure invocation replaces the webroot
+again.
 EOF
 }
 
@@ -158,14 +164,17 @@ init/configure receipts, and `ciu status`.
 EOF
 }
 
-# The one-shot jobs run as the checkout user and write receipts under RUN_DIR.
+# The one-shot jobs run as the checkout user (the same uid as the operator)
+# and write receipts under RUN_DIR. RUN_DIR also holds the trusted render
+# inputs csp.env/import.env/domains.env, so it is owner-writable but not
+# group/world-writable (0750); the parent stays private (0700).
 ensure_state_dir() {
     local parent
     parent=$(dirname -- "$RUN_DIR")
     mkdir -p "$parent"
     chmod 0700 "$parent"
     mkdir -p "$RUN_DIR"
-    chmod 1777 "$RUN_DIR"
+    chmod 0750 "$RUN_DIR"
 }
 
 receipt_value() { # <file> <key>
@@ -310,8 +319,8 @@ cmd_configure() {
         case $1 in
             --domain) [ "$#" -ge 2 ] || die "configure: --domain needs a hostname"; domains+=("$2"); shift 2 ;;
             --domain=*) domains+=("${1#*=}"); shift ;;
-            --import) [ "$#" -ge 2 ] && [ -n "$2" ] || die "configure: --import needs a non-empty path"; import_path=$2; shift 2 ;;
-            --import=*) import_path=${1#*=}; [ -n "$import_path" ] || die "configure: --import needs a non-empty path"; shift ;;
+            --import) [ "$#" -ge 2 ] && [ -n "$2" ] || die "configure: --import needs a non-empty path"; [ -z "$import_path" ] || die "configure: only one --import may be given"; import_path=$2; shift 2 ;;
+            --import=*) [ -z "$import_path" ] || die "configure: only one --import may be given"; import_path=${1#*=}; [ -n "$import_path" ] || die "configure: --import needs a non-empty path"; shift ;;
             --help|-h) usage_configure; return 0 ;;
             *) die "configure: unknown argument '$1' (see 'bootstrap.sh configure --help')" ;;
         esac

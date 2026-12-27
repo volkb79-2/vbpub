@@ -9,6 +9,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import tomllib
 import zipfile
@@ -81,6 +82,12 @@ _OLD_ORIGIN_PARTS = (
     ("supabase", "co"),
 )
 _OLD_ORIGINS = tuple(".".join(parts) for parts in _OLD_ORIGIN_PARTS)
+# Distinctive labels of the old origins: a suffix table assembled from these
+# fragments in a tracked scanner hook must not reappear.
+_OLD_ORIGIN_MARKERS = (
+    "jsdelivr", "cloudflare", "yolawo", "googleapis", "youtube",
+    "instagram", "getinsign", "verwaltungsportal", "supabase",
+)
 FIXTURES = PROJECT / "tests" / "fixtures"
 # The raw-content download host named in docs/INSTALL.md's installer fetch
 # command; documentation infrastructure, not a site identity.
@@ -119,8 +126,10 @@ def test_no_literal_credentials_in_tracked_files():
 def test_no_committed_domain():
     findings: list[str] = []
     # This test file is scanned too: a concrete domain can hide in a test
-    # fixture as easily as in a template.
-    for path in TRACKED_TEMPLATES + DOC_FILES + (Path(__file__),):
+    # fixture as easily as in a template. The hooks are scanned explicitly as
+    # well: a domain/fragment there would leak into the shipped scanner.
+    hook_py = tuple(sorted((PROJECT / "hooks").glob("*.py")))
+    for path in TRACKED_TEMPLATES + DOC_FILES + hook_py + (Path(__file__),):
         if not path.is_file():
             continue
         for match in _DOMAIN_LITERAL.finditer(path.read_text(encoding="utf-8")):
@@ -131,6 +140,13 @@ def test_no_committed_domain():
                 continue
             findings.append(f"{path.name}:{token}")
     assert findings == [], "a concrete domain is committed: " + ", ".join(findings)
+    for path in hook_py + DOC_FILES:
+        text = path.read_text(encoding="utf-8")
+        lowered = text.lower()
+        for origin in _OLD_ORIGINS:
+            assert origin not in text, f"old origin {origin} in {path.name}"
+        for marker in _OLD_ORIGIN_MARKERS:
+            assert marker not in lowered, f"old-origin fragment {marker} in {path.name}"
 
 
 _RENDER_ENV = lambda: jinja2.Environment(  # noqa: E731
@@ -492,9 +508,10 @@ def test_apache_template_has_the_probed_directives_and_headers():
     # no origin from the old committed CSP anywhere in the render or template.
     strict = (
         "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-        "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+        "form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
     )
     assert f'Header always set Content-Security-Policy "{strict}"' in text
+    assert strict.endswith(CSP_FIXED_TAIL)
     for origin in _OLD_ORIGINS:
         assert origin not in text, origin
         assert origin not in APACHE_SITE.read_text(encoding="utf-8"), origin
@@ -651,7 +668,7 @@ def test_design_record_names_the_module_problem_and_rejected_alternatives():
 
 STRICT_DEFAULT_CSP = (
     "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-    "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+    "form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
 )
 CSP_FIXED_TAIL = (
     "form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
@@ -696,6 +713,7 @@ def test_apache_template_renders_the_derived_csp_unchanged_and_strict_default():
     for extra in (None, {"env": {}}, {"env": {"APACHE_MARIADB_CSP": ""}}):
         strict_render = _render_apache(extra=extra)
         assert f'Header always set Content-Security-Policy "{STRICT_DEFAULT_CSP}"' in strict_render
+    assert STRICT_DEFAULT_CSP.endswith(CSP_FIXED_TAIL)
     # The template itself names no CSP origin beyond the generic default.
     template_text = APACHE_SITE.read_text(encoding="utf-8")
     assert "APACHE_MARIADB_CSP" in template_text
@@ -710,8 +728,9 @@ def test_content_csp_classifies_origins_by_context_and_excludes_own_host():
 
     assert directives["script-src"] == [
         "'self'", "'unsafe-inline'", "https://*.cdn.example.test",
-        "https://loader-host.example.test", "https://scripts.example.test",
+        "https://scripts.example.test",
     ], directives["script-src"]
+    assert "loader-host.example.test" not in policy
     assert directives["style-src"] == [
         "'self'", "'unsafe-inline'", "https://css.example.test",
         "https://css2.example.test", "https://reset.example.test",
@@ -792,17 +811,18 @@ def test_content_csp_excludes_own_hosts_from_own_hosts_and_domains():
     assert "https://img.example.test" in by_domains
 
 
-def test_content_csp_hosted_backend_api_suffix_goes_to_connect_src(tmp_path):
-    hosted_host = ".".join(("supabase", "co"))
+def test_content_csp_createclient_call_is_connect_src_and_plain_literal_ignored(tmp_path):
     (tmp_path / "app.js").write_text(
-        f'const api = "https://*.{hosted_host}/auth";\n'
-        f'const other = "https://cdn.example.test/x.js";\n',
+        'const client = createClient("https://api.example.test", "k");\n'
+        "const other = createClient(`https://api2.example.test`, 'k');\n"
+        "const plain = 'https://plain.example.test/v1';\n",
         encoding="utf-8",
     )
     policy = content_csp.policy_from(content_csp.scan(tmp_path))
     directives = _parse_policy(policy)
-    assert f"https://*.{hosted_host}" in directives["connect-src"]
-    assert "https://cdn.example.test" not in policy
+    assert "https://api.example.test" in directives["connect-src"]
+    assert "https://api2.example.test" in directives["connect-src"]
+    assert "https://plain.example.test" not in policy
 
 
 def test_content_csp_runtime_injected_scripts_and_frames(tmp_path):
@@ -840,11 +860,11 @@ def test_content_csp_runtime_injected_scripts_and_frames(tmp_path):
         "https://inline.example.test",
         "https://module.example.test",
         "https://dynamic.example.test",
-        "https://loader.example.test",
+        "https://ignored.example.test",
     ):
         assert origin in directives["script-src"], origin
     assert "https://frame.example.test" in directives["frame-src"]
-    assert "https://ignored.example.test" not in policy
+    assert "https://loader.example.test" not in policy
 
 
 def test_content_csp_runtime_backtick_template_literals(tmp_path):
@@ -917,7 +937,11 @@ def test_content_csp_policy_validation_rejects_dangerous_values():
     ):
         with pytest.raises(ValueError):
             content_csp.validate_csp(bad)
-    for bad in ("a", "default-src 'self'", STRICT_DEFAULT_CSP):
+    for bad in (
+        "a",
+        "default-src 'self'",
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; form-action 'self'",
+    ):
         with pytest.raises(ValueError):
             content_csp.validate_csp(bad)
 
@@ -1256,8 +1280,14 @@ def test_bootstrap_wires_import_and_csp_and_configure_skips_demo_page():
         "import_content.py",
         "--docker-gid",
         "run_mode configure",
+        'import_path="$HERE/$import_path"',
+        'rm -f "$RUN_DIR/import.env"',
     ):
         assert needle in configure_body, needle
+    assert 'chmod 0750 "$RUN_DIR"' in bootstrap
+    assert 'chmod 1777 "$RUN_DIR"' not in bootstrap
+    import_eq = configure_body.split("--import=*)", 1)[1].splitlines()[0]
+    assert '[ -n "${1#*=}" ]' in import_eq
     assert configure_body.index("derive_content_csp") < configure_body.index(
         "run_mode configure"
     )
@@ -1313,3 +1343,293 @@ def test_docs_cover_import_and_derived_csp_and_no_old_origin():
         body = path.read_text(encoding="utf-8")
         for origin in _OLD_ORIGINS:
             assert origin not in body, f"{origin} in {path.name}"
+
+
+def test_content_csp_validation_rejects_jinja_and_control_chars(tmp_path, capsys):
+    good = content_csp.policy_from(content_csp.Findings())
+    for bad in (
+        good.replace("'self'", "{{7*7}}"),
+        good.replace("'self'", "{% raw %}"),
+        good.replace("'self'", "{# comment #}"),
+        good.replace("'self'", "s\x01elf"),
+        good.replace("'self'", "s\x7felf"),
+    ):
+        with pytest.raises(ValueError):
+            content_csp.validate_csp(bad)
+    for payload, expected in (
+        ("{{7*7}}", "Jinja"),
+        ("s\x01elf", "control character"),
+    ):
+        env_file = tmp_path / ("csp-" + expected.split()[0] + ".env")
+        env_file.write_text(
+            "CSP=" + good.replace("'self'", payload) + "\nEXPORTED_AT=now\n",
+            encoding="utf-8",
+        )
+        assert content_csp.main(["--read-env", str(env_file)]) == 2
+        assert expected in capsys.readouterr().err
+
+
+def test_content_csp_ignores_non_js_script_blocks(tmp_path):
+    root = tmp_path / "script-types"
+    root.mkdir()
+    (root / "index.html").write_text(
+        """<!doctype html>
+<html><body>
+<script type="application/ld+json">{"@context":"https://ld.example.test/x"}</script>
+<script type="application/json">{"endpoint":"https://json.example.test/x"}</script>
+<script type="text/template"><a href="https://tpl.example.test/x">x</a></script>
+<script type="text/javascript">fetch("https://js.example.test/data")</script>
+<script type="module">fetch("https://module.example.test/data")</script>
+</body></html>
+""",
+        encoding="utf-8",
+    )
+    policy = content_csp.policy_from(content_csp.scan(root))
+    for origin in (
+        "https://ld.example.test",
+        "https://json.example.test",
+        "https://tpl.example.test",
+    ):
+        assert origin not in policy, origin
+    directives = _parse_policy(policy)
+    assert "'unsafe-inline'" in directives["script-src"]
+    for origin in ("https://js.example.test", "https://module.example.test"):
+        assert origin in directives["connect-src"], origin
+
+    data_root = tmp_path / "data-only"
+    data_root.mkdir()
+    (data_root / "index.html").write_text(
+        '<script type="application/ld+json">{"@context":"https://ld.example.test/x"}</script>',
+        encoding="utf-8",
+    )
+    data_policy = content_csp.policy_from(content_csp.scan(data_root))
+    assert "script-src" not in data_policy
+    assert "ld.example.test" not in data_policy
+
+
+def test_content_csp_shared_classification_contract(tmp_path):
+    root = tmp_path / "shared"
+    root.mkdir()
+    (root / "ext.js").write_text(
+        'const preload = "//proto.example.test/a.js";\n'
+        'const events = new EventSource("https://events.example.test/sse");\n'
+        '$.ajax("https://ajax.example.test/data");\n',
+        encoding="utf-8",
+    )
+    (root / "logo.svg").write_text(
+        '<svg><image href="https://svg.example.test/pic.png"/></svg>', encoding="utf-8"
+    )
+    (root / "emit.php").write_text(
+        "<?php\n"
+        '$ch = curl_init("https://curlap.example.test/api");\n'
+        'curl_setopt($ch, CURLOPT_URL, "https://curlop.example.test/v2");\n'
+        "echo '<script src=\"https://cdn2.example.test/app.js\"></script>';\n"
+        "?>\n",
+        encoding="utf-8",
+    )
+    (root / "fonts.css").write_text(
+        '@font-face { font-family: D; src: url(data:font/woff2;base64,AAAA) format("woff2"); }\n',
+        encoding="utf-8",
+    )
+    (root / "media.html").write_text(
+        """<picture>
+  <source src="https://srcimg.example.test/pic.png">
+  <source src="https://srcvid.example.test/clip.mp4" type="video/mp4">
+</picture>
+<link as="script" href="https://norel.example.test/app.js">
+<link rel="preload" as="script" href="https://preloads.example.test/app.js">
+<object data="https://object.example.test/doc.pdf"></object>
+<frame src="https://frametag.example.test/view">
+<meta property="og:image" content="https://ogmeta.example.test/pic.png">
+<a href="javascript:void(0)">x</a>
+""",
+        encoding="utf-8",
+    )
+    policy = content_csp.policy_from(content_csp.scan(root))
+    directives = _parse_policy(policy)
+    assert "https://proto.example.test" in directives["script-src"]
+    assert "https://events.example.test" in directives["connect-src"]
+    assert "https://ajax.example.test" in directives["connect-src"]
+    assert "https://curlap.example.test" in directives["connect-src"]
+    assert "https://curlop.example.test" in directives["connect-src"]
+    assert "https://svg.example.test" in directives["img-src"]
+    assert "https://ogmeta.example.test" in directives["img-src"]
+    assert "https://cdn2.example.test" in directives["script-src"]
+    assert directives["font-src"] == ["'self'", "data:"]
+    assert "https://srcimg.example.test" in directives["img-src"]
+    assert "https://srcvid.example.test" in directives["media-src"]
+    assert "https://object.example.test" in directives["frame-src"]
+    assert "https://frametag.example.test" in directives["frame-src"]
+    assert "https://norel.example.test" not in policy
+    assert "https://preloads.example.test" in directives["script-src"]
+    assert "'unsafe-inline'" in directives["script-src"]
+
+
+def test_content_csp_text_only_gating_blocks_data_and_non_tag_urls(tmp_path):
+    root = tmp_path / "text-gating"
+    root.mkdir()
+    (root / "page.json").write_text(
+        '{"img":"data:image/png;base64,AAAA","url":"https://json.example.test/a.js"}',
+        encoding="utf-8",
+    )
+    (root / "notes.txt").write_text(
+        "data:image/png;base64,AAAA https://plain.example.test/a.png",
+        encoding="utf-8",
+    )
+    (root / "asset.xml").write_text(
+        '<feed><img src="https://tagimg.example.test/a.png"/>'
+        'https://plainxml.example.test/a.png fetch("https://apiplain.example.test/x")</feed>',
+        encoding="utf-8",
+    )
+    policy = content_csp.policy_from(content_csp.scan(root))
+    assert "data:" not in policy
+    assert "https://json.example.test" not in policy
+    assert "https://plain.example.test" not in policy
+    assert "https://plainxml.example.test" not in policy
+    assert "https://apiplain.example.test" not in policy
+    assert "https://tagimg.example.test" in _parse_policy(policy)["img-src"]
+
+
+def test_import_content_refuses_root_and_staging_inside_source(tmp_path):
+    root = tmp_path / "root"
+    webroot = root / "vol-web-html"
+    webroot.mkdir(parents=True)
+    with pytest.raises(ValueError) as excinfo:
+        import_content.validate_source(root, root)
+    assert "imports/" in str(excinfo.value)
+    with pytest.raises(ValueError):
+        import_content.stage(root, webroot, webroot.parent, allowed_root=root)
+    imports = root / "imports"
+    nested = imports / "inner"
+    nested.mkdir(parents=True)
+    (imports / "index.html").write_text("x", encoding="utf-8")
+    with pytest.raises(ValueError) as excinfo:
+        import_content.stage(imports, webroot, nested)
+    assert "staging parent" in str(excinfo.value)
+
+
+def test_import_content_zip_refuses_duplicate_special_conflict_and_encrypted(tmp_path, capsys):
+    root = tmp_path / "root"
+    imports = root / "imports"
+    imports.mkdir(parents=True)
+    webroot = root / "vol-web-html"
+    webroot.mkdir()
+    (webroot / "keep.txt").write_text("keep", encoding="utf-8")
+    run_dir = root / ".ciu" / "apache-mariadb" / "run"
+    run_dir.mkdir(parents=True)
+
+    def run_zip(path):
+        return import_content.main([
+            "--source", str(path), "--webroot", str(webroot),
+            "--root", str(root), "--run-dir", str(run_dir),
+        ])
+
+    duplicate = imports / "duplicate.zip"
+    with zipfile.ZipFile(duplicate, "w") as archive:
+        archive.writestr("site/index.html", b"one")
+        archive.writestr("site/index.html", b"two")
+    assert run_zip(duplicate) == 2
+    assert "duplicate zip member" in capsys.readouterr().err
+    assert (webroot / "keep.txt").is_file()
+
+    fifo = imports / "fifo.zip"
+    with zipfile.ZipFile(fifo, "w") as archive:
+        info = zipfile.ZipInfo("fifo")
+        info.external_attr = (stat.S_IFIFO | 0o644) << 16
+        archive.writestr(info, b"x")
+    assert run_zip(fifo) == 2
+    assert "special zip member" in capsys.readouterr().err
+    assert (webroot / "keep.txt").is_file()
+
+    conflict = imports / "conflict.zip"
+    with zipfile.ZipFile(conflict, "w") as archive:
+        archive.writestr("a", b"file")
+        archive.writestr("a/b.txt", b"nested")
+    assert run_zip(conflict) == 2
+    assert "conflicting zip member" in capsys.readouterr().err
+    assert (webroot / "keep.txt").is_file()
+
+    encrypted = imports / "encrypted.zip"
+    with zipfile.ZipFile(encrypted, "w") as archive:
+        archive.writestr("index.html", b"secret")
+    data = bytearray(encrypted.read_bytes())
+    assert data[:4] == b"PK\x03\x04"
+    data[6:8] = (1).to_bytes(2, "little")
+    central = data.find(b"PK\x01\x02")
+    assert central != -1
+    data[central + 8:central + 10] = (1).to_bytes(2, "little")
+    encrypted.write_bytes(bytes(data))
+    assert run_zip(encrypted) == 2
+    err = capsys.readouterr().err
+    assert "import_content:" in err and "Traceback" not in err
+    assert (webroot / "keep.txt").is_file()
+
+
+def test_import_content_creates_a_missing_run_dir(tmp_path, capsys):
+    root = tmp_path / "root"
+    source = root / "imports" / "site"
+    source.mkdir(parents=True)
+    (source / "index.html").write_text("x", encoding="utf-8")
+    webroot = root / "vol-web-html"
+    webroot.mkdir()
+    run_dir = root / ".ciu" / "apache-mariadb" / "run"
+    assert not run_dir.exists()
+    assert import_content.main([
+        "--source", str(source), "--webroot", str(webroot),
+        "--root", str(root), "--run-dir", str(run_dir),
+    ]) == 0
+    capsys.readouterr()
+    assert (run_dir / "import.env").is_file()
+
+
+def _extract_bootstrap_function(name: str) -> str:
+    text = BOOTSTRAP.read_text(encoding="utf-8")
+    marker = f"{name}() {{"
+    start = text.index(marker)
+    end = text.index("\n}\n", start) + 3
+    return text[start:end]
+
+
+def test_resolve_docker_gid_precedence_validation_and_empty_array(tmp_path):
+    here = tmp_path / "here"
+    here.mkdir()
+    script = tmp_path / "resolve.sh"
+    script.write_text(_extract_bootstrap_function("resolve_docker_gid"), encoding="utf-8")
+
+    def run(env_vars, files):
+        for child in here.iterdir():
+            child.unlink()
+        for name, content in files.items():
+            (here / name).write_text(content, encoding="utf-8")
+        env = {"PATH": os.environ["PATH"]}
+        env.update(env_vars)
+        return subprocess.run(
+            [
+                "bash", "-c",
+                'set -euo pipefail; HERE=$1; . "$2"; resolve_docker_gid',
+                "bash", str(here), str(script),
+            ],
+            env=env, capture_output=True, text=True, check=False,
+        )
+
+    generated = {"ciu.instance.generated.toml": 'docker_gid = "994"\n'}
+    global_both = {"ciu.global.toml": 'CONTAINER_GID = "666"\nDOCKER_GID = "777"\n'}
+    result = run({"DOCKER_GID": "111", "CONTAINER_GID": "112"}, {**generated, **global_both})
+    assert result.returncode == 0 and result.stdout == "111"
+    result = run({"CONTAINER_GID": "112"}, {**generated, **global_both})
+    assert result.returncode == 0 and result.stdout == "112"
+    result = run({}, {**generated, **global_both})
+    assert result.returncode == 0 and result.stdout == "994"
+    result = run({}, global_both)
+    assert result.returncode == 0 and result.stdout == "777"
+    result = run({}, {"ciu.global.toml": 'CONTAINER_GID = "666"\n'})
+    assert result.returncode == 0 and result.stdout == "666"
+    result = run({"DOCKER_GID": "not-a-number"}, {**generated, **global_both})
+    assert result.returncode == 0 and result.stdout == ""
+    result = run({}, {"ciu.instance.generated.toml": 'docker_gid = "oops"\n'})
+    assert result.returncode == 0 and result.stdout == ""
+    empty = subprocess.run(
+        ["bash", "-c", 'set -euo pipefail; gid_args=(); printf "[%s]" "${gid_args[@]}"'],
+        capture_output=True, text=True, check=False,
+    )
+    assert empty.returncode == 0 and empty.stdout == "[]"
