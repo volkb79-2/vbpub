@@ -44,6 +44,7 @@ services:
       APACHE_MARIADB_CANONICAL_HOST: "{{ canonical }}"
       APACHE_MARIADB_STATE_DIR: "/apache-mariadb-state"
       APACHE_MARIADB_WEBROOT: "/var/www/html"
+      APACHE_MARIADB_IMPORTED: "{{ env.get('APACHE_MARIADB_IMPORTED', '') }}"
     secrets:
       - db_password
     volumes:

@@ -27,11 +27,12 @@ the database passwords are supplied by the operator and are never committed.
   generated once by CIU into the ignored `.ciu/secrets` store and consumed
   through `/run/secrets/*`.
 - **One profile only**: `AllowOverride All` makes the operator's `.htaccess` in
-  the webroot the behaviour source. There is no strict/relax split: php always
-  joins the `egress` bridge network and mounts the webroot read-write (for
-  uploads), and the CSP is the relaxed one the site needs. The rationale and
-  the alternatives are recorded in
-  [docs/DESIGN.md](docs/DESIGN.md); the hardening record is
+  the webroot the behaviour source. There is no strict/relax profile switch:
+  php always joins the `egress` bridge network and mounts the webroot
+  read-write (for uploads), and the Content-Security-Policy is **derived at
+  configure time from the content actually in the webroot** (the strict generic
+  default when no content is present). The rationale and the alternatives are
+  recorded in [docs/DESIGN.md](docs/DESIGN.md); the hardening record is
   [docs/SECURITY.md](docs/SECURITY.md).
 - **Images**: the httpd, mariadb and php-fpm pins come from
   `versions/oci-images.json`, written by `cmru versions resolve` (httpd and PHP:
@@ -126,7 +127,90 @@ The webroot directory is gitignored (`vol-*/`). Files you place there must be
 readable by the Apache worker (uid 82) and by php (uid 82): use `0644` files
 and `0755` directories (the `configure` step seeds its own files `0644`). A
 restrictive umask (`0600`) or `0640 root:994` leaves Apache unable to read them.
-See [docs/SECURITY.md](docs/SECURITY.md) for the consequences.
+See [docs/SECURITY.md](docs/SECURITY.md) for the consequences. `configure
+--import PATH` stages content in place and normalises modes to `0644`/`0755`;
+see the next section for the import flow and the derived CSP.
+
+## Generic content import: `configure --import PATH` and the derived CSP
+
+The project is completely generic: no site-specific origin is committed to the
+template or any tracked file. To put an existing webspace export into the
+webroot:
+
+```sh
+mkdir -p imports                       # ignored by git, beside this script
+cp -r /path/to/httpdocs imports/httpdocs
+./bootstrap.sh configure --domain example.test --import imports/httpdocs
+# or a zip:
+./bootstrap.sh configure --domain example.test --import imports/site.zip
+```
+
+- **The path must live inside this CIU root** (for example under the ignored
+  `imports/` directory beside `bootstrap.sh`). The host Docker daemon resolves
+  bind-mount sources on the host filesystem, so a path outside the root cannot
+  be mounted; `configure --import` refuses it with a message naming `imports/`.
+- **A folder or a `.zip`** is accepted. The import **replaces the webroot
+  content** (`vol-web-html/` is content, not state; the CIU-owned webroot
+  directory itself is kept). For a zip, a single common top-level directory is
+  stripped, absolute paths, `..` traversal and backslash members are refused,
+  and symlinks (in the zip or the folder) are refused. Modes are normalised to
+  files `0644` / directories `0755` so the Apache worker and php (both uid 82)
+  can read them regardless of the host umask. An empty import is refused.
+  A repeatable import replaces the webroot and re-derives the CSP.
+- The plan is recorded in `.ciu/apache-mariadb/run/import.env` (`SOURCED_FROM`,
+  `KIND=dir|zip`, `IMPORTED_AT`, `ENTRIES`) and the configure job skips the demo
+  page (`demo page skipped: imported content present`); the demo table is still
+  seeded. Without `--import` the demo page and `site-config.json` are seeded as
+  before.
+- **The Content-Security-Policy is derived from the content**, at configure
+  time, by the host-side scanner `hooks/content_csp.py` (`--root` the webroot,
+  `--domains` the configured host set, `--own-host` each configured host). It
+  scans text content only (`.html .htm .css .js .mjs .json .xml .svg .php
+  .txt`, 2 MiB cap, skipping binaries, `.git` and dot-directories other than
+  `.well-known`) and classes external origins by context: `<script src>`,
+  `<link rel=stylesheet>`, `@import`, known loader paths with `libraries=` →
+  `script-src`/`style-src`; `<img src/srcset>`, CSS image `url()`,
+  `<link rel=icon>`, `og:image`, video poster → `img-src`; `@font-face`/font
+  URLs and `<link as=font>` → `font-src`; `<iframe>/<embed>/<object>` →
+  `frame-src`; `<video>/<audio>/<source>` → `media-src`; `ws://`/`wss://` and
+  fetch/XHR/WebSocket/PHP cURL URLs and hosted-backend API hosts →
+  `connect-src`. `'unsafe-inline'` appears in `script-src` only when inline
+  `<script>` content or `on*=` handlers exist, and in `style-src` only when
+  `<style>` blocks or `style=` attributes exist; `data:` appears in `img-src`
+  only for `data:image/` occurrences and in `font-src` only for data fonts.
+  Origins are deduplicated, sorted, concrete (`scheme://host[:port]`; a leading
+  `*.` only when the source text itself used a wildcard), and never invented.
+  Every configured domain and each `--own-host` is excluded (`'self'` already
+  covers the site's own hosts).
+- The emitted policy always starts with `default-src 'self'` and always ends
+  with `form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src
+  'none'`; directives with no sources beyond `'self'` are omitted. The value is
+  recorded in `.ciu/apache-mariadb/run/csp.env` (mode 0600) with a human
+  report in `csp-report.txt`, validated (no `"`, CR/LF, backslash or `$`), and
+  exported as `APACHE_MARIADB_CSP` on every render (`configure` and `up`). A
+  re-`up` therefore keeps the derived CSP for the configured content.
+- **With no content and no recorded `csp.env`** the template renders the strict
+  generic default: `default-src 'self'; style-src 'self' 'unsafe-inline';
+  img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri
+  'none'`. `configure` without `--import` and with an already-populated webroot
+  also derives the CSP from whatever is in the webroot after the seed step, so
+  place-then-configure works too. `./bootstrap.sh status` reports the imported
+  source and whether the CSP is recorded, absent, its origin count and mtime.
+
+**Manual check list (the operator's part remains):**
+
+- The `.htaccess` host rules (canonical-host redirect, rewrites, cache) are the
+  operator's and are not rewritten by the import; Apache honours them through
+  `AllowOverride All`.
+- Domain-bound absolute URLs inside the content are **not** rewritten either.
+  After importing, review them; the repository's `scripts/httpdocs-relink/`
+  helper can rewrite links to the new domain.
+- Check the derived policy in `.ciu/apache-mariadb/run/csp-report.txt` (which
+  files contributed each origin) and the response header with `curl -sSI
+  https://example.test/` after publishing.
+- Upload directories that PHP must write must still be group-writable by
+  `DOCKER_GID` (mode `0775`); the import normalises everything else to
+  `0644`/`0755`.
 
 ## Modes
 
@@ -149,10 +233,10 @@ into it; its content is operator data and is never shipped. **Mail relay** is
 not configured: PHP `mail()` has no MTA, so a page that sends mail (for example
 `senden.php`) fails until an SMTP relay is provided.
 
-Read [docs/SECURITY.md](docs/SECURITY.md) before exposing the stack: the relaxed
-CSP weakens XSS defence, php can reach the internet, php can modify served
-content, and `AllowOverride All` lets `.htaccess` files control Apache
-behaviour.
+Read [docs/SECURITY.md](docs/SECURITY.md) before exposing the stack: a derived
+CSP with `'unsafe-inline'` (content-driven) weakens XSS defence, php can reach
+the internet, php can modify served content, and `AllowOverride All` lets
+`.htaccess` files control Apache behaviour.
 
 ## Secrets
 

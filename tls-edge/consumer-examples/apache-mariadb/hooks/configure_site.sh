@@ -7,7 +7,10 @@
 #      few demo rows (only when the table is empty -- repeatable);
 #   2. installs the demo page into the webroot and records the configured
 #      domain set beside it; the page mirrors the Host header at request time
-#      and reads the demo rows on demand;
+#      and reads the demo rows on demand. When imported content is present
+#      (APACHE_MARIADB_IMPORTED=1 from `configure --import`) this step is
+#      skipped so imported files are never overwritten; the demo table is
+#      still seeded;
 #   3. writes configure.receipt, which `bootstrap.sh configure` waits for
 #      before it publishes the stack (mode `normal`).
 set -eu
@@ -18,6 +21,7 @@ set -eu
 
 APACHE_MARIADB_DOMAINS="${APACHE_MARIADB_DOMAINS:-}"
 APACHE_MARIADB_CANONICAL_HOST="${APACHE_MARIADB_CANONICAL_HOST:-}"
+APACHE_MARIADB_IMPORTED="${APACHE_MARIADB_IMPORTED:-}"
 
 RECEIPT="$APACHE_MARIADB_STATE_DIR/configure.receipt"
 LOG="$APACHE_MARIADB_STATE_DIR/configure.log"
@@ -70,27 +74,33 @@ fi
 DB_ROWS=$(db_sql "SELECT COUNT(*) FROM demo_items;") || fail_step "could not count the demo rows after seeding"
 
 step="install-page"
-[ -d "$APACHE_MARIADB_WEBROOT" ] || fail_step "webroot directory $APACHE_MARIADB_WEBROOT does not exist"
-[ -r /apache-mariadb/templates/site-index.php ] || fail_step "page template /apache-mariadb/templates/site-index.php is missing"
-cp /apache-mariadb/templates/site-index.php "$APACHE_MARIADB_WEBROOT/index.php" ||
-    fail_step "could not write index.php into the webroot"
-chmod 0644 "$APACHE_MARIADB_WEBROOT/index.php" || fail_step "could not chmod index.php"
+if [ "$APACHE_MARIADB_IMPORTED" = "1" ]; then
+    _page="demo page skipped: imported content present"
+    printf '%s\n' "$_page"
+else
+    [ -d "$APACHE_MARIADB_WEBROOT" ] || fail_step "webroot directory $APACHE_MARIADB_WEBROOT does not exist"
+    [ -r /apache-mariadb/templates/site-index.php ] || fail_step "page template /apache-mariadb/templates/site-index.php is missing"
+    cp /apache-mariadb/templates/site-index.php "$APACHE_MARIADB_WEBROOT/index.php" ||
+        fail_step "could not write index.php into the webroot"
+    chmod 0644 "$APACHE_MARIADB_WEBROOT/index.php" || fail_step "could not chmod index.php"
 
-# The configured domain set the page lists. Built with printf + escaped JSON
-# strings; hosts are already validated as bare DNS names by bootstrap.sh.
-_first=yes
-_json=""
-for _host in $APACHE_MARIADB_DOMAINS; do
-    if [ "$_first" = "yes" ]; then
-        _first=no
-    else
-        _json="$_json,"
-    fi
-    _json="$_json\"$_host\""
-done
-printf '{"canonical":"%s","domains":[%s]}\n' "$APACHE_MARIADB_CANONICAL_HOST" "$_json" \
-    >"$APACHE_MARIADB_WEBROOT/site-config.json" ||
-    fail_step "could not write site-config.json into the webroot"
-chmod 0644 "$APACHE_MARIADB_WEBROOT/site-config.json" || fail_step "could not chmod site-config.json"
+    # The configured domain set the page lists. Built with printf + escaped JSON
+    # strings; hosts are already validated as bare DNS names by bootstrap.sh.
+    _first=yes
+    _json=""
+    for _host in $APACHE_MARIADB_DOMAINS; do
+        if [ "$_first" = "yes" ]; then
+            _first=no
+        else
+            _json="$_json,"
+        fi
+        _json="$_json\"$_host\""
+    done
+    printf '{"canonical":"%s","domains":[%s]}\n' "$APACHE_MARIADB_CANONICAL_HOST" "$_json" \
+        >"$APACHE_MARIADB_WEBROOT/site-config.json" ||
+        fail_step "could not write site-config.json into the webroot"
+    chmod 0644 "$APACHE_MARIADB_WEBROOT/site-config.json" || fail_step "could not chmod site-config.json"
+    _page="demo page installed"
+fi
 
-finish ok "demo table ready ($DB_ROWS rows) and demo page installed"
+finish ok "demo table ready ($DB_ROWS rows) and $_page"

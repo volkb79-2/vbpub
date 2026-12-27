@@ -166,3 +166,32 @@ directly. Consequences accepted and documented in `docs/SECURITY.md`:
 - PHP always gets the `egress` bridge network and a read-write webroot mount,
   because the site needs uploads and outbound API calls; there is no
   strict/relax switch, no `configure-relax` subcommand and no `relax.env`.
+
+
+## 7. Why the CSP is derived at configure, not committed
+
+The stack is generic and works for arbitrary content a webhoster places in its
+webspace. A CSP baked into `templates/apache-site.conf.j2` would name one
+site's third-party origins in every install: either it denies the content an
+operator actually imported, or the next site inherits permissions for origins
+it never uses.
+
+Instead, `configure` derives the policy from the webroot content with the
+host-side stdlib scanner `hooks/content_csp.py` and records it in
+`.ciu/apache-mariadb/run/csp.env` (mode 0600, ignored), which `bootstrap.sh`
+validates and exports as `APACHE_MARIADB_CSP` for every render (`configure`
+and `up`). The scanner classifies only origins it actually finds by context
+(resource attributes, CSS imports/urls, WebSocket/fetch/cURL literals), adds
+`'unsafe-inline'`/`data:` only when the content requires them, excludes the
+site's configured own hosts, and keeps a fixed tail: `default-src 'self'`
+first and `form-action 'self'; frame-ancestors 'none'; base-uri 'none';
+object-src 'none'` last. With no content and no recorded `csp.env` the template
+renders the strict generic default. The derivation is host-side because the
+scanner only needs read access to the webroot and must not run as a container
+privilege; the trust boundary (who may write the webroot) does not change.
+
+Alternatives rejected: a committed broad CSP (above); a strict/relax mode
+switch like `nginx-mariadb` has (it still commits one site's origins and needs
+an operator decision per site); scanning inside the container at request time
+(adds runtime work and a privileged read path for no benefit over the
+configure-time scan).

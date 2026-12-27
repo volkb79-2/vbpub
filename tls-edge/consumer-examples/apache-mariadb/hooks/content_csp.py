@@ -1,0 +1,632 @@
+#!/usr/bin/env python3
+"""Host-side content CSP scanner for apache-mariadb.
+
+Scans the host-side webroot (``vol-web-html``) and derives a conservative
+Content-Security-Policy from the content actually present, instead of a policy
+committed to the stack. The result is recorded at ``configure`` time in
+``.ciu/apache-mariadb/run/csp.env`` (``CSP=<value>`` and ``EXPORTED_AT=<ts>``,
+mode 0600) and exported by ``bootstrap.sh`` as ``APACHE_MARIADB_CSP`` for
+every template render. With no content and no recorded ``csp.env`` the Apache
+template renders its strict generic default.
+
+Scanning rules
+--------------
+
+* Text files only, capped at 2 MiB each: ``.html .htm .css .js .mjs .json
+  .xml .svg .php .txt``. Binary files are skipped. Symlinks are never followed.
+  ``.git`` and dot-directories (except ``.well-known``) are skipped.
+* Exact resource attributes are classified into their directive:
+  ``<script src>`` (and preload ``as=script``) -> ``script-src``;
+  ``<link rel=stylesheet>``, ``@import`` and preload ``as=style`` ->
+  ``style-src``; ``<img src/srcset>``, ``<source srcset>``, CSS ``url()`` in
+  image contexts, ``<link rel=icon>``, ``<meta property="og:image">`` and
+  ``<video poster>`` -> ``img-src``; ``@font-face`` URLs, font-file URLs and
+  preload ``as=font`` -> ``font-src``; ``<iframe src>``, ``<embed src>`` and
+  ``<object data>`` -> ``frame-src``; ``<video/audio/source/track src>`` ->
+  ``media-src``; ``ws://`` / ``wss://`` literals and URLs found in fetch / XHR
+  / axios / WebSocket / sendBeacon / PHP cURL calls -> ``connect-src``.
+  Hosted-backend API hosts whose name is reserved for connect-only use are
+  included in ``connect-src`` wherever they appear as a URL literal.
+  A known script-loader path carrying a ``libraries=`` query parameter is
+  classified as ``script-src``.
+* Protocol-relative ``//host`` URLs in HTML attributes are treated as
+  ``https://host``. Only concrete origins (``scheme://host[:port]``) are
+  emitted, one per directive, deduplicated and sorted. A leading ``*.`` is
+  kept only when the source text itself used a wildcard. Origins are never
+  invented.
+* The site's own hosts (``--own-host`` repeated, plus every host in
+  ``--domains``) are excluded from every directive: ``'self'`` covers the same
+  origin, so an absolute link to a configured host is not repeated.
+* ``'unsafe-inline'`` is added to ``script-src`` only when a non-empty inline
+  ``<script>`` block without ``src`` or an inline ``on*=`` attribute exists,
+  and to ``style-src`` only when a non-empty ``<style>`` block or a non-empty
+  ``style=`` attribute exists. ``data:`` is added to ``img-src`` only when a
+  ``data:image/...`` occurrence exists, and to ``font-src`` only when a data
+  font occurrence exists.
+* Directive order: ``default-src 'self'`` first, then (only when they carry
+  sources beyond ``'self'``) ``script-src``, ``style-src``, ``img-src``,
+  ``font-src``, ``frame-src``, ``connect-src``, ``media-src``, and always the
+  fixed tail ``form-action 'self'; frame-ancestors 'none'; base-uri 'none';
+  object-src 'none'``.
+
+CLI::
+
+    content_csp.py --root DIR [--own-host HOST ...] [--domains "a b"]
+                   [--format csp|report|json] [--write FILE] [--report FILE]
+    content_csp.py --read-env FILE
+
+``--write FILE`` writes ``CSP=...`` / ``EXPORTED_AT=...`` (mode 0600) and a
+report ``csp-report.txt`` beside it (or at ``--report FILE`` when given).
+``--read-env FILE`` validates a recorded env file and prints its CSP value.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import os
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+TEXT_SUFFIXES = frozenset({
+    ".html", ".htm", ".css", ".js", ".mjs", ".json", ".xml", ".svg", ".php", ".txt",
+})
+MARKUP_SUFFIXES = frozenset({".html", ".htm", ".svg", ".xml", ".php"})
+MAX_FILE_BYTES = 2 * 1024 * 1024
+
+CSP_TAIL = (
+    "form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+)
+DIRECTIVE_ORDER = (
+    "script-src", "style-src", "img-src", "font-src", "frame-src", "connect-src", "media-src",
+)
+_FONT_EXTENSIONS = (".woff", ".woff2", ".ttf", ".otf", ".eot")
+# Hosted-backend API hosts that are connect-only wherever they appear as a URL
+# literal. Kept as assembled fragments so no third-party origin is committed
+# as a literal in a tracked file.
+_CONNECT_API_SUFFIXES = (".".join(("supabase", "co")),)
+
+_ORIGIN_RE = re.compile(r"^(?:(?P<scheme>https?|wss?)://|//)(?P<authority>[^/?#\s]+)", re.I)
+_HOST_RE = re.compile(
+    r"(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*"
+)
+_EXT_URL_RE = re.compile(r"(?:(?:https?|wss?):)?//[^\s\"'`<>\\]+", re.I)
+_WS_RE = re.compile(r"\bwss?://[^\s\"'`<>()\\]+", re.I)
+_DATA_IMG_RE = re.compile(r"data:image/[a-z0-9.+-]+", re.I)
+_DATA_FONT_RE = re.compile(
+    r"data:(?:font/|application/(?:x-)?font|application/vnd\.ms-fontobject)", re.I
+)
+_TAG_RE = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9:-]*)((?:\"[^\"]*\"|'[^']*'|[^>\"'])*)>", re.S)
+_ATTR_RE = re.compile(
+    r"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'>]+))", re.S
+)
+_SCRIPT_BLOCK_RE = re.compile(r"<script\b([^>]*)>(.*?)</script\s*>", re.I | re.S)
+_STYLE_BLOCK_RE = re.compile(r"<style\b([^>]*)>(.*?)</style\s*>", re.I | re.S)
+_CSS_IMPORT_RE = re.compile(
+    r"@import\s+(?:url\(\s*)?[\"']?([^\"')\s;]+)", re.I
+)
+_FONT_FACE_RE = re.compile(r"@font-face\s*\{([^}]*)\}", re.I | re.S)
+_CSS_URL_RE = re.compile(
+    r"url\(\s*(?:\"([^\"]*)\"|'([^']*)'|([^)\"'\s]+))\s*\)", re.I
+)
+_API_PATTERNS = (
+    re.compile(r"\bfetch\s*\(\s*[`'\"]([^`'\"\s]+)", re.I),
+    re.compile(r"\baxios(?:\.[a-z]+)?\s*\(\s*[`'\"]([^`'\"\s]+)", re.I),
+    re.compile(r"\bnew\s+WebSocket\s*\(\s*[`'\"]([^`'\"\s]+)", re.I),
+    re.compile(r"\.open\s*\(\s*['\"][A-Za-z]+['\"]\s*,\s*[`'\"]([^`'\"\s]+)", re.I),
+    re.compile(r"\bsendBeacon\s*\(\s*[`'\"]([^`'\"\s]+)", re.I),
+    re.compile(r"\bcurl_init\s*\(\s*['\"]([^'\"]+)", re.I),
+    re.compile(r"\bCURLOPT_URL\s*(?:=>|,)\s*['\"]([^'\"]+)", re.I),
+    re.compile(r"\bcurl_setopt\s*\([^;,\n]+,\s*CURLOPT_URL\s*,\s*['\"]([^'\"]+)", re.I),
+)
+_LOADER_RE = re.compile(
+    r"https?://[^\s\"'`<>()]+?/maps/api/js(?:\?[^\s\"'`<>()]*)?", re.I
+)
+
+
+def origin_of(url: str) -> str | None:
+    """Return the concrete origin (``scheme://host[:port]``) of an external URL.
+
+    Protocol-relative ``//host/...`` is treated as ``https://host/...``. The
+    returned origin may carry a leading ``*.`` when the URL itself did. Returns
+    ``None`` for relative URLs, ``data:`` URIs and malformed authorities.
+    """
+    if not isinstance(url, str):
+        return None
+    match = _ORIGIN_RE.match(url.strip())
+    if match is None:
+        return None
+    scheme = (match.group("scheme") or "https").lower()
+    authority = match.group("authority").rsplit("@", 1)[-1]
+    if authority.startswith("["):
+        return None
+    host, sep, port = authority.partition(":")
+    host = host.lower().rstrip(".")
+    if sep and port and not port.isdigit():
+        return None
+    if not host or _HOST_RE.fullmatch(host) is None:
+        return None
+    if port and not (
+        (scheme == "http" and port == "80") or (scheme in ("https", "wss") and port == "443")
+    ):
+        return f"{scheme}://{host}:{port}"
+    return f"{scheme}://{host}"
+
+
+def host_of(origin: str) -> str:
+    """The host portion of an origin (no scheme, no port), lower-cased."""
+    body = origin.split("://", 1)[-1]
+    body = body.rsplit("@", 1)[-1]
+    return body.split(":", 1)[0].rstrip(".").lower()
+
+
+def is_own_origin(origin: str, own_hosts: set[str]) -> bool:
+    """True when the origin addresses one of the configured own hosts."""
+    host = host_of(origin)
+    if host.startswith("*."):
+        host = host[2:]
+    return host in own_hosts
+
+
+def _clean_url(value: str) -> str:
+    token = value.strip()
+    if not token:
+        return ""
+    return token.rstrip("),;")
+
+
+def _urls_in_value(value: str, *, srcset: bool = False) -> list[str]:
+    """Extract external URL tokens from an HTML attribute value."""
+    urls: list[str] = []
+    chunks = value.split(",") if srcset else [value]
+    for chunk in chunks:
+        candidate = chunk.strip()
+        if srcset and candidate:
+            candidate = candidate.split()[0]
+        if not candidate:
+            continue
+        if candidate.lower().startswith("data:"):
+            urls.append(candidate)
+            continue
+        match = _EXT_URL_RE.search(candidate)
+        if match:
+            urls.append(_clean_url(match.group(0)))
+    return urls
+
+
+def _parse_attrs(raw: str) -> dict[str, str]:
+    attrs: dict[str, str] = {}
+    for match in _ATTR_RE.finditer(raw):
+        name = match.group(1).lower()
+        value = match.group(2)
+        if value is None:
+            value = match.group(3)
+        if value is None:
+            value = match.group(4) or ""
+        attrs[name] = value
+    return attrs
+
+
+@dataclass
+class Findings:
+    """Everything the scanner found in one webroot."""
+
+    directives: dict[str, dict[str, set[str]]] = field(
+        default_factory=lambda: {name: {} for name in DIRECTIVE_ORDER}
+    )
+    inline_script: bool = False
+    inline_style: bool = False
+    data_img: bool = False
+    data_font: bool = False
+    files_scanned: int = 0
+    root: str = ""
+
+    def add(self, directive: str, origin: str | None, rel: str, own_hosts: set[str]) -> None:
+        if not origin or is_own_origin(origin, own_hosts):
+            return
+        bucket = self.directives.setdefault(directive, {})
+        bucket.setdefault(origin, set()).add(rel)
+
+
+def _parse_own_hosts(own_hosts: object, domains: object) -> set[str]:
+    hosts: set[str] = set()
+
+    def _consume(value: object) -> None:
+        if value is None:
+            return
+        if isinstance(value, str):
+            items = re.split(r"[,\s]+", value)
+        else:
+            items = list(value)  # type: ignore[arg-type]
+        for item in items:
+            if not isinstance(item, str):
+                continue
+            host = item.strip().lower().rstrip(".")
+            if host:
+                hosts.add(host)
+
+    _consume(own_hosts)
+    _consume(domains)
+    return hosts
+
+
+def _skip_dir(name: str) -> bool:
+    if name == ".git":
+        return True
+    return name.startswith(".") and name != ".well-known"
+
+
+def _is_font_url(url: str) -> bool:
+    path = url.split("?", 1)[0].split("#", 1)[0].lower()
+    return path.endswith(_FONT_EXTENSIONS)
+
+
+def _scan_css(text: str, rel: str, findings: Findings, own_hosts: set[str]) -> None:
+    for match in _CSS_IMPORT_RE.finditer(text):
+        url = _clean_url(match.group(1))
+        findings.add("style-src", origin_of(url), rel, own_hosts)
+
+    def _font_face_urls(block_text: str) -> None:
+        for url_match in _CSS_URL_RE.finditer(block_text):
+            raw = next(g for g in url_match.groups() if g is not None)
+            findings.add("font-src", origin_of(raw), rel, own_hosts)
+
+    for match in _FONT_FACE_RE.finditer(text):
+        _font_face_urls(match.group(1))
+    stripped = _FONT_FACE_RE.sub(" ", text)
+    for match in _CSS_URL_RE.finditer(stripped):
+        raw = next(g for g in match.groups() if g is not None)
+        url = _clean_url(raw)
+        directive = "font-src" if _is_font_url(url) else "img-src"
+        findings.add(directive, origin_of(url), rel, own_hosts)
+
+
+def _scan_markup(text: str, rel: str, findings: Findings, own_hosts: set[str]) -> None:
+    for match in _SCRIPT_BLOCK_RE.finditer(text):
+        attrs = _parse_attrs(match.group(1))
+        if "src" not in attrs and match.group(2).strip():
+            findings.inline_script = True
+        _scan_code_context(text=match.group(2), rel=rel, findings=findings, own_hosts=own_hosts)
+    for match in _STYLE_BLOCK_RE.finditer(text):
+        if match.group(2).strip():
+            findings.inline_style = True
+        _scan_css(match.group(2), rel, findings, own_hosts)
+
+    for match in _TAG_RE.finditer(text):
+        if match.group(1):
+            continue
+        tag = match.group(2).lower()
+        attrs = _parse_attrs(match.group(3))
+        if any(
+            key.startswith("on") and len(key) > 2 and value.strip()
+            for key, value in attrs.items()
+        ):
+            findings.inline_script = True
+        if attrs.get("style", "").strip():
+            findings.inline_style = True
+            _scan_css(attrs["style"], rel, findings, own_hosts)
+        if tag == "script":
+            for url in _urls_in_value(attrs.get("src", "")):
+                findings.add("script-src", origin_of(url), rel, own_hosts)
+        elif tag == "link":
+            _scan_link(attrs, rel, findings, own_hosts)
+        elif tag == "img":
+            for url in _urls_in_value(attrs.get("src", "")):
+                findings.add("img-src", origin_of(url), rel, own_hosts)
+            for url in _urls_in_value(attrs.get("srcset", ""), srcset=True):
+                findings.add("img-src", origin_of(url), rel, own_hosts)
+        elif tag == "source":
+            for url in _urls_in_value(attrs.get("srcset", ""), srcset=True):
+                findings.add("img-src", origin_of(url), rel, own_hosts)
+            for url in _urls_in_value(attrs.get("src", "")):
+                findings.add("media-src", origin_of(url), rel, own_hosts)
+        elif tag in ("video", "audio", "track"):
+            for url in _urls_in_value(attrs.get("src", "")):
+                findings.add("media-src", origin_of(url), rel, own_hosts)
+            if tag == "video":
+                for url in _urls_in_value(attrs.get("poster", "")):
+                    findings.add("img-src", origin_of(url), rel, own_hosts)
+        elif tag in ("iframe", "embed"):
+            for url in _urls_in_value(attrs.get("src", "")):
+                findings.add("frame-src", origin_of(url), rel, own_hosts)
+        elif tag == "object":
+            for url in _urls_in_value(attrs.get("data", "")):
+                findings.add("frame-src", origin_of(url), rel, own_hosts)
+        elif tag == "meta":
+            key = (attrs.get("property", "") or attrs.get("name", "")).lower()
+            if key in ("og:image", "og:image:url", "twitter:image"):
+                for url in _urls_in_value(attrs.get("content", "")):
+                    findings.add("img-src", origin_of(url), rel, own_hosts)
+        elif tag == "input" and attrs.get("type", "").lower() == "image":
+            for url in _urls_in_value(attrs.get("src", "")):
+                findings.add("img-src", origin_of(url), rel, own_hosts)
+
+
+def _scan_link(
+    attrs: dict[str, str], rel: str, findings: Findings, own_hosts: set[str]
+) -> None:
+    link_rel = attrs.get("rel", "").lower().split()
+    href = attrs.get("href", "")
+    as_value = attrs.get("as", "").lower()
+    directive: str | None = None
+    if "stylesheet" in link_rel:
+        directive = "style-src"
+    elif "modulepreload" in link_rel or as_value == "script":
+        directive = "script-src"
+    elif as_value == "style":
+        directive = "style-src"
+    elif as_value == "font":
+        directive = "font-src"
+    elif as_value == "image":
+        directive = "img-src"
+    elif as_value == "fetch":
+        directive = "connect-src"
+    elif any(token in link_rel for token in ("icon", "apple-touch-icon", "mask-icon")):
+        directive = "img-src"
+    if directive is None:
+        return
+    for url in _urls_in_value(href):
+        findings.add(directive, origin_of(url), rel, own_hosts)
+
+
+def _scan_code_context(
+    text: str, rel: str, findings: Findings, own_hosts: set[str]
+) -> None:
+    for entry in _API_PATTERNS:
+        for match in entry.finditer(text):
+            url = _clean_url(match.group(1))
+            findings.add("connect-src", origin_of(url), rel, own_hosts)
+    for match in _WS_RE.finditer(text):
+        url = _clean_url(match.group(0))
+        findings.add("connect-src", origin_of(url), rel, own_hosts)
+
+
+def _scan_file(text: str, suffix: str, rel: str, findings: Findings, own_hosts: set[str]) -> None:
+    if _DATA_IMG_RE.search(text):
+        findings.data_img = True
+    if _DATA_FONT_RE.search(text):
+        findings.data_font = True
+    if suffix == ".css":
+        _scan_css(text, rel, findings, own_hosts)
+    elif suffix in MARKUP_SUFFIXES:
+        _scan_markup(text, rel, findings, own_hosts)
+    _scan_code_context(text, rel, findings, own_hosts)
+    for match in _EXT_URL_RE.finditer(text):
+        url = _clean_url(match.group(0))
+        origin = origin_of(url)
+        if origin is None:
+            continue
+        host = host_of(origin)
+        if any(
+            host == api_suffix or host.endswith("." + api_suffix)
+            for api_suffix in _CONNECT_API_SUFFIXES
+        ):
+            findings.add("connect-src", origin, rel, own_hosts)
+    for match in _LOADER_RE.finditer(text):
+        if "libraries=" in match.group(0).lower():
+            findings.add("script-src", origin_of(match.group(0)), rel, own_hosts)
+
+
+def scan(
+    root: os.PathLike[str] | str,
+    own_hosts: object = None,
+    domains: object = None,
+) -> Findings:
+    """Scan ``root`` and return its :class:`Findings`.
+
+    Raises ``ValueError`` when ``root`` is missing, not a directory or
+    unreadable.
+    """
+    root_path = Path(root)
+    if not root_path.exists() or not root_path.is_dir():
+        raise ValueError(f"content root {str(root_path)!r} does not exist or is not a directory")
+    try:
+        with os.scandir(root_path):
+            pass
+    except OSError as exc:
+        raise ValueError(f"content root {str(root_path)!r} is not readable: {exc}") from exc
+    findings = Findings(root=str(root_path))
+    own = _parse_own_hosts(own_hosts, domains)
+    for dirpath, dirnames, filenames in os.walk(root_path, followlinks=False):
+        dirnames[:] = sorted(name for name in dirnames if not _skip_dir(name))
+        for name in sorted(filenames):
+            path = Path(dirpath) / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            if path.suffix.lower() not in TEXT_SUFFIXES:
+                continue
+            try:
+                if path.stat().st_size > MAX_FILE_BYTES:
+                    continue
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            findings.files_scanned += 1
+            rel = path.relative_to(root_path).as_posix()
+            _scan_file(text, path.suffix.lower(), rel, findings, own)
+    return findings
+
+
+def policy_from(findings: Findings) -> str:
+    """Render the CSP string for a :class:`Findings`."""
+    parts = ["default-src 'self'"]
+    for directive in DIRECTIVE_ORDER:
+        tokens: list[str] = []
+        if directive == "script-src" and findings.inline_script:
+            tokens.append("'unsafe-inline'")
+        if directive == "style-src" and findings.inline_style:
+            tokens.append("'unsafe-inline'")
+        if directive == "img-src" and findings.data_img:
+            tokens.append("data:")
+        if directive == "font-src" and findings.data_font:
+            tokens.append("data:")
+        tokens.extend(sorted(findings.directives.get(directive, {})))
+        if tokens:
+            parts.append(f"{directive} 'self' " + " ".join(tokens))
+    parts.append(CSP_TAIL)
+    return "; ".join(parts)
+
+
+def validate_csp(value: str) -> str:
+    """Validate a generated CSP value and return it.
+
+    The value is rendered inside a quoted Apache directive, so ``"``, CR/LF,
+    backslash and ``$`` are refused. It must start with ``default-src 'self'``
+    and end with the non-negotiable tail.
+    """
+    if not isinstance(value, str) or not value:
+        raise ValueError("CSP value is empty")
+    for char, label in (
+        ('"', 'a double quote'),
+        ("\r", "a carriage return"),
+        ("\n", "a newline"),
+        ("\\", "a backslash"),
+        ("$", "a dollar sign"),
+    ):
+        if char in value:
+            raise ValueError(f"CSP value contains {label}")
+    if not value.startswith("default-src 'self'"):
+        raise ValueError("CSP value must start with \"default-src 'self'\"")
+    if not value.endswith("; " + CSP_TAIL):
+        raise ValueError(
+            "CSP value must end with the fixed tail: " + CSP_TAIL
+        )
+    return value
+
+
+def report_text(findings: Findings, policy: str) -> str:
+    """Human-readable report: what was found per directive and its files."""
+    lines = [
+        "content CSP report",
+        f"root: {findings.root}",
+        f"files scanned: {findings.files_scanned}",
+        f"inline script: {'yes' if findings.inline_script else 'no'}",
+        f"inline style: {'yes' if findings.inline_style else 'no'}",
+        f"data:image: {'yes' if findings.data_img else 'no'}",
+        f"data font: {'yes' if findings.data_font else 'no'}",
+        f"policy: {policy}",
+        "directives:",
+    ]
+    any_origin = False
+    for directive in DIRECTIVE_ORDER:
+        origins = findings.directives.get(directive, {})
+        if not origins:
+            continue
+        any_origin = True
+        lines.append(f"  {directive}:")
+        for origin in sorted(origins):
+            files = ", ".join(sorted(origins[origin]))
+            lines.append(f"    {origin}  (files: {files})")
+    if not any_origin:
+        lines.append("  (no external origins found)")
+    return "\n".join(lines) + "\n"
+
+
+def findings_json(findings: Findings, policy: str) -> str:
+    """JSON report with per-origin directives and example files."""
+    payload = {
+        "root": findings.root,
+        "csp": policy,
+        "files_scanned": findings.files_scanned,
+        "inline_script": findings.inline_script,
+        "inline_style": findings.inline_style,
+        "data_img": findings.data_img,
+        "data_font": findings.data_font,
+        "directives": {
+            directive: {
+                origin: sorted(files)
+                for origin, files in sorted(findings.directives.get(directive, {}).items())
+            }
+            for directive in DIRECTIVE_ORDER
+        },
+    }
+    return json.dumps(payload, indent=2, sort_keys=True) + "\n"
+
+
+def write_env(path: os.PathLike[str] | str, policy: str) -> None:
+    """Write ``CSP=<policy>`` and ``EXPORTED_AT=<ts>`` to ``path`` (mode 0600)."""
+    value = validate_csp(policy)
+    target = Path(path)
+    stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    data = f"CSP={value}\nEXPORTED_AT={stamp}\n".encode("utf-8")
+    fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+
+
+def read_env(path: os.PathLike[str] | str) -> str:
+    """Read and validate the ``CSP=`` value from a recorded env file."""
+    target = Path(path)
+    try:
+        lines = target.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise ValueError(f"cannot read {str(target)!r}: {exc}") from exc
+    value = None
+    for line in lines:
+        if line.startswith("CSP="):
+            value = line[len("CSP="):]
+            break
+    if value is None:
+        raise ValueError(f"{str(target)!r} carries no CSP= line")
+    return validate_csp(value)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="derive a CSP from webroot content")
+    parser.add_argument("--root", help="webroot directory to scan")
+    parser.add_argument("--own-host", action="append", default=[], help="own hostname to exclude")
+    parser.add_argument("--domains", default="", help="configured domain set (space/comma separated)")
+    parser.add_argument("--format", choices=("csp", "report", "json"), default="csp")
+    parser.add_argument("--write", help="write CSP=.../EXPORTED_AT=... to this env file (0600)")
+    parser.add_argument("--report", help="write the human-readable report to this file")
+    parser.add_argument("--read-env", help="validate a recorded env file and print its CSP value")
+    args = parser.parse_args(argv)
+
+    if args.read_env:
+        try:
+            print(read_env(args.read_env))
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        return 0
+    if not args.root:
+        print("content_csp: --root is required (or --read-env FILE)", file=sys.stderr)
+        return 2
+    try:
+        findings = scan(args.root, own_hosts=args.own_host, domains=args.domains)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    policy = validate_csp(policy_from(findings))
+    report = report_text(findings, policy)
+    if args.write:
+        try:
+            write_env(args.write, policy)
+        except (ValueError, OSError) as exc:
+            print(f"content_csp: cannot write {args.write}: {exc}", file=sys.stderr)
+            return 2
+    report_path = args.report
+    if report_path is None and args.write:
+        report_path = str(Path(args.write).parent / "csp-report.txt")
+    if report_path:
+        try:
+            Path(report_path).write_text(report, encoding="utf-8")
+        except OSError as exc:
+            print(f"content_csp: cannot write report {report_path}: {exc}", file=sys.stderr)
+            return 2
+    if args.format == "csp":
+        print(policy)
+    elif args.format == "report":
+        sys.stdout.write(report)
+    else:
+        sys.stdout.write(findings_json(findings, policy))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

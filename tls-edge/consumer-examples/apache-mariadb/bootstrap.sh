@@ -51,6 +51,8 @@ usage: bootstrap.sh <init|configure|up|status> [options]
   configure  seed the demo table with the application user, install the demo
              page into the webroot, then publish the stack at the domain set.
              options: --domain HOST  required, repeatable (bare hostnames)
+                      --import PATH   content folder or .zip under this root
+                                      (replaces the webroot and derives the CSP)
   up         the steady state, with the recorded domain set in the edge rule.
   status     what is configured and what runs.
 
@@ -67,7 +69,7 @@ USAGE
 
 usage_configure() {
     cat <<'USAGE'
-usage: bootstrap.sh configure --domain HOST [--domain HOST ...]
+usage: bootstrap.sh configure --domain HOST [--domain HOST ...] [--import PATH]
 
 Validates the domain set as bare DNS hostnames, runs CIU mode `configure`
 (private: the base render has no edge label and no ingress network) to seed the
@@ -75,14 +77,30 @@ demo table and install the demo page, waits for the receipt, records the
 applied set in .ciu/apache-mariadb/run/domains.env, and then publishes the stack
 with a normal `ciu up` whose edge router rule covers exactly this set.
 
+--import PATH imports a content folder or a .zip holding the webspace content.
+PATH must live inside this CIU root (put it under imports/ beside this script,
+gitignored): the host Docker daemon resolves the webroot bind source on the host
+filesystem. The import REPLACES the webroot content (a single common top-level
+directory in a zip is stripped; symlinks, absolute and traversing zip members
+are refused; modes are normalised to 0644/0755), records
+.ciu/apache-mariadb/run/import.env, and skips the demo page in the configure
+job. Repeatable: a second --import replaces the webroot again.
+
+The Content-Security-Policy is derived at configure time from the content in the
+webroot (imported or placed there manually) by hooks/content_csp.py, recorded in
+.ciu/apache-mariadb/run/csp.env and exported as APACHE_MARIADB_CSP for every
+render. With no content and no recorded csp.env the template renders the strict
+generic default. The redirect to the canonical host and any absolute URLs inside
+the content are the operator's own (scripts/httpdocs-relink/ can rewrite links
+for a new domain; .htaccess is honoured through AllowOverride All).
+
 The FIRST --domain is the canonical host. The published set becomes exactly this
 --domain set; the stack's fallback host (`apache-mariadb.<PUBLIC_FQDN>`) stops
 routing while a set is configured.
 
 `init` must have succeeded first. The applied set is recorded only after the
 job's receipt says ok; `up` refuses to publish while the last configure receipt
-is not ok. The redirect to the canonical host is the operator `.htaccess`'s own
-rule (AllowOverride All), not a server-side translation.
+is not ok.
 USAGE
 }
 
@@ -126,6 +144,22 @@ receipt_field() { # <file> <key>
     fi
 }
 
+# Export the recorded Content-Security-Policy so CIU's templates see it (CIU
+# renders Jinja with env = os.environ). An inherited APACHE_MARIADB_CSP must
+# never leak in and a recorded value is validated before it is exported: clear
+# it explicitly when no csp.env is recorded.
+export_csp_env() {
+    local value
+    if [ -f "$RUN_DIR/csp.env" ]; then
+        if ! value=$("$APACHE_MARIADB_PYTHON" "$HERE/hooks/content_csp.py" --read-env "$RUN_DIR/csp.env" 2>&1); then
+            die "configure: refusing the recorded CSP in $RUN_DIR/csp.env: $value"
+        fi
+        export APACHE_MARIADB_CSP="$value"
+    else
+        export APACHE_MARIADB_CSP=""
+    fi
+}
+
 show_job_log() { # <mode>
     if [ -f "$RUN_DIR/$1.log" ]; then
         say "last $APACHE_MARIADB_LOG_TAIL lines of $RUN_DIR/$1.log:"
@@ -160,9 +194,26 @@ ensure_php_image() {
         die "building $APACHE_MARIADB_PHP_IMAGE failed; see $RUN_DIR/php-image.log"
 }
 
+# Derive the CSP from the content now in the webroot and record it in
+# RUN_DIR/csp.env (plus RUN_DIR/csp-report.txt), then export it for the next
+# renders. `hosts` is the validated domain set; every configured host is a
+# same-origin host and is excluded from the derived origins.
+derive_content_csp() {
+    local own_args=() host
+    for host in $hosts; do
+        own_args+=("--own-host=$host")
+    done
+    "$APACHE_MARIADB_PYTHON" "$HERE/hooks/content_csp.py" \
+        --root "$HERE/vol-web-html" --domains "$hosts" "${own_args[@]}" \
+        --write "$RUN_DIR/csp.env" --report "$RUN_DIR/csp-report.txt" >/dev/null ||
+        die "configure: content CSP derivation failed for $HERE/vol-web-html"
+    export_csp_env
+}
+
 run_mode() { # <mode> <timeout-seconds>
     local mode=$1 timeout=$2 receipt="$RUN_DIR/$1.receipt" ciu_log="$RUN_DIR/$1.ciu.log" rc=0 waited=0 status step detail
     ensure_state_dir
+    export_csp_env
     ensure_web_image
     ensure_php_image
     rm -f "$receipt"
@@ -210,10 +261,13 @@ cmd_init() {
 cmd_configure() {
     local -a domains=()
     local joined="" rendered canonical hosts init_status
+    local import_path="" imported=0 _import_dir _import_real _msg
     while [ "$#" -gt 0 ]; do
         case $1 in
             --domain) [ "$#" -ge 2 ] || die "configure: --domain needs a hostname"; domains+=("$2"); shift 2 ;;
             --domain=*) domains+=("${1#*=}"); shift ;;
+            --import) [ "$#" -ge 2 ] || die "configure: --import needs a content folder or .zip path"; [ -z "$import_path" ] || die "configure: only one --import may be given"; import_path=$2; shift 2 ;;
+            --import=*) [ -z "$import_path" ] || die "configure: only one --import may be given"; import_path=${1#*=}; shift ;;
             --help|-h) usage_configure; return 0 ;;
             *) die "configure: unknown argument '$1' (see 'bootstrap.sh configure --help')" ;;
         esac
@@ -247,7 +301,41 @@ cmd_configure() {
     export APACHE_MARIADB_DOMAINS="$hosts"
     export APACHE_MARIADB_CANONICAL_HOST="$canonical"
     export APACHE_MARIADB_PUBLIC_HOSTS="$hosts"
+
+    if [ -n "$import_path" ]; then
+        [ -e "$import_path" ] ||
+            die "configure --import: '$import_path' does not exist; put the content folder or .zip under $HERE/imports/"
+        _import_dir=$(cd -- "$(dirname -- "$import_path")" 2>/dev/null && pwd -P) ||
+            die "configure --import: cannot resolve the parent directory of '$import_path'"
+        _import_real="$_import_dir/$(basename -- "$import_path")"
+        case "$_import_real" in
+            "$HERE"/*) ;;
+            *) die "configure --import: '$import_path' is outside this CIU root ($HERE); put the content folder or .zip under $HERE/imports/ (ignored by git) so the host Docker daemon can bind-mount the webroot" ;;
+        esac
+        _msg=$("$APACHE_MARIADB_PYTHON" "$HERE/hooks/import_content.py" \
+            --source "$_import_real" --webroot "$HERE/vol-web-html" \
+            --root "$HERE" --run-dir "$RUN_DIR" 2>&1) ||
+            die "configure --import: $_msg"
+        say "$_msg"
+        imported=1
+        export APACHE_MARIADB_IMPORTED=1
+        derive_content_csp
+    else
+        export APACHE_MARIADB_IMPORTED=""
+        export_csp_env
+    fi
+
     run_mode configure "$APACHE_MARIADB_CONFIGURE_TIMEOUT"
+    if [ "$imported" = "0" ]; then
+        # Place-then-configure works too: derive the CSP from whatever is in the
+        # webroot after the seed step; an empty webroot keeps no csp.env.
+        if [ -n "$(find "$HERE/vol-web-html" -type f -print -quit 2>/dev/null)" ]; then
+            derive_content_csp
+        else
+            rm -f "$RUN_DIR/csp.env" "$RUN_DIR/csp-report.txt"
+            export_csp_env
+        fi
+    fi
     ( umask 077 && printf 'CANONICAL=%s\nHOSTS=%s\nAPPLIED_AT=%s\n' \
         "$canonical" "$hosts" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$RUN_DIR/domains.env.tmp" ) ||
         die "could not write $RUN_DIR/domains.env"
@@ -269,6 +357,7 @@ cmd_up() {
     ensure_state_dir
     ensure_web_image
     ensure_php_image
+    export_csp_env
     if [ -f "$RUN_DIR/domains.env" ]; then
         configure_status=$(receipt_field "$RUN_DIR/configure.receipt" STATUS)
         if [ "$configure_status" != "ok" ]; then
@@ -290,7 +379,7 @@ cmd_up() {
 }
 
 cmd_status() {
-    local f status step configure_status canonical hosts
+    local f status step configure_status canonical hosts _csp _origins _mtime
     while [ "$#" -gt 0 ]; do
         case $1 in
             --help|-h) usage_status; return 0 ;;
@@ -322,6 +411,19 @@ cmd_status() {
             say "last $f: never ran here"
         fi
     done
+    if [ -f "$RUN_DIR/import.env" ]; then
+        say "imported content: $(receipt_value "$RUN_DIR/import.env" SOURCED_FROM) ($(receipt_value "$RUN_DIR/import.env" KIND), $(receipt_value "$RUN_DIR/import.env" ENTRIES) entries, imported $(receipt_value "$RUN_DIR/import.env" IMPORTED_AT))"
+    else
+        say "imported content: none recorded (import.env absent)"
+    fi
+    if [ -f "$RUN_DIR/csp.env" ]; then
+        _csp=$(receipt_value "$RUN_DIR/csp.env" CSP)
+        _origins=$(printf '%s\n' "$_csp" | awk -F';' '{for(i=1;i<=NF;i++){n=split($i,a," ");for(j=2;j<=n;j++){if(a[j] ~ /^(https?|wss?):\/\// || a[j] ~ /^\*\./) c++}}} END{print c+0}')
+        _mtime=$(date -u -r "$RUN_DIR/csp.env" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'unknown')
+        say "csp: derived ($_origins origins) from csp.env (exported $(receipt_value "$RUN_DIR/csp.env" EXPORTED_AT), mtime $_mtime)"
+    else
+        say "csp: absent (csp.env not recorded; template renders the strict generic default)"
+    fi
     say "live stack state (ciu status):"
     "$APACHE_MARIADB_CIU" status --dir "$HERE" || say "ciu status could not report the live stack (no Docker daemon?)"
 }

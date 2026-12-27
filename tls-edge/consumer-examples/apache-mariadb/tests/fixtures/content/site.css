@@ -1,0 +1,6 @@
+@import url("https://reset.example.test/reset.css");
+.hero { background: url(https://img.example.test/bg.jpg); }
+@font-face {
+  font-family: "X";
+  src: url(https://fonts.example.test/x.woff2) format("woff2");
+}
