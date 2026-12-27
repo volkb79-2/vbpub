@@ -173,12 +173,16 @@ behaviour source, php always has the `egress` bridge and a read-write webroot mo
 is derived from the content at configure time (the strict generic default when none is present).
 Read [SECURITY.md](SECURITY.md) §6 for the consequences.
 
-The webroot is `stack/vol-web-html` (CIU's hostdir, owned by `CONTAINER_UID:DOCKER_GID`). The demo
-page (`index.php` + `site-config.json`) is seeded there by `configure` unless `--import` was used
-(then the demo page is skipped and imported content is kept); you can also put your own files
-there before `configure` — the `.htaccess` is honoured, `index.php` runs through PHP-FPM. Removing
-`index.php` and adding your own content replaces the demo page with no restart. Re-run
-`configure` (with or without `--import`) to re-derive the CSP after changing content.
+The webroot is `stack/vol-web-html` (CIU's hostdir, owned by `CONTAINER_UID:DOCKER_GID`).
+`configure --import PATH` takes a folder or `.zip` under this CIU root, replaces the webroot
+content (a single common top-level zip directory is stripped; symlinks, absolute and traversing
+members are refused; modes become `0644`/`0755`), and derives the CSP from what it finds; the
+configured hosts are excluded (`--own-host HOST` repeatable). The demo page (`index.php` +
+`site-config.json`) is seeded by `configure` unless `--import` was used (then the demo page is
+skipped and imported content is kept); you can also put your own files there before `configure`
+— the `.htaccess` is honoured, `index.php` runs through PHP-FPM. Removing `index.php` and adding
+your own content replaces the demo page with no restart. Re-run `configure` (with or without
+`--import`) to re-derive the CSP after changing content.
 
 The upload directory (for example `stack/vol-web-html/uploads/`) must be group-writable by
 `DOCKER_GID` (mode `0775`, owner `CONTAINER_UID:DOCKER_GID`) for php (uid 82 in `DOCKER_GID`) to
