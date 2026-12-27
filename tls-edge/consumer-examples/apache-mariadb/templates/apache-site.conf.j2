@@ -1,0 +1,84 @@
+# Rendered by CIU to .ciu/rendered/web/etc/apache2/httpd.conf and bind-mounted
+# read-only over /etc/apache2 (both configfiles share that one staging dir).
+# The behaviour source is the operator `.htaccess` in the webroot (AllowOverride
+# All); mod_forwarded_ssl is what makes `%{HTTPS}` honour `X-Forwarded-Proto:
+# https` behind the TLS-terminating tls-edge (docs/DESIGN.md).
+# Every directive was probed in httpd:2.4.72-alpine (non-root uid 994,
+# --read-only, --tmpfs /tmp, config via -f /etc/apache2/httpd.conf).
+ServerRoot "/usr/local/apache2"
+Listen 8080
+ServerName localhost
+ServerTokens Prod
+ServerSignature Off
+TraceEnable Off
+PidFile /tmp/httpd.pid
+DefaultRuntimeDir /tmp
+Mutex default:/tmp
+
+LoadModule mpm_event_module modules/mod_mpm_event.so
+LoadModule authz_core_module modules/mod_authz_core.so
+LoadModule authz_host_module modules/mod_authz_host.so
+LoadModule mime_module modules/mod_mime.so
+LoadModule dir_module modules/mod_dir.so
+LoadModule log_config_module modules/mod_log_config.so
+LoadModule env_module modules/mod_env.so
+LoadModule setenvif_module modules/mod_setenvif.so
+LoadModule headers_module modules/mod_headers.so
+LoadModule filter_module modules/mod_filter.so
+LoadModule deflate_module modules/mod_deflate.so
+LoadModule rewrite_module modules/mod_rewrite.so
+LoadModule expires_module modules/mod_expires.so
+LoadModule alias_module modules/mod_alias.so
+LoadModule proxy_module modules/mod_proxy.so
+LoadModule proxy_fcgi_module modules/mod_proxy_fcgi.so
+LoadModule unixd_module modules/mod_unixd.so
+LoadModule forwarded_ssl_module /usr/local/lib/apache2/mod_forwarded_ssl.so
+
+TypesConfig conf/mime.types
+DocumentRoot "/var/www/html"
+DirectoryIndex index.html index.php
+AccessFileName .htaccess
+
+Alias /healthz /etc/apache2/healthz.txt
+<Directory "/etc/apache2">
+    Require all granted
+</Directory>
+
+ErrorLog /dev/stderr
+LogLevel warn
+LogFormat "%h %l %u %t \"%r\" %>s %b" common
+CustomLog /dev/stdout common
+
+RewriteEngine On
+RewriteRule "(^|/)\.(?!well-known)" - [F]
+
+<Directory />
+    AllowOverride none
+    Require all denied
+</Directory>
+
+<Directory "/var/www/html">
+    AllowOverride All
+    Options -Indexes -ExecCGI -Includes +FollowSymLinks
+    Require all granted
+</Directory>
+
+<Directory "/var/www/html/uploads">
+    <FilesMatch "(?i)\.(php[0-9]?|phtml|phar|pl|py|cgi|sh)$">
+        Require all denied
+    </FilesMatch>
+</Directory>
+
+<FilesMatch "(?i)\.php$">
+    SetHandler "proxy:fcgi://php:9000"
+</FilesMatch>
+
+<IfModule headers_module>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "DENY"
+    Header always set Referrer-Policy "no-referrer"
+    Header always set X-Permitted-Cross-Domain-Policies "none"
+    Header always set Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://widgets.yolawo.de https://maps.googleapis.com https://maps.google.com; style-src 'self' 'unsafe-inline' https://widgets.yolawo.de; img-src 'self' data: https:; font-src 'self' data:; frame-src https://www.youtube.com https://maps.google.com https://maps.googleapis.com https://widgets.yolawo.de https://www.instagram.com https://app.getinsign.de https://daten.verwaltungsportal.de https://daten2.verwaltungsportal.de https://fotos.verwaltungsportal.de https://www.google.com; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://widgets.yolawo.de https://maps.googleapis.com https://daten.verwaltungsportal.de https://daten2.verwaltungsportal.de https://fotos.verwaltungsportal.de https://app.getinsign.de; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+    Header always unset X-Powered-By
+    RequestHeader unset Proxy early
+</IfModule>

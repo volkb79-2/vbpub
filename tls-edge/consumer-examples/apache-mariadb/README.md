@@ -1,0 +1,208 @@
+# apache-mariadb — a generic hardened Apache httpd + PHP-FPM + MariaDB stack for tls-edge
+
+A standalone CIU root serving a hardened **official Apache httpd** front end
+(`httpd:2.4.72-alpine`, plus the tiny `mod_forwarded_ssl` module), a **PHP-FPM**
+application and a private **MariaDB** database, published only through the
+host-side `tls-edge` (Traefik). It is a consumer example and a starting point:
+the domain set, the webroot content (including the operator's `.htaccess`) and
+the database passwords are supplied by the operator and are never committed.
+
+- **Public**: only `web` (Apache httpd) joins the external `ingress_public`
+  network and carries Traefik labels. The edge terminates TLS and routes the
+  configured host names to Apache on container port 8080.
+- **Private**: MariaDB is reachable only on the stack's internal (`internal:
+  true`) Docker network. It publishes no host port and never joins the ingress
+  network. PHP-FPM is reachable only from Apache on the same private network
+  (`mod_proxy_fcgi` to `php:9000`).
+- **Hardening**: `php` always runs as the image's own `www-data` (uid 82) in
+  `DOCKER_GID`, with `read_only`, `cap_drop: ALL` and `no-new-privileges`; `web`
+  always runs as `www-data:DOCKER_GID` (uid 82) with `read_only`,
+  `cap_drop: ALL` and no added capability — it binds only the unprivileged
+  Listen 8080, no root master drop is used, and the rendered config files are
+  mode `0444` so the worker can read them; `db` drops all capabilities except
+  the five its entrypoint needs; job containers run as
+  `CONTAINER_UID:DOCKER_GID` with `cap_drop: ALL`. All carry
+  `no-new-privileges`, and `web` and `php` use read-only root filesystems with
+  small tmpfs mounts. Only the two database passwords exist as secrets,
+  generated once by CIU into the ignored `.ciu/secrets` store and consumed
+  through `/run/secrets/*`.
+- **One profile only**: `AllowOverride All` makes the operator's `.htaccess` in
+  the webroot the behaviour source. There is no strict/relax split: php always
+  joins the `egress` bridge network and mounts the webroot read-write (for
+  uploads), and the CSP is the relaxed one the site needs. The rationale and
+  the alternatives are recorded in
+  [docs/DESIGN.md](docs/DESIGN.md); the hardening record is
+  [docs/SECURITY.md](docs/SECURITY.md).
+- **Images**: the httpd, mariadb and php-fpm pins come from
+  `versions/oci-images.json`, written by `cmru versions resolve` (httpd and PHP:
+  newest stable release, age window 0 days; MariaDB: 14-day age window); the
+  local web image is built from `web/Dockerfile` (the pinned official httpd
+  base plus `mod_forwarded_ssl.so`) and the local php image from
+  `php/Dockerfile` (the official image does not bundle `pdo_mysql`; the image
+  also carries `gd`, `exif` and `intl` and the production `php/zz-site.ini`
+  settings).
+
+## Quick start
+
+Prerequisites: a running `tls-edge` owning the `ingress_public` network, the
+domains' DNS pointing at this host, and `ciu` on `PATH` (or
+`APACHE_MARIADB_CIU=/path/to/ciu`). Work from this directory.
+
+```sh
+ciu env generate                     # once per checkout: writes ignored ciu.env
+./bootstrap.sh init                  # private bring-up; builds the local web + php images
+./bootstrap.sh configure --domain a.example --domain www.a.example
+./bootstrap.sh status
+```
+
+`bootstrap.sh` builds the two local images (`apache-mariadb-web:v1` from
+`web/Dockerfile`, `apache-mariadb-php:v1` from `php/Dockerfile`) when their tag
+is absent, before any mode or publish. The web build needs network for
+`apk add`; once the tag exists it never rebuilds (bump the tag when the
+Dockerfile changes).
+
+`configure` validates the domain set as bare DNS names (the first one is the
+canonical domain, recorded beside the page in `site-config.json`), runs CIU
+mode `configure` with **no edge surface**, waits for the seed job's receipt,
+records the applied set under `.ciu/apache-mariadb/run/domains.env`, and only
+then publishes with a normal `ciu up` whose router rule covers exactly that
+set. `./bootstrap.sh up` re-ups with the recorded set; it refuses if the last
+configure receipt is not `ok`.
+
+A bare `ciu up --dir .` publishes the fallback host `apache-mariadb.<PUBLIC_FQDN>`
+only (no configured set).
+
+## Behind tls-edge: how the stack works
+
+The edge labels are identical in shape to `nginx-mariadb`: `web` joins
+`ingress_public`, carries `traefik.enable=true`, the ingress network name, a
+single-parameter OR-joined `Host(...)` rule for the configured domain set, the
+`websecure` entrypoint, and the service port 8080 (router/service names derive
+from the per-instance prefix). There is **no** `tls`/`certresolver` label: the
+`websecure` entrypoint carries the resolver default, and a router-level `tls`
+block replaces it and drops the resolver.
+
+TLS terminates at the edge, which forwards plain HTTP to Apache with
+`X-Forwarded-Proto: https`. Apache's `mod_rewrite` `%{HTTPS}` reads the real
+socket state, not the header, and httpd 2.4.72's `SetEnvIf ... HTTPS=on` does
+not satisfy it either, so an operator `.htaccess` with `RewriteCond %{HTTPS}
+off` would 301-loop forever. The tiny `mod_forwarded_ssl` module (built from
+the same pinned httpd base in `web/Dockerfile`) makes `%{HTTPS}` honour that
+header, so the operator `.htaccess` stays byte-identical. A plain request with
+no header still gets the 301. See [docs/DESIGN.md](docs/DESIGN.md) for the
+measured problem and the rejected alternatives.
+
+## Webroot: where content goes
+
+CIU creates the webroot hostdir declared as `[apache_mariadb.web.hostdir] html`
+in `ciu.defaults.toml.j2` as `vol-web-html` beside this file
+(`vol-<service>-<purpose>`) and owns it as `CONTAINER_UID:DOCKER_GID`
+(mode 0775). Its absolute host path is what the compose template emits
+(no path is hardcoded); `web` always mounts it read-only at `/var/www/html`,
+`php` mounts it read-write (uploads), and the configure seed job mounts it
+read-write while it runs.
+
+**To serve your own site, put the files in `vol-web-html/`** — the operator's
+`.htaccess` is read and honoured there (`AllowOverride All`), and `.php` files
+run through PHP-FPM. The `configure` step seeds a demo page (`index.php` +
+`site-config.json`) and a demo table into the database; the seed page is the
+stack's own (removing `index.php` and adding your content replaces it, or
+operator content can coexist with it). The page mirrors the request's `Host`
+header and reads the demo rows when you click "Read demo rows". Content changes
+need no restart.
+
+Database data lives in the named Docker volume `db_data` (not a host
+directory); `ciu clean` removes it together with the stack.
+
+The webroot directory is gitignored (`vol-*/`). Files you place there must be
+readable by the Apache worker (uid 82) and by php (uid 82): use `0644` files
+and `0755` directories (the `configure` step seeds its own files `0644`). A
+restrictive umask (`0600`) or `0640 root:994` leaves Apache unable to read them.
+See [docs/SECURITY.md](docs/SECURITY.md) for the consequences.
+
+## Modes
+
+There is ONE profile; the `.htaccess` is the behaviour source. Modes are the
+CIU-249 template sets from `ciu.global.defaults.toml.j2` (`[deploy.modes.*]`);
+the base template branches on `ciu.mode.name`, so `init`/`configure` carry no
+label and no ingress network (Compose cannot unpublish from an overlay — the
+mode decides the block).
+
+| Mode | What it renders | Public? |
+|---|---|---|
+| `init` | base stack + `ciu.compose.init.yml.j2` receipt job (db user connect proof) | no |
+| `configure` | base stack + `ciu.compose.configure.yml.j2` seed job (demo table + page) | no |
+| `normal` | base stack only, edge labels and `ingress_public` | yes |
+
+**Uploads and mail.** The upload directory (for example
+`vol-web-html/uploads/`) must be group-writable by `DOCKER_GID` (mode `0775`,
+owner `CONTAINER_UID:DOCKER_GID`) so php (uid 82 in `DOCKER_GID`) can write
+into it; its content is operator data and is never shipped. **Mail relay** is
+not configured: PHP `mail()` has no MTA, so a page that sends mail (for example
+`senden.php`) fails until an SMTP relay is provided.
+
+Read [docs/SECURITY.md](docs/SECURITY.md) before exposing the stack: the relaxed
+CSP weakens XSS defence, php can reach the internet, php can modify served
+content, and `AllowOverride All` lets `.htaccess` files control Apache
+behaviour.
+
+## Secrets
+
+`db_password` and `db_root_password` are `GEN_LOCAL` secrets materialized once
+by CIU at `.ciu/secrets/apache_mariadb/*` (mode 0440). MariaDB reads them through
+`MARIADB_PASSWORD_FILE` / `MARIADB_ROOT_PASSWORD_FILE` and the PHP page and jobs
+through `/run/secrets/*`; the values never enter a container environment.
+
+The database takes its passwords only on first initialization, so rotating them
+also resets the database: `ciu secrets reset --dir . --yes` (deletes the two
+stored secrets), `ciu clean --dir . --yes` (removes containers, the `db_data`
+volume and the `vol-web-html` webroot), then `./bootstrap.sh init` and
+`./bootstrap.sh configure --domain ...` again. `ciu clean` alone keeps the
+stored secrets (S4.25), hence the separate reset.
+
+## Verified externally (how to check)
+
+```sh
+curl -fsS https://<domain>/ | grep -o '<title>.*</title>'
+curl -fsS 'https://<domain>/?read=demo' | grep -c '^<tr>'
+docker ps --filter name=apache-mariadb-          # db has no published port
+```
+
+## Install from a release
+
+The stack is also published as an offline bundle per interpreter (`apache-mariadb-v<ver>-py313.tar.xz`,
+`-py314`) with a generated `get.py` installer beside it: `get.py install --variant py313` creates
+`/srv/apache-mariadb-instance` by default, or any directory with `--root PATH` (e.g.
+`--root /srv/apache-mariadb-instance-<site>`; a non-root user's `--root` derives user scope),
+the `bin/apache-mariadb` launcher and a one-commit git identity in `stack/`, and
+`update`/`rollback` manage the instance afterwards — including a moved instance repaired at
+its new root. The installer asks one optional question: whether to install a weekly systemd
+timer that runs the installer `update` (default no). See [docs/INSTALL.md](docs/INSTALL.md) for
+the installed layout, the install command, moving the instance and the timer's units.
+
+## Files
+
+| Path | Role |
+|---|---|
+| `ciu.global.defaults.toml.j2` | root marker: deploy identity, modes, governance, standalone root |
+| `ciu.defaults.toml.j2` | stack config: image pins, ports, limits, secrets, hostdir, configfiles (`0444`) |
+| `ciu.compose.yml.j2` | base compose: db, php, web (mode-aware edge surface) |
+| `ciu.compose.init.yml.j2` / `ciu.compose.configure.yml.j2` | one-shot overlay jobs |
+| `web/Dockerfile` | pinned official httpd base + `mod_forwarded_ssl.so` build stage |
+| `web/mod_forwarded_ssl.c` | the ~45-line module: `X-Forwarded-Proto: https` → `%{HTTPS}` |
+| `templates/apache-site.conf.j2` | rendered httpd.conf (configfile S5.3a) |
+| `templates/healthz.txt.j2` | `/healthz` plain `ok` response file (Alias outside DocumentRoot) |
+| `templates/site-index.php` | the demo page installed into the webroot |
+| `hooks/validate_public_host.py` | `pre_compose` hook: refuses invalid public hosts |
+| `hooks/domain_set.py` | host-side `--domain` validation for `configure` |
+| `hooks/db_common.sh`, `hooks/init_db.sh`, `hooks/configure_site.sh` | the one-shot jobs |
+| `php/Dockerfile` | php-fpm base (cmru pin) + `pdo_mysql`, `mysqli`, `gd`, `exif`, `intl` |
+| `php/zz-site.ini` | production php.ini: `display_errors = Off`, stderr logging, upload limits |
+| `bootstrap.sh`, `bootstrap.env` | operator wrapper: `init`, `configure`, `up`, `status`; builds the local web + php images |
+| `cmru.toml`, `versions/oci-images.json` | version targets, installer declaration and the resolved pins |
+| `bundle.toml`, `tools/bundle_wheels.py`, `tools/bundle_contract.py` | release bundle recipe and wheel staging |
+| `installer/adapter.py`, `get.py` | install-time adapter and the generated installer |
+| `docs/DESIGN.md` | the design record: why `mod_forwarded_ssl`, the alternatives, one profile |
+| `docs/INSTALL.md` | install, operate and update an installed instance |
+| `docs/SECURITY.md` | canonical security/hardening record: trust boundaries, modes, container identities/capabilities, secrets, headers/CSP, `mod_forwarded_ssl` trust boundary, `AllowOverride All` consequences |
+| `tests/` | offline render, contract and installer tests |

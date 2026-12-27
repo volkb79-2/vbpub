@@ -1,0 +1,237 @@
+# Security and hardening — apache-mariadb
+
+This is the project's canonical security/hardening record: what the stack
+isolates, what each operation mode publishes, how the containers are
+constrained, why `mod_forwarded_ssl` trusts the edge header, and what the ONE
+`AllowOverride All` profile means. The tests in `tests/test_project.py` pin the
+mechanical facts (users, capabilities, secrets modes, read-only rootfs, the
+published surface); this document says what they mean.
+
+## 1. Trust boundaries and the published surface
+
+```
+internet ──> tls-edge (Traefik, host; owns 80/443 + LE certs)
+                │  Docker network `ingress_public` — the ONLY external network
+                ▼
+            web: Apache httpd   (traefik labels on the instance router; container port 8080;
+                                 NO host port published — HostConfig.PortBindings is empty)
+                │  Docker network `<prefix>-stack_private` (internal: true — no default
+                │  gateway, no external route)
+      ┌─────────┴──────────┐
+      ▼                    ▼
+   php:9000              db:3306
+   PHP-FPM               MariaDB (only reachable on the private network)
+```
+
+php additionally joins the normal (non-internal) `egress` bridge so it can call
+the external APIs the site uses; db stays on `private` only and web joins
+`private` + `ingress_public` when publishing. No service publishes a host port:
+the edge is the only path from outside, and nothing but the edge router and the
+stack's own networks can address the containers.
+
+## 2. What each operation mode publishes
+
+`init` and `configure` render NO edge surface at all: `ciu.compose.yml.j2`
+branches on `ciu.mode.name` and, outside `normal`, emits no Traefik label and no
+`ingress_public` network (Compose cannot unpublish from an overlay, so the mode
+decides the block). The stack is unreachable from the internet while it is
+being initialised or seeded, and becomes public only on the steady-state
+`normal` up after `configure` has recorded a validated domain set and an `ok`
+receipt. A bare `ciu up` with no configured set publishes only
+`apache-mariadb.<PUBLIC_FQDN>`.
+
+## 3. Container identity, capabilities and filesystems
+
+| service | user | capabilities | rootfs | notes |
+|---|---|---|---|---|
+| `web` (Apache httpd) | always the image's `www-data` (uid 82):`DOCKER_GID` | `cap_drop: ALL`, NO `cap_add` (even at `CONTAINER_UID=0`) | read-only; tmpfs `/tmp` (`size=16M,mode=1777`) | binds only the unprivileged `Listen 8080`, needs no capability; rendered config files are mode `0444` so uid 82 can read them |
+| `php` (PHP-FPM) | always the image's `www-data` (uid 82):`DOCKER_GID` | `cap_drop: ALL` | read-only; tmpfs `/tmp` (noexec), `/run`, `/var/log` | uid 82 in group `DOCKER_GID` can read the `0440` group-readable secrets; running the fpm master as root with zero caps cannot setgid its pool children |
+| `db` (MariaDB) | image default | `cap_drop: ALL`, `cap_add: CHOWN DAC_OVERRIDE FOWNER SETGID SETUID` | writable only on the `db_data` named volume + tmpfs | entrypoint needs those five |
+| job containers (`init`/`configure`) | `CONTAINER_UID:DOCKER_GID` | `cap_drop: ALL` | — | one-shot seed jobs; carry no edge surface |
+
+All four carry `security_opt: no-new-privileges:true`, memory/CPU limits,
+json-file log rotation, and are placed on `dev-background.slice` (never Docker's
+unconfined default).
+
+### Why `web` and `php` run as `www-data`
+
+The official `httpd` image ships `www-data` (uid 82) and the official
+`php:fpm-alpine` image ships the same uid. Running `web` as `www-data:${DOCKER_GID}`
+binds only the unprivileged port 8080 and needs **no capability**; no root
+master dropping to `www-data` is used. Running `php` as `www-data:${DOCKER_GID}`
+lets the fpm master read the `0440` group-readable secrets and avoids the
+`failed to setgid(82)` error a root master with `cap_drop: ALL` hits. Neither
+depends on `CONTAINER_UID` (works for the root default and for a non-root
+install), and neither gains a capability.
+
+### Config files are mode `0444`
+
+CIU renders both config files (`httpd.conf` and the `/healthz` text) into the
+web configfile staging directory and binds it read-only over `/etc/apache2`.
+The rendered files are owned by the run user, but the Apache worker is uid 82
+(`www-data`), so the default `0440` would not be readable by it. `ciu.defaults`
+declares `mode = "0444"` for both; this was a measured necessity in the probe.
+
+### Running as root: the modes and their consequences
+
+`CONTAINER_UID` defaults to root (`0:0`) with `DOCKER_GID` (994 on this host)
+per DEC-024.
+
+1. **Default system install (root).** The instance root is owned by root;
+   `get.py` sets the stack files root-owned; containers run `web` as
+   `www-data:994` (no caps), `php` as `www-data:994`, `db` with five caps. The
+   `vol-web-html` webroot is `CONTAINER_UID:DOCKER_GID` (root:994).
+   **Consequence:** the operator's content must be readable by the Apache
+   worker (uid 82) and by php (uid 82) — world-readable files `0644` and
+   directories `0755` (the seeded `configure` content is `0644`). Files created
+   with a restrictive umask (`0600`, or `0640 root:994`) are unreadable by
+   Apache and PHP.
+2. **Non-root install (`get.py install --root PATH` as another user, or
+   `--scope user`).** That user owns the root and the webroot; `CONTAINER_UID`
+   becomes that uid and `DOCKER_GID` the host Docker gid (pass `DOCKER_GID=<gid>`
+   to `ciu env generate` when the Docker group has no entry for the user). `web`
+   and `php` still run as `www-data:GID`, secrets are owned by the effective
+   `CONTAINER_UID` (so `0440 CONTAINER_UID:DOCKER_GID`, not root), and no
+   template branch differs: the templates render the same for both modes.
+   **Consequence:** the non-root owner can create content without root, and its
+   files still need world readability (`0644`/`0755`) or group `DOCKER_GID` for
+   the stack to read them.
+3. **Root-later / mixed.** A root install leaves root-owned files and
+   system-scope units, so `docs/INSTALL.md` "Installing as a non-root user" says
+   run `get.py` AS the target user, not as root followed by a chown.
+
+## 4. Secrets
+
+Two `GEN_LOCAL` secrets only: `db_password` and `db_root_password`,
+materialised once by CIU into the ignored `.ciu/secrets/apache_mariadb/` store.
+MariaDB reads them through `MARIADB_PASSWORD_FILE` / `MARIADB_ROOT_PASSWORD_FILE`;
+php reads `/run/secrets/db_password`. No credential appears in a container
+environment, in a compose file, in the bundle or in the repository. Rotating the
+database passwords also resets the database: `ciu secrets reset --dir . --yes`,
+`ciu clean --dir . --yes`, then `init` + `configure` again (README "Secrets").
+
+The site content may itself contain a secret (an evaluated site's
+`sb_shared.php` holds a service key). That is operator content placed in the
+webroot, never committed; the Apache config denies dotfiles and PHP files run
+through php-fpm, so source is not served (`GET /sb_shared.php` is executed, not
+dumped). The `web` container mount of the webroot is read-only; only `php` and
+the configure seed job mount it read-write.
+
+## 5. Request-path rules (Apache template)
+
+`templates/apache-site.conf.j2` is rendered by CIU and mounted read-only at
+`/etc/apache2/httpd.conf`:
+
+- `ServerTokens Prod`, `ServerSignature Off`, `TraceEnable Off`; `ErrorLog
+  /dev/stderr`, `CustomLog /dev/stdout common`.
+- Server-level dotfile denial: `RewriteRule "(^|/)\.(?!well-known)" - [F]`
+  (`.env`, `.git`, `.htaccess` → 403).
+- `DocumentRoot "/var/www/html"`, `DirectoryIndex index.html index.php`,
+  `AccessFileName .htaccess`, `AllowOverride All` (the operator's `.htaccess`
+  is the behaviour source), `Options -Indexes -ExecCGI -Includes +FollowSymLinks`.
+- `/uploads/` denies script extensions at server level regardless of any
+  `.htaccess`: `<FilesMatch "(?i)\.(php[0-9]?|phtml|phar|pl|py|cgi|sh)$">
+  Require all denied`.
+- `.php` is executed through PHP-FPM: `<FilesMatch "(?i)\.php$"> SetHandler
+  "proxy:fcgi://php:9000"`.
+- `/healthz` is an `Alias` to `/etc/apache2/healthz.txt` outside the
+  DocumentRoot; it answers 200 `ok` with no `X-Forwarded-Proto` header.
+- Security headers: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, `X-Permitted-Cross-Domain-Policies: none`,
+  `X-Powered-By` unset, `RequestHeader unset Proxy early`, and the relaxed CSP
+  (below). `tls-edge` adds HSTS (`max-age=15552000`) and its own
+  `Referrer-Policy: strict-origin-when-cross-origin` at the edge, overriding
+  Apache's no-referrer for external clients.
+
+### `mod_forwarded_ssl` — the trust boundary
+
+The web image is the pinned official `httpd:2.4.72-alpine` base plus one ~17 KB
+`.so` (`/usr/local/lib/apache2/mod_forwarded_ssl.so`), compiled in
+`web/Dockerfile` from the same pinned base (`docs/DESIGN.md`). The module's
+`post_read_request` hook sets a connection note when `X-Forwarded-Proto: https`
+is present; its `ssl_conn_is_ssl` hook returns `OK` then, so `mod_rewrite`'s
+`%{HTTPS}` is "on" for requests that came through the edge.
+
+- **What it trusts**: the `X-Forwarded-Proto` header from the private network.
+  No host port is published; the edge is the only path from the internet, and
+  only the edge and the stack's own networks (web, php workers) reach the web
+  container.
+- **Accepted risk**: a direct caller on the docker network could spoof the
+  header and make `%{HTTPS}` read "on". That only affects the site's
+  canonicalisation redirect and `.htaccess` HTTPS conditions; it grants no
+  access that the docker network doesn't already have (the webroot is the
+  operator's content). It is accepted because the header can otherwise only be
+  produced by the edge.
+- **No-header behaviour**: a plain request gets `DECLINED` and the `.htaccess`
+  301 fires as before; direct plain HTTP cannot bypass the redirect.
+- **Built from the pinned base**: the module is not downloaded; its source is
+  committed (`web/mod_forwarded_ssl.c`) and compiled in the build stage from
+  the same pinned `httpd:2.4.72-alpine` digest the runtime stage uses.
+
+## 6. ONE profile — `AllowOverride All`, relaxed CSP, php egress and uploads
+
+There is no strict/relax split in this stack. The single profile is the one an
+Apache `.htaccess` SPA site needs:
+
+- **`.htaccess` is the behaviour source** (`AllowOverride All`). The operator's
+  file controls rewrites, headers, cache, the canonical-host redirect and the
+  upload protections. The stack does not translate it into a server template.
+  **Consequence**: `.htaccess` files anywhere in the webroot — including one
+  created under `uploads/` by `media_api.php` — can set Apache directives, and
+  Apache honours them (`Require denied`, `Expires`/`Headers`, etc.). The webroot
+  is operator-owned and the uploads directory's script extensions are denied at
+  server level regardless, so an uploaded `.htaccess` cannot re-enable PHP
+  execution there.
+- **Relaxed CSP**: `script-src`/`style-src` allow `'unsafe-inline'` and the
+  site's third-party script origins (CDNs, widgets, maps); `img-src` allows
+  `https:`; `frame-src`/`connect-src` allow the site's frames, maps, video,
+  widgets and Supabase origins (`https://*.supabase.co`,
+  `wss://*.supabase.co`), with `form-action 'self'`, `frame-ancestors 'none'`,
+  `base-uri 'none'`, `object-src 'none'` kept.
+- **php egress**: `php` joins an `egress` Docker bridge network (`driver:
+  bridge`, no `internal: true`) so PHP can call external APIs. `db` stays on the
+  internal `private` network only and `web` keeps only its `private` (+
+  `ingress_public` when `normal`) membership. No host port is published.
+- **php writable webroot**: `php` mounts `/var/www/html` read-write so
+  `uploads/` can be written; `web`'s mount stays `:ro`.
+- **php image**: `php/Dockerfile` adds `gd` (freetype/jpeg/webp), `exif`, `intl`
+  and copies `php/zz-site.ini` (`display_errors = Off`, `error_reporting = E_ALL
+  & ~E_DEPRECATED`, `log_errors = On`, `error_log = /proc/self/fd/2`,
+  `expose_php = Off`, upload limits). PHP errors go to the container stderr
+  (`docker logs`) instead of response bodies. The local image tag is
+  `apache-mariadb-php:v1`.
+
+Consequences, stated plainly:
+
+- **(a) Weaker XSS defence.** Allowing `'unsafe-inline'` inline scripts and
+  handlers plus third-party script origins means an injected inline script or
+  compromised CDN file executes in the page origin.
+- **(b) PHP has outbound internet access.** The `egress` bridge is an ordinary
+  non-internal Docker network: a compromised PHP process can initiate
+  connections to arbitrary hosts. The database remains private-only and `web`
+  keeps only the external ingress it already had.
+- **(c) PHP can alter served content.** The read-write webroot mount means a
+  compromised PHP process can rewrite `index.html` or any served file in
+  `vol-web-html` (and add a `.htaccess`, which Apache honours — see above).
+- **(d) Container hardening is unchanged.** `web`/`php`/`db` users,
+  `cap_drop: ALL` (no web capability at all), read-only root filesystems,
+  `no-new-privileges`, secrets through `/run/secrets/*`, no published host
+  ports, and db only on the internal private network.
+- **(e) Uploads and mail.** The upload directory must be group-writable by
+  `DOCKER_GID` (mode `0775`) for php to write it; its content is operator data
+  and never ships. No mail relay is configured: PHP `mail()` has no MTA, so a
+  mail-sending page (e.g. `senden.php`) fails until an SMTP relay is supplied.
+
+## 7. What to re-verify after any change
+
+| fact | command (on the host) |
+|---|---|
+| no published host ports | `docker ps --format '{{.Names}} {{.Ports}}'` — only internal `8080/tcp`, `9000/tcp`, `3306/tcp`; `docker inspect … HostConfig.PortBindings` is `{}` |
+| private network is internal | `docker network inspect <prefix>-stack_private --format '{{.Internal}}'` → `true` |
+| membership | db only on private; php on private + egress; web on private + `ingress_public` when publishing |
+| secrets modes | `stat -c '%a %U:%G'` on `.ciu/secrets/apache_mariadb/*` → `440` |
+| container hardening | `docker inspect` `HostConfig` rows: `User`, `CapDrop`, `CapAdd` (empty for web/php), `ReadonlyRootfs`, `SecurityOpt` (no-new-privileges) |
+| response headers | `curl -sSI https://<domain>/` shows CSP, nosniff, X-Frame-Options, HSTS |
+| dotfile/dynamic rules | `curl -o /dev/null -w '%{http_code}' https://<domain>/.env` → 403; `/healthz` → 200 `ok`; `/uploads/x.php` → 403 |
+| header trust | request with `X-Forwarded-Proto: https` → 200; without → 301 |
+| webroot readability | `namei -l <root>/stack/vol-web-html/index.html` from the host (uid 82 must read it: `0644`/`0755`) |

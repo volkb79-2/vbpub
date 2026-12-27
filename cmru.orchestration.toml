@@ -47,11 +47,14 @@ registry = ["ghcr.io"]
 #   tester-unified-rust <- tester-base  (declared release order)
 #   hostobs <- none  (declared release order)
 #   wordpress-salvage <- cli-extended  (declared release order)
+#   wp-aio <- cli-extended, ciu  (declared release order)
+#   nginx-mariadb <- cli-extended, ciu  (declared release order)
+#   apache-mariadb <- cli-extended, ciu  (declared release order)
 #
 # LEVELS (a project releases after every project on a lower level; longest declared chain)
 #   L0: cli-extended, assay, test-policy, iogovmon, tester-base, hostobs
 #   L1: augeaswrap, tnt, ciu, fleetd, nyxloom, pwmcp, iobench, vmscreen, rigor-record, agctl, tls-edge, tester-unified, tester-unified-go, tester-unified-rust, wordpress-salvage
-#   L2: cgprofile, topos, vm-lab
+#   L2: cgprofile, topos, vm-lab, wp-aio, nginx-mariadb, apache-mariadb
 #   L3: run-gate-project
 #   L4: cmru
 #   L5: mdt-cockpit
@@ -65,7 +68,7 @@ registry = ["ghcr.io"]
 # CMRU requires cli-extended at runtime and a published Run-Gate release for its gate.
 # Run-Gate's full R2 qualification requires the released CGProfile observer.
 # project_order must be a topological order of every level; the preflight enforces it.
-project_order = ["cli-extended", "augeaswrap", "tnt", "cgprofile", "run-gate-project", "cmru", "ciu", "assay", "fleetd", "topos", "nyxloom", "pwmcp", "iobench", "vmscreen", "vm-lab", "rigor-record", "test-policy", "agctl", "tls-edge", "iogovmon", "mdt-cockpit", "mdt-vsc-companion", "tester-base", "tester-unified", "tester-unified-go", "tester-unified-rust", "hostobs", "wordpress-salvage", "wp-aio", "nginx-mariadb"]
+project_order = ["cli-extended", "augeaswrap", "tnt", "cgprofile", "run-gate-project", "cmru", "ciu", "assay", "fleetd", "topos", "nyxloom", "pwmcp", "iobench", "vmscreen", "vm-lab", "rigor-record", "test-policy", "agctl", "tls-edge", "iogovmon", "mdt-cockpit", "mdt-vsc-companion", "tester-base", "tester-unified", "tester-unified-go", "tester-unified-rust", "hostobs", "wordpress-salvage", "wp-aio", "nginx-mariadb", "apache-mariadb"]
 default_steps = ["run-tests", "build", "push"]
 execution_mode = "project-first"
 # Repository credentials live in gitignored root cmru.secret.toml. A project may
@@ -361,7 +364,7 @@ depends_on = ["cli-extended", "augeaswrap"]
 
 [cleanup]
 release_tag_prefixes = ["*"]
-keep_release_tags = ["ciu-latest", "cmru-latest", "pwmcp-latest", "wp-aio-latest", "nginx-mariadb-latest"]
+keep_release_tags = ["ciu-latest", "cmru-latest", "pwmcp-latest", "wp-aio-latest", "nginx-mariadb-latest", "apache-mariadb-latest"]
 ghcr_packages = ["*"]
 ghcr_delete_packages = ["modern-debian-tools-python-debug-vsc-devcontainer-dev"]
 
@@ -404,4 +407,13 @@ depends_on = ["cli-extended", "ciu"]
 # METADATA requires it and imports it at module import time.
 [orchestration.project.nginx-mariadb]
 config = "tls-edge/consumer-examples/nginx-mariadb/cmru.toml"
+depends_on = ["cli-extended", "ciu"]
+
+# Generic hardened Apache httpd + PHP-FPM + MariaDB consumer stack behind
+# tls-edge, as a standalone CIU root released as an offline bundle plus get.py
+# installer. Same two release-order edges as nginx-mariadb: the bundle vendors
+# the released ciu wheel and ciu's METADATA requires the separately vendored
+# cli-extended wheel.
+[orchestration.project.apache-mariadb]
+config = "tls-edge/consumer-examples/apache-mariadb/cmru.toml"
 depends_on = ["cli-extended", "ciu"]
