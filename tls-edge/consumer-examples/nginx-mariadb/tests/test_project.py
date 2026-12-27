@@ -922,7 +922,7 @@ def test_content_csp_non_js_script_blocks_contribute_nothing_everywhere(tmp_path
 <script type="application/ld+json">{"url": "https://ldapi.example.test/x"}</script>
 <script type="text/javascript">fetch("https://js.example.test/data")</script>
 <script type="module">fetch("https://module.example.test/data")</script>
-<script>var tpl = '<img src="https://jstag.example.test/noext">';</script>
+<script>var tpl = '<video src="https://jstag.example.test/noext">';</script>
 <img src="https://normal.example.test/pic.png">
 </body></html>
 """,
@@ -1359,13 +1359,18 @@ def test_bootstrap_supports_import_and_derived_csp():
     usage = text.split("usage_configure() {", 1)[1].split("\nusage_configure_relax() {", 1)[0]
     assert "--import" in usage and "imports/" in usage
     configure_body = text.split("cmd_configure() {", 1)[1].split("\ncmd_configure_relax() {", 1)[0]
+    parse_body = _extract_bootstrap_function("parse_configure_args")
+    resolve_body = _extract_bootstrap_function("resolve_import_path")
     for needle in (
         "hooks/import_content.py", "import.env", "NGINX_MARIADB_IMPORTED=1",
         "--docker-gid", "derive_csp_env", "export_csp_env",
-        'rm -f "$RUN_DIR/import.env"', "only one --import may be given",
-        'import_path="$HERE/$import_path"',
+        'rm -f "$RUN_DIR/import.env"',
+        'import_path=$(resolve_import_path "$import_path")',
     ):
         assert needle in configure_body, needle
+    assert "only one --import may be given" in parse_body
+    assert "configure: --import needs a non-empty path" in parse_body
+    assert 'path="$HERE/$path"' in resolve_body
     assert 'chmod 0750 "$RUN_DIR"' in text
     assert 'chmod 1777 "$RUN_DIR"' not in text
     usage = text.split("usage_configure() {", 1)[1].split("\nusage_configure_relax() {", 1)[0]

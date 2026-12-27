@@ -1310,6 +1310,8 @@ def test_bootstrap_wires_import_and_csp_and_configure_skips_demo_page():
     up_body = bootstrap.split("cmd_up() {", 1)[1].split("\ncmd_status() {", 1)[0]
     assert "export_csp_env" in up_body
     configure_body = bootstrap.split("cmd_configure() {", 1)[1].split("\ncmd_up() {", 1)[0]
+    parse_body = _extract_bootstrap_function("parse_configure_args")
+    resolve_body = _extract_bootstrap_function("resolve_import_path")
     for needle in (
         "derive_content_csp",
         "APACHE_MARIADB_IMPORTED=1",
@@ -1317,14 +1319,17 @@ def test_bootstrap_wires_import_and_csp_and_configure_skips_demo_page():
         "import_content.py",
         "--docker-gid",
         "run_mode configure",
-        'import_path="$HERE/$import_path"',
+        'import_path=$(resolve_import_path "$import_path")',
         'rm -f "$RUN_DIR/import.env"',
     ):
         assert needle in configure_body, needle
+    assert 'path="$HERE/$path"' in resolve_body
+    assert 'only one --import may be given' in parse_body
+    assert '[ -n "$2" ]' in parse_body
     assert 'chmod 0750 "$RUN_DIR"' in bootstrap
     assert 'chmod 1777 "$RUN_DIR"' not in bootstrap
-    import_eq = configure_body.split("--import=*)", 1)[1].splitlines()[0]
-    assert '[ -n "${1#*=}" ]' in import_eq
+    import_eq = parse_body.split("--import=*)", 1)[1].splitlines()[0]
+    assert '[ -n "$CONFIGURE_IMPORT" ]' in import_eq
     assert configure_body.index("derive_content_csp") < configure_body.index(
         "run_mode configure"
     )
@@ -1455,7 +1460,7 @@ def test_content_csp_non_js_script_blocks_contribute_nothing_everywhere(tmp_path
 <script type="application/ld+json">{"url": "https://ldapi.example.test/x"}</script>
 <script type="text/javascript">fetch("https://js.example.test/data")</script>
 <script type="module">fetch("https://module.example.test/data")</script>
-<script>var tpl = '<img src="https://jstag.example.test/noext">';</script>
+<script>var tpl = '<video src="https://jstag.example.test/noext">';</script>
 <img src="https://normal.example.test/pic.png">
 </body></html>
 """,
