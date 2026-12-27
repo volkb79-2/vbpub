@@ -44,21 +44,17 @@ def _within(path: Path, root: Path) -> bool:
     return True
 
 
-def _webroot_path(project_root: Path, webroot_parent: Path) -> Path:
-    """Resolve the webroot directory from the argument the caller supplied.
+def _webroot_path(webroot_parent: Path) -> Path:
+    """The webroot hostdir: ``vol-web-html`` below its parent.
 
-    The normal caller passes the webroot (``.../vol-web-html``) or the project
-    root (whose conventional webroot is ``vol-web-html``); a test may pass an
-    arbitrary explicit webroot directory.
+    The stack's webroot is always the CIU hostdir ``vol-web-html`` directly
+    below the CIU root, so callers pass the parent directory (or the webroot
+    path itself, which is accepted unchanged).
     """
     raw = Path(webroot_parent)
     if raw.name == "vol-web-html":
         return raw
-    if (raw / "vol-web-html").exists():
-        return raw / "vol-web-html"
-    if raw.resolve() == Path(project_root).resolve():
-        return raw / "vol-web-html"
-    return raw
+    return raw / "vol-web-html"
 
 
 def _clear_dir(path: Path) -> None:
@@ -96,7 +92,8 @@ def _copy_folder_tree(
     stack.add(real)
     files = 0
     try:
-        entries = sorted(os.scandir(source), key=lambda entry: entry.name)
+        with os.scandir(source) as iterator:
+            entries = sorted(iterator, key=lambda entry: entry.name)
         for entry in entries:
             source_path = Path(entry.path)
             target_path = destination / entry.name
@@ -265,7 +262,7 @@ def stage_import(
     if any(char in sourced_from for char in ("\r", "\n")):
         raise ValueError("refusing an import path containing a newline")
 
-    webroot = _webroot_path(root, Path(webroot_parent))
+    webroot = _webroot_path(Path(webroot_parent))
     if webroot.exists() and not webroot.is_dir():
         raise ValueError(f"webroot is not a directory: {webroot}")
     webroot_abs = webroot.resolve() if webroot.exists() else webroot.absolute()

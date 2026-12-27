@@ -871,7 +871,7 @@ def test_import_content_cli_writes_import_env(tmp_path, capsys):
     rc = import_content.main([
         "--project-root", str(project),
         "--import", "imports/site",
-        "--webroot", str(project / "vol-web-html"),
+        "--webroot", str(project),
         "--run-dir", str(run_dir),
     ])
     assert rc == 0

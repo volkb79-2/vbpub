@@ -75,7 +75,8 @@ PATH (a content folder or .zip that lives inside this CIU root, for example the
 gitignored imports/ directory beside the project) into the webroot and derives
 the Content-Security-Policy from it, runs CIU mode `configure`
 (private: the base render has no edge label and no ingress network) to seed the
-demo table and install the demo page, waits for the receipt, records the
+demo table and install the demo page (unless --import staged content), waits
+for the receipt, records the
 applied set in .ciu/nginx-mariadb/run/domains.env, and then publishes the stack
 with a normal `ciu up` whose edge router rule covers exactly this set.
 
@@ -293,8 +294,8 @@ cmd_configure() {
         case $1 in
             --domain) [ "$#" -ge 2 ] || die "configure: --domain needs a hostname"; domains+=("$2"); shift 2 ;;
             --domain=*) domains+=("${1#*=}"); shift ;;
-            --import) [ "$#" -ge 2 ] || die "configure: --import needs a path"; import_path=$2; shift 2 ;;
-            --import=*) import_path=${1#*=}; shift ;;
+            --import) [ "$#" -ge 2 ] && [ -n "$2" ] || die "configure: --import needs a non-empty path"; import_path=$2; shift 2 ;;
+            --import=*) import_path=${1#*=}; [ -n "$import_path" ] || die "configure: --import needs a non-empty path"; shift ;;
             --help|-h) usage_configure; return 0 ;;
             *) die "configure: unknown argument '$1' (see 'bootstrap.sh configure --help')" ;;
         esac
