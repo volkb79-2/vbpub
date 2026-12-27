@@ -86,6 +86,14 @@ restart.
 Database data lives in the named Docker volume `db_data` (not a host
 directory); `ciu clean` removes it together with the stack.
 
+Content carrying absolute links to its original domain (and any `.htaccess`
+host rules) must be scanned/converted with `scripts/httpdocs-relink/` from the
+vbpub repository root before the stack serves it under a different domain. The
+helper rewrites ordinary content links to root-relative paths, reports
+canonical/domain-bound references and server-config host rules for manual
+regeneration, and leaves third-party origins untouched; a file scan cannot see
+database rows.
+
 The webroot directory is gitignored (`vol-*/`). Files you place there must be readable by the
 nginx worker (uid 101) and by php (uid 82): use `0644` files and `0755` directories (the
 `configure` step seeds its own files `0644`). A restrictive umask (`0600`) or `0640 root:994`

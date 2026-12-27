@@ -174,6 +174,13 @@ page (`index.php` + `site-config.json`) is seeded there by `configure`; put your
 `index.php` and `index.html` are served, `index.php` runs through PHP-FPM. Removing `index.php`
 and adding your own content replaces the demo page with no restart.
 
+Before serving content that was authored under a different domain, scan/convert
+absolute old-domain links (and check any `.htaccess` host rules) with
+`scripts/httpdocs-relink/` from the vbpub repository root: it rewrites ordinary
+links to root-relative paths, reports domain-bound references and server-config
+host rules for manual handling, and never alters third-party origins. A file
+scan cannot see database rows, so rewrite those separately.
+
 Files you place in `stack/vol-web-html/` must be readable by the nginx worker (uid 101) and by
 php (uid 82): use `0644` files and `0755` directories (the `configure` seed is `0644`). A
 restrictive umask (`0600`) or `0640 root:994` leaves nginx unable to read them. See

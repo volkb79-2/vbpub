@@ -1,0 +1,504 @@
+"""Offline witness tests for scripts/httpdocs-relink (stdlib + pytest only).
+
+Every fixture uses reserved .example/.test host names.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+TOOL_PATH = Path(__file__).resolve().parents[1] / "httpdocs_relink.py"
+_spec = importlib.util.spec_from_file_location("httpdocs_relink", TOOL_PATH)
+assert _spec is not None and _spec.loader is not None
+relink = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(relink)
+
+
+def run(argv, capsys):
+    code = relink.main(argv)
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def make_root(tmp_path: Path, files: dict[str, str | bytes]) -> tuple[Path, Path]:
+    root = tmp_path / "site"
+    root.mkdir()
+    for rel, content in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, bytes):
+            path.write_bytes(content)
+        else:
+            path.write_text(content, encoding="utf-8")
+    return root, tmp_path / "out"
+
+
+def read_json(out: Path) -> dict:
+    return json.loads((out / "relink-report.json").read_text(encoding="utf-8"))
+
+
+def test_html_content_refs_rewritten_change_log_and_backup(tmp_path, capsys):
+    original = (
+        '<a href="https://old.example/path?q=1#frag">one</a>\n'
+        '<img srcset="https://old.example/a.png 1x, http://old.example/b.png 2x">\n'
+        '<img src=http://old.example/a.png>\n'
+        '<script src="//old.example/x.js"></script>\n'
+        '<a href="https://old.example">bare</a>\n'
+        '<a href="about.html">rel</a> <a href="/root-relative">abs</a>\n'
+        '<link rel="stylesheet" href="https://cdn.other.test/x.css">\n'
+    )
+    root, out = make_root(tmp_path, {"index.html": original})
+    code, stdout, stderr = run(
+        ["--root", str(root), "--old-host", "old.example", "--apply", "--report-dir", str(out)],
+        capsys,
+    )
+    assert code == 0, stderr
+    converted = (root / "index.html").read_text(encoding="utf-8")
+    assert 'href="/path?q=1#frag"' in converted
+    assert 'srcset="/a.png 1x, /b.png 2x"' in converted
+    assert "src=/a.png" in converted
+    assert 'src="/x.js"' in converted
+    assert 'href="/">bare' in converted
+    assert 'href="about.html"' in converted
+    assert 'href="/root-relative"' in converted
+    assert 'href="https://cdn.other.test/x.css"' in converted
+    assert "old.example" not in converted
+
+    report = read_json(out)
+    assert report["mode"] == "apply"
+    assert report["old_hosts"] == ["old.example"]
+    findings = report["findings"]["index.html"]
+    assert [f["line"] for f in findings] == [1, 2, 2, 3, 4, 5]
+    assert all(f["applied"] is True for f in findings)
+    assert findings[0]["category"] == "content"
+    assert findings[0]["old"] == "https://old.example/path?q=1#frag"
+    assert findings[0]["new"] == "/path?q=1#frag"
+    assert report["third_party"][0]["origin"] == "https://cdn.other.test"
+    summary = report["summary"]
+    assert summary["files_scanned"] == 1
+    assert summary["files_changed"] == 1
+    assert summary["replacements"] == 6
+    assert summary["per_rule"] == {"content": 6, "domain-bound": 0, "review": 0}
+    assert summary["per_old_host"] == {"old.example": 6}
+    assert summary["third_party_origins"] == 1
+    assert summary["manual_checks"] == len(report["manual"])
+
+    markdown = (out / "relink-changes.md").read_text(encoding="utf-8")
+    assert "# httpdocs-relink change log" in markdown
+    assert "- Mode: apply" in markdown
+    assert "## Summary" in markdown
+    assert "## Changed files" in markdown
+    assert "### `index.html`" in markdown
+    assert "L1: content — https://old.example/path?q=1#frag → /path?q=1#frag" in markdown
+    assert "## Needs manual check" in markdown
+    assert "Third-party origins left untouched" in markdown
+    assert "Files with no changes: 0" in markdown
+
+    plan = (out / "relink-changes.plan.md").read_text(encoding="utf-8")
+    assert "apply (plan, not yet written)" in plan
+    assert "https://old.example/path?q=1#frag → /path?q=1#frag" in plan
+
+    assert (out / "backup" / "index.html").read_text(encoding="utf-8") == original
+
+
+def test_css_url_and_import_rewritten(tmp_path, capsys):
+    root, out = make_root(
+        tmp_path,
+        {"style.css": 'a{background:url(https://old.example/img.png)}\n@import "https://old.example/x.css";\n'},
+    )
+    code, _, stderr = run(
+        ["--root", str(root), "--old-host", "old.example", "--apply", "--report-dir", str(out)],
+        capsys,
+    )
+    assert code == 0, stderr
+    css = (root / "style.css").read_text(encoding="utf-8")
+    assert "url(/img.png)" in css
+    assert '@import "/x.css"' in css
+    assert "old.example" not in css
+
+
+def test_js_json_xml_and_template_literal(tmp_path, capsys):
+    js = (
+        'const a = "https://old.example/a";\n'
+        "fetch('https://old.example/api');\n"
+        "const t = `https://old.example/api/${id}`;\n"
+        "const origin = location.origin;\n"
+    )
+    root, out = make_root(
+        tmp_path,
+        {
+            "app.js": js,
+            "data.json": '{"link": "https://old.example/x"}\n',
+            "feed.xml": "<link>https://old.example/y</link>\n",
+        },
+    )
+    code, _, stderr = run(
+        ["--root", str(root), "--old-host", "old.example", "--apply", "--report-dir", str(out)],
+        capsys,
+    )
+    assert code == 0, stderr
+    converted = (root / "app.js").read_text(encoding="utf-8")
+    assert 'const a = "/a"' in converted
+    assert "fetch('/api')" in converted
+    assert "const t = `https://old.example/api/${id}`" in converted
+    assert "const origin = location.origin;" in converted
+    assert (root / "data.json").read_text(encoding="utf-8") == '{"link": "/x"}\n'
+    assert (root / "feed.xml").read_text(encoding="utf-8") == "<link>/y</link>\n"
+
+    report = read_json(out)
+    categories = {(entry["line"], entry["category"]) for entry in report["manual"] if entry["file"] == "app.js"}
+    assert (3, "template-literal") in categories
+    assert (4, "runtime-js") in categories
+    assert report["summary"]["replacements"] == 4
+
+
+def test_domain_bound_with_new_domain(tmp_path, capsys):
+    html = (
+        '<link rel="canonical" href="https://old.example/x">\n'
+        '<link rel="alternate" hreflang="en" href="https://old.example/en">\n'
+        '<meta property="og:url" content="https://old.example/p">\n'
+        '<meta property="og:image" content="https://old.example/img.png">\n'
+        '<script type="application/ld+json">{"@id": "https://old.example/#org", "url": "https://old.example/x"}</script>\n'
+    )
+    sitemap = (
+        "<urlset>\n"
+        "<url><loc>https://old.example/page</loc></url>\n"
+        '<xhtml:link rel="alternate" hreflang="de" href="https://old.example/de"/>\n'
+        "</urlset>\n"
+    )
+    robots = "User-agent: *\nSitemap: https://old.example/sitemap.xml\n"
+    root, out = make_root(
+        tmp_path,
+        {"index.html": html, "sitemap.xml": sitemap, "robots.txt": robots},
+    )
+    code, _, stderr = run(
+        [
+            "--root", str(root), "--old-host", "old.example",
+            "--new-domain", "new.example", "--apply", "--report-dir", str(out),
+        ],
+        capsys,
+    )
+    assert code == 0, stderr
+    converted = (root / "index.html").read_text(encoding="utf-8")
+    assert 'rel="canonical" href="https://new.example/x"' in converted
+    assert 'hreflang="en" href="https://new.example/en"' in converted
+    assert 'property="og:url" content="https://new.example/p"' in converted
+    # og:image stays untouched and is reported as a manual check.
+    assert 'property="og:image" content="https://old.example/img.png"' in converted
+    assert '"@id": "https://new.example/#org"' in converted
+    assert '"url": "https://new.example/x"' in converted
+    assert "<loc>https://new.example/page</loc>" in (root / "sitemap.xml").read_text(encoding="utf-8")
+    assert 'href="https://new.example/de"' in (root / "sitemap.xml").read_text(encoding="utf-8")
+    assert "Sitemap: https://new.example/sitemap.xml" in (root / "robots.txt").read_text(encoding="utf-8")
+
+    report = read_json(out)
+    assert report["findings"]["index.html"][0]["category"] == "domain-bound"
+    manual = {(e["file"], e["category"]) for e in report["manual"]}
+    assert ("index.html", "social-image") in manual
+    assert report["summary"]["per_rule"]["domain-bound"] == 8
+
+
+def test_domain_bound_without_new_domain_is_manual(tmp_path, capsys):
+    original = (
+        '<link rel="canonical" href="https://old.example/x">\n'
+        '<meta property="og:url" content="https://old.example/p">\n'
+    )
+    root, out = make_root(tmp_path, {"index.html": original})
+    code, _, stderr = run(
+        ["--root", str(root), "--old-host", "old.example", "--apply", "--report-dir", str(out)],
+        capsys,
+    )
+    assert code == 0, stderr
+    assert (root / "index.html").read_text(encoding="utf-8") == original
+    report = read_json(out)
+    assert report["findings"] == {}
+    entries = [e for e in report["manual"] if e["file"] == "index.html"]
+    assert len(entries) == 2
+    assert all(e["category"] == "domain-bound" for e in entries)
+    assert all("--new-domain" in e["hint"] for e in entries)
+
+
+def test_htaccess_and_config_never_rewritten(tmp_path, capsys):
+    htaccess = (
+        "RewriteCond %{HTTP_HOST} ^old\\.example$ [NC]\n"
+        "RewriteRule ^ https://www.old.example%{REQUEST_URI} [R=301,L]\n"
+        "Header set Content-Security-Policy \"default-src 'self'; img-src https://old.example https://cdn.other.test\"\n"
+    )
+    root, out = make_root(tmp_path, {".htaccess": htaccess})
+    code, _, stderr = run(
+        [
+            "--root", str(root), "--old-host", "old.example",
+            "--old-host", "www.old.example", "--apply", "--report-dir", str(out),
+        ],
+        capsys,
+    )
+    assert code == 0, stderr
+    assert (root / ".htaccess").read_text(encoding="utf-8") == htaccess
+    report = read_json(out)
+    assert report["findings"] == {}
+    entries = [e for e in report["manual"] if e["file"] == ".htaccess"]
+    assert [e["line"] for e in entries] == [1, 2, 3]
+    assert "RewriteCond %{HTTP_HOST} ^old\\.example$" in entries[0]["text"]
+    assert "https://www.old.example%{REQUEST_URI}" in entries[1]["text"]
+    assert entries[2]["category"] == "server-config-csp"
+    assert "Content-Security-Policy" in entries[2]["text"]
+    assert report["third_party"] == []
+
+
+def test_php_default_reports_and_include_php_rewrites_review(tmp_path, capsys):
+    php = (
+        "<?php\n"
+        "echo '<a href=\"https://old.example/a\">x</a>';\n"
+        "mail('to@example.test', 'subj', \"https://old.example/body\");\n"
+    )
+    root, out = make_root(tmp_path, {"admin.php": php})
+    default_out = tmp_path / "out-default"
+    code, _, stderr = run(
+        ["--root", str(root), "--old-host", "old.example", "--apply", "--report-dir", str(default_out)],
+        capsys,
+    )
+    assert code == 0, stderr
+    assert (root / "admin.php").read_text(encoding="utf-8") == php
+    default_report = read_json(default_out)
+    assert default_report["findings"] == {}
+    entries = {(e["line"], e["category"]): e for e in default_report["manual"] if e["file"] == "admin.php"}
+    assert (2, "php") in entries
+    assert "--include-php" in entries[(2, "php")]["hint"]
+    assert (3, "php-payload") in entries
+    assert "payload" in entries[(3, "php-payload")]["hint"]
+
+    code, _, stderr = run(
+        [
+            "--root", str(root), "--old-host", "old.example",
+            "--include-php", "--apply", "--report-dir", str(out),
+        ],
+        capsys,
+    )
+    assert code == 0, stderr
+    converted = (root / "admin.php").read_text(encoding="utf-8")
+    assert 'href="/a"' in converted
+    assert 'mail(\'to@example.test\', \'subj\', "https://old.example/body")' in converted
+    report = read_json(out)
+    findings = report["findings"]["admin.php"]
+    assert len(findings) == 1
+    assert findings[0]["line"] == 2
+    assert findings[0]["category"] == "review"
+    assert findings[0]["applied"] is True
+    assert report["summary"]["per_rule"]["review"] == 1
+    manual_payload = [e for e in report["manual"] if e["file"] == "admin.php" and e["category"] == "php-payload"]
+    assert len(manual_payload) == 1
+    assert manual_payload[0]["line"] == 3
+
+
+def test_reminders_runtime_js_and_mixed_content(tmp_path, capsys):
+    root, out = make_root(
+        tmp_path,
+        {
+            "app.js": "const origin = location.origin;\nconst u = 'https://old.example/a';\n",
+            "index.html": '<link rel="stylesheet" href="http://third.test/x.css">\n',
+        },
+    )
+    code, _, stderr = run(
+        ["--root", str(root), "--old-host", "old.example", "--report-dir", str(out)],
+        capsys,
+    )
+    assert code == 0, stderr
+    report = read_json(out)
+    categories = {(e["file"], e["category"]) for e in report["manual"]}
+    assert ("app.js", "runtime-js") in categories
+    assert ("index.html", "mixed-content") in categories
+    reminder_text = " ".join(e["text"] for e in report["manual"] if e["category"] == "reminder")
+    assert "MySQL" in reminder_text and "MariaDB" in reminder_text
+    assert "Supabase" in reminder_text and "WordPress" in reminder_text
+    assert "wp search-replace" in reminder_text
+    markdown = (out / "relink-changes.md").read_text(encoding="utf-8")
+    assert "wp search-replace" in markdown
+    assert "## Needs manual check" in markdown
+
+
+def test_idempotent_scan_and_first_backup_preserved(tmp_path, capsys):
+    first = '<a href="https://old.example/first">x</a>\n'
+    root, out = make_root(tmp_path, {"index.html": first})
+    args = ["--root", str(root), "--old-host", "old.example", "--report-dir", str(out)]
+    code, _, stderr = run(args + ["--apply"], capsys)
+    assert code == 0, stderr
+    assert (root / "index.html").read_text(encoding="utf-8") == '<a href="/first">x</a>\n'
+    assert (out / "backup" / "index.html").read_text(encoding="utf-8") == first
+
+    # Re-run scan on converted content: zero changes.
+    code, _, stderr = run(args, capsys)
+    assert code == 0, stderr
+    report = read_json(out)
+    assert report["mode"] == "scan"
+    assert report["findings"] == {}
+    assert report["summary"]["replacements"] == 0
+    assert report["summary"]["files_changed"] == 0
+    markdown = (out / "relink-changes.md").read_text(encoding="utf-8")
+    assert "No files had replacements." in markdown
+
+    # A second apply after content changes must not overwrite the first backup.
+    second = '<a href="https://old.example/second">y</a>\n'
+    (root / "index.html").write_text(second, encoding="utf-8")
+    code, _, stderr = run(args + ["--apply"], capsys)
+    assert code == 0, stderr
+    assert (root / "index.html").read_text(encoding="utf-8") == '<a href="/second">y</a>\n'
+    assert (out / "backup" / "index.html").read_text(encoding="utf-8") == first
+
+
+def test_report_dir_inside_root_refused_and_allow_flag(tmp_path, capsys):
+    root, _ = make_root(tmp_path, {"index.html": '<a href="https://old.example/x">x</a>\n'})
+    inside = root / "sub" / "report"
+    original = (root / "index.html").read_text(encoding="utf-8")
+    code, _, stderr = run(
+        [
+            "--root", str(root), "--old-host", "old.example",
+            "--apply", "--report-dir", str(inside),
+        ],
+        capsys,
+    )
+    assert code == 1
+    assert "inside --root" in stderr
+    assert "--allow-report-inside" in stderr
+    assert (root / "index.html").read_text(encoding="utf-8") == original
+
+    code, _, stderr = run(
+        [
+            "--root", str(root), "--old-host", "old.example",
+            "--dry-run", "--report-dir", str(inside), "--allow-report-inside",
+        ],
+        capsys,
+    )
+    assert code == 0, stderr
+    assert (inside / "relink-changes.md").is_file()
+
+
+def test_symlink_encoding_binary_and_oversize_skipped(tmp_path, capsys):
+    root, out = make_root(tmp_path, {})
+    outside = tmp_path / "outside.html"
+    outside.write_text('<a href="https://old.example/outside">x</a>\n', encoding="utf-8")
+    (root / "link.html").symlink_to(outside)
+    (root / "broken.html").symlink_to(tmp_path / "missing.html")
+    bad = b'<a href="https://old.example/bad">x</a>\xff\xfe\n'
+    (root / "bad.html").write_bytes(bad)
+    (root / "pic.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    big = '<a href="https://old.example/big">' + ("x" * 80) + "</a>\n"
+    (root / "big.html").write_text(big, encoding="utf-8")
+
+    code, _, stderr = run(
+        [
+            "--root", str(root), "--old-host", "old.example", "--apply",
+            "--max-file-bytes", "50", "--report-dir", str(out),
+        ],
+        capsys,
+    )
+    assert code == 0, stderr
+    # Symlinks were not followed and the outside target is untouched.
+    assert (root / "link.html").is_symlink()
+    assert outside.read_text(encoding="utf-8") == '<a href="https://old.example/outside">x</a>\n'
+    assert (root / "bad.html").read_bytes() == bad
+    assert (root / "big.html").read_text(encoding="utf-8") == big
+
+    report = read_json(out)
+    skipped = {(e["file"], e["reason"]) for e in report["skipped"]}
+    assert ("link.html", "symlink") in skipped
+    assert ("broken.html", "symlink") in skipped
+    assert ("bad.html", "encoding") in skipped
+    assert ("pic.png", "unsupported-extension") in skipped
+    assert ("big.html", "size") in skipped
+    manual = {(e["file"], e["category"]) for e in report["manual"]}
+    assert ("bad.html", "encoding") in manual
+    assert ("big.html", "size") in manual
+    assert ("link.html", "symlink") in manual
+    assert report["summary"]["skipped_by_extension"] == {".png": 1}
+
+
+def test_detection_suggestion_without_old_host_never_rewrites(tmp_path, capsys):
+    root, out = make_root(
+        tmp_path,
+        {
+            "index.html": '<link rel="canonical" href="https://old.example/x">\n'
+                          '<a href="https://old.example/a">a</a>\n',
+            ".htaccess": "RewriteCond %{HTTP_HOST} ^old\\.example$ [NC]\n",
+        },
+    )
+    original = (root / "index.html").read_text(encoding="utf-8")
+    code, stdout, stderr = run(
+        ["--root", str(root), "--report-dir", str(out)],
+        capsys,
+    )
+    assert code == 0, stderr
+    assert "detected site hosts:" in stdout
+    assert "old.example" in stdout
+    assert "re-run with --old-host" in stdout
+    assert (root / "index.html").read_text(encoding="utf-8") == original
+    report = read_json(out)
+    assert report["old_hosts"] == []
+    assert report["findings"] == {}
+
+
+def test_validation_and_exit_codes(tmp_path, capsys):
+    root, out = make_root(tmp_path, {"index.html": '<a href="https://old.example/x">x</a>\n'})
+
+    # Usage errors -> 2.
+    assert run(["--old-host", "old.example"], capsys)[0] == 2
+    assert run(["--root", str(root), "--unknown-flag"], capsys)[0] == 2
+    # --version is argparse's exit 0.
+    code, stdout, _ = run(["--version"], capsys)
+    assert code == 0 and relink.VERSION in stdout
+
+    # Refusals / I/O -> 1.
+    assert run(["--root", str(tmp_path / "missing"), "--old-host", "old.example"], capsys)[0] == 1
+    assert run(["--root", str(root), "--old-host", "https://old.example"], capsys)[0] == 1
+    assert run(["--root", str(root), "--old-host", "old.example,www.old.example"], capsys)[0] == 1
+    code, _, stderr = run(
+        ["--root", str(root), "--apply", "--report-dir", str(out)],
+        capsys,
+    )
+    assert code == 1
+    assert "--old-host" in stderr
+    assert (root / "index.html").read_text(encoding="utf-8").startswith("<a")
+
+    symlink_root = tmp_path / "root-link"
+    symlink_root.symlink_to(root)
+    assert run(
+        ["--root", str(symlink_root), "--old-host", "old.example", "--report-dir", str(out)],
+        capsys,
+    )[0] == 1
+
+    # Success 0 for scan and dry-run (no content write).
+    code, _, stderr = run(
+        ["--root", str(root), "--old-host", "old.example", "--apply", "--dry-run", "--report-dir", str(out)],
+        capsys,
+    )
+    assert code == 0, stderr
+    assert (root / "index.html").read_text(encoding="utf-8").startswith('<a href="https://old.example/x"')
+
+
+def test_extension_filters_and_json_report_deterministic(tmp_path, capsys):
+    root, out = make_root(
+        tmp_path,
+        {
+            "index.html": '<a href="https://old.example/a">a</a>\n',
+            "style.css": "a{background:url(https://old.example/i.png)}\n",
+        },
+    )
+    args = ["--root", str(root), "--old-host", "old.example", "--report-dir", str(out)]
+    code, _, stderr = run(args + ["--ext", "html"], capsys)
+    assert code == 0, stderr
+    report = read_json(out)
+    assert set(report["findings"]) == {"index.html"}
+    assert any(e["file"] == "style.css" and e["reason"] == "unsupported-extension" for e in report["skipped"])
+    first_bytes = (out / "relink-report.json").read_bytes()
+    code, _, stderr = run(args + ["--ext", "html"], capsys)
+    assert code == 0, stderr
+    assert (out / "relink-report.json").read_bytes() == first_bytes
+
+    # --exclude-ext removes an extension from the default set.
+    code, _, stderr = run(args + ["--exclude-ext", "html"], capsys)
+    assert code == 0, stderr
+    excluded = read_json(out)
+    assert "index.html" not in excluded["findings"]
+    assert set(excluded["findings"]) == {"style.css"}
