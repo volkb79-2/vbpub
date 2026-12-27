@@ -61,7 +61,6 @@ detected site hosts: old.example, www.old.example (re-run with --old-host old.ex
 | `--ext EXT` / `--exclude-ext EXT` | override/remove scanned extensions (comma-separated or repeatable) |
 | `--include-php` / `--no-php` | rewrite PHP/PHTML/INC files (flagged `review`) or only report them (default: report only) |
 | `--max-file-bytes N` | skip larger files and report them as manual checks (default 5 MiB) |
-| `--json` | accepted; `relink-report.json` is always written beside the markdown report |
 | `--quiet` | suppress console summary (errors still go to stderr) |
 | `--version` | print version |
 
@@ -79,7 +78,14 @@ UTF-8 files and symlinks are never touched.
 
 Matching is exact on the listed `--old-host` values and covers `http://`,
 `https://` and protocol-relative `//host`. A matched URL may include a path,
-query and fragment; a bare host becomes `/`.
+query and fragment; a bare host becomes `/`, and a duplicated leading slash in
+the path is collapsed to one (`https://old.example//x` -> `/x`).
+
+Context detection is cross-line: tags split over several lines, JSON keys whose
+value is on a following line, and backtick template literals / `fetch()` calls
+spanning lines are read as a whole file. When the context cannot be proven (for
+example an unclosed tag), the URL is reported as a manual check and left
+untouched rather than root-relativised.
 
 ### Rule 1 — ordinary content references → root-relative
 
@@ -110,9 +116,15 @@ These must remain absolute and name the new host:
 - `robots.txt` `Sitemap:` lines
 
 With `--new-domain new.example` a matched reference becomes
-`https://new.example/<path>` (query/fragment preserved). Without `--new-domain`
-it is left untouched and listed under **needs manual check: domain-bound
-reference (pass --new-domain)**.
+`https://new.example/<path>` (query/fragment preserved; a duplicated leading
+slash is collapsed as in Rule 1). Without `--new-domain` it is left untouched
+and listed under **needs manual check: domain-bound reference (pass
+--new-domain)**.
+
+Broad JSON scope: for `.json` files the `"url"`/`"@id"` rule applies to every
+`.json` file, not only JSON-LD. Markup/JSON context is recognised across lines;
+for a non-JSON-LD app config whose `url` values must stay as they are, exclude
+that file's extension or keep it outside the scanned tree.
 
 `<meta property="og:image">` and `twitter:image` are reported as manual checks
 when they point at the old host (social crawlers expect absolute URLs);
@@ -121,10 +133,17 @@ is always reported and never rewritten.
 
 ### Rule 3 — third-party origins are never changed
 
-Any `http(s)://` or `//` URL whose host is not an explicit `--old-host` is
-untouched and listed under **"Third-party origins left untouched (verify they
-are still reachable and correct)"**. A plain `http://` third-party URL is also
-reported as mixed-content under HTTPS.
+In content files, any `http(s)://` or `//` URL whose host is neither an explicit
+`--old-host` nor the `--new-domain` host is untouched and listed under
+**"Third-party origins left untouched (verify they are still reachable and
+correct)"**. A plain `http://` third-party URL is also reported as mixed-content
+under HTTPS. The `--new-domain` host is treated as an own canonical host and is
+not listed as third-party or mixed-content (so a re-scan after `--apply
+--new-domain` is clean).
+
+`_scan_config` handles `.htaccess`/`*.conf` only: it reports host/CSP config
+lines as manual checks and never records third-party origins or mixed-content
+for URLs in server config.
 
 ### Rule 4 — server config is never auto-rewritten
 
@@ -137,19 +156,25 @@ numbers and the line text:
 - `Header set Content-Security-Policy` origins,
 - `Redirect` / `RedirectMatch` pointing at a host.
 
-The stack's domain set is operator data; regenerate/replace the canonicalization
-rule and CSP origins for the new domain yourself.
+Server-config files are scanned only for those manual checks (`_scan_config`);
+their URLs are not counted as third-party origins and `http://` config URLs are
+not reported as mixed-content. The stack's domain set is operator data;
+regenerate/replace the canonicalization rule and CSP origins for the new domain
+yourself.
 
 ### Rule 5 — always reported as manual checks (never altered)
 
 - PHP files containing own-host URLs when `--no-php`/default (pass
   `--include-php` to rewrite them as `review`);
-- own-host URLs on lines containing `mail(`, `header(`, `curl_*`,
+- own-host URLs in PHP files on lines containing `mail(`, `header(`, `curl_*`,
   `json_encode`, or SQL strings — hint: may be an email/API payload where a
-  root-relative URL would be wrong;
+  root-relative URL would be wrong. The `php-payload` rule applies only to PHP
+  files (`is_php`), not to JS, HTML or Markdown lines;
 - runtime-built JS URLs: `location.host`, `location.origin`,
   `window.location`, template literals with `${...}`, `fetch(`/`axios` with
-  string concatenation;
+  string concatenation (detected across lines);
+- URLs whose markup/tag context is unclosed or cannot be proven (reported as
+  `manual-context` or `domain-bound` and never rewritten);
 - a database reminder on every run: a file scan cannot see rows in MySQL /
   MariaDB / Supabase / WordPress; use `wp search-replace` for WordPress and
   app-specific SQL for other databases;
@@ -160,7 +185,9 @@ rule and CSP origins for the new domain yourself.
 ### Rule 6 — idempotence
 
 A second run on converted content finds zero own-host references and reports
-zero changes. Rewriting is line-preserving (line numbers stay stable).
+zero changes; with `--new-domain` it also reports zero third-party origins and
+zero mixed-content entries for the new canonical host. Rewriting is
+line-preserving (line numbers stay stable).
 
 ## Change log and JSON report
 

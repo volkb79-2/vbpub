@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 TOOL_NAME = "httpdocs-relink"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 REPORT_MD = "relink-changes.md"
 PLAN_MD = "relink-changes.plan.md"
@@ -64,10 +64,12 @@ URL_RE = re.compile(
 
 LD_START_RE = re.compile(r"<script[^>]*\btype\s*=\s*[\"']?application/ld\+json", re.IGNORECASE)
 SCRIPT_END_RE = re.compile(r"</script\s*>", re.IGNORECASE)
+MAX_TAG_BYTES = 4096
+JSON_LOOKBACK = 1024
 BASE_RE = re.compile(r"<\s*base\b[^>]*\bhref\s*=", re.IGNORECASE)
-LOC_OPEN_RE = re.compile(r"<\s*loc\s*>\s*$", re.IGNORECASE)
 ROBOTS_SITEMAP_RE = re.compile(r"^\s*Sitemap\s*:\s*$", re.IGNORECASE)
 JSON_KEY_RE = re.compile(r"[\"'](?:url|@id)[\"']\s*:\s*[\"']\s*$", re.IGNORECASE)
+FETCH_CALL_RE = re.compile(r"\b(?:fetch|axios)\s*\(", re.IGNORECASE)
 PAYLOAD_RE = re.compile(
     r"\b(?:mail|header|curl_\w+|curl_init|curl_exec|curl_setopt|json_encode)\s*\("
     r"|\b(?:SELECT|INSERT|UPDATE|DELETE)\b"
@@ -80,8 +82,6 @@ CONFIG_DIRECTIVE_RE = re.compile(
     re.IGNORECASE,
 )
 LOCATION_RE = re.compile(r"\b(?:window\.location|location\.(?:host|origin|protocol|href))\b", re.IGNORECASE)
-FETCH_CONCAT_RE = re.compile(r"\b(?:fetch|axios)\s*\([^)]*\+", re.IGNORECASE)
-TEMPLATE_RE = re.compile(r"`[^`]*\$\{[^}]*\}[^`]*`")
 
 
 class Refusal(Exception):
@@ -184,8 +184,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-php", dest="include_php", action="store_false",
                         help="report PHP references only (default)")
     parser.set_defaults(include_php=False)
-    parser.add_argument("--json", action="store_true",
-                        help="write relink-report.json (always written next to the .md)")
     parser.add_argument("--max-file-bytes", type=_positive_int, default=5 * 1024 * 1024,
                         metavar="N", help="skip files larger than N bytes (default 5 MiB)")
     parser.add_argument("--quiet", action="store_true", help="suppress informational output")
@@ -197,39 +195,148 @@ def build_parser() -> argparse.ArgumentParser:
 # URL / line classification
 
 
-def enclosing_tag(line: str, pos: int) -> str:
-    """Return the HTML/XML tag containing pos, or '' if pos is in text."""
-    lt = line.rfind("<", 0, pos)
+def _tag_open_before(text: str, pos: int) -> int:
+    """Index of the last plausible markup open '<' before pos, or -1."""
+    lt = text.rfind("<", 0, pos)
+    while lt != -1:
+        nxt = text[lt + 1:lt + 2]
+        if nxt and nxt in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz/!?":
+            return lt
+        lt = text.rfind("<", 0, lt)
+    return -1
+
+
+def enclosing_tag(text: str, pos: int) -> tuple[str, bool]:
+    """Return (tag, closed) for the markup tag containing pos in whole text.
+
+    The scan covers the whole text, so a tag split across lines is returned in
+    full. When a tag opened before pos has no closing '>' (or exceeds the span
+    cap), the partial text before pos is returned with closed=False so the
+    caller reports the URL as manual instead of rewriting it.
+    """
+    lt = _tag_open_before(text, pos)
     if lt == -1:
-        return ""
-    if ">" in line[lt:pos]:
-        return ""
-    gt = line.find(">", pos)
-    if gt == -1:
-        return ""
-    return line[lt:gt + 1]
+        return "", True
+    if ">" in text[lt:pos]:
+        return "", True
+    gt = text.find(">", pos)
+    if gt == -1 or gt - lt > MAX_TAG_BYTES:
+        return text[lt:pos], False
+    return text[lt:gt + 1], True
 
 
-def in_template_with_interpolation(line: str, pos: int) -> bool:
-    """True when pos lies inside a backtick template literal with ${...}."""
+def _template_spans(text: str) -> list[tuple[int, int, bool]]:
+    """Return (start, end, has_interpolation) spans for backtick literals."""
+    spans: list[tuple[int, int, bool]] = []
     i = 0
-    length = len(line)
+    length = len(text)
     while i < length:
-        if line[i] != "`":
+        if text[i] != "`":
             i += 1
             continue
         j = i + 1
         while j < length:
-            if line[j] == "\\":
+            if text[j] == "\\":
                 j += 2
                 continue
-            if line[j] == "`":
+            if text[j] == "`":
                 break
             j += 1
-        end = j if j < length else length - 1
-        if i < pos <= end and "${" in line[i + 1:end]:
+        end = j if j < length else length
+        spans.append((i, end, "${" in text[i + 1:end]))
+        if j >= length:
+            break
+        i = j + 1
+    return spans
+
+
+def in_template_with_interpolation(spans: list[tuple[int, int, bool]], pos: int) -> bool:
+    """True when pos lies inside a backtick template literal with ${...}."""
+    return any(start < pos <= end and has for start, end, has in spans)
+
+
+def _ld_json_spans(text: str) -> list[tuple[int, int]]:
+    """Return whole-text spans for <script type="application/ld+json"> bodies."""
+    spans: list[tuple[int, int]] = []
+    for match in LD_START_RE.finditer(text):
+        close = SCRIPT_END_RE.search(text, match.end())
+        end = close.start() if close else len(text)
+        spans.append((match.start(), end))
+    return spans
+
+
+def _in_ld_json(spans: list[tuple[int, int]], pos: int) -> bool:
+    return any(start <= pos <= end for start, end in spans)
+
+
+def _fetch_concat_spans(text: str) -> list[tuple[int, int]]:
+    """Return whole-text spans for fetch()/axios() calls built with '+'."""
+    spans: list[tuple[int, int]] = []
+    for match in FETCH_CALL_RE.finditer(text):
+        i = match.end()
+        depth = 1
+        quote = ""
+        while i < len(text) and depth > 0:
+            char = text[i]
+            if quote:
+                if char == "\\":
+                    i += 2
+                    continue
+                if char == quote:
+                    quote = ""
+            elif char in "\"'`":
+                quote = char
+            elif char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+            i += 1
+        body = text[match.end():i - 1 if depth == 0 else i]
+        if "+" in body:
+            spans.append((match.start(), i))
+    return spans
+
+
+def in_fetch_concat(spans: list[tuple[int, int]], pos: int) -> bool:
+    return any(start <= pos <= end for start, end in spans)
+
+
+def _spans_overlap(spans: list[tuple[int, int]], start: int, end: int) -> bool:
+    return any(s < end and e > start for s, e in spans)
+
+
+def _json_key_before(text: str, pos: int) -> bool:
+    window = text[max(0, pos - JSON_LOOKBACK):pos]
+    return bool(JSON_KEY_RE.search(window))
+
+
+def _in_open_loc(text: str, pos: int) -> bool:
+    lt = text.rfind("<", 0, pos)
+    if lt == -1:
+        return False
+    return bool(re.match(r"<\s*loc\s*>\s*\Z", text[lt:pos], re.IGNORECASE))
+
+
+def _meta_prop(tag: str) -> str:
+    prop_match = re.search(
+        r"(?:property|name)\s*=\s*[\"']?([^\"'\s>]+)", tag, re.IGNORECASE
+    )
+    return prop_match.group(1).lower() if prop_match else ""
+
+
+def _tag_domain_bound(tag: str, tag_lower: str) -> bool:
+    if tag_lower.startswith("<link"):
+        rel_match = re.search(r"\brel\s*=\s*[\"']?([^\"'\s>]+)", tag, re.IGNORECASE)
+        rel_value = rel_match.group(1).lower() if rel_match else ""
+        if "canonical" in rel_value:
             return True
-        i = end + 1
+        if "alternate" in rel_value and re.search(r"\bhreflang\s*=", tag, re.IGNORECASE):
+            return True
+    elif tag_lower.startswith("<meta"):
+        if _meta_prop(tag) == "og:url":
+            return True
+    elif tag_lower.startswith("<xhtml:link"):
+        return True
     return False
 
 
@@ -245,24 +352,23 @@ def config_manual_category(line: str, old_hosts: set[str]) -> str | None:
     return None
 
 
-def content_path(rest: str) -> str:
-    """Turn a URL tail into a root-relative path (bare host -> '/')."""
+def _root_tail(rest: str) -> str:
+    """Normalise a URL tail to one leading slash (bare host -> '/')."""
     if not rest:
         return "/"
     if rest.startswith("?") or rest.startswith("#"):
         return "/" + rest
-    if not rest.startswith("/"):
-        return "/" + rest
-    return rest
+    tail = rest if rest.startswith("/") else "/" + rest
+    return re.sub(r"^/+", "/", tail)
+
+
+def content_path(rest: str) -> str:
+    """Turn a URL tail into a root-relative path (bare host -> '/')."""
+    return _root_tail(rest)
 
 
 def canonical_url(new_domain: str, rest: str) -> str:
-    tail = rest
-    if not tail:
-        tail = "/"
-    elif tail.startswith("?") or tail.startswith("#"):
-        tail = "/" + tail
-    return f"https://{new_domain}{tail}"
+    return f"https://{new_domain}{_root_tail(rest)}"
 
 
 def _trimmed_rest(raw_rest: str) -> tuple[str, int]:
@@ -521,7 +627,6 @@ class ScanContext:
 
     def walk(self) -> list[tuple[str, Path]]:
         collected: list[tuple[str, Path]] = []
-        root_resolved = self.root
 
         def visit(directory: Path) -> None:
             try:
@@ -546,8 +651,6 @@ class ScanContext:
                         resolved == self.report_dir or _inside(resolved, self.report_dir)
                     ):
                         continue
-                    if resolved == root_resolved and path != self.root:
-                        pass
                     visit(path)
                     continue
                 if entry.is_file(follow_symlinks=False):
@@ -660,9 +763,12 @@ class ScanContext:
         original: bytes,
     ) -> None:
         lines = text.splitlines(keepends=True)
-        in_ld_json = False
+        ld_spans = _ld_json_spans(text)
+        template_spans = _template_spans(text)
+        fetch_spans = _fetch_concat_spans(text)
         new_lines: list[str] = []
         file_findings: list[dict[str, Any]] = []
+        line_start = 0
 
         for lineno, raw_line in enumerate(lines, start=1):
             if raw_line.endswith("\r\n"):
@@ -675,8 +781,7 @@ class ScanContext:
                 content, ending = raw_line, ""
 
             original_content = content
-            ld_start = LD_START_RE.search(original_content)
-            ld_this_line = in_ld_json or bool(ld_start) or ext == ".json"
+            line_end = line_start + len(original_content)
 
             replacements: list[tuple[int, int, str]] = []
             line_template_url = False
@@ -685,7 +790,10 @@ class ScanContext:
                 host = match.group("host").lower()
                 scheme = match.group("scheme").lower()
                 port = match.group("port") or ""
+                abs_pos = line_start + match.start()
                 if host not in self.old_host_set:
+                    if self.new_domain and host == self.new_domain:
+                        continue
                     origin = (scheme if scheme.startswith("http") else "//") + host + port
                     self.third_party_counts[origin] += 1
                     self.third_party_files[origin].add(rel)
@@ -705,8 +813,22 @@ class ScanContext:
                 match_end = match.end() - removed
                 old_text = original_content[match.start():match_end]
 
-                tag = enclosing_tag(original_content, match.start())
+                tag, tag_closed = enclosing_tag(text, abs_pos)
                 tag_lower = tag.lower()
+
+                if not tag_closed:
+                    if _tag_domain_bound(tag, tag_lower) or _in_open_loc(text, abs_pos):
+                        self.add_manual(
+                            rel, lineno, "domain-bound", match.group(0),
+                            "markup tag is not closed; domain-bound reference left untouched",
+                        )
+                    else:
+                        self.add_manual(
+                            rel, lineno, "manual-context", match.group(0),
+                            "URL appears inside an unclosed tag; context cannot be proven and "
+                            "it was not rewritten",
+                        )
+                    continue
 
                 if tag_lower.startswith("<base"):
                     self.add_manual(
@@ -716,11 +838,7 @@ class ScanContext:
                     continue
 
                 if tag_lower.startswith("<meta"):
-                    prop_match = re.search(
-                        r"(?:property|name)\s*=\s*[\"']?([^\"'\s>]+)", tag, re.IGNORECASE
-                    )
-                    prop = prop_match.group(1).lower() if prop_match else ""
-                    if prop in ("og:image", "twitter:image"):
+                    if _meta_prop(tag) in ("og:image", "twitter:image"):
                         self.add_manual(
                             rel, lineno, "social-image", original_content.strip(),
                             "social image URL references the old host; OG/Twitter expected an absolute URL",
@@ -742,7 +860,7 @@ class ScanContext:
                         )
                         continue
 
-                if in_template_with_interpolation(original_content, match.start()):
+                if in_template_with_interpolation(template_spans, abs_pos):
                     line_template_url = True
                     self.add_manual(
                         rel, lineno, "template-literal", match.group(0),
@@ -750,7 +868,7 @@ class ScanContext:
                     )
                     continue
 
-                if ext in JS_LIKE_EXTS and FETCH_CONCAT_RE.search(original_content):
+                if ext in JS_LIKE_EXTS and in_fetch_concat(fetch_spans, abs_pos):
                     self.add_manual(
                         rel, lineno, "runtime-js", match.group(0),
                         "fetch()/axios call builds the URL with string concatenation; "
@@ -759,25 +877,13 @@ class ScanContext:
                     continue
 
                 is_domain_bound = False
-                if tag_lower.startswith("<link"):
-                    rel_match = re.search(r"\brel\s*=\s*[\"']?([^\"'\s>]+)", tag, re.IGNORECASE)
-                    rel_value = rel_match.group(1).lower() if rel_match else ""
-                    if "canonical" in rel_value:
-                        is_domain_bound = True
-                    elif "alternate" in rel_value and re.search(r"\bhreflang\s*=", tag, re.IGNORECASE):
-                        is_domain_bound = True
-                elif tag_lower.startswith("<meta"):
-                    prop_match = re.search(
-                        r"(?:property|name)\s*=\s*[\"']?([^\"'\s>]+)", tag, re.IGNORECASE
-                    )
-                    prop = prop_match.group(1).lower() if prop_match else ""
-                    if prop == "og:url":
-                        is_domain_bound = True
-                elif tag_lower.startswith("<xhtml:link"):
+                if _tag_domain_bound(tag, tag_lower):
                     is_domain_bound = True
-                elif LOC_OPEN_RE.search(original_content[: match.start()]):
+                elif _in_open_loc(text, abs_pos):
                     is_domain_bound = True
-                elif ld_this_line and JSON_KEY_RE.search(original_content[: match.start()]):
+                elif (ext == ".json" or _in_ld_json(ld_spans, abs_pos)) and _json_key_before(
+                    text, abs_pos
+                ):
                     is_domain_bound = True
                 elif name_lower == "robots.txt" and ROBOTS_SITEMAP_RE.match(
                     original_content[: match.start()]
@@ -827,29 +933,22 @@ class ScanContext:
                         "runtime-built URL uses location/window; cannot be made root-relative statically",
                     )
                     break
-                if FETCH_CONCAT_RE.search(original_content):
+                if _spans_overlap(fetch_spans, line_start, line_end):
                     self.add_manual(
                         rel, lineno, "runtime-js", original_content.strip(),
                         "fetch()/axios call builds the URL with string concatenation; review manually",
                     )
                 if not line_template_url:
-                    tmpl = TEMPLATE_RE.search(original_content)
-                    if tmpl:
-                        self.add_manual(
-                            rel, lineno, "template-literal", tmpl.group(0),
-                            "template literal with ${...} is runtime-built; review manually",
-                        )
-
-            # Multi-line JSON-LD script tracking.
-            if in_ld_json:
-                if SCRIPT_END_RE.search(original_content):
-                    in_ld_json = False
-            elif ld_start:
-                after = original_content[ld_start.end():]
-                if not SCRIPT_END_RE.search(after):
-                    in_ld_json = True
+                    for ts, te, has_interp in template_spans:
+                        if has_interp and line_start <= ts < line_end:
+                            self.add_manual(
+                                rel, lineno, "template-literal", text[ts:te],
+                                "template literal with ${...} is runtime-built; review manually",
+                            )
+                            break
 
             new_lines.append(content + ending)
+            line_start += len(raw_line)
 
         if file_findings:
             self.findings[rel] = file_findings
