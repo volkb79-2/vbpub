@@ -175,7 +175,8 @@ cp -r /path/to/httpdocs imports/httpdocs
   `frame-src`; `<video>/<audio>/<source>` → `media-src`; `ws://`/`wss://` and
   fetch/XHR/WebSocket/PHP cURL URLs and hosted-backend API hosts →
   `connect-src`. Runtime-injected scripts and frames in script code are also
-  recognised: `createElement('script')` with a `src`/`setAttribute('src', ...)`
+  recognised, with `'`, `"` or backtick template-literal quoting:
+  `createElement('script')` with a `src`/`setAttribute('src', ...)`
   assignment, a `<script src>` tag string, or a `.js`/`.mjs` literal in inline
   `<script>` code (and `import()`/`importScripts()`) → `script-src`;
   `createElement('iframe'/'frame')` with a `src` assignment or an `<iframe

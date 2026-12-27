@@ -768,6 +768,103 @@ def test_content_csp_runtime_script_and_iframe_strings(tmp_path):
     assert "frame.example.test" not in segments.get("connect-src", "")
 
 
+def test_content_csp_runtime_backtick_template_literals(tmp_path):
+    root = tmp_path / "runtime-backtick"
+    root.mkdir()
+    (root / "index.html").write_text(
+        """<!doctype html>
+<html><body>
+<script>
+  var s=document.createElement(`script`);s.src=`https://maps.example.test/maps/api/js?key=demo&libraries=places`;
+  var f=document.createElement(`iframe`);f.src=`https://frame.example.test/embed`;
+  var a=document.createElement(`script`);a.setAttribute(`src`,`https://attr.example.test/a.js`);
+</script>
+</body></html>
+""",
+        encoding="utf-8",
+    )
+    policy = content_csp.policy_from(content_csp.scan(root))
+    segments = {segment.split(" ", 1)[0]: segment for segment in _csp_segments(policy)}
+    assert "https://maps.example.test" in segments["script-src"]
+    assert "https://attr.example.test" in segments["script-src"]
+    assert "https://frame.example.test" in segments["frame-src"]
+    assert "maps.example.test" not in segments.get("connect-src", "")
+    assert "frame.example.test" not in segments.get("connect-src", "")
+
+
+def test_content_csp_ignores_non_js_script_blocks(tmp_path):
+    root = tmp_path / "script-types"
+    root.mkdir()
+    (root / "index.html").write_text(
+        """<!doctype html>
+<html><body>
+<script type="application/ld+json">{"@context":"https://ld.example.test/x"}</script>
+<script type="application/json">{"endpoint":"https://json.example.test/x"}</script>
+<script type="text/template"><a href="https://tpl.example.test/x">x</a></script>
+<script type="text/javascript">fetch("https://js.example.test/data")</script>
+<script type="module">fetch("https://module.example.test/data")</script>
+</body></html>
+""",
+        encoding="utf-8",
+    )
+    policy = content_csp.policy_from(content_csp.scan(root))
+    for origin in (
+        "https://ld.example.test",
+        "https://json.example.test",
+        "https://tpl.example.test",
+    ):
+        assert origin not in policy, origin
+    segments = {segment.split(" ", 1)[0]: segment for segment in _csp_segments(policy)}
+    assert "'unsafe-inline'" in segments["script-src"]
+    for origin in ("https://js.example.test", "https://module.example.test"):
+        assert origin in segments["connect-src"], origin
+
+    data_root = tmp_path / "data-only"
+    data_root.mkdir()
+    (data_root / "index.html").write_text(
+        '<script type="application/ld+json">{"@context":"https://ld.example.test/x"}</script>',
+        encoding="utf-8",
+    )
+    data_policy = content_csp.policy_from(content_csp.scan(data_root))
+    assert "script-src" not in data_policy
+    assert "ld.example.test" not in data_policy
+
+
+def test_content_csp_js_plain_literals_get_no_default_connect_src(tmp_path):
+    root = tmp_path / "js-literals"
+    root.mkdir()
+    hosted_host = ".".join(("supabase", "co"))
+    (root / "index.html").write_text(
+        f"""<!doctype html>
+<html><body>
+<script>
+  prompt('https://prompt.example.test/x');
+  var markup = '<input placeholder="https://ph.example.test">';
+  fetch('https://api.example.test/x');
+  const hosted = 'https://demo.{hosted_host}/rest/v1';
+  const icon = 'https://img.example.test/logo.png';
+  const stylesheet = 'https://css.example.test/site.css';
+  const scriptUrl = 'https://scripts.example.test/app.js';
+  const fontUrl = 'https://fonts.example.test/f.woff2';
+  const mediaUrl = 'https://media.example.test/clip.mp4';
+</script>
+</body></html>
+""",
+        encoding="utf-8",
+    )
+    policy = content_csp.policy_from(content_csp.scan(root))
+    segments = {segment.split(" ", 1)[0]: segment for segment in _csp_segments(policy)}
+    for origin in ("https://prompt.example.test", "https://ph.example.test"):
+        assert origin not in policy, origin
+    assert f"https://demo.{hosted_host}" in segments["connect-src"]
+    assert "https://api.example.test" in segments["connect-src"]
+    assert "https://img.example.test" in segments["img-src"]
+    assert "https://css.example.test" in segments["style-src"]
+    assert "https://scripts.example.test" in segments["script-src"]
+    assert "https://fonts.example.test" in segments["font-src"]
+    assert "https://media.example.test" in segments["media-src"]
+
+
 def test_content_csp_plain_text_and_xml_literals_give_no_origins(tmp_path):
     root = tmp_path / "text"
     root.mkdir()

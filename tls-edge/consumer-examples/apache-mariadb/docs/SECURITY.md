@@ -195,10 +195,11 @@ Apache `.htaccess` SPA site needs:
   handlers, and to `style-src` only when it has `<style>` blocks or `style=`
   attributes; `data:` is added to `img-src` only for `data:image/` occurrences
   and to `font-src` only for data fonts. Runtime-injected script and frame URLs
-  in script code are classified into `script-src`/`frame-src`, and plain-text
-  content (`.json`, and `.txt`/`.xml` without an actual asset tag) contributes
-  no origins. With no content and no recorded `csp.env`, the template renders
-  the strict generic default:
+  in script code (including backtick template-literal quoting) are classified
+  into `script-src`/`frame-src`, and plain-text content (`.json`, and
+  `.txt`/`.xml` without an actual asset tag) contributes no origins. With no
+  content and no recorded `csp.env`, the template renders the strict generic
+  default:
   `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;
   form-action 'self'; frame-ancestors 'none'; base-uri 'none'`. The trust
   boundary is unchanged: the scanner reads host-side content the operator

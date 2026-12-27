@@ -34,8 +34,9 @@ Scanning rules
   or ``src:``) on an element created with ``createElement('script')`` or
   ``createElement('iframe'/'frame')``, and a ``<script src=...>`` or
   ``<iframe ... src=...>`` tag string inside script code, are classified as
-  ``script-src`` or ``frame-src`` respectively. A URL literal ending in
-  ``.js`` or ``.mjs`` in inline ``<script>`` code is ``script-src``, and
+  ``script-src`` or ``frame-src`` respectively. Single, double and backtick
+  template-literal quotes are accepted. A URL literal ending in ``.js`` or
+  ``.mjs`` in inline ``<script>`` code is ``script-src``, and
   ``import()``/``importScripts()`` URLs are ``script-src``.
 * Plain text is never swept for URL literals: ``.json`` produces no origins,
   and ``.txt``/``.xml`` only when they contain an actual asset tag
@@ -138,10 +139,10 @@ _LOADER_RE = re.compile(
     r"https?://[^\s\"'`<>()]+?/maps/api/js(?:\?[^\s\"'`<>()]*)?", re.I
 )
 _CREATE_ELEMENT_RE = re.compile(
-    r"createElement\s*\(\s*['\"](?P<tag>script|iframe|frame)['\"]\s*\)", re.I
+    r"createElement\s*\(\s*['\"`](?P<tag>script|iframe|frame)['\"`]\s*\)", re.I
 )
 _TAG_SRC_PREFIX_RE = re.compile(
-    r"<\s*(?P<tag>script|iframe|frame|img)\b[^<>]*\bsrc\s*=\s*[\"']?\s*$", re.I
+    r"<\s*(?P<tag>script|iframe|frame|img)\b[^<>]*\bsrc\s*=\s*[\"'`]?\s*$", re.I
 )
 _TAG_DIRECTIVES = {
     "script": "script-src",
@@ -150,9 +151,9 @@ _TAG_DIRECTIVES = {
     "img": "img-src",
 }
 _SRC_ASSIGN_RE = re.compile(
-    r"(?:(?P<obj>[A-Za-z_$][\w$]*)\s*\.\s*(?:src\s*=|setAttribute\s*\(\s*['\"]src['\"]\s*,)"
-    r"|(?P<direct>createElement\s*\(\s*['\"](?P<tag>script|iframe|frame)['\"]\s*\)\s*\."
-    r"\s*(?:src\s*=|setAttribute\s*\(\s*['\"]src['\"]\s*,))"
+    r"(?:(?P<obj>[A-Za-z_$][\w$]*)\s*\.\s*(?:src\s*=|setAttribute\s*\(\s*['\"`]src['\"`]\s*,)"
+    r"|(?P<direct>createElement\s*\(\s*['\"`](?P<tag>script|iframe|frame)['\"`]\s*\)\s*\."
+    r"\s*(?:src\s*=|setAttribute\s*\(\s*['\"`]src['\"`]\s*,))"
     r"|(?P<objlit>\bsrc\s*:))",
     re.I,
 )

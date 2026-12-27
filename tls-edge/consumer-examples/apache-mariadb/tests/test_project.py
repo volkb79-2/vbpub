@@ -847,6 +847,31 @@ def test_content_csp_runtime_injected_scripts_and_frames(tmp_path):
     assert "https://ignored.example.test" not in policy
 
 
+def test_content_csp_runtime_backtick_template_literals(tmp_path):
+    root = tmp_path / "runtime-backtick"
+    root.mkdir()
+    (root / "index.html").write_text(
+        """<!doctype html>
+<html><body>
+<script>
+  var s=document.createElement(`script`);s.src=`https://maps.example.test/maps/api/js?key=demo&libraries=places`;
+  var f=document.createElement(`iframe`);f.src=`https://frame.example.test/embed`;
+  var a=document.createElement(`script`);a.setAttribute(`src`,`https://attr.example.test/a.js`);
+</script>
+</body></html>
+""",
+        encoding="utf-8",
+    )
+    policy = content_csp.policy_from(content_csp.scan(root))
+    directives = _parse_policy(policy)
+    for origin in (
+        "https://maps.example.test",
+        "https://attr.example.test",
+    ):
+        assert origin in directives["script-src"], origin
+    assert "https://frame.example.test" in directives["frame-src"]
+
+
 def test_content_csp_plain_text_and_sitemap_literals_give_no_origins(tmp_path):
     root = tmp_path / "text"
     root.mkdir()

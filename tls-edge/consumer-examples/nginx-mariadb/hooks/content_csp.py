@@ -12,9 +12,13 @@ CSP origins, so license text, ``robots.txt`` and sitemap ``<loc>`` URLs never
 enter the policy; ``.svg`` is parsed as markup. In script code, runtime-loaded
 resources are classified: a ``src`` assignment on an element created with
 ``createElement('script')`` or ``createElement('iframe'/'frame')``, or a
-``<script src=...>`` / ``<iframe ... src=...>`` tag string, is
-``script-src`` / ``frame-src``; a plain URL literal is classified by
-extension.
+``<script src=...>`` / ``<iframe ... src=...>`` tag string (with ``'``, ``"``
+or backtick template-literal quoting), is ``script-src`` / ``frame-src``.
+Only JavaScript ``<script>`` blocks (no type, ``module``, or a
+``javascript``/``ecmascript`` MIME type) are scanned as code. A plain URL
+literal in script code gets no directive by default; it is classified only by
+``ws://``/``wss://``, runtime-injection or import/connection context, a
+connect-only API host suffix, or an asset extension.
 
 Stdlib only, pure Python. Importable API:
 
@@ -61,15 +65,16 @@ GENERIC_DEFAULT_CSP = (
 )
 
 _FONT_EXT = (".woff2", ".woff", ".ttf", ".otf", ".eot")
+_CONNECT_API_SUFFIXES = (".".join(("supabase", "co")),)
 _IMAGE_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".bmp", ".avif")
 _MEDIA_EXT = (".mp4", ".webm", ".ogg", ".mp3", ".wav", ".m4a", ".m3u8", ".mov", ".oga")
 _SCHEME_URL_RE = re.compile(r"(?:https?|wss?)://[^\s\"'<>`\)\]\\]+", re.IGNORECASE)
 _ASSET_TAG_RE = re.compile(r"<\s*(?:script|link|img)\b", re.IGNORECASE)
 _CREATE_ELEMENT_RE = re.compile(
-    r"createElement\s*\(\s*['\"](?P<tag>script|iframe|frame)['\"]\s*\)", re.IGNORECASE
+    r"createElement\s*\(\s*['\"`](?P<tag>script|iframe|frame)['\"`]\s*\)", re.IGNORECASE
 )
 _TAG_SRC_PREFIX_RE = re.compile(
-    r"<\s*(?P<tag>script|iframe|frame|img)\b[^<>]*\bsrc\s*=\s*[\"']?\s*$", re.IGNORECASE
+    r"<\s*(?P<tag>script|iframe|frame|img)\b[^<>]*\bsrc\s*=\s*[\"'`]?\s*$", re.IGNORECASE
 )
 _TAG_DIRECTIVES = {
     "script": "script-src",
@@ -78,9 +83,9 @@ _TAG_DIRECTIVES = {
     "img": "img-src",
 }
 _SRC_ASSIGN_RE = re.compile(
-    r"(?:(?P<obj>[A-Za-z_$][\w$]*)\s*\.\s*(?:src\s*=|setAttribute\s*\(\s*['\"]src['\"]\s*,)"
-    r"|(?P<direct>createElement\s*\(\s*['\"](?P<tag>script|iframe|frame)['\"]\s*\)\s*\."
-    r"\s*(?:src\s*=|setAttribute\s*\(\s*['\"]src['\"]\s*,))"
+    r"(?:(?P<obj>[A-Za-z_$][\w$]*)\s*\.\s*(?:src\s*=|setAttribute\s*\(\s*['\"`]src['\"`]\s*,)"
+    r"|(?P<direct>createElement\s*\(\s*['\"`](?P<tag>script|iframe|frame)['\"`]\s*\)\s*\."
+    r"\s*(?:src\s*=|setAttribute\s*\(\s*['\"`]src['\"`]\s*,))"
     r"|(?P<objlit>\bsrc\s*:))",
     re.IGNORECASE,
 )
@@ -293,6 +298,7 @@ class _MarkupScanner(html.parser.HTMLParser):
         self._script_buf: list[str] = []
         self._style_buf: list[str] = []
         self._in_script = False
+        self._script_is_js = False
         self._in_style = False
 
     def _url(self, directive: str, raw: str) -> None:
@@ -397,6 +403,7 @@ class _MarkupScanner(html.parser.HTMLParser):
         cleaned = {name.lower(): (value or "") for name, value in attrs}
         if tag == "script":
             self._in_script = True
+            self._script_is_js = _is_js_script_type(cleaned.get("type", ""))
             self._script_buf = []
         elif tag == "style":
             self._in_style = True
@@ -407,10 +414,11 @@ class _MarkupScanner(html.parser.HTMLParser):
         tag = tag.lower()
         if tag == "script" and self._in_script:
             content = "".join(self._script_buf)
-            if content.strip():
+            if self._script_is_js and content.strip():
                 _record(self.findings, "script-src", "'unsafe-inline'", self.rel)
                 _scan_js(content, self.rel, self.findings, self.own_hosts)
             self._in_script = False
+            self._script_is_js = False
             self._script_buf = []
         elif tag == "style" and self._in_style:
             content = "".join(self._style_buf)
@@ -429,6 +437,33 @@ class _MarkupScanner(html.parser.HTMLParser):
 
 def _trim_url(url: str) -> str:
     return url.rstrip(".,;:")
+
+
+def _is_js_script_type(raw_type: str) -> bool:
+    """True when a ``<script>`` type attribute names executable JavaScript.
+
+    An absent/empty type, ``module`` and any MIME type ending in
+    ``javascript`` or ``ecmascript`` execute; data blocks such as
+    ``application/ld+json``, ``application/json`` or ``text/template`` do not.
+    """
+    value = (raw_type or "").split(";", 1)[0].strip().lower()
+    if not value or value == "module":
+        return True
+    return value.endswith(("javascript", "ecmascript"))
+
+
+def _host_matches_connect_api(url: str) -> bool:
+    """True when a URL's host is a connect-only API host suffix."""
+    try:
+        host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    if not host:
+        return False
+    return any(
+        host == suffix or host.endswith("." + suffix)
+        for suffix in _CONNECT_API_SUFFIXES
+    )
 
 
 def _scan_js(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
@@ -450,8 +485,13 @@ def _scan_js(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
             before[-80:],
         ):
             directive = "connect-src"
+        elif _host_matches_connect_api(url):
+            directive = "connect-src"
         else:
             directive = _classify_by_extension(url)
+            if directive == "connect-src":
+                # A plain JS URL literal gets no directive by default.
+                continue
         _record_origin(findings, directive, url, rel, own_hosts)
 
 
