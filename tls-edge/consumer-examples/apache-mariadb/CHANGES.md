@@ -6,6 +6,14 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: release history -->
 
+## [0.1.2] - 2026-12-27
+<!-- cmru: generated -->
+<!-- cmru: source-end=d18289ce51be073c54f1996cb16cdfcdc761b73f -->
+
+### Fixed
+- fix(apache-mariadb): run the locally built web image, not the raw httpd base (d18289ce5)
+
+
 ## [0.1.1] - 2026-12-27
 <!-- cmru: generated -->
 <!-- cmru: source-end=b165f1a177ef08dbfc8c266b5a590b18e4396933 -->
