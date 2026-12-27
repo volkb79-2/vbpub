@@ -83,8 +83,12 @@ the path is collapsed to one (`https://old.example//x` -> `/x`).
 
 Context detection is cross-line: tags split over several lines, JSON keys whose
 value is on a following line, and backtick template literals / `fetch()` calls
-spanning lines are read as a whole file. When the context cannot be proven (for
-example an unclosed tag), the URL is reported as a manual check and left
+spanning lines are read as a whole file. Tag scanning is quote-aware, so a `>`
+inside a quoted attribute value (`data-note="a > b"`) does not end the tag.
+`axios.<method>(...)` calls and nested template literals are treated like their
+plain forms, and a `+` inside a quoted fetch/axios argument is not mistaken for
+concatenation. When the context cannot be proven (for example an unclosed tag or
+an ambiguous unquoted `<`), the URL is reported as a manual check and left
 untouched rather than root-relativised.
 
 ### Rule 1 — ordinary content references → root-relative
@@ -171,8 +175,9 @@ yourself.
   root-relative URL would be wrong. The `php-payload` rule applies only to PHP
   files (`is_php`), not to JS, HTML or Markdown lines;
 - runtime-built JS URLs: `location.host`, `location.origin`,
-  `window.location`, template literals with `${...}`, `fetch(`/`axios` with
-  string concatenation (detected across lines);
+  `window.location`, (nested) template literals with `${...}`,
+  `fetch(`/`axios` (including `axios.get(`/`axios.post(`) with string
+  concatenation (detected across lines);
 - URLs whose markup/tag context is unclosed or cannot be proven (reported as
   `manual-context` or `domain-bound` and never rewritten);
 - a database reminder on every run: a file scan cannot see rows in MySQL /

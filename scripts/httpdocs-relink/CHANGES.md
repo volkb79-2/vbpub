@@ -1,5 +1,9 @@
 # httpdocs-relink changes
 
+## 0.1.2
+
+- Quote-aware tag/LD-script scanning (`>` inside quoted attributes), `axios.<method>(...)` and nested template literal detection, and quoted `+` no longer counted as fetch concatenation.
+
 ## 0.1.1
 
 - Cross-line tag/JSON/template/fetch context (conservative manual when unprovable), leading-slash collapse, exclude `--new-domain` from third-party/mixed-content, README alignment, remove no-op `--json`.

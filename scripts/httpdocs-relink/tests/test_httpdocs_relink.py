@@ -281,6 +281,159 @@ def test_multiline_domain_bound_tags_and_json(tmp_path, capsys):
     assert sorted(e["line"] for e in domain_manual) == [2, 4]
 
 
+def test_quoted_gt_in_multiline_domain_bound_tags(tmp_path, capsys):
+    html = (
+        '<html><head>\n'
+        '<link rel="canonical" data-note="a > b"\n'
+        '      href="https://old.example/canon">\n'
+        '<meta property="og:url" data-note="a > b"\n'
+        '      content="https://old.example/og">\n'
+        '</head><body>x</body></html>\n'
+    )
+    (tmp_path / "with-new").mkdir()
+    root, out = make_root(tmp_path / "with-new", {"index.html": html})
+    code, _, stderr = run(
+        [
+            "--root", str(root), "--old-host", "old.example",
+            "--new-domain", "new.example", "--apply", "--report-dir", str(out),
+        ],
+        capsys,
+    )
+    assert code == 0, stderr
+    converted = (root / "index.html").read_text(encoding="utf-8")
+    assert 'data-note="a > b"' in converted
+    assert 'href="https://new.example/canon"' in converted
+    assert 'content="https://new.example/og"' in converted
+    report = read_json(out)
+    findings = report["findings"]["index.html"]
+    assert [f["line"] for f in findings] == [3, 5]
+    assert all(f["category"] == "domain-bound" for f in findings)
+    assert not any(e["file"] == "index.html" for e in report["manual"])
+
+    # Without --new-domain they stay untouched and are reported as domain-bound.
+    (tmp_path / "no-new").mkdir()
+    root2, out2 = make_root(tmp_path / "no-new", {"index.html": html})
+    code, _, stderr = run(
+        ["--root", str(root2), "--old-host", "old.example", "--apply", "--report-dir", str(out2)],
+        capsys,
+    )
+    assert code == 0, stderr
+    assert (root2 / "index.html").read_text(encoding="utf-8") == html
+    report2 = read_json(out2)
+    assert report2["findings"] == {}
+    entries = [e for e in report2["manual"] if e["file"] == "index.html"]
+    assert len(entries) == 2
+    assert all(e["category"] == "domain-bound" for e in entries)
+
+
+def test_quoted_gt_in_ordinary_tag_still_content_rewrite(tmp_path, capsys):
+    original = '<a title="a > b" href="https://old.example/x">x</a>\n'
+    root, out = make_root(tmp_path, {"index.html": original})
+    code, _, stderr = run(
+        ["--root", str(root), "--old-host", "old.example", "--apply", "--report-dir", str(out)],
+        capsys,
+    )
+    assert code == 0, stderr
+    converted = (root / "index.html").read_text(encoding="utf-8")
+    assert converted == '<a title="a > b" href="/x">x</a>\n'
+    report = read_json(out)
+    assert report["findings"]["index.html"][0]["category"] == "content"
+    assert not any(e["file"] == "index.html" for e in report["manual"])
+
+
+def test_quoted_gt_in_ld_json_script_and_tag_boundary(tmp_path, capsys):
+    ld = (
+        '<script data-note="a > b" type="application/ld+json">'
+        '{"url": "https://old.example/x"}</script>\n'
+    )
+    not_ld = (
+        '<scriptfoo type="application/ld+json">'
+        '{"url": "https://old.example/x"}</scriptfoo>\n'
+    )
+    root, out = make_root(tmp_path, {"index.html": ld, "notld.html": not_ld})
+    code, _, stderr = run(
+        [
+            "--root", str(root), "--old-host", "old.example",
+            "--new-domain", "new.example", "--apply", "--report-dir", str(out),
+        ],
+        capsys,
+    )
+    assert code == 0, stderr
+    converted = (root / "index.html").read_text(encoding="utf-8")
+    assert 'data-note="a > b"' in converted
+    assert '"url": "https://new.example/x"' in converted
+    assert report_finding_category(out, "index.html") == "domain-bound"
+    assert (root / "notld.html").read_text(encoding="utf-8") == (
+        '<scriptfoo type="application/ld+json">{"url": "/x"}</scriptfoo>\n'
+    )
+    assert report_finding_category(out, "notld.html") == "content"
+
+
+def report_finding_category(out: Path, rel: str) -> str:
+    report = read_json(out)
+    return report["findings"][rel][0]["category"]
+
+
+def test_axios_methods_and_quoted_plus(tmp_path, capsys):
+    js = (
+        "axios.get(\n"
+        '  "https://old.example/api/" + id\n'
+        ");\n"
+        'axios.post("https://old.example/api", {a: 1});\n'
+        'fetch("https://old.example/x?sum=a+b");\n'
+    )
+    root, out = make_root(tmp_path, {"app.js": js})
+    code, _, stderr = run(
+        ["--root", str(root), "--old-host", "old.example", "--apply", "--report-dir", str(out)],
+        capsys,
+    )
+    assert code == 0, stderr
+    assert (root / "app.js").read_text(encoding="utf-8") == (
+        "axios.get(\n"
+        '  "https://old.example/api/" + id\n'
+        ");\n"
+        'axios.post("/api", {a: 1});\n'
+        'fetch("/x?sum=a+b");\n'
+    )
+    report = read_json(out)
+    app_manual = [
+        (e["line"], e["category"]) for e in report["manual"] if e["file"] == "app.js"
+    ]
+    assert (2, "runtime-js") in app_manual
+    assert not any("sum=a+b" in e["text"] for e in report["manual"])
+    findings = report["findings"]["app.js"]
+    assert [f["line"] for f in findings] == [4, 5]
+    assert all(f["category"] == "content" for f in findings)
+
+
+def test_nested_template_literals_are_manual(tmp_path, capsys):
+    js = (
+        "const a = `a ${`b`} https://old.example/x`;\n"
+        "const b = `x ${fn(`a`)} https://old.example/y`;\n"
+        "const c = `https://old.example/plain`;\n"
+    )
+    root, out = make_root(tmp_path, {"app.js": js})
+    code, _, stderr = run(
+        ["--root", str(root), "--old-host", "old.example", "--apply", "--report-dir", str(out)],
+        capsys,
+    )
+    assert code == 0, stderr
+    assert (root / "app.js").read_text(encoding="utf-8") == (
+        "const a = `a ${`b`} https://old.example/x`;\n"
+        "const b = `x ${fn(`a`)} https://old.example/y`;\n"
+        "const c = `/plain`;\n"
+    )
+    report = read_json(out)
+    app_manual = {(e["line"], e["category"]) for e in report["manual"] if e["file"] == "app.js"}
+    assert (1, "template-literal") in app_manual
+    assert (2, "template-literal") in app_manual
+    assert not any(line == 3 for line, _cat in app_manual)
+    findings = report["findings"]["app.js"]
+    assert len(findings) == 1
+    assert findings[0]["line"] == 3
+    assert findings[0]["category"] == "content"
+
+
 def test_multiline_template_fetch_and_unclosed_left_manual(tmp_path, capsys):
     js = (
         "const t = `https://old.example/api/\n"
