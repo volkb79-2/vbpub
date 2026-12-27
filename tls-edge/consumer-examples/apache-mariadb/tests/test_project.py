@@ -1107,6 +1107,29 @@ def test_import_content_docker_gid_sets_uploads_group(tmp_path, capsys):
         assert uploads.stat().st_gid == other_gid
 
 
+def test_import_content_zip_keeps_empty_uploads_directory(tmp_path, capsys):
+    root = tmp_path / "root"
+    imports = root / "imports"
+    imports.mkdir(parents=True)
+    archive = _write_zip(imports / "site.zip", {"index.html": b"zip"})
+    with zipfile.ZipFile(archive, "a") as zf:
+        info = zipfile.ZipInfo("uploads/")
+        info.external_attr = (stat.S_IFDIR | 0o755) << 16
+        zf.writestr(info, b"")
+    webroot = root / "vol-web-html"
+    run_dir = root / ".ciu" / "apache-mariadb" / "run"
+    run_dir.mkdir(parents=True)
+
+    assert import_content.main([
+        "--source", str(archive), "--webroot", str(webroot),
+        "--root", str(root), "--run-dir", str(run_dir),
+    ]) == 0
+    capsys.readouterr()
+    assert (webroot / "uploads").is_dir()
+    assert stat.S_IMODE((webroot / "uploads").stat().st_mode) == 0o775
+    assert stat.S_IMODE((webroot / "index.html").stat().st_mode) == 0o644
+
+
 def test_import_content_zip_strips_single_top_dir_and_refuses_unsafe(tmp_path, capsys):
     root = tmp_path / "root"
     imports = root / "imports"

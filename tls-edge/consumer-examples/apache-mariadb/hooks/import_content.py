@@ -188,6 +188,7 @@ def _stage_zip(source: Path, staging: Path) -> int:
     with zipfile.ZipFile(source) as archive:
         infos = archive.infolist()
         file_infos: list[tuple[PurePosixPath, zipfile.ZipInfo]] = []
+        dir_paths: list[PurePosixPath] = []
         all_names: list[PurePosixPath] = []
         for info in infos:
             pure = _safe_zip_name(info.filename)
@@ -196,12 +197,19 @@ def _stage_zip(source: Path, staging: Path) -> int:
                 raise ValueError(f"refusing symlink zip member: {info.filename!r}")
             all_names.append(pure)
             if info.is_dir():
+                dir_paths.append(pure)
                 continue
             file_infos.append((pure, info))
         if not file_infos:
             raise ValueError(f"source zip {str(source)!r} is empty")
         all_stripped = _strip_top_dir(all_names)
         stripped_names = {orig: new for orig, new in zip(all_names, all_stripped)}
+        stripped_top = all_names[0].parts[0] if all_stripped != all_names else None
+        for pure in dir_paths:
+            if stripped_top is not None and pure.parts == (stripped_top,):
+                continue
+            dest_rel = stripped_names[pure]
+            staging.joinpath(*dest_rel.parts).mkdir(parents=True, exist_ok=True)
         staged_paths: list[PurePosixPath] = []
         for pure, info in file_infos:
             dest_rel = stripped_names[pure]

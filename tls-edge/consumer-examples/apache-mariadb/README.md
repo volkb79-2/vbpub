@@ -161,9 +161,9 @@ cp -r /path/to/httpdocs imports/httpdocs
   place and keeps its group and `0775` write bit for php; a newly imported
   `uploads/` is created `0775`. The importer's optional `--docker-gid GID` sets
   that directory's group to `DOCKER_GID` (best effort); `bootstrap.sh configure
-  --import` passes the stack's gid when it is known (`ciu.instance.generated.toml`
-  or the environment). An empty import is refused. A repeatable import replaces
-  the webroot and re-derives the CSP.
+  --import` passes the stack's gid when it is known (`ciu.instance.generated.toml`,
+  the rendered global config, or the environment). An empty import is refused.
+  A repeatable import replaces the webroot and re-derives the CSP.
 - The plan is recorded in `.ciu/apache-mariadb/run/import.env` (`SOURCED_FROM`,
   `KIND=dir|zip`, `IMPORTED_AT`, `ENTRIES`) and the configure job skips the demo
   page (`demo page skipped: imported content present`); the demo table is still
