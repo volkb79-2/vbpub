@@ -20,7 +20,12 @@ db_user = "demo_app"
 # mariadb keeps the 14-day window; tests/test_project.py asserts the match).
 [apache_mariadb.web]
 name = "web"
-image = "httpd:2.4.72-alpine@sha256:5f1037c652aeef1cba075073b478cccb3427c3926acf939f838f3eba33425b34"
+# Built from web/Dockerfile (the pinned official httpd base plus
+# mod_forwarded_ssl; the base line is asserted against versions/oci-images.json).
+# The tag is mutable on purpose: CIU-117 instance-scopes built images on a
+# linked worktree. Bump it whenever the Dockerfile changes: ensure_web_image
+# builds only when the tag is absent.
+image = "apache-mariadb-web:v1"
 # Apache listens on an unprivileged port as the image's www-data (uid 82) with
 # no capabilities; the edge forwards to this port.
 port = 8080

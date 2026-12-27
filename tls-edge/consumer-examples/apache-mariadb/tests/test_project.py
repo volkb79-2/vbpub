@@ -312,9 +312,10 @@ def test_defaults_declare_the_stack_root_key_pins_and_configfiles():
     text = DEFAULTS.read_text(encoding="utf-8")
     config = _config()["apache_mariadb"]
     assert config["name"] == "apache_mariadb"
-    assert config["web"]["image"] == (
-        "httpd:2.4.72-alpine@sha256:5f1037c652aeef1cba075073b478cccb3427c3926acf939f838f3eba33425b34"
-    )
+    # The web image is the locally built one (web/Dockerfile adds
+    # mod_forwarded_ssl); the raw pinned httpd base lacks the module and fails
+    # at httpd start with "Cannot load .../mod_forwarded_ssl.so".
+    assert config["web"]["image"] == "apache-mariadb-web:v1"
     assert config["web"]["port"] == 8080
     assert config["php"]["image"] == "apache-mariadb-php:v1"
     assert config["web"]["hostdir"] == {"html": ""}
@@ -358,7 +359,9 @@ def test_image_pins_match_the_cmru_versions_record():
         image = row["image"].removeprefix("docker.io/library/")
         return f"{image}:{row['tag']}@{row['digest']}"
 
-    assert config["web"]["image"] == pinned("oci.httpd")
+    assert config["web"]["image"] == "apache-mariadb-web:v1"
+    web_dockerfile = WEB_DOCKERFILE.read_text(encoding="utf-8")
+    assert f"FROM {pinned('oci.httpd')} " in web_dockerfile
     assert config["db"]["image"] == pinned("oci.mariadb")
     php_row = targets["oci.php-fpm"]
     dockerfile = PHP_DOCKERFILE.read_text(encoding="utf-8")
