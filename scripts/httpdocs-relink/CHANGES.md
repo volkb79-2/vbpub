@@ -1,5 +1,9 @@
 # httpdocs-relink changes
 
+## 0.1.1
+
+- Cross-line tag/JSON/template/fetch context (conservative manual when unprovable), leading-slash collapse, exclude `--new-domain` from third-party/mixed-content, README alignment, remove no-op `--json`.
+
 ## 0.1.0
 
 - Initial generic stdlib-only scanner/converter for absolute own-host links in

@@ -6,6 +6,15 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: release history -->
 
+## [0.2.2] - 2026-12-27
+<!-- cmru: generated -->
+<!-- cmru: source-end=9d78657441ad1672b9d4c8b9ced86a218b20ddbc -->
+
+### Fixed
+- fix(apache-mariadb): keep empty uploads dir from zip imports (5e9a72ebf)
+- fix(tls-edge): preserve uploads write access across configure --import (941c7b2f9)
+
+
 ## [0.2.1] - 2026-12-27
 <!-- cmru: generated -->
 <!-- cmru: source-end=8183fcef3cf85fefe94c316454e0c3714112ec40 -->

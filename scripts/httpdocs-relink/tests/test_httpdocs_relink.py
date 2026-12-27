@@ -221,6 +221,176 @@ def test_domain_bound_without_new_domain_is_manual(tmp_path, capsys):
     assert all("--new-domain" in e["hint"] for e in entries)
 
 
+def test_multiline_domain_bound_tags_and_json(tmp_path, capsys):
+    html = (
+        '<link rel="canonical"\n'
+        '      href="https://old.example/canonical">\n'
+        '<meta property="og:url"\n'
+        '      content="https://old.example/og">\n'
+        '<meta property="og:image"\n'
+        '      content="https://old.example/og.png">\n'
+    )
+    jsonld = (
+        '<script type="application/ld+json">\n'
+        '{\n'
+        '  "@id":\n'
+        '    "https://old.example/#org",\n'
+        '  "url":\n'
+        '    "https://old.example/x"\n'
+        '}\n'
+        '</script>\n'
+    )
+    root, out = make_root(tmp_path, {"index.html": html + jsonld})
+    args = [
+        "--root", str(root), "--old-host", "old.example",
+        "--new-domain", "new.example", "--report-dir", str(out),
+    ]
+    code, _, stderr = run(args + ["--apply"], capsys)
+    assert code == 0, stderr
+    converted = (root / "index.html").read_text(encoding="utf-8")
+    assert 'href="https://new.example/canonical"' in converted
+    assert 'content="https://new.example/og"' in converted
+    assert 'content="https://old.example/og.png"' in converted
+    assert '"https://new.example/#org"' in converted
+    assert '"https://new.example/x"' in converted
+    report = read_json(out)
+    findings = report["findings"]["index.html"]
+    assert [f["line"] for f in findings] == [2, 4, 10, 12]
+    assert all(f["category"] == "domain-bound" for f in findings)
+    assert any(
+        e["category"] == "social-image" and e["line"] == 6 for e in report["manual"]
+        if e["file"] == "index.html"
+    )
+
+    # Without --new-domain the domain-bound references are left untouched.
+    (tmp_path / "no-new").mkdir()
+    root2, out2 = make_root(tmp_path / "no-new", {"index.html": html})
+    original = (root2 / "index.html").read_text(encoding="utf-8")
+    code, _, stderr = run(
+        ["--root", str(root2), "--old-host", "old.example", "--apply", "--report-dir", str(out2)],
+        capsys,
+    )
+    assert code == 0, stderr
+    assert (root2 / "index.html").read_text(encoding="utf-8") == original
+    report2 = read_json(out2)
+    assert report2["findings"] == {}
+    domain_manual = [
+        e for e in report2["manual"]
+        if e["file"] == "index.html" and e["category"] == "domain-bound"
+    ]
+    assert sorted(e["line"] for e in domain_manual) == [2, 4]
+
+
+def test_multiline_template_fetch_and_unclosed_left_manual(tmp_path, capsys):
+    js = (
+        "const t = `https://old.example/api/\n"
+        "${id}`;\n"
+        "fetch(\n"
+        '  "https://old.example/data/" + id\n'
+        ");\n"
+    )
+    html = '<a href="https://old.example/unclosed"\n'
+    root, out = make_root(tmp_path, {"app.js": js, "index.html": html})
+    code, _, stderr = run(
+        ["--root", str(root), "--old-host", "old.example", "--apply", "--report-dir", str(out)],
+        capsys,
+    )
+    assert code == 0, stderr
+    assert (root / "app.js").read_text(encoding="utf-8") == js
+    assert (root / "index.html").read_text(encoding="utf-8") == html
+    report = read_json(out)
+    assert report["findings"] == {}
+    app_manual = {(e["line"], e["category"]) for e in report["manual"] if e["file"] == "app.js"}
+    assert (1, "template-literal") in app_manual
+    assert (4, "runtime-js") in app_manual
+    html_manual = {(e["line"], e["category"]) for e in report["manual"] if e["file"] == "index.html"}
+    assert (1, "manual-context") in html_manual
+
+
+def test_double_leading_slash_collapsed(tmp_path, capsys):
+    html = (
+        '<a href="https://old.example//double/slash">x</a>\n'
+        '<link rel="canonical" href="https://old.example//canon/path">\n'
+    )
+    root, out = make_root(tmp_path, {"index.html": html})
+    code, _, stderr = run(
+        [
+            "--root", str(root), "--old-host", "old.example",
+            "--new-domain", "new.example", "--apply", "--report-dir", str(out),
+        ],
+        capsys,
+    )
+    assert code == 0, stderr
+    converted = (root / "index.html").read_text(encoding="utf-8")
+    assert 'href="/double/slash"' in converted
+    assert 'href="https://new.example/canon/path"' in converted
+    assert "//double" not in converted
+
+
+def test_new_domain_rescan_is_clean(tmp_path, capsys):
+    html = (
+        '<link rel="canonical" href="https://old.example/x">\n'
+        '<a href="https://old.example/path">p</a>\n'
+        '<a href="http://new.example/downgraded">d</a>\n'
+        '<link rel="stylesheet" href="https://old.example/a.css">\n'
+    )
+    root, out = make_root(tmp_path, {"index.html": html})
+    args = [
+        "--root", str(root), "--old-host", "old.example",
+        "--new-domain", "new.example", "--report-dir", str(out),
+    ]
+    code, _, stderr = run(args + ["--apply"], capsys)
+    assert code == 0, stderr
+    converted = (root / "index.html").read_text(encoding="utf-8")
+    assert 'href="https://new.example/x"' in converted
+    assert 'href="/path"' in converted
+    assert 'href="/a.css"' in converted
+    assert 'href="http://new.example/downgraded"' in converted
+
+    code, _, stderr = run(args, capsys)
+    assert code == 0, stderr
+    report = read_json(out)
+    assert report["mode"] == "scan"
+    assert report["findings"] == {}
+    assert report["third_party"] == []
+    assert report["summary"]["replacements"] == 0
+    assert report["summary"]["files_changed"] == 0
+    index_manual = [e for e in report["manual"] if e["file"] == "index.html"]
+    assert not any(e["category"] == "mixed-content" for e in index_manual)
+    assert not any(e["category"] == "domain-bound" for e in index_manual)
+
+
+def test_non_jsonld_pretty_json_url_is_domain_bound(tmp_path, capsys):
+    data = (
+        '{\n'
+        '  "api": {\n'
+        '    "url":\n'
+        '      "https://old.example/api/v1"\n'
+        '  }\n'
+        '}\n'
+    )
+    root, out = make_root(tmp_path, {"app.json": data})
+    code, _, stderr = run(
+        [
+            "--root", str(root), "--old-host", "old.example",
+            "--new-domain", "new.example", "--apply", "--report-dir", str(out),
+        ],
+        capsys,
+    )
+    assert code == 0, stderr
+    converted = (root / "app.json").read_text(encoding="utf-8")
+    assert '"https://new.example/api/v1"' in converted
+    report = read_json(out)
+    findings = report["findings"]["app.json"]
+    assert findings == [{
+        "line": 4,
+        "category": "domain-bound",
+        "old": "https://old.example/api/v1",
+        "new": "https://new.example/api/v1",
+        "applied": True,
+    }]
+
+
 def test_htaccess_and_config_never_rewritten(tmp_path, capsys):
     htaccess = (
         "RewriteCond %{HTTP_HOST} ^old\\.example$ [NC]\n"
@@ -445,6 +615,7 @@ def test_validation_and_exit_codes(tmp_path, capsys):
     # Usage errors -> 2.
     assert run(["--old-host", "old.example"], capsys)[0] == 2
     assert run(["--root", str(root), "--unknown-flag"], capsys)[0] == 2
+    assert run(["--root", str(root), "--old-host", "old.example", "--json"], capsys)[0] == 2
     # --version is argparse's exit 0.
     code, stdout, _ = run(["--version"], capsys)
     assert code == 0 and relink.VERSION in stdout

@@ -6,6 +6,14 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: release history -->
 
+## [0.3.2] - 2026-12-27
+<!-- cmru: generated -->
+<!-- cmru: source-end=12f09d1341b77464db8bda51d53bb8452c147e74 -->
+
+### Fixed
+- fix(tls-edge): preserve uploads write access across configure --import (941c7b2f9)
+
+
 ## [0.3.1] - 2026-12-27
 <!-- cmru: generated -->
 <!-- cmru: source-end=0373b37f37cfa313d6a37356daff2b630b23c5fc -->
