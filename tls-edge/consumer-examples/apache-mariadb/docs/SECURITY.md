@@ -267,7 +267,23 @@ Apache `.htaccess` SPA site needs:
   both scanners. `data:image/` and `data:font/` add `data:` to `img-src`/`font-src`;
   `.json` and tag-free `.txt`/`.xml` contribute no origins or `data:`. There is
   no third-party host or loader-path allowlist in either scanner; both are
-  generic and differ only in parser implementation.
+  generic; both are quote-, comment- and CDATA-aware tokenizers implementing
+  this same classification contract, and mirrored fixture tables in both test
+  suites pin identical derived policies for the shared cases. Rules pinned by
+  that table: HTML comments (`<!-- ... -->`), CDATA (`<![CDATA[ ... ]]>`) and
+  other declarations (`<!...>`) are inactive in markup and in PHP files;
+  HTML processing instructions (`<?...>`) are inactive in markup, while in
+  PHP `<?`/`<?php`/`<?=` are PHP code, not declarations, so tags and blocks
+  emitted by PHP code are still extracted; a quoted attribute value may
+  contain `>`, `<script>` or `<style>` without starting/ending a tag or block;
+  an unquoted `<` followed by a letter or `/` inside a start tag makes that
+  tag incomplete (no contribution) while later markup stays scannable;
+  unclosed `<script>`/`<style>` blocks run to EOF and are classified when
+  non-empty (an unclosed `<style>` body records `'unsafe-inline'` and its CSS
+  origins in both stacks, `.html` and `.php`); a `src` attribute present with
+  any value, including valueless `src`, suppresses the fallback body's
+  `'unsafe-inline'`; and CSS quoted `url(...)`/`@import` targets may contain
+  `)`.
 - **php image**: `php/Dockerfile` adds `gd` (freetype/jpeg/webp), `exif`, `intl`
   and copies `php/zz-site.ini` (`display_errors = Off`, `error_reporting = E_ALL
   & ~E_DEPRECATED`, `log_errors = On`, `error_log = /proc/self/fd/2`,

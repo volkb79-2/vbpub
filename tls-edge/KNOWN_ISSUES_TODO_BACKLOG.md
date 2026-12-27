@@ -155,6 +155,20 @@ a py314 host exercises it.
 
 ## Roadmap
 
+### TE-19 — consolidate the consumer-example CSP scanners and importers (planned)
+
+The two standalone consumer-example bundles carry mirrored copies of the
+content-CSP scanner (`hooks/content_csp.py`) and the content importer
+(`hooks/import_content.py`), plus mirrored test fixture tables. Independent
+copies let the shared classification contract and the symlink policy drift
+between the stacks. Follow-up: consolidate the two CSP scanners into one shared
+implementation (or one generated/vendored source) and, separately, the two
+importers into one shared import helper with one validation/symlink policy, and
+extract a table-driven shared fixture module used by both test suites, removing
+the duplicate-contract drift class. The bundles remain standalone until then.
+
+Source: DEC-033 round-3 review `DEC033-034-r2-review`, design critique §1/§3.
+
 ### TE-16 — a volume-store instance still creates an unused `vol-traefik-acme` (planned)
 
 A volume-store instance (an adopted external ACME volume, or the default
