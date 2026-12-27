@@ -189,11 +189,12 @@ What relax changes vs strict:
   references, classified per directive (`script-src`, `style-src`, `img-src`,
   `font-src`, `frame-src`, `connect-src` including `ws://`/`wss://`,
   `media-src`). Runtime-injected scripts and frames in script code are
-  classified into `script-src`/`frame-src`, and plain-text files (`.txt`,
-  `.json`, tag-free `.xml`) contribute no origins. `'unsafe-inline'` appears in
-  `script-src` only when inline script content or event-handler attributes were
-  found, and in `style-src` only for inline styles. The strict profile ignores
-  the derived value and keeps its fixed strict CSP.
+  classified into `script-src`/`frame-src`, and plain-text content (`.json`,
+  and `.txt`/`.xml` without an actual asset tag) contributes no origins.
+  `'unsafe-inline'` appears in `script-src` only when inline script content or
+  event-handler attributes were found, and in `style-src` only for inline
+  styles. The strict profile ignores the derived value and keeps its fixed
+  strict CSP.
 - **generic content import** — `bootstrap.sh configure --import PATH` stages a
   content folder or `.zip` from inside the CIU root (for example the ignored
   `imports/` directory) into `vol-web-html/`, replacing its content, refusing

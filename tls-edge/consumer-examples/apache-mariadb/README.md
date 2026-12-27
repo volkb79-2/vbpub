@@ -179,10 +179,10 @@ cp -r /path/to/httpdocs imports/httpdocs
   assignment, a `<script src>` tag string, or a `.js`/`.mjs` literal in inline
   `<script>` code (and `import()`/`importScripts()`) → `script-src`;
   `createElement('iframe'/'frame')` with a `src` assignment or an `<iframe
-  src>` tag string in code → `frame-src`. Plain text is not swept: `.txt`,
-  `.json` and tag-free `.xml` contribute no origins (license text and sitemap
-  `<loc>` URLs enter no directive); `.xml`/`.txt` are parsed as markup only
-  when they contain an actual `<script>`, `<link>` or `<img>` tag.
+  src>` tag string in code → `frame-src`. Plain text is not swept: `.json`
+  contributes no origins, and `.txt`/`.xml` contribute none unless they contain
+  an actual `<script>`, `<link>` or `<img>` tag (which is scanned as markup),
+  so license text and sitemap `<loc>` URLs enter no directive.
   `'unsafe-inline'` appears in `script-src` only when inline
   `<script>` content or `on*=` handlers exist, and in `style-src` only when
   `<style>` blocks or `style=` attributes exist; `data:` appears in `img-src`

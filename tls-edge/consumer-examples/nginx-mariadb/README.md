@@ -204,8 +204,8 @@ present, and ends with `form-action 'self'; frame-ancestors 'none'; base-uri
 covers them). Runtime-injected resources in script code are classified by
 context (`createElement('script')`/`createElement('iframe')` `src` assignments
 and `<script src>`/`<iframe src>` tag strings are `script-src`/`frame-src`);
-plain-text files (`.txt`, `.json`, and `.xml` without an actual `<script>`,
-`<link>` or `<img>` tag) contribute no origins, so license text and sitemap
+plain-text content (`.json`, and `.txt`/`.xml` without an actual `<script>`,
+`<link>` or `<img>` tag) contributes no origins, so license text and sitemap
 `<loc>` URLs never enter the policy. An empty webroot records no `csp.env` and
 the relax template uses its generic default:
 

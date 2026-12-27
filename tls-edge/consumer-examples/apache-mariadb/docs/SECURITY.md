@@ -196,9 +196,9 @@ Apache `.htaccess` SPA site needs:
   attributes; `data:` is added to `img-src` only for `data:image/` occurrences
   and to `font-src` only for data fonts. Runtime-injected script and frame URLs
   in script code are classified into `script-src`/`frame-src`, and plain-text
-  files (`.txt`, `.json`, tag-free `.xml`) contribute no origins. With no
-  content and no recorded
-  `csp.env`, the template renders the strict generic default:
+  content (`.json`, and `.txt`/`.xml` without an actual asset tag) contributes
+  no origins. With no content and no recorded `csp.env`, the template renders
+  the strict generic default:
   `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;
   form-action 'self'; frame-ancestors 'none'; base-uri 'none'`. The trust
   boundary is unchanged: the scanner reads host-side content the operator

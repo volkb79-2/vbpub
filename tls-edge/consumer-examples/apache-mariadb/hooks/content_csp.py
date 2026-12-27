@@ -37,8 +37,8 @@ Scanning rules
   ``script-src`` or ``frame-src`` respectively. A URL literal ending in
   ``.js`` or ``.mjs`` in inline ``<script>`` code is ``script-src``, and
   ``import()``/``importScripts()`` URLs are ``script-src``.
-* Plain text is never swept for URL literals: ``.txt`` and ``.json`` content
-  produces no origins, and ``.xml`` only when it contains an actual asset tag
+* Plain text is never swept for URL literals: ``.json`` produces no origins,
+  and ``.txt``/``.xml`` only when they contain an actual asset tag
   (``<script>``, ``<link>`` or ``<img>``), so license text and sitemap ``<loc>``
   URLs never enter the policy. ``.svg`` is scanned as markup.
 * Protocol-relative ``//host`` URLs in HTML attributes are treated as
@@ -86,7 +86,6 @@ TEXT_SUFFIXES = frozenset({
     ".html", ".htm", ".css", ".js", ".mjs", ".json", ".xml", ".svg", ".php", ".txt",
 })
 MARKUP_SUFFIXES = frozenset({".html", ".htm", ".svg", ".php"})
-TEXT_ONLY_SUFFIXES = frozenset({".txt", ".xml", ".json"})
 ASSET_TAG_RE = re.compile(r"<\s*(?:script|link|img)\b", re.I)
 MAX_FILE_BYTES = 2 * 1024 * 1024
 
@@ -495,22 +494,29 @@ def _scan_code_context(
 
 
 def _scan_file(text: str, suffix: str, rel: str, findings: Findings, own_hosts: set[str]) -> None:
+    if suffix == ".json":
+        return
+    text_only = suffix in (".txt", ".xml")
+    if text_only and ASSET_TAG_RE.search(text) is None:
+        return
     if _DATA_IMG_RE.search(text):
         findings.data_img = True
     if _DATA_FONT_RE.search(text):
         findings.data_font = True
-    if suffix == ".json":
-        return
-    if suffix in (".txt", ".xml") and ASSET_TAG_RE.search(text) is None:
-        return
     if suffix == ".css":
         _scan_css(text, rel, findings, own_hosts)
         _scan_code_context(text, rel, findings, own_hosts)
     elif suffix in (".js", ".mjs"):
         _scan_code_context(text, rel, findings, own_hosts, js_literals=True)
-    else:
+    elif suffix in MARKUP_SUFFIXES:
         _scan_markup(text, rel, findings, own_hosts)
         _scan_code_context(text, rel, findings, own_hosts)
+    elif text_only:
+        # Asset tag present: scan the markup tags, never sweep XML/TXT text.
+        _scan_markup(text, rel, findings, own_hosts)
+        return
+    else:
+        return
     for match in _EXT_URL_RE.finditer(text):
         url = _clean_url(match.group(0))
         origin = origin_of(url)
