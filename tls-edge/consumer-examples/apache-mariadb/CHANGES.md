@@ -6,6 +6,17 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: release history -->
 
+## [0.2.1] - 2026-12-27
+<!-- cmru: generated -->
+<!-- cmru: source-end=8183fcef3cf85fefe94c316454e0c3714112ec40 -->
+
+### Fixed
+- fix(csp): accept backtick quoting in variable createElement lookup (97bcaa185)
+- fix(csp): accept backtick runtime literals and stop nginx connect-src over-collection (79084a1ff)
+- fix(csp): tighten text-only gating and doc wording (43860faa8)
+- fix(csp): capture runtime-injected resources and ignore text URLs (d82b61f19)
+
+
 ## [0.2.0] - 2026-12-27
 <!-- cmru: generated -->
 <!-- cmru: source-end=aab3e68bbcf34d7053c310307871d7808ec18ef6 -->
