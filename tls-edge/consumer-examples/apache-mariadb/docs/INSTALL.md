@@ -148,18 +148,37 @@ edge router rule covers exactly that set. `up` re-ups at the recorded set and re
 last configure receipt is not `ok`. A configured domain set **replaces** the stack's default
 hostname.
 
+`configure --domain HOST [...] --import PATH` imports a content folder or a `.zip` into the
+webroot: `PATH` must live inside this CIU root (for example under the ignored `imports/` directory
+beside `bootstrap.sh`, because the host Docker daemon resolves the bind source on the host
+filesystem). The import **replaces** the webroot content, strips a single common top-level
+directory from a zip, refuses symlinks/absolute/`..`/backslash zip members, normalises modes to
+`0644` files and `0755` directories, records `run/import.env`, and makes the configure job skip the
+demo page (the demo table is still seeded). A second `--import` replaces the content again.
+
+The Content-Security-Policy is **derived at configure time** from the content in the webroot
+(imported or placed there before `configure`) by `stack/hooks/content_csp.py`, recorded in
+`run/csp.env` and each render exports it as `APACHE_MARIADB_CSP` (so `up` keeps it). With no
+content and no recorded `csp.env` the Apache template renders the strict generic default
+(`default-src 'self'` plus a fixed non-negotiable tail; see [SECURITY.md](SECURITY.md)).
+Domain-bound absolute URLs inside the content are not rewritten: see the repository's
+`scripts/httpdocs-relink/` helper and review `.htaccess` host rules yourself.
+
 The apex → `www` (or other canonical-host) redirect is the operator `.htaccess`'s own rule:
 Apache reads the `.htaccess` in `stack/vol-web-html` (`AllowOverride All`), and
 `mod_forwarded_ssl` makes `RewriteCond %{HTTPS} off` see an HTTPS request arriving through the
 edge (`X-Forwarded-Proto: https`), so the redirect fires only for a genuinely wrong host, not in a
 loop. There is no strict/relax profile and no `configure-relax` command — the `.htaccess` is the
 behaviour source, php always has the `egress` bridge and a read-write webroot mount, and the CSP
-is the relaxed one. Read [SECURITY.md](SECURITY.md) §6 for the consequences.
+is derived from the content at configure time (the strict generic default when none is present).
+Read [SECURITY.md](SECURITY.md) §6 for the consequences.
 
 The webroot is `stack/vol-web-html` (CIU's hostdir, owned by `CONTAINER_UID:DOCKER_GID`). The demo
-page (`index.php` + `site-config.json`) is seeded there by `configure`; put your own files there —
-the `.htaccess` is honoured, `index.php` runs through PHP-FPM. Removing `index.php` and adding
-your own content replaces the demo page with no restart.
+page (`index.php` + `site-config.json`) is seeded there by `configure` unless `--import` was used
+(then the demo page is skipped and imported content is kept); you can also put your own files
+there before `configure` — the `.htaccess` is honoured, `index.php` runs through PHP-FPM. Removing
+`index.php` and adding your own content replaces the demo page with no restart. Re-run
+`configure` (with or without `--import`) to re-derive the CSP after changing content.
 
 The upload directory (for example `stack/vol-web-html/uploads/`) must be group-writable by
 `DOCKER_GID` (mode `0775`, owner `CONTAINER_UID:DOCKER_GID`) for php (uid 82 in `DOCKER_GID`) to
@@ -176,7 +195,7 @@ restrictive umask (`0600`) or `0640 root:994` leaves Apache unable to read them.
 | Command | Effect |
 |---|---|
 | `bin/apache-mariadb init` | private bring-up + db-user proof; builds the local web and php images |
-| `bin/apache-mariadb configure --domain HOST ...` | seed the demo table/page, record the domain set, publish |
+| `bin/apache-mariadb configure --domain HOST ... [--import PATH]` | seed the demo table/page (or import content), derive the CSP, record the domain set, publish |
 | `bin/apache-mariadb up` | re-up at the recorded domain set |
 | `bin/apache-mariadb status` | record, receipts and `ciu status` |
 

@@ -138,8 +138,8 @@ the configure seed job mount it read-write.
   DocumentRoot; it answers 200 `ok` with no `X-Forwarded-Proto` header.
 - Security headers: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
   `Referrer-Policy: no-referrer`, `X-Permitted-Cross-Domain-Policies: none`,
-  `X-Powered-By` unset, `RequestHeader unset Proxy early`, and the relaxed CSP
-  (below). `tls-edge` adds HSTS (`max-age=15552000`) and its own
+  `X-Powered-By` unset, `RequestHeader unset Proxy early`, and the
+  content-derived CSP (below). `tls-edge` adds HSTS (`max-age=15552000`) and its own
   `Referrer-Policy: strict-origin-when-cross-origin` at the edge, overriding
   Apache's no-referrer for external clients.
 
@@ -168,7 +168,7 @@ is present; its `ssl_conn_is_ssl` hook returns `OK` then, so `mod_rewrite`'s
   committed (`web/mod_forwarded_ssl.c`) and compiled in the build stage from
   the same pinned `httpd:2.4.72-alpine` digest the runtime stage uses.
 
-## 6. ONE profile — `AllowOverride All`, relaxed CSP, php egress and uploads
+## 6. ONE profile — `AllowOverride All`, content-derived CSP, php egress and uploads
 
 There is no strict/relax split in this stack. The single profile is the one an
 Apache `.htaccess` SPA site needs:
@@ -182,12 +182,24 @@ Apache `.htaccess` SPA site needs:
   is operator-owned and the uploads directory's script extensions are denied at
   server level regardless, so an uploaded `.htaccess` cannot re-enable PHP
   execution there.
-- **Relaxed CSP**: `script-src`/`style-src` allow `'unsafe-inline'` and the
-  site's third-party script origins (CDNs, widgets, maps); `img-src` allows
-  `https:`; `frame-src`/`connect-src` allow the site's frames, maps, video,
-  widgets and Supabase origins (`https://*.supabase.co`,
-  `wss://*.supabase.co`), with `form-action 'self'`, `frame-ancestors 'none'`,
-  `base-uri 'none'`, `object-src 'none'` kept.
+- **Content-derived CSP**: no CSP origin is committed to the template. At
+  `configure` time `hooks/content_csp.py` scans the webroot content (imported
+  or placed there) and derives the policy recorded in
+  `.ciu/apache-mariadb/run/csp.env`; `bootstrap.sh` validates it (no `"`,
+  CR/LF, backslash or `$`) and exports `APACHE_MARIADB_CSP` for every render.
+  The policy always starts with `default-src 'self'` and always ends with
+  `form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src
+  'none'`; directives with no sources beyond `'self'` are omitted. The site's
+  own configured hosts are excluded (`'self'` covers them). `'unsafe-inline'`
+  is added to `script-src` only when the content has inline scripts or `on*=`
+  handlers, and to `style-src` only when it has `<style>` blocks or `style=`
+  attributes; `data:` is added to `img-src` only for `data:image/` occurrences
+  and to `font-src` only for data fonts. With no content and no recorded
+  `csp.env`, the template renders the strict generic default:
+  `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;
+  form-action 'self'; frame-ancestors 'none'; base-uri 'none'`. The trust
+  boundary is unchanged: the scanner reads host-side content the operator
+  already controls and never expands what the container may reach.
 - **php egress**: `php` joins an `egress` Docker bridge network (`driver:
   bridge`, no `internal: true`) so PHP can call external APIs. `db` stays on the
   internal `private` network only and `web` keeps only its `private` (+
@@ -203,9 +215,12 @@ Apache `.htaccess` SPA site needs:
 
 Consequences, stated plainly:
 
-- **(a) Weaker XSS defence.** Allowing `'unsafe-inline'` inline scripts and
-  handlers plus third-party script origins means an injected inline script or
-  compromised CDN file executes in the page origin.
+- **(a) Weaker XSS defence when content needs it.** If the imported content has
+  inline scripts/handlers or external script origins, the derived policy allows
+  `'unsafe-inline'` in `script-src` and those concrete origins, so an injected
+  inline script or a compromised external origin executes in the page origin.
+  Static content with no inline code gets no `'unsafe-inline'`; always review
+  `run/csp-report.txt` after importing content.
 - **(b) PHP has outbound internet access.** The `egress` bridge is an ordinary
   non-internal Docker network: a compromised PHP process can initiate
   connections to arbitrary hosts. The database remains private-only and `web`
