@@ -56,6 +56,9 @@ _ALLOWED_DOMAIN_SUFFIXES = (".example", ".test")
 # Image-registry host names, not site identities: `docker.io/library/nginx` is
 # an image reference the versions record names, never a domain this stack serves.
 _REGISTRY_HOSTS = frozenset({"docker.io"})
+# The raw-content download host named in docs/INSTALL.md's installer fetch
+# command; documentation infrastructure, not a site identity.
+_TOOLING_HOSTS = frozenset({"raw.githubusercontent.com"})
 # Docs are scanned for committed site domains and old origins too.
 DOC_FILES = (PROJECT / "README.md",) + tuple(sorted((PROJECT / "docs").glob("*.md")))
 # The external origins an earlier committed CSP named, assembled from fragments
@@ -124,7 +127,7 @@ def test_no_committed_domain():
             token = match.group(0).rstrip(".")
             if token.lower().endswith(_ALLOWED_DOMAIN_SUFFIXES):
                 continue
-            if token.lower() in _REGISTRY_HOSTS:
+            if token.lower() in _REGISTRY_HOSTS | _TOOLING_HOSTS:
                 continue
             findings.append(f"{path.name}:{token}")
     assert findings == [], "a concrete domain is committed: " + ", ".join(findings)
