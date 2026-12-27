@@ -479,7 +479,12 @@ def test_healthz_template_is_plain_ok():
 
 def test_web_dockerfile_builds_mod_forwarded_ssl_in_both_stages_from_the_pin():
     text = WEB_DOCKERFILE.read_text(encoding="utf-8")
-    base = "FROM httpd:2.4.72-alpine@sha256:5f1037c652aeef1cba075073b478cccb3427c3926acf939f838f3eba33425b34"
+    row = json.loads(VERSIONS_RECORD.read_text(encoding="utf-8"))["targets"]["oci.httpd"]
+    base = f"FROM httpd:{row['tag']}@{row['digest']}"
+    assert base == (
+        "FROM httpd:2.4.72-alpine@sha256:"
+        "5f1037c652aeef1cba075073b478cccb3427c3926acf939f838f3eba33425b34"
+    ), base
     assert text.count(base) == 2, text
     for needle in (
         "AS build",
