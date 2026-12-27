@@ -161,6 +161,15 @@ page (`index.php` + `site-config.json`) is seeded there by `configure`; put your
 the `.htaccess` is honoured, `index.php` runs through PHP-FPM. Removing `index.php` and adding
 your own content replaces the demo page with no restart.
 
+Before serving content that was authored under a different domain, scan/convert
+absolute old-domain links with `scripts/httpdocs-relink/` from the vbpub
+repository root; the helper rewrites ordinary content links to root-relative
+paths, reports domain-bound references and `.htaccess` host/CSP rules for
+manual regeneration, and never alters third-party origins. Remember to update
+or regenerate the `.htaccess` canonical-host rule and CSP origins yourself —
+the helper never rewrites server config, and a file scan cannot see database
+rows.
+
 The upload directory (for example `stack/vol-web-html/uploads/`) must be group-writable by
 `DOCKER_GID` (mode `0775`, owner `CONTAINER_UID:DOCKER_GID`) for php (uid 82 in `DOCKER_GID`) to
 write it; its content is operator data and never ships. No mail relay is configured, so PHP

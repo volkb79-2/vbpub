@@ -1,0 +1,10 @@
+# httpdocs-relink changes
+
+## 0.1.0
+
+- Initial generic stdlib-only scanner/converter for absolute own-host links in
+  httpdocs/webroot trees: root-relative content rewrites, canonical/domain-bound
+  rewrites via `--new-domain`, untouched third-party origins, manual-check
+  reporting for server config/PHP/JS/runtime/database content, per-file
+  human-readable change log and deterministic JSON report, symlink/encoding/size
+  safety, atomic apply with first-run backups.

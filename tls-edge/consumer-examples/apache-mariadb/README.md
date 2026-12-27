@@ -114,6 +114,14 @@ need no restart.
 Database data lives in the named Docker volume `db_data` (not a host
 directory); `ciu clean` removes it together with the stack.
 
+Content carrying absolute links to its original domain (and `.htaccess`
+host/canonicalisation/CSP rules that name it) must be scanned/converted with
+`scripts/httpdocs-relink/` from the vbpub repository root before the stack
+serves it under a different domain: the helper rewrites ordinary content links
+to root-relative paths, reports domain-bound references and server-config host
+rules for manual regeneration, and leaves third-party origins untouched. A file
+scan cannot see database rows.
+
 The webroot directory is gitignored (`vol-*/`). Files you place there must be
 readable by the Apache worker (uid 82) and by php (uid 82): use `0644` files
 and `0755` directories (the `configure` step seeds its own files `0644`). A
