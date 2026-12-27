@@ -281,6 +281,13 @@ def test_web_runs_as_www_data_read_only_without_capabilities_or_cap_add():
         # `httpd-foreground`), and compose `command:` REPLACES CMD: the
         # script name must be the first element or docker execs `-f`.
         assert web["command"] == ["httpd-foreground", "-f", "/etc/apache2/httpd.conf"]
+        # Derived form (the structural invariant behind the literal above):
+        # element 0 is a program name, never a flag, and the -f argument is
+        # the config file path this stack renders.
+        command = web["command"]
+        assert not command[0].startswith("-"), command
+        target = _config()["apache_mariadb"]["web"]["configfile"]["httpd"]["target"]
+        assert command[command.index("-f") + 1] == target, command
         assert web["healthcheck"]["test"] == [
             "CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"
         ]
@@ -316,6 +323,20 @@ def test_defaults_declare_the_stack_root_key_pins_and_configfiles():
     # mod_forwarded_ssl); the raw pinned httpd base lacks the module and fails
     # at httpd start with "Cannot load .../mod_forwarded_ssl.so".
     assert config["web"]["image"] == "apache-mariadb-web:v1"
+    # Derived form: what compose renders for `web` IS what bootstrap.sh
+    # ensures is built. bootstrap.env is the source; a local override wins.
+    bootstrap_env_text = BOOTSTRAP_ENV.read_text(encoding="utf-8")
+    built_web = re.search(
+        r"^\s*:\s*\"\$\{APACHE_MARIADB_WEB_IMAGE:=([^}]+)\}\"", bootstrap_env_text, re.M
+    )
+    assert built_web is not None, "bootstrap.env must assign the web image tag"
+    assert config["web"]["image"] == built_web.group(1)
+    rendered = _compose()["services"]["web"]["image"]
+    assert rendered == config["web"]["image"]
+    assert rendered == built_web.group(1)
+    ensure = BOOTSTRAP.read_text(encoding="utf-8").split("ensure_web_image() {", 1)[1]
+    ensure = ensure.split("\n}\n", 1)[0]
+    assert '"$APACHE_MARIADB_WEB_IMAGE"' in ensure
     assert config["web"]["port"] == 8080
     assert config["php"]["image"] == "apache-mariadb-php:v1"
     assert config["web"]["hostdir"] == {"html": ""}
@@ -507,6 +528,13 @@ def test_web_dockerfile_builds_mod_forwarded_ssl_in_both_stages_from_the_pin():
         assert needle in text, needle
     # The build stage must COPY the source before the RUN that reads it.
     assert text.index("COPY web/mod_forwarded_ssl.c") < text.index("apxs -c mod_forwarded_ssl.c")
+    # Derived form: the path the rendered httpd.conf LoadModule's must be the
+    # path the runtime stage copies the built .so to.
+    load = re.search(
+        r"^\s*LoadModule forwarded_ssl_module\s+(\S+)\s*$", _render_apache(), re.M
+    )
+    assert load is not None, "httpd.conf must load mod_forwarded_ssl"
+    assert f" /out/mod_forwarded_ssl.so {load.group(1)}" in text, load.group(1)
     module = WEB_MODULE.read_text(encoding="utf-8")
     for needle in (
         "ap_hook_post_read_request",
