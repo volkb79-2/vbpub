@@ -977,6 +977,7 @@ def test_content_csp_css_url_classification_matches_shared_contract(tmp_path):
     )
     directives = _csp_directives(content_csp.policy_from(content_csp.scan(root)))
     assert "https://styles.example.test" in directives["style-src"]
+    assert "https://styles.example.test" not in directives.get("img-src", [])
     assert "https://fonts.example.test" in directives["font-src"]
     for origin in (
         "https://mediaurl.example.test",
