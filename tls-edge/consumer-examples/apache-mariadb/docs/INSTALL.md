@@ -153,7 +153,7 @@ webroot: `PATH` must live strictly inside this CIU root (for example under the i
 directory beside `bootstrap.sh`; the root itself and outside paths are refused, because the host
 Docker daemon resolves the bind source on the host filesystem). The import **replaces** the
 webroot content, strips a single common top-level directory from a zip, refuses
-symlinks/absolute/`..`/backslash/duplicate/special-file/conflicting zip members, normalises modes
+symlinks (in a zip or anywhere in a folder import)/absolute/`..`/`.`/empty-component/backslash/duplicate/special-file/conflicting zip members, normalises modes
 to `0644` files and `0755` directories, records `run/import.env`, and makes the configure job skip
 the demo page (the demo table is still seeded). The top-level `uploads/` directory itself is
 preserved in place (its inode, group and `0775` write bit for php) while existing files inside

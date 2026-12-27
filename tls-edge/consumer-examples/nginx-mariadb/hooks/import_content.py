@@ -3,8 +3,10 @@
 Stages an operator content folder or a ``.zip`` into the stack's webroot
 (``vol-web-html``), replacing the previous content. The import path must live
 inside the CIU root (for example the ignored ``imports/`` directory beside the
-project). Zip members are validated (no absolute paths, no ``..``, no symlinks
-or special files), a single shared top-level directory is stripped, and staged
+project). Zip members are validated (no absolute paths, no ``..``/``.``/empty
+path components, no symlinks or special files); a symlink inside a folder
+import is refused as well (matching apache-mariadb), a single shared top-level
+directory is stripped, and staged
 entries are normalised to ``0644`` files / ``0755`` directories so nginx (uid
 101) and php (uid 82) can read them. The top-level ``uploads/`` directory is
 the exception: a pre-existing one is preserved in place with its group and at
@@ -173,23 +175,10 @@ def _copy_folder_tree(
             target_path = destination / entry.name
             child_rel = f"{rel}/{entry.name}" if rel else entry.name
             if entry.is_symlink():
-                target = source_path.resolve()
-                if not _within(target, import_root):
-                    raise ValueError(
-                        f"refusing symlink escaping the import: {child_rel}"
-                    )
-                if not target.exists():
-                    raise ValueError(f"refusing broken symlink in the import: {child_rel}")
-                if target.is_dir():
-                    target_path.mkdir(parents=True, exist_ok=True)
-                    files += _copy_folder_tree(target, target_path, import_root, child_rel, stack)
-                elif target.is_file():
-                    target_path.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(target, target_path)
-                    files += 1
-                else:
-                    raise ValueError(f"refusing special file in the import: {child_rel}")
-            elif entry.is_dir(follow_symlinks=False):
+                # Folder symlinks are refused anywhere in the import (in-tree,
+                # escaping or broken), matching apache-mariadb's importer.
+                raise ValueError(f"refusing symlink in a folder import: {child_rel}")
+            if entry.is_dir(follow_symlinks=False):
                 target_path.mkdir(parents=True, exist_ok=True)
                 files += _copy_folder_tree(source_path, target_path, import_root, child_rel, stack)
             elif entry.is_file(follow_symlinks=False):

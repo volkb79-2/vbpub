@@ -15,20 +15,28 @@ resources are classified: a ``src`` assignment on an element created with
 ``<script src=...>`` / ``<iframe ... src=...>`` tag string (with ``'``, ``"``
 or backtick template-literal quoting), is ``script-src`` / ``frame-src``.
 Only JavaScript ``<script>`` blocks (no type, ``module``, or a
-``javascript``/``ecmascript`` MIME type) are scanned as code. A plain URL
-literal in script code (inline or external) gets no directive by default; it
-is classified only by ``ws://``/``wss://``, runtime-injection or
-import/connection context, a ``createClient(...)`` first-argument call, or an
-asset extension (``.js``/``.mjs``, ``.css``, image, font, media). A
+``javascript``/``ecmascript`` MIME type) are scanned as code; non-JavaScript
+``<script type>`` data blocks are data and contribute neither
+``'unsafe-inline'`` nor origins. A plain URL literal in script code (inline or
+external) gets no directive by default; it is classified only by
+``ws://``/``wss://``, runtime-injection or import/API-call adjacency
+(``fetch(...)``, ``axios(...)``, ``.open(method, url)``,
+``createClient(...)`` and the other API call patterns), or an asset extension
+(``.js``/``.mjs``, ``.css``, image, font, media). A
 protocol-relative ``//host/...`` literal follows the same rule with an
-``https`` origin. A ``javascript:`` link on ``<a>``/``<area>`` counts as
-inline script; SVG ``<image href>`` is ``img-src``; ``<source src>`` is
+``https`` origin. CSS ``@import`` is ``style-src``, ``@font-face`` and
+font-file URLs are ``font-src``, and any other CSS ``url(...)`` is ``img-src``.
+``'unsafe-inline'`` is added to ``script-src`` for a non-empty inline JS
+``<script>`` block without ``src`` (a ``<script src>`` block's fallback body
+adds none), an inline ``on*=`` attribute, or a ``javascript:`` link on
+``<a>``/``<area>``; SVG ``<image href>`` is ``img-src``; ``<source src>`` is
 ``img-src`` when it is an image (extension or ``type=image/...``) else
 ``media-src``. ``.php`` text is additionally scanned for raw asset tags and for
-fetch/axios/WebSocket/ajax/cURL/``createClient(...)`` URL literals, so a tag or
-API call emitted from PHP code still contributes its origin. ``data:image/...``
-adds ``data:`` to ``img-src`` and ``data:font/...`` adds ``data:`` to
-``font-src``.
+fetch/axios/WebSocket/ajax/cURL/``createClient(...)`` URL literals and inline
+JS script bodies (outside non-JavaScript data spans), so a tag, API call or
+inline script emitted from PHP code still contributes its origin or
+``'unsafe-inline'``. ``data:image/...`` adds ``data:`` to ``img-src`` and
+``data:font/...`` adds ``data:`` to ``font-src``.
 
 Stdlib only, pure Python. Importable API:
 
@@ -84,8 +92,8 @@ _DATA_FONT_RE = re.compile(
     r"data:(?:font/|application/(?:x-)?font|application/vnd\.ms-fontobject)", re.IGNORECASE
 )
 _RAW_TAG_RE = re.compile(
-    r"<\s*(?P<tag>script|img|link|iframe|frame|source|video|audio|track|image|input|object|meta)\b"
-    r"(?P<attrs>[^<>]*?)(?P<slash>/?)>",
+    r"<\s*(?P<tag>[A-Za-z][A-Za-z0-9:-]*)\b"
+    r"(?P<attrs>(?:\"[^\"]*\"|'[^']*'|[^>\"'])*)>",
     re.IGNORECASE | re.DOTALL,
 )
 _RAW_ATTR_RE = re.compile(
@@ -132,6 +140,12 @@ _CSS_IMPORT_RE = re.compile(
     re.IGNORECASE,
 )
 _FONT_FACE_RE = re.compile(r"@font-face\s*\{[^}]*\}", re.IGNORECASE)
+_SCRIPT_BLOCK_RE = re.compile(
+    r"<script\b([^>]*)>(.*?)(?:</script\s*>|\Z)", re.IGNORECASE | re.DOTALL
+)
+_STYLE_BLOCK_RE = re.compile(
+    r"<style\b[^>]*>(.*?)(?:</style\s*>|\Z)", re.IGNORECASE | re.DOTALL
+)
 _HOST_RE = re.compile(r"^[a-z0-9*._-]+$")
 _FORBIDDEN_POLICY_SUBSTRINGS = (
     ('"', 'a double quote'),
@@ -266,6 +280,11 @@ def _record_data_image(findings: dict, raw: str, rel: str) -> bool:
 
 
 def _classify_by_extension(url: str) -> str:
+    """Classify a URL literal by its asset extension, else none.
+
+    The ``connect-src`` return is a sentinel for "no asset extension": callers
+    skip a bare literal rather than treating it as a connection.
+    """
     path = urlsplit(url).path.lower()
     if path.endswith(_FONT_EXT):
         return "font-src"
@@ -334,6 +353,7 @@ class _MarkupScanner(html.parser.HTMLParser):
         self._style_buf: list[str] = []
         self._in_script = False
         self._script_is_js = False
+        self._script_has_src = False
         self._in_style = False
 
     def _url(self, directive: str, raw: str) -> None:
@@ -446,7 +466,12 @@ class _MarkupScanner(html.parser.HTMLParser):
         if tag == "script":
             self._in_script = True
             self._script_is_js = _is_js_script_type(cleaned.get("type", ""))
+            self._script_has_src = "src" in cleaned
             self._script_buf = []
+            if not self._script_is_js:
+                # A non-JavaScript <script type> data block contributes neither
+                # 'unsafe-inline' nor origins, including its opening tag attrs.
+                return
         elif tag == "style":
             self._in_style = True
             self._style_buf = []
@@ -457,10 +482,12 @@ class _MarkupScanner(html.parser.HTMLParser):
         if tag == "script" and self._in_script:
             content = "".join(self._script_buf)
             if self._script_is_js and content.strip():
-                _record(self.findings, "script-src", "'unsafe-inline'", self.rel)
+                if not self._script_has_src:
+                    _record(self.findings, "script-src", "'unsafe-inline'", self.rel)
                 _scan_js(content, self.rel, self.findings, self.own_hosts)
             self._in_script = False
             self._script_is_js = False
+            self._script_has_src = False
             self._script_buf = []
         elif tag == "style" and self._in_style:
             content = "".join(self._style_buf)
@@ -477,32 +504,123 @@ class _MarkupScanner(html.parser.HTMLParser):
             self._style_buf.append(data)
 
 
-def _scan_raw_php_tags(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
-    """Scan asset tags in PHP text that the HTML parser swallowed.
+def _parse_raw_attrs(raw: str) -> dict[str, str]:
+    attrs: dict[str, str] = {}
+    for attr in _RAW_ATTR_RE.finditer(raw):
+        name = attr.group(1).lower()
+        value = attr.group(2)
+        if value is None:
+            value = attr.group(3)
+        if value is None:
+            value = attr.group(4) or ""
+        attrs[name] = value
+    return attrs
 
-    A PHP ``echo '<script src=...>'`` tag can be hidden inside ``<?php ... ?>``
-    where HTMLParser treats it as part of a declaration; raw tag extraction
-    ensures PHP-emitted asset tags still contribute their origins.
+
+def _script_blocks(text: str) -> list[tuple[int, int, int, bool, dict[str, str], str]]:
+    """Return ``(block_start, body_start, block_end, is_js, attrs, body)``."""
+    blocks = []
+    for match in _SCRIPT_BLOCK_RE.finditer(text):
+        attrs = _parse_raw_attrs(match.group(1))
+        is_js = _is_js_script_type(attrs.get("type", ""))
+        blocks.append(
+            (match.start(), match.start(2), match.end(), is_js, attrs, match.group(2))
+        )
+    return blocks
+
+
+def _in_spans(pos: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start <= pos < end for start, end in spans)
+
+
+def _non_js_script_spans(text: str) -> list[tuple[int, int]]:
+    return [
+        (block_start, block_end)
+        for block_start, _body_start, block_end, is_js, _attrs, _body in _script_blocks(text)
+        if not is_js
+    ]
+
+
+def _raw_tag_exclude_spans(text: str) -> list[tuple[int, int]]:
+    spans = []
+    for block_start, body_start, block_end, is_js, _attrs, _body in _script_blocks(text):
+        if is_js:
+            spans.append((body_start, block_end))
+        else:
+            spans.append((block_start, block_end))
+    return spans
+
+
+def _scan_raw_php_tags(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
+    """Scan every markup start tag in PHP text with raw extraction.
+
+    PHP ``echo '<tag ...>'`` markup can be hidden inside ``<?php ... ?>``
+    where HTMLParser treats ``<?`` as a processing instruction ending at the
+    first ``>`` and swallows the emitted opener. Raw tag extraction over the
+    PHP file keeps asset tags, ``embed``/``a``/``area`` and ``on*``/``style``
+    attributes visible to PHP-emitted markup too. Tags inside a non-JavaScript
+    ``<script type>`` data block or a JavaScript script body are not markup
+    and are skipped.
     """
+    exclude = _raw_tag_exclude_spans(text)
     helper = _MarkupScanner(rel, findings, own_hosts)
     for match in _RAW_TAG_RE.finditer(text):
-        attrs: dict[str, str] = {}
-        for attr in _RAW_ATTR_RE.finditer(match.group("attrs")):
-            name = attr.group(1).lower()
-            value = attr.group(2)
-            if value is None:
-                value = attr.group(3)
-            if value is None:
-                value = attr.group(4) or ""
-            attrs[name] = value
+        if _in_spans(match.start(), exclude):
+            continue
+        attrs = _parse_raw_attrs(match.group("attrs"))
         helper._handle_attrs(match.group("tag").lower(), attrs)
 
 
 def _scan_php_api_urls(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
-    """Classify fetch/axios/WebSocket/ajax/cURL/createClient URLs in PHP code."""
+    """Classify fetch/axios/WebSocket/ajax/cURL/createClient URLs in PHP code.
+
+    Non-JavaScript ``<script type>`` data spans are excluded: they are data,
+    not code.
+    """
+    non_js_spans = _non_js_script_spans(text)
     for entry in _PHP_API_PATTERNS:
         for match in entry.finditer(text):
+            if _in_spans(match.start(), non_js_spans):
+                continue
             _record_origin(findings, "connect-src", match.group(1), rel, own_hosts)
+
+
+def _scan_php_scripts(
+    text: str, rel: str, findings: dict, own_hosts: set[str]
+) -> None:
+    """Scan JavaScript ``<script>`` blocks in PHP text as script code.
+
+    Non-JavaScript ``<script type>`` data blocks contribute nothing. A JS
+    block without ``src`` and with a non-empty body adds ``'unsafe-inline'``;
+    its body literals are classified by :func:`_scan_js` (and a ``<style>``
+    block inside the body is not markup).
+    """
+    for _start, _body_start, _end, is_js, attrs, body in _script_blocks(text):
+        if not is_js or not body.strip():
+            continue
+        if "src" not in attrs:
+            _record(findings, "script-src", "'unsafe-inline'", rel)
+        _scan_js(body, rel, findings, own_hosts)
+
+
+def _scan_php_style_blocks(
+    text: str, rel: str, findings: dict, own_hosts: set[str]
+) -> None:
+    """Detect inline ``<style>`` blocks emitted from PHP code.
+
+    Mirrors apache's raw markup-tag scanning for tags emitted by PHP: the HTML
+    parser can swallow a ``<style>`` inside ``<?php ... ?>``, so raw extraction
+    records its ``'unsafe-inline'`` flag and CSS origins. Matches inside a
+    non-JavaScript ``<script type>`` data block or a script body are excluded.
+    """
+    exclude = _raw_tag_exclude_spans(text)
+    for match in _STYLE_BLOCK_RE.finditer(text):
+        if _in_spans(match.start(), exclude):
+            continue
+        body = match.group(1)
+        if body.strip():
+            _record(findings, "style-src", "'unsafe-inline'", rel)
+            _scan_css(body, rel, findings, own_hosts)
 
 
 def _trim_url(url: str) -> str:
@@ -523,6 +641,10 @@ def _is_js_script_type(raw_type: str) -> bool:
 
 
 def _scan_js(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
+    # Real API call sites: the URL literal is immediately the call argument.
+    for entry in _PHP_API_PATTERNS:
+        for api_match in entry.finditer(text):
+            _record_origin(findings, "connect-src", api_match.group(1), rel, own_hosts)
     for match in _SCHEME_URL_RE.finditer(text):
         url = _trim_url(match.group(0))
         before = text[max(0, match.start() - 140):match.start()].lower()
@@ -535,14 +657,16 @@ def _scan_js(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
             directive = "script-src"
         elif re.search(r"import\s*\(\s*['\"`]?$", before):
             directive = "script-src"
+        elif re.search(r"createclient\s*\(\s*['\"`]?$", before):
+            directive = "connect-src"
         elif re.search(
             r"(?:fetch|xmlhttprequest|\.open\s*\(|websocket|eventsource|"
             r"sendbeacon|axios|\.ajax)\s*[\(\.]?",
             before[-80:],
         ):
-            directive = "connect-src"
-        elif re.search(r"createclient\s*\(\s*['\"`]?$", before):
-            directive = "connect-src"
+            # A bare URL literal after an API-name mention gets no directive;
+            # real call sites were already recorded by the API patterns above.
+            continue
         else:
             directive = _classify_by_extension(url)
             if directive == "connect-src":
@@ -581,12 +705,10 @@ def _scan_css(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
             host = host.split(":", 1)[0]
         if _own_host(host, own_hosts):
             continue
-        if in_spans(match.start(), font_spans):
+        if in_spans(match.start(), font_spans) or urlsplit(raw).path.lower().endswith(_FONT_EXT):
             directive = "font-src"
         else:
-            directive = _classify_by_extension(raw)
-            if directive == "connect-src":
-                directive = "img-src"
+            directive = "img-src"
         _record(findings, directive, origin, rel)
 
 
@@ -655,16 +777,23 @@ def scan(root: os.PathLike[str] | str, own_hosts: object = None) -> dict:
                     _record(findings, "img-src", "data:", rel)
                 if _DATA_FONT_RE.search(text):
                     _record(findings, "font-src", "data:", rel)
-            if suffix in (".html", ".htm", ".php", ".svg"):
+            if suffix == ".php":
+                # HTMLParser's PI tokenization (``<?php ... >`` ending at the
+                # first ``>``) swallows PHP-emitted tag openers and mis-reads
+                # script-block data as markup. PHP files use raw extraction
+                # for markup, style and script blocks instead, matching the
+                # shared contract in apache-mariadb.
+                _scan_raw_php_tags(text, rel, findings, own)
+                _scan_php_style_blocks(text, rel, findings, own)
+                _scan_php_scripts(text, rel, findings, own)
+                _scan_php_api_urls(text, rel, findings, own)
+            elif suffix in (".html", ".htm", ".svg"):
                 parser = _MarkupScanner(rel, findings, own)
                 try:
                     parser.feed(text)
                     parser.close()
                 except Exception:  # malformed markup: keep what was parsed
                     pass
-                if suffix == ".php":
-                    _scan_raw_php_tags(text, rel, findings, own)
-                    _scan_php_api_urls(text, rel, findings, own)
             elif suffix == ".css":
                 _scan_css(text, rel, findings, own)
             elif suffix in (".js", ".mjs"):

@@ -185,8 +185,8 @@ cp -r /path/to/your-site imports/site
 refused, and a relative path resolves against the CIU root. The import may be a
 folder or a `.zip`. Zip members must be relative, `..`-free, regular files or
 directories (no symlinks, special files, duplicates or conflicting
-file/directory members); escaping symlinks in a folder are refused; an empty
-import is refused. Staged entries are normalised to `0644` files and `0755`
+file/directory members); any symlink in a folder import (in-tree, escaping or
+broken) is refused; an empty import is refused. Staged entries are normalised to `0644` files and `0755`
 directories so nginx (uid 101) and php (uid 82) can read them. The top-level
 `uploads/` directory is the exception: a pre-existing `vol-web-html/uploads/`
 directory is kept in place (its inode, group and `0775` write bit for php) while
@@ -218,15 +218,25 @@ assignments and `<script src>`/`<iframe src>` tag strings are
 `script-src`/`frame-src`). `<script>` bodies are scanned as JavaScript only
 when the type is absent/empty, `module`, or a MIME type ending in
 `javascript`/`ecmascript`; data blocks such as `application/ld+json` or
-`text/template` contribute no directive. A plain URL literal in script code
-gets no directive by default: it is classified only by `ws://`/`wss://`,
-runtime-injection context, fetch/XHR/WebSocket/EventSource/sendBeacon/axios/
-ajax or `createClient(...)`/`import()`/`importScripts()` context, or an asset
-extension (`.js`/`.mjs`, `.css`, image, font or media); a protocol-relative
-`//host/...` literal follows the same rule. SVG `<image href>` is `img-src`, a
-`<source src>` is `img-src` when image by extension or `type=image/...` else
-`media-src`, a `javascript:` link on `<a>`/`<area>` counts as inline script, and
-`.php` markup is also scanned for raw asset tags emitted from PHP code. These
+`text/template` contribute neither `'unsafe-inline'` nor origins and are
+excluded from raw tag/`<style>`-block/API scans of PHP files too; a `<style>`
+block inside a JS script body is scanned as script code (a `.css` literal adds
+the `style-src` origin without `'unsafe-inline'`). A non-empty inline JS
+`<script>` without `src` adds `'unsafe-inline'` (a
+`<script src="...">fallback</script>` body does not). CSS `@import` is
+`style-src`, `@font-face`/font-file URLs are `font-src`, and every other CSS
+`url(...)` is `img-src` regardless of extension. A plain URL literal in script
+code gets no directive by default: it is classified only by `ws://`/`wss://`,
+runtime-injection context, import/API call adjacency (`fetch(`, `axios(`,
+`.open(method, url)`, `createClient(...)`, `import()`, `importScripts()`), or an
+asset extension (`.js`/`.mjs`, `.css`, image, font or media); a bare literal
+after merely naming `XMLHttpRequest`/`axios` etc. gets no directive, and a
+protocol-relative `//host/...` literal follows the same rule. SVG `<image
+href>` is `img-src`, a `<source src>` is `img-src` when image by extension or
+`type=image/...` else `media-src`, a `javascript:` link on `<a>`/`<area>`
+counts as inline script, and `.php` markup is also scanned for raw asset tags,
+API calls, inline JS `<script>` bodies and `<style>` blocks emitted from PHP
+code (the latter two add `'unsafe-inline'`). These
 are the same classification rules as `apache-mariadb` (the shared contract in
 `docs/SECURITY.md`). Plain-text content (`.json`, and `.txt`/`.xml` without an
 actual `<script>`, `<link>` or `<img>` tag) contributes no origins, so license

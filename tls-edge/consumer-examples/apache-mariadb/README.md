@@ -182,9 +182,10 @@ cp -r /path/to/httpdocs imports/httpdocs
   .txt`, 2 MiB cap, skipping binaries, `.git` and dot-directories other than
   `.well-known`) and classes external origins by context: `<script src>` →
   `script-src`; `<link rel=stylesheet>`, `@import` and preload `as=style` →
-  `style-src`; `<img src/srcset>`, CSS image `url()`, `<link rel=icon>`,
+  `style-src`; `<img src/srcset>`, CSS `url()` outside `@font-face`
+  (including a `style=` attribute), `<link rel=icon>`,
   `og:image`, video poster and SVG `<image href/xlink:href>` → `img-src`;
-  `@font-face`/font URLs and preload `as=font` → `font-src`;
+  `@font-face`/font-file URLs and preload `as=font` → `font-src`;
   `<iframe>/<embed>/<frame>/<object>` → `frame-src`; `<video>/<audio>/<track src>` and
   a non-image `<source src>` → `media-src`; `ws://`/`wss://` and
   fetch/XHR/WebSocket/EventSource/sendBeacon/axios/ajax/`createClient(...)` (any
@@ -199,10 +200,24 @@ cp -r /path/to/httpdocs imports/httpdocs
   including a protocol-relative `//host/...` URL) is classified only by its
   asset extension (`.js`/`.mjs` → `script-src`, `.css` → `style-src`, image →
   `img-src`, font → `font-src`, media → `media-src`); a bare URL with no asset
-  extension gets no directive. `<script type>` blocks that are not JavaScript
-  (no/empty type, `module`, or a MIME type ending in `javascript`/`ecmascript`)
-  are data blocks and contribute neither `'unsafe-inline'` nor origins. A
-  `javascript:` link on `<a>`/`<area>` counts as inline script. Each `<link>`
+  extension gets no directive, and a bare literal after merely naming
+  `XMLHttpRequest`/`axios` etc. gets no directive either (a real call site such
+  as `fetch(...)`/`axios(...)`/`.open(method, url)` is `connect-src` by the
+  API-call patterns). Non-JavaScript `<script type>` blocks (for example
+  `application/ld+json`, `application/json`, `text/template`; executable JS is
+  absent/empty type, `module`, or a MIME type ending in
+  `javascript`/`ecmascript`) are data blocks and contribute neither
+  `'unsafe-inline'` nor origins; their bodies are never raw-scanned for tags,
+  `<style>` blocks or API calls. A `<style>` block inside a JS script body is
+  not markup either: its URL literals follow the script-code asset-extension
+  rule (a `.css` literal adds the `style-src` origin without
+  `'unsafe-inline'`). A non-empty
+  inline JS `<script>` without `src` sets `'unsafe-inline'` (a `<script
+  src="...">fallback</script>` body does not). A `javascript:` link on
+  `<a>`/`<area>` counts as inline script. PHP files also raw-scan tags/API
+  calls/inline JS script bodies/`<style>` blocks emitted from PHP code
+  (outside non-JavaScript data blocks); a PHP-emitted inline JS script or
+  `<style>` block adds `'unsafe-inline'`. Each `<link>`
   uses `as=` only when `rel` includes `preload` (or `modulepreload` for
   scripts). PHP files are scanned for raw asset tags too, so a tag emitted
   from PHP code still contributes its origin. Plain text is not swept: `.json`
@@ -212,8 +227,9 @@ cp -r /path/to/httpdocs imports/httpdocs
   `'unsafe-inline'` appears in `script-src` only when a non-empty inline
   `<script>` block without `src`, an `on*=` handler or a `javascript:` link
   exists, and in `style-src` only when `<style>` blocks or `style=` attributes
-  exist. Origins are deduplicated, sorted, concrete (`scheme://host[:port]`; a
-  leading `*.` only when the source text itself used a wildcard), and never
+  outside script blocks exist. Origins are deduplicated, sorted, concrete
+  (`scheme://host[:port]`; a leading `*.` only when the source text itself used
+  a wildcard), and never
   invented. Every configured domain and each `--own-host` is excluded
   (`'self'` already covers the site's own hosts).
 - The emitted policy always starts with `default-src 'self'` and always ends

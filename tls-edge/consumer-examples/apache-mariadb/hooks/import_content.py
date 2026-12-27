@@ -16,10 +16,10 @@ Safety rules:
   the webroot and must be outside the source tree, so a source that is an
   ancestor of the staging parent is refused. A symlink source, or any symlink
   inside a folder import, is refused. Symlinks in a zip are refused. Zip
-  members that are absolute, carry ``..`` traversal components, use a
-  backslash, duplicate another member (including after a shared top-level
-  directory is stripped), conflict as a file and a directory, or carry a
-  special file type (not regular file or directory) are refused.
+  members that are absolute, carry ``..`` traversal, ``.`` or empty path
+  components, use a backslash, duplicate another member (including after a
+  shared top-level directory is stripped), conflict as a file and a directory,
+  or carry a special file type (not regular file or directory) are refused.
 * A zip (or folder) whose every member shares one single top-level directory
   has that directory stripped, so a typical exported archive lands its files
   directly in the webroot. An empty folder/zip is refused.
@@ -173,12 +173,13 @@ def _safe_zip_name(raw: str) -> PurePosixPath:
         raise ValueError(f"refusing absolute zip member path: {raw!r}")
     if len(raw) >= 2 and raw[1] == ":":
         raise ValueError(f"refusing drive-qualified zip member path: {raw!r}")
-    pure = PurePosixPath(raw)
-    if pure.is_absolute() or any(part == ".." for part in pure.parts):
-        raise ValueError(f"refusing traversing zip member path: {raw!r}")
-    if not pure.parts:
+    stripped = raw.rstrip("/")
+    if not stripped:
         raise ValueError(f"refusing empty zip member path: {raw!r}")
-    return pure
+    parts = stripped.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"refusing unsafe zip member path: {raw!r}")
+    return PurePosixPath(*parts)
 
 
 def _stage_zip(source: Path, staging: Path) -> int:
