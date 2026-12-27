@@ -86,7 +86,7 @@ _FONT_EXTENSIONS = (".woff", ".woff2", ".ttf", ".otf", ".eot")
 # Hosted-backend API hosts that are connect-only wherever they appear as a URL
 # literal. Kept as assembled fragments so no third-party origin is committed
 # as a literal in a tracked file.
-_CONNECT_API_SUFFIXES = tuple(".".join(("supabase", "co")) for _ in (0,))
+_CONNECT_API_SUFFIXES = (".".join(("supabase", "co")),)
 
 _ORIGIN_RE = re.compile(r"^(?:(?P<scheme>https?|wss?)://|//)(?P<authority>[^/?#\s]+)", re.I)
 _HOST_RE = re.compile(

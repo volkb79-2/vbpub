@@ -120,7 +120,8 @@ readable by the Apache worker (uid 82) and by php (uid 82): use `0644` files
 and `0755` directories (the `configure` step seeds its own files `0644`). A
 restrictive umask (`0600`) or `0640 root:994` leaves Apache unable to read them.
 See [docs/SECURITY.md](docs/SECURITY.md) for the consequences. `configure
---import PATH` stages content in place and normalises modes to `0644`/`0755`.
+--import PATH` stages content in place and normalises modes to `0644`/`0755`;
+see the next section for the import flow and the derived CSP.
 
 ## Generic content import: `configure --import PATH` and the derived CSP
 

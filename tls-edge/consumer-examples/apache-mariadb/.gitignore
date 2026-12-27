@@ -18,3 +18,7 @@ ciu.worktree-instance.json
 
 # CIU hostdir: the operator-owned webroot (vol-web-html).
 vol-*/
+
+# Operator content staged for `bootstrap.sh configure --import` (folders/zips).
+# Not shipped, never committed; the import path must live inside this root.
+imports/
