@@ -84,12 +84,17 @@ the path is collapsed to one (`https://old.example//x` -> `/x`).
 Context detection is cross-line: tags split over several lines, JSON keys whose
 value is on a following line, and backtick template literals / `fetch()` calls
 spanning lines are read as a whole file. Tag scanning is quote-aware, so a `>`
-inside a quoted attribute value (`data-note="a > b"`) does not end the tag.
-`axios.<method>(...)` calls and nested template literals are treated like their
-plain forms, and a `+` inside a quoted fetch/axios argument is not mistaken for
-concatenation. When the context cannot be proven (for example an unclosed tag or
-an ambiguous unquoted `<`), the URL is reported as a manual check and left
-untouched rather than root-relativised.
+inside a quoted attribute value (`data-note="a > b"`) does not end the tag and a
+`<` inside a quoted value never starts a tag. Markup states are explicit: the
+`<!--` and `<![CDATA[` openers are consumed without entering attribute-quote
+state and without suppressing real tags (their interiors scan as text), other
+`<!...>`/`<?...>` declarations are skipped through `>`, and a closed `<script>`
+or `<style>` start tag treats its body as raw text until the matching closing
+tag. `axios.<method>(...)` calls and nested template literals are treated like
+their plain forms, and a `+` inside a quoted fetch/axios argument is not
+mistaken for concatenation. When the context cannot be proven (for example an
+unclosed tag or an ambiguous unquoted `<`), the URL is reported as a manual
+check and left untouched rather than root-relativised.
 
 ### Rule 1 — ordinary content references → root-relative
 
