@@ -17,6 +17,13 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   An opt-in `auto_update_timer` install question (default no) installs a weekly systemd timer
   (`nginx-mariadb-update.{service,timer}`) that runs the installer `update`; `docs/INSTALL.md`
   documents the installed layout, the timer and the ciu >= 7.31.1 floor.
+- An `apache-mariadb` consumer example: the Apache httpd sibling of `nginx-mariadb` — the official
+  pinned `httpd` image plus a tiny `mod_forwarded_ssl` module (compiled in `web/Dockerfile` from
+  the same base) so an operator `.htaccess` that tests `%{HTTPS}` works unchanged behind tls-edge,
+  with `AllowOverride All` as the ONE profile, PHP-FPM with the site extensions and a private
+  MariaDB. Same edge labels, own CIU root, offline bundle per interpreter and generated `get.py`
+  installer (`bin/apache-mariadb`, `/srv/apache-mariadb-instance`), docs and design record
+  (`docs/DESIGN.md`).
 <!-- cmru: pending release notes end -->
 
 <!-- cmru: release history -->

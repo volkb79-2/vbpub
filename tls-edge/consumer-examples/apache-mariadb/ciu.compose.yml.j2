@@ -1,0 +1,199 @@
+# Generic hardened Apache httpd + PHP-FPM + MariaDB stack. MariaDB is reachable
+# only on the stack's private (internal) network; only `web` joins the external
+# ingress network where the host-side tls-edge discovers its labels.
+#
+# CIU-249: ONLY the steady state (`normal`) publishes. `init` and `configure`
+# render the SAME stack with NO edge surface -- no label and no ingress network --
+# so the stack is never public while it is unseeded or half-seeded.
+{% set mode_name = ciu.mode.name if (ciu is defined and ciu.mode is defined) else 'normal' %}
+{% set publishing = mode_name == 'normal' %}
+# A configured domain set (`bootstrap.sh configure`/`up` exports
+# APACHE_MARIADB_PUBLIC_HOSTS into this render) REPLACES the stack's fallback
+# host rather than extending it. With no configured set only the fallback host
+# is published.
+{% set declared_hosts = apache_mariadb.public_hosts if apache_mariadb.public_hosts is defined else '' %}
+{% set declared = [] %}
+{% for entry in declared_hosts.replace(',', ' ').split() %}
+{% if entry and entry not in declared %}{% set _ = declared.append(entry) %}{% endif %}
+{% endfor %}
+# Traefik's `Host` takes EXACTLY ONE parameter, and a rule it cannot parse
+# DISCARDS THE WHOLE ROUTER. A multi-domain set OR-joins single-parameter
+# Hosts and a single domain stays exactly `Host(`x`)`.
+{% set hosts_all = declared if declared else [apache_mariadb.public_host] %}
+{% set terms = [] %}
+{% for host in hosts_all %}{% set _ = terms.append("Host(`" ~ host ~ "`)") %}{% endfor %}
+{% set host_rule = terms | join(" || ") %}
+services:
+  db:
+    image: {{ apache_mariadb.db.image }}
+    container_name: {{ apache_mariadb.container_prefix }}-db
+    hostname: {{ apache_mariadb.container_prefix }}-db
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /run/mysqld:size=16M,mode=0755
+      - /tmp:size=64M,mode=1777,noexec
+    environment:
+      MARIADB_DATABASE: {{ apache_mariadb.db_name }}
+      MARIADB_USER: {{ apache_mariadb.db_user }}
+      MARIADB_PASSWORD_FILE: /run/secrets/db_password
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/db_root_password
+    secrets:
+      - db_password
+      - db_root_password
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: {{ apache_mariadb.health.interval }}
+      timeout: {{ apache_mariadb.health.timeout }}
+      retries: {{ apache_mariadb.health.retries }}
+      start_period: {{ apache_mariadb.health.start_period }}
+    networks:
+      - private
+    mem_limit: {{ apache_mariadb.db.mem_limit }}
+    memswap_limit: {{ apache_mariadb.db.mem_swap_limit }}
+    cpus: {{ apache_mariadb.db.cpus }}
+    logging:
+      driver: json-file
+      options:
+        max-size: "{{ apache_mariadb.logging.max_size }}"
+        max-file: "{{ apache_mariadb.logging.max_file }}"
+
+  php:
+    image: {{ apache_mariadb.php.image }}
+    container_name: {{ apache_mariadb.container_prefix }}-php
+    hostname: {{ apache_mariadb.container_prefix }}-php
+    restart: unless-stopped
+    # The official php:fpm-alpine image ships its unprivileged `www-data` user
+    # (uid 82). Running the fpm master as root with `cap_drop: ALL` cannot
+    # setgid its pool children (`failed to setgid(82)`), and a root master
+    # whose workers are www-data could not read the 0440 root:DOCKER_GID
+    # secrets file. uid 82 in group DOCKER_GID can read it, and this stays
+    # independent of CONTAINER_UID (works for the root default and non-root).
+    user: "www-data:{{ auto_generated.docker_gid }}"
+    depends_on:
+      db:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=32M,mode=1777,noexec
+      - /run:size=8M,mode=0755
+      - /var/log:size=8M,mode=0755
+    environment:
+      DB_HOST: db
+      DB_PORT: "3306"
+      DB_NAME: {{ apache_mariadb.db_name }}
+      DB_USER: {{ apache_mariadb.db_user }}
+      DB_PASSWORD_FILE: /run/secrets/db_password
+    secrets:
+      - db_password
+    volumes:
+      - "{{ apache_mariadb.web.hostdir.html }}:/var/www/html:rw"
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 9000) ? 0 : 1);"]
+      interval: {{ apache_mariadb.health.interval }}
+      timeout: {{ apache_mariadb.health.timeout }}
+      retries: {{ apache_mariadb.health.retries }}
+      start_period: {{ apache_mariadb.health.start_period }}
+    networks:
+      - private
+      - egress
+    mem_limit: {{ apache_mariadb.php.mem_limit }}
+    memswap_limit: {{ apache_mariadb.php.mem_swap_limit }}
+    cpus: {{ apache_mariadb.php.cpus }}
+    logging:
+      driver: json-file
+      options:
+        max-size: "{{ apache_mariadb.logging.max_size }}"
+        max-file: "{{ apache_mariadb.logging.max_file }}"
+
+  web:
+    image: {{ apache_mariadb.web.image }}
+    container_name: {{ apache_mariadb.container_prefix }}-web
+    hostname: {{ apache_mariadb.container_prefix }}-web
+    restart: unless-stopped
+    # Always the image's own www-data (uid 82) in DOCKER_GID -- NO
+    # CONTAINER_UID branch and NO cap_add: httpd started as uid 82 binds only
+    # the unprivileged Listen 8080, needs no capability, and the rendered config
+    # files are mode 0444 for it (a root master dropping to www-data is not
+    # used).
+    user: "www-data:{{ auto_generated.docker_gid }}"
+    command: ["-f", "/etc/apache2/httpd.conf"]
+    depends_on:
+      php:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16M,mode=1777
+    volumes:
+      - "{{ apache_mariadb.web.hostdir.html }}:/var/www/html:ro"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:{{ apache_mariadb.web.port }}/healthz"]
+      interval: {{ apache_mariadb.health.interval }}
+      timeout: {{ apache_mariadb.health.timeout }}
+      retries: {{ apache_mariadb.health.retries }}
+      start_period: {{ apache_mariadb.health.start_period }}
+    networks:
+{% if publishing %}
+      - private
+      - ingress_public
+{% else %}
+      - private
+{% endif %}
+    mem_limit: {{ apache_mariadb.web.mem_limit }}
+    memswap_limit: {{ apache_mariadb.web.mem_swap_limit }}
+    cpus: {{ apache_mariadb.web.cpus }}
+{% if publishing %}
+# Router AND service names are derived from the per-instance identity
+# (`container_prefix`), never a literal: router/service names are global on the
+# edge host, and two instances sharing one name make traefik drop the router.
+#
+# There is deliberately NO `tls`/`certresolver` label here, and it must not be
+# added: the `websecure` entrypoint carries the certResolver default, and a
+# router-level `tls` block REPLACES that default, dropping the resolver.
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: "{{ apache_mariadb.ingress_network }}"
+      traefik.http.routers.{{ apache_mariadb.container_prefix }}-web.rule: "{{ host_rule }}"
+      traefik.http.routers.{{ apache_mariadb.container_prefix }}-web.entrypoints: "websecure"
+      traefik.http.services.{{ apache_mariadb.container_prefix }}-web.loadbalancer.server.port: "{{ apache_mariadb.web.port }}"
+{% endif %}
+    logging:
+      driver: json-file
+      options:
+        max-size: "{{ apache_mariadb.logging.max_size }}"
+        max-file: "{{ apache_mariadb.logging.max_file }}"
+
+volumes:
+  db_data:
+
+networks:
+  private:
+    driver: bridge
+    internal: true
+  # Always declared: a normal (non-internal) bridge so php can reach the
+  # external APIs the site uses. db stays on `private` only and web keeps its
+  # ingress_public membership; nothing is published to the host.
+  egress:
+    driver: bridge
+  ingress_public:
+    external: true
+    name: {{ apache_mariadb.ingress_network }}

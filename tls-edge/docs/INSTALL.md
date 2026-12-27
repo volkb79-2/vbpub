@@ -296,6 +296,15 @@ and installer (`tls-edge/consumer-examples/nginx-mariadb/get.py`, install root
 `/srv/nginx-mariadb-instance`), documented in
 [its INSTALL guide](../consumer-examples/nginx-mariadb/docs/INSTALL.md).
 
+`consumer-examples/apache-mariadb/` is the Apache httpd sibling stack: the official pinned httpd
+image plus the tiny `mod_forwarded_ssl` module so an operator `.htaccess` runs unchanged behind
+the edge (`AllowOverride All`, ONE profile), PHP-FPM and private MariaDB, its own CIU root; see
+[its README](../consumer-examples/apache-mariadb/README.md) and design record
+[DESIGN.md](../consumer-examples/apache-mariadb/docs/DESIGN.md). It also ships as its own offline
+bundle and installer (`tls-edge/consumer-examples/apache-mariadb/get.py`, install root
+`/srv/apache-mariadb-instance`), documented in
+[its INSTALL guide](../consumer-examples/apache-mariadb/docs/INSTALL.md).
+
 ## 6. Update
 
 `bin/tls-edge-installer` is a copy of the release's `get.py`, so `update` targets `/srv/tls-edge-instance` by

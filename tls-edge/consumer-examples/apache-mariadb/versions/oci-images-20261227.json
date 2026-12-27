@@ -1,0 +1,34 @@
+{
+  "generated_by": "cmru versions resolve",
+  "resolved_at": "2026-12-27T00:42:14Z",
+  "schema_version": 1,
+  "targets": {
+    "oci.httpd": {
+      "age_source": "oci-image-created-fallback",
+      "digest": "sha256:5f1037c652aeef1cba075073b478cccb3427c3926acf939f838f3eba33425b34",
+      "image": "docker.io/library/httpd",
+      "reason": null,
+      "released_at": "2026-12-16T15:43:02Z",
+      "tag": "2.4.72-alpine",
+      "version": "2.4.72"
+    },
+    "oci.mariadb": {
+      "age_source": "oci-image-created-fallback",
+      "digest": "sha256:4aaf88b3106382c8c18e49f0cec60267be618fc22f858c4503afb2a2555afed3",
+      "image": "docker.io/library/mariadb",
+      "reason": null,
+      "released_at": "2026-11-20T03:39:52Z",
+      "tag": "12.3.3",
+      "version": "12.3.3"
+    },
+    "oci.php-fpm": {
+      "age_source": "oci-image-created-fallback",
+      "digest": "sha256:5773ad51c021843cfb14c27c52b65ac090eb246ff49e46431379dee1b4cefe9c",
+      "image": "docker.io/library/php",
+      "reason": null,
+      "released_at": "2026-12-19T09:03:13Z",
+      "tag": "8.5.14-fpm-alpine",
+      "version": "8.5.14"
+    }
+  }
+}

@@ -1,0 +1,100 @@
+# Generic hardened Apache httpd + PHP-FPM + MariaDB stack. Site content and the
+# public domain set are supplied by the operator; no site identity is committed
+# here. ONE profile only: AllowOverride All makes the operator's `.htaccess` the
+# behaviour source (no strict/relax split).
+[apache_mariadb]
+name = "apache_mariadb"
+container_prefix = "{% if deploy is defined %}{{ deploy.project_name }}-{{ deploy.environment_tag }}{% else %}apache-mariadb{% endif %}"
+# Fallback host only: a configured domain set (APACHE_MARIADB_PUBLIC_HOSTS, exported
+# by `bootstrap.sh configure`/`up` from the checkout's ignored .ciu/ state) REPLACES
+# this host rather than extending it. Empty means "public_host only".
+public_host = "apache-mariadb.{{ env.PUBLIC_FQDN }}"
+public_hosts = "{{ env.get('APACHE_MARIADB_PUBLIC_HOSTS', '') }}"
+ingress_network = "ingress_public"
+db_name = "demo"
+db_user = "demo_app"
+
+# Image pins match versions/oci-images.json, written by
+# `cmru versions resolve --config cmru.orchestration.toml apache-mariadb`
+# (httpd and php take the newest stable release directly, age window 0 days;
+# mariadb keeps the 14-day window; tests/test_project.py asserts the match).
+[apache_mariadb.web]
+name = "web"
+image = "httpd:2.4.72-alpine@sha256:5f1037c652aeef1cba075073b478cccb3427c3926acf939f838f3eba33425b34"
+# Apache listens on an unprivileged port as the image's www-data (uid 82) with
+# no capabilities; the edge forwards to this port.
+port = 8080
+mem_limit = "128m"
+mem_swap_limit = "256m"
+cpus = "0.5"
+
+# The one webroot directory the operator can drop content into. CIU creates it
+# (mode 0775, owner CONTAINER_UID:DOCKER_GID) as vol-web-html beside this file and
+# exposes its absolute physical path as `apache_mariadb.web.hostdir.html`; web
+# always mounts it read-only at /var/www/html. PHP mounts it read-write (uploads);
+# the configure seed job mounts it read-write while it runs.
+[apache_mariadb.web.hostdir]
+html = ""
+
+[apache_mariadb.php]
+name = "php"
+# Built from php/Dockerfile (official php-fpm image + pdo_mysql/gd/exif/intl
+# and php/zz-site.ini). The tag is mutable on purpose: CIU-117 instance-scopes
+# built images on a linked worktree. Bump it whenever the Dockerfile changes:
+# ensure_php_image builds only when the tag is absent.
+image = "apache-mariadb-php:v1"
+mem_limit = "256m"
+mem_swap_limit = "512m"
+cpus = "1"
+
+[apache_mariadb.db]
+name = "db"
+image = "mariadb:12.3.3@sha256:4aaf88b3106382c8c18e49f0cec60267be618fc22f858c4503afb2a2555afed3"
+mem_limit = "512m"
+mem_swap_limit = "1g"
+cpus = "1"
+
+# The one-shot jobs of the `init`/`configure` modes run the mariadb image (POSIX
+# sh + the `mariadb` client), NOT the built php image: CIU-117 instance-scopes
+# project-built images in the BASE render only, so a mode overlay must never
+# name the built image.
+[apache_mariadb.job]
+name = "job"
+mem_limit = "256m"
+mem_swap_limit = "512m"
+cpus = "1"
+
+[apache_mariadb.secrets]
+# Generated once by CIU (GEN_LOCAL) into the gitignored .ciu/secrets store, mode 0440
+# owner CONTAINER_UID:DOCKER_GID. Both consumers use the *_FILE form, so the values
+# never enter a container environment or `docker inspect`.
+db_password = { directive = "GEN_LOCAL:apache_mariadb/db_password", mode = "0440" }
+db_root_password = { directive = "GEN_LOCAL:apache_mariadb/db_root_password", mode = "0440" }
+
+[apache_mariadb.health]
+interval = "20s"
+timeout = "10s"
+retries = 6
+start_period = "30s"
+
+[apache_mariadb.logging]
+max_size = "10m"
+max_file = "3"
+
+[apache_mariadb.hooks]
+pre_compose = ["hooks/validate_public_host.py"]
+
+# Rendered configfiles (S5.3a): both land in the ONE staging directory CIU
+# bind-mounts read-only over /etc/apache2. MODE MUST BE "0444": the rendered
+# files are owned by the run user and the web container runs as uid 82
+# (www-data), so the default 0440 would NOT be readable by the Apache worker.
+# This is a measured necessity (the probe read them as uid 994).
+[apache_mariadb.web.configfile.httpd]
+template = "templates/apache-site.conf.j2"
+target = "/etc/apache2/httpd.conf"
+mode = "0444"
+
+[apache_mariadb.web.configfile.healthz]
+template = "templates/healthz.txt.j2"
+target = "/etc/apache2/healthz.txt"
+mode = "0444"

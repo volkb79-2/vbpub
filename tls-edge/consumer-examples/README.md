@@ -21,6 +21,7 @@ Check any example offline before starting it: `docker compose --env-file ../.env
 | `pattern-e-media-udp` | HTTPS UI plus an application-published raw TCP/UDP media pair | HTTP router; media bypasses Traefik |
 | [Jitsi Meet deployment](https://github.com/volkb79-2/vbpub/tree/main/voice-screen-share/jitsi-server) | in-repository consumer | standard `websecure` host router; JVB media stays direct on UDP 10000 |
 | [`nginx-mariadb`](nginx-mariadb/README.md) | in-repository full stack (own CIU root): nginx + PHP-FPM + private MariaDB | pattern-a labels generated from a per-instance prefix; `configure` seeds the domain set |
+| [`apache-mariadb`](apache-mariadb/README.md) | in-repository full stack (own CIU root): Apache httpd (`mod_forwarded_ssl`, `.htaccess`-driven) + PHP-FPM + private MariaDB | pattern-a labels generated from a per-instance prefix; `configure` seeds the domain set |
 
 ## In-repository Jitsi deployment
 
@@ -106,3 +107,19 @@ secrets flow. It is also the second in-repository offline installer after `wp-ai
 `nginx-mariadb-v<ver>-py313|py314.tar.xz` bundle plus a generated `tls-edge/consumer-examples/
 nginx-mariadb/get.py` (`bin/nginx-mariadb` launcher; optional weekly `auto_update_timer`), with
 its own [docs/INSTALL.md](nginx-mariadb/docs/INSTALL.md).
+
+## apache-mariadb: the Apache httpd sibling stack
+
+[`apache-mariadb/`](apache-mariadb/README.md) is the sibling of `nginx-mariadb`: a generic hardened
+Apache httpd + PHP-FPM + private MariaDB stack as its own CIU root, driven by the same
+`./bootstrap.sh init`, `./bootstrap.sh configure --domain HOST [...]` and `./bootstrap.sh up`. It
+uses the official pinned `httpd` image plus a tiny `mod_forwarded_ssl` module compiled in its own
+`web/Dockerfile`, so the operator's Apache `.htaccess` runs unchanged behind the edge
+(`X-Forwarded-Proto: https` is honoured by `mod_rewrite`'s `%{HTTPS}`; `AllowOverride All` makes
+the `.htaccess` the behaviour source, ONE profile only — see its
+[docs/DESIGN.md](apache-mariadb/docs/DESIGN.md) for the design record and alternatives). It
+consumes the same pattern-a edge labels, keeps MariaDB internal-only, and is the third
+in-repository offline installer after `wp-aio` and `nginx-mariadb`:
+`apache-mariadb-v<ver>-py313|py314.tar.xz` plus a generated
+`tls-edge/consumer-examples/apache-mariadb/get.py` (`bin/apache-mariadb` launcher; optional weekly
+`auto_update_timer`), with its own [docs/INSTALL.md](apache-mariadb/docs/INSTALL.md).
