@@ -296,6 +296,7 @@ def test_the_declared_ciu_floor_names_the_mode_feature():
 def test_release_notes_are_version_agnostic(monkeypatch):
     """The published headline is install/verify only; version prose lives in CHANGES."""
     argv = CMRU["steps"]["push"]["commands"][0]["argv"]
+    assert argv[argv.index("--notes-env") + 1] == "APACHE_MARIADB_RELEASE_NOTES"
     notes = CMRU["env"][argv[argv.index("--notes-env") + 1]]
     assert _VERSION.search(notes) is None, notes
     assert "Breaking" not in notes
