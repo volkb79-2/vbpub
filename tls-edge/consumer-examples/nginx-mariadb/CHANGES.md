@@ -6,6 +6,19 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: release history -->
 
+## [0.3.0] - 2026-12-27
+<!-- cmru: generated -->
+<!-- cmru: source-end=2b8781c42e17da563b722b1ab3d178b3190bcf2b -->
+
+### Added
+- feat(scripts): add generic httpdocs-relink scanner/converter (DEC-034) (4d7b6cc53)
+
+### Changed
+- nginx-mariadb: tighten import path validation and webroot parent semantics (1639b9cc4)
+- nginx-mariadb: fix bootstrap import static witness test (4a70c0fd8)
+- nginx-mariadb: derive relax CSP from imported content and add configure --import (7d22d97f2)
+
+
 ## [0.2.0] - 2026-12-26
 <!-- cmru: generated -->
 <!-- cmru: source-end=7d19352da1005887d45d93b4672fe6eb231b0db8 -->
