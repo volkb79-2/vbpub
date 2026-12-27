@@ -6,6 +6,14 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: release history -->
 
+## [0.2.5] - 2026-12-27
+<!-- cmru: generated -->
+<!-- cmru: source-end=67870a6e0286cd76da75b3ba1f9aa08def792ef6 -->
+
+### Changed
+- DEC-033 r3 fix: quote-aware markup tokenizer, import symlink parity, CSP contract docs (ddc0017cf)
+
+
 ## [0.2.4] - 2026-12-27
 <!-- cmru: generated -->
 <!-- cmru: source-end=a875260a46af0a1c2599b34c2103bc8db31ff5bd -->
