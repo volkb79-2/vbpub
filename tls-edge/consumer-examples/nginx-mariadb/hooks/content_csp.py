@@ -6,6 +6,16 @@ scripts/styles/images/fonts/frames/connections/media and inline script/style
 usage. Nothing is guessed from a fixed list of third-party origins; an own
 host (the configured domain set) is covered by ``'self'`` and never repeated.
 
+Text-only content is not swept for URL literals: ``.txt``, ``.json`` and
+``.xml`` without an actual ``<script>``/``<link>``/``<img>`` tag contribute no
+CSP origins, so license text, ``robots.txt`` and sitemap ``<loc>`` URLs never
+enter the policy; ``.svg`` is parsed as markup. In script code, runtime-loaded
+resources are classified: a ``src`` assignment on an element created with
+``createElement('script')`` or ``createElement('iframe'/'frame')``, or a
+``<script src=...>`` / ``<iframe ... src=...>`` tag string, is
+``script-src`` / ``frame-src``; a plain URL literal is classified by
+extension.
+
 Stdlib only, pure Python. Importable API:
 
     scan(root, own_hosts=[]) -> findings
@@ -54,6 +64,26 @@ _FONT_EXT = (".woff2", ".woff", ".ttf", ".otf", ".eot")
 _IMAGE_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".bmp", ".avif")
 _MEDIA_EXT = (".mp4", ".webm", ".ogg", ".mp3", ".wav", ".m4a", ".m3u8", ".mov", ".oga")
 _SCHEME_URL_RE = re.compile(r"(?:https?|wss?)://[^\s\"'<>`\)\]\\]+", re.IGNORECASE)
+_ASSET_TAG_RE = re.compile(r"<\s*(?:script|link|img)\b", re.IGNORECASE)
+_CREATE_ELEMENT_RE = re.compile(
+    r"createElement\s*\(\s*['\"](?P<tag>script|iframe|frame)['\"]\s*\)", re.IGNORECASE
+)
+_TAG_SRC_PREFIX_RE = re.compile(
+    r"<\s*(?P<tag>script|iframe|frame|img)\b[^<>]*\bsrc\s*=\s*[\"']?\s*$", re.IGNORECASE
+)
+_TAG_DIRECTIVES = {
+    "script": "script-src",
+    "iframe": "frame-src",
+    "frame": "frame-src",
+    "img": "img-src",
+}
+_SRC_ASSIGN_RE = re.compile(
+    r"(?:(?P<obj>[A-Za-z_$][\w$]*)\s*\.\s*(?:src\s*=|setAttribute\s*\(\s*['\"]src['\"]\s*,)"
+    r"|(?P<direct>createElement\s*\(\s*['\"](?P<tag>script|iframe|frame)['\"]\s*\)\s*\."
+    r"\s*(?:src\s*=|setAttribute\s*\(\s*['\"]src['\"]\s*,))"
+    r"|(?P<objlit>\bsrc\s*:))",
+    re.IGNORECASE,
+)
 _CSS_URL_RE = re.compile(
     r"url\s*\(\s*(?P<q>[\"']?)(?P<url>[^\"')]+)(?P=q)\s*\)", re.IGNORECASE
 )
@@ -210,6 +240,50 @@ def _classify_by_extension(url: str) -> str:
     return "connect-src"
 
 
+def _element_tag_for_var(text: str, before_pos: int, obj: str) -> str | None:
+    pattern = re.compile(
+        r"\b" + re.escape(obj)
+        + r"\s*=\s*(?:[A-Za-z_$][\w$]*\s*\.\s*)*createElement\s*\(\s*"
+        + r"['\"](script|iframe|frame)['\"]\s*\)",
+        re.IGNORECASE,
+    )
+    start = max(0, before_pos - 1200)
+    last = None
+    for match in pattern.finditer(text, start, before_pos):
+        last = match
+    return last.group(1).lower() if last is not None else None
+
+
+def _runtime_url_directive(text: str, start: int) -> str | None:
+    prefix = text[max(0, start - 240):start]
+    tag_match = _TAG_SRC_PREFIX_RE.search(prefix)
+    if tag_match is not None:
+        return _TAG_DIRECTIVES.get(tag_match.group("tag").lower())
+    assign_match = None
+    for match in _SRC_ASSIGN_RE.finditer(prefix):
+        assign_match = match
+    if assign_match is None:
+        return None
+    if any(char in prefix[assign_match.end():] for char in ";{}"):
+        return None
+    direct_tag = assign_match.group("tag")
+    if direct_tag:
+        return _TAG_DIRECTIVES.get(direct_tag.lower())
+    if assign_match.group("objlit"):
+        window = text[max(0, start - 400):start]
+        creations = list(_CREATE_ELEMENT_RE.finditer(window))
+        if creations:
+            return _TAG_DIRECTIVES.get(creations[-1].group("tag").lower())
+        return None
+    obj = assign_match.group("obj")
+    if obj:
+        base = max(0, start - 240)
+        tag = _element_tag_for_var(text, base + assign_match.start(), obj)
+        if tag:
+            return _TAG_DIRECTIVES.get(tag)
+    return None
+
+
 class _MarkupScanner(html.parser.HTMLParser):
     def __init__(self, rel: str, findings: dict, own_hosts: set[str]) -> None:
         super().__init__(convert_charrefs=True)
@@ -361,11 +435,14 @@ def _scan_js(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
     for match in _SCHEME_URL_RE.finditer(text):
         url = _trim_url(match.group(0))
         before = text[max(0, match.start() - 140):match.start()].lower()
+        runtime = _runtime_url_directive(text, match.start())
         if url.lower().startswith(("ws://", "wss://")):
             directive = "connect-src"
-        elif re.search(r"importscript[s]?\s*\($", before):
+        elif runtime is not None:
+            directive = runtime
+        elif re.search(r"importscript[s]?\s*\(\s*['\"`]?$", before):
             directive = "script-src"
-        elif re.search(r"import\s*\($", before):
+        elif re.search(r"import\s*\(\s*['\"`]?$", before):
             directive = "script-src"
         elif re.search(
             r"(?:fetch|xmlhttprequest|\.open\s*\(|websocket|eventsource|"
@@ -415,16 +492,6 @@ def _scan_css(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
             if directive == "connect-src":
                 directive = "img-src"
         _record(findings, directive, origin, rel)
-
-
-def _scan_plain_text(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
-    for match in _SCHEME_URL_RE.finditer(text):
-        url = _trim_url(match.group(0))
-        if url.lower().startswith(("ws://", "wss://")):
-            directive = "connect-src"
-        else:
-            directive = _classify_by_extension(url)
-        _record_origin(findings, directive, url, rel, own_hosts)
 
 
 def _within(path: Path, root: Path) -> bool:
@@ -485,7 +552,7 @@ def scan(root: os.PathLike[str] | str, own_hosts: object = None) -> dict:
                 continue
             text = data.decode("utf-8", errors="ignore")
             findings["files_scanned"] += 1
-            if suffix in (".html", ".htm", ".php", ".svg", ".xml"):
+            if suffix in (".html", ".htm", ".php", ".svg"):
                 parser = _MarkupScanner(rel, findings, own)
                 try:
                     parser.feed(text)
@@ -496,8 +563,15 @@ def scan(root: os.PathLike[str] | str, own_hosts: object = None) -> dict:
                 _scan_css(text, rel, findings, own)
             elif suffix in (".js", ".mjs"):
                 _scan_js(text, rel, findings, own)
-            else:
-                _scan_plain_text(text, rel, findings, own)
+            elif suffix in (".xml", ".txt") and _ASSET_TAG_RE.search(text):
+                # Text-only by default; only an actual asset tag makes it markup.
+                parser = _MarkupScanner(rel, findings, own)
+                try:
+                    parser.feed(text)
+                    parser.close()
+                except Exception:  # malformed markup: keep what was parsed
+                    pass
+            # .json and tag-free .xml/.txt contribute no CSP origins.
     return findings
 
 

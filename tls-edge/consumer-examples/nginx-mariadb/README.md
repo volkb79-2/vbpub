@@ -201,8 +201,13 @@ content uses one), puts `'unsafe-inline'` in `script-src` only when inline
 scripts/event handlers are present, in `style-src` when inline styles are
 present, and ends with `form-action 'self'; frame-ancestors 'none'; base-uri
 'none'; object-src 'none'`. Own configured hosts are never listed (`'self'`
-covers them). An empty webroot records no `csp.env` and the relax template uses
-its generic default:
+covers them). Runtime-injected resources in script code are classified by
+context (`createElement('script')`/`createElement('iframe')` `src` assignments
+and `<script src>`/`<iframe src>` tag strings are `script-src`/`frame-src`);
+plain-text files (`.txt`, `.json`, and `.xml` without an actual `<script>`,
+`<link>` or `<img>` tag) contribute no origins, so license text and sitemap
+`<loc>` URLs never enter the policy. An empty webroot records no `csp.env` and
+the relax template uses its generic default:
 
 ```text
 default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;

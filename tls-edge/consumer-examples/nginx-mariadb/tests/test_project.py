@@ -737,6 +737,64 @@ def test_content_csp_refuses_bad_policy_and_bad_root(tmp_path, capsys):
     assert capsys.readouterr().err
 
 
+def test_content_csp_runtime_script_and_iframe_strings(tmp_path):
+    root = tmp_path / "runtime"
+    root.mkdir()
+    (root / "index.html").write_text(
+        """<!doctype html>
+<html><body>
+<script>
+  var s = document.createElement('script');
+  s.src = 'https://maps.example.test/maps/api/js?key=demo&libraries=places';
+  document.head.appendChild(s);
+  var w = document.createElement('script');
+  w.src = 'https://widgets.example.test/assets/script.js';
+  var frameMarkup = `<iframe src="https://frame.example.test/embed"></iframe>`;
+  var f = document.createElement('iframe');
+  f.src = 'https://created-frame.example.test/embed';
+</script>
+</body></html>
+""",
+        encoding="utf-8",
+    )
+    findings = content_csp.scan(root)
+    policy = content_csp.policy_from(findings)
+    segments = {segment.split(" ", 1)[0]: segment for segment in _csp_segments(policy)}
+    assert "https://maps.example.test" in segments["script-src"]
+    assert "https://widgets.example.test" in segments["script-src"]
+    assert "https://frame.example.test" in segments["frame-src"]
+    assert "https://created-frame.example.test" in segments["frame-src"]
+    assert "maps.example.test" not in segments.get("connect-src", "")
+    assert "frame.example.test" not in segments.get("connect-src", "")
+
+
+def test_content_csp_plain_text_and_xml_literals_give_no_origins(tmp_path):
+    root = tmp_path / "text"
+    root.mkdir()
+    (root / "LICENSE-1.txt").write_text(
+        "font license http://scripts.example.test/ofl\n"
+        "https://github.example.test/project\n",
+        encoding="utf-8",
+    )
+    (root / "sitemap.xml").write_text(
+        '<?xml version="1.0"?>\n'
+        "<urlset><url><loc>https://sitemap.example.test/page</loc></url></urlset>\n",
+        encoding="utf-8",
+    )
+    (root / "embed.xml").write_text(
+        '<feed><iframe src="https://xmlframe.example.test/embed"/></feed>\n',
+        encoding="utf-8",
+    )
+    policy = content_csp.policy_from(content_csp.scan(root))
+    for origin in (
+        "scripts.example.test",
+        "github.example.test",
+        "sitemap.example.test",
+        "xmlframe.example.test",
+    ):
+        assert origin not in policy, origin
+
+
 # ---------------------------------------------------------------------------
 # Content import (hooks/import_content.py) and bootstrap --import wiring
 # ---------------------------------------------------------------------------
