@@ -6,6 +6,21 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: release history -->
 
+## [0.2.4] - 2026-12-27
+<!-- cmru: generated -->
+<!-- cmru: source-end=a875260a46af0a1c2599b34c2103bc8db31ff5bd -->
+
+### Fixed
+- fix(tls-edge): scan PHP files with raw extraction in nginx CSP scanner (d131c9623)
+- fix(tls-edge): exclude style blocks inside script spans and detect PHP-emitted style blocks (9666395c5)
+- fix(tls-edge): exclude non-JS script data from CSP, align scanner and import parity (11fd2bfb7)
+
+### Testing
+- test(tls-edge): witness CSS @import not leaking into img-src (fcc7c3315)
+- test(tls-edge): avoid config-key false positive in domain oracle TLD list (1fc20859b)
+- test(tls-edge): align tests with extracted configure parsers and JS body contract (f978e7501)
+
+
 ## [0.2.3] - 2026-12-27
 <!-- cmru: generated -->
 <!-- cmru: source-end=7f2a74458a142828c3399734b5d3cd4fd38a3f48 -->
