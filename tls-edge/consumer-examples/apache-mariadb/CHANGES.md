@@ -6,6 +6,15 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: release history -->
 
+## [0.2.3] - 2026-12-27
+<!-- cmru: generated -->
+<!-- cmru: source-end=7f2a74458a142828c3399734b5d3cd4fd38a3f48 -->
+
+### Fixed
+- fix(tls-edge): close remaining scanner/import parity gaps found in self-review (c8698c53c)
+- fix(tls-edge): address DEC-033 review B1-B4 and hardening items (468b0b523)
+
+
 ## [0.2.2] - 2026-12-27
 <!-- cmru: generated -->
 <!-- cmru: source-end=9d78657441ad1672b9d4c8b9ced86a218b20ddbc -->
