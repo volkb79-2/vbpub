@@ -207,12 +207,17 @@ cp -r /path/to/httpdocs imports/httpdocs
   `application/ld+json`, `application/json`, `text/template`; executable JS is
   absent/empty type, `module`, or a MIME type ending in
   `javascript`/`ecmascript`) are data blocks and contribute neither
-  `'unsafe-inline'` nor origins; their bodies are never raw-scanned for tags or
-  API calls. A non-empty inline JS `<script>` without `src` sets
-  `'unsafe-inline'` (a `<script src="...">fallback</script>` body does not).
-  A `javascript:` link on `<a>`/`<area>` counts as inline script. PHP files
-  also raw-scan tags/API calls/inline JS script bodies emitted from PHP code
-  (outside non-JavaScript data blocks). Each `<link>`
+  `'unsafe-inline'` nor origins; their bodies are never raw-scanned for tags,
+  `<style>` blocks or API calls. A `<style>` block inside a JS script body is
+  not markup either: its URL literals follow the script-code asset-extension
+  rule (a `.css` literal adds the `style-src` origin without
+  `'unsafe-inline'`). A non-empty
+  inline JS `<script>` without `src` sets `'unsafe-inline'` (a `<script
+  src="...">fallback</script>` body does not). A `javascript:` link on
+  `<a>`/`<area>` counts as inline script. PHP files also raw-scan tags/API
+  calls/inline JS script bodies/`<style>` blocks emitted from PHP code
+  (outside non-JavaScript data blocks); a PHP-emitted inline JS script or
+  `<style>` block adds `'unsafe-inline'`. Each `<link>`
   uses `as=` only when `rel` includes `preload` (or `modulepreload` for
   scripts). PHP files are scanned for raw asset tags too, so a tag emitted
   from PHP code still contributes its origin. Plain text is not swept: `.json`
@@ -222,8 +227,9 @@ cp -r /path/to/httpdocs imports/httpdocs
   `'unsafe-inline'` appears in `script-src` only when a non-empty inline
   `<script>` block without `src`, an `on*=` handler or a `javascript:` link
   exists, and in `style-src` only when `<style>` blocks or `style=` attributes
-  exist. Origins are deduplicated, sorted, concrete (`scheme://host[:port]`; a
-  leading `*.` only when the source text itself used a wildcard), and never
+  outside script blocks exist. Origins are deduplicated, sorted, concrete
+  (`scheme://host[:port]`; a leading `*.` only when the source text itself used
+  a wildcard), and never
   invented. Every configured domain and each `--own-host` is excluded
   (`'self'` already covers the site's own hosts).
 - The emitted policy always starts with `default-src 'self'` and always ends

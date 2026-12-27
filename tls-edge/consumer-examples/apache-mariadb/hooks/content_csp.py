@@ -487,6 +487,8 @@ def _scan_markup(text: str, rel: str, findings: Findings, own_hosts: set[str]) -
             js_literals=True,
         )
     for match in _STYLE_BLOCK_RE.finditer(text):
+        if _in_spans(match.start(), raw_exclude_spans):
+            continue
         if match.group(2).strip():
             findings.inline_style = True
         _scan_css(match.group(2), rel, findings, own_hosts)

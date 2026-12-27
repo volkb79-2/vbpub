@@ -964,6 +964,57 @@ def test_content_csp_non_js_script_blocks_contribute_nothing_everywhere(tmp_path
     assert "tplonly.example.test" not in data_policy
 
 
+def test_content_csp_style_blocks_inside_script_spans_contribute_nothing(tmp_path):
+    template_root = tmp_path / "style-in-template"
+    template_root.mkdir()
+    (template_root / "index.html").write_text(
+        '<html><head><script type="text/template">'
+        '<style>@import url("https://sty.example.test/x.css");</style>'
+        '<p style="background:url(https://sty2.example.test/i.png)">x</p>'
+        '</script></head></html>',
+        encoding="utf-8",
+    )
+    template_policy = content_csp.policy_from(content_csp.scan(template_root))
+    template_dirs = _csp_directives(template_policy)
+    assert "https://sty.example.test" not in template_policy
+    assert "https://sty2.example.test" not in template_policy
+    assert "'unsafe-inline'" not in template_dirs.get("style-src", [])
+
+    js_root = tmp_path / "style-in-js-string"
+    js_root.mkdir()
+    (js_root / "index.html").write_text(
+        '<html><body><script>var s = "<style>@import url(https://jssty.example.test/x.css);</style>";</script></body></html>',
+        encoding="utf-8",
+    )
+    js_dirs = _csp_directives(content_csp.policy_from(content_csp.scan(js_root)))
+    assert "'unsafe-inline'" in js_dirs["script-src"]
+    assert "https://jssty.example.test" in js_dirs["style-src"]
+    assert "'unsafe-inline'" not in js_dirs["style-src"]
+
+    php_template_root = tmp_path / "style-in-php-template"
+    php_template_root.mkdir()
+    (php_template_root / "index.php").write_text(
+        '<?php echo "hi"; ?><script type="text/template">'
+        '<style>@import url("https://phptplsty.example.test/x.css");</style>'
+        '</script>\n',
+        encoding="utf-8",
+    )
+    php_template_policy = content_csp.policy_from(content_csp.scan(php_template_root))
+    php_template_dirs = _csp_directives(php_template_policy)
+    assert "phptplsty.example.test" not in php_template_policy
+    assert "'unsafe-inline'" not in php_template_dirs.get("style-src", [])
+
+    php_root = tmp_path / "style-php-emitted"
+    php_root.mkdir()
+    (php_root / "index.php").write_text(
+        '<?php echo "<style>@import url(https://phpsty.example.test/x.css);</style>"; ?>\n',
+        encoding="utf-8",
+    )
+    php_dirs = _csp_directives(content_csp.policy_from(content_csp.scan(php_root)))
+    assert "'unsafe-inline'" in php_dirs["style-src"]
+    assert "https://phpsty.example.test" in php_dirs["style-src"]
+
+
 def test_content_csp_css_url_classification_matches_shared_contract(tmp_path):
     root = tmp_path / "css"
     root.mkdir()

@@ -143,6 +143,9 @@ _FONT_FACE_RE = re.compile(r"@font-face\s*\{[^}]*\}", re.IGNORECASE)
 _SCRIPT_BLOCK_RE = re.compile(
     r"<script\b([^>]*)>(.*?)(?:</script\s*>|\Z)", re.IGNORECASE | re.DOTALL
 )
+_STYLE_BLOCK_RE = re.compile(
+    r"<style\b[^>]*>(.*?)(?:</style\s*>|\Z)", re.IGNORECASE | re.DOTALL
+)
 _HOST_RE = re.compile(r"^[a-z0-9*._-]+$")
 _FORBIDDEN_POLICY_SUBSTRINGS = (
     ('"', 'a double quote'),
@@ -589,6 +592,26 @@ def _scan_php_inline_scripts(text: str, rel: str, findings: dict) -> None:
             _record(findings, "script-src", "'unsafe-inline'", rel)
 
 
+def _scan_php_style_blocks(
+    text: str, rel: str, findings: dict, own_hosts: set[str]
+) -> None:
+    """Detect inline ``<style>`` blocks emitted from PHP code.
+
+    Mirrors apache's raw markup-tag scanning for tags emitted by PHP: the HTML
+    parser can swallow a ``<style>`` inside ``<?php ... ?>``, so raw extraction
+    records its ``'unsafe-inline'`` flag and CSS origins. Matches inside a
+    non-JavaScript ``<script type>`` data block or a script body are excluded.
+    """
+    exclude = _raw_tag_exclude_spans(text)
+    for match in _STYLE_BLOCK_RE.finditer(text):
+        if _in_spans(match.start(), exclude):
+            continue
+        body = match.group(1)
+        if body.strip():
+            _record(findings, "style-src", "'unsafe-inline'", rel)
+            _scan_css(body, rel, findings, own_hosts)
+
+
 def _trim_url(url: str) -> str:
     return url.rstrip(".,;:")
 
@@ -754,6 +777,7 @@ def scan(root: os.PathLike[str] | str, own_hosts: object = None) -> dict:
                     _scan_raw_php_tags(text, rel, findings, own)
                     _scan_php_api_urls(text, rel, findings, own)
                     _scan_php_inline_scripts(text, rel, findings)
+                    _scan_php_style_blocks(text, rel, findings, own)
             elif suffix == ".css":
                 _scan_css(text, rel, findings, own)
             elif suffix in (".js", ".mjs"):

@@ -219,7 +219,9 @@ assignments and `<script src>`/`<iframe src>` tag strings are
 when the type is absent/empty, `module`, or a MIME type ending in
 `javascript`/`ecmascript`; data blocks such as `application/ld+json` or
 `text/template` contribute neither `'unsafe-inline'` nor origins and are
-excluded from raw tag/API scans of PHP files too. A non-empty inline JS
+excluded from raw tag/`<style>`-block/API scans of PHP files too; a `<style>`
+block inside a JS script body is scanned as script code (a `.css` literal adds
+the `style-src` origin without `'unsafe-inline'`). A non-empty inline JS
 `<script>` without `src` adds `'unsafe-inline'` (a
 `<script src="...">fallback</script>` body does not). CSS `@import` is
 `style-src`, `@font-face`/font-file URLs are `font-src`, and every other CSS
@@ -233,8 +235,8 @@ protocol-relative `//host/...` literal follows the same rule. SVG `<image
 href>` is `img-src`, a `<source src>` is `img-src` when image by extension or
 `type=image/...` else `media-src`, a `javascript:` link on `<a>`/`<area>`
 counts as inline script, and `.php` markup is also scanned for raw asset tags,
-API calls and inline JS `<script>` bodies emitted from PHP code (the latter add
-`'unsafe-inline'`). These
+API calls, inline JS `<script>` bodies and `<style>` blocks emitted from PHP
+code (the latter two add `'unsafe-inline'`). These
 are the same classification rules as `apache-mariadb` (the shared contract in
 `docs/SECURITY.md`). Plain-text content (`.json`, and `.txt`/`.xml` without an
 actual `<script>`, `<link>` or `<img>` tag) contributes no origins, so license

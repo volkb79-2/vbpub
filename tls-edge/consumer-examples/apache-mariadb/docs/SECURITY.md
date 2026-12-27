@@ -196,8 +196,8 @@ Apache `.htaccess` SPA site needs:
   own configured hosts are excluded (`'self'` covers them). `'unsafe-inline'`
   is added to `script-src` only when the content has inline scripts or `on*=`
   handlers, and to `style-src` only when it has `<style>` blocks or `style=`
-  attributes; `data:` is added to `img-src` only for `data:image/` occurrences
-  and to `font-src` only for data fonts. Runtime-injected script and frame URLs
+  attributes outside script blocks; `data:` is added to `img-src` only for
+  `data:image/` occurrences and to `font-src` only for data fonts. Runtime-injected script and frame URLs
   in script code (including backtick template-literal quoting) are classified
   into `script-src`/`frame-src`; non-JavaScript `<script type>` data blocks
   contribute no origins; a plain URL literal in script code is classified by
@@ -255,12 +255,16 @@ Apache `.htaccess` SPA site needs:
   (for example `application/ld+json`, `application/json`, `text/template`;
   executable JS is absent/empty type, `module`, or a MIME type ending in
   `javascript`/`ecmascript`) are data and contribute neither `'unsafe-inline'`
-  nor origins — their bodies are excluded from raw markup-tag, API-call and
-  code-context scanning, including in PHP files. PHP files additionally undergo
-  raw markup-tag scanning and API-call/raw inline JS `<script>` body detection
-  for tags, calls and inline scripts emitted by PHP code (outside non-JS data
-  spans), so a PHP-emitted inline JS script adds `'unsafe-inline'` in both
-  scanners. `data:image/` and `data:font/` add `data:` to `img-src`/`font-src`;
+  nor origins — their bodies are excluded from raw markup-tag, `<style>` block,
+  API-call and code-context scanning, including in PHP files; a `<style>` block
+  inside a JS script body is likewise not markup (its URL literals follow the
+  script-code asset-extension rule, so a `.css` literal adds the `style-src`
+  origin without `'unsafe-inline'`). PHP files
+  additionally undergo raw markup-tag scanning and API-call/raw inline JS
+  `<script>` and `<style>` block detection for tags, calls, inline scripts and
+  style blocks emitted by PHP code (outside non-JS data spans), so a
+  PHP-emitted inline JS script or `<style>` block adds `'unsafe-inline'` in
+  both scanners. `data:image/` and `data:font/` add `data:` to `img-src`/`font-src`;
   `.json` and tag-free `.txt`/`.xml` contribute no origins or `data:`. There is
   no third-party host or loader-path allowlist in either scanner; both are
   generic and differ only in parser implementation.
