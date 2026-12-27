@@ -6,6 +6,14 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: release history -->
 
+## [0.1.1] - 2026-12-27
+<!-- cmru: generated -->
+<!-- cmru: source-end=b165f1a177ef08dbfc8c266b5a590b18e4396933 -->
+
+### Fixed
+- fix(apache-mariadb): name httpd-foreground in the web command (b165f1a17)
+
+
 ## [0.1.0] - 2026-12-27
 <!-- cmru: generated -->
 <!-- cmru: source-end=0e39c5b6d31ec7c78b179e6be1d613ac66c9d14a -->
@@ -16,4 +24,3 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 ### Testing
 - test(apache-mariadb): pin the release-notes env name in the contract (3a9eff022)
 - test(apache-mariadb): assert the web Dockerfile base against the versions record (3d5eec088)
-
