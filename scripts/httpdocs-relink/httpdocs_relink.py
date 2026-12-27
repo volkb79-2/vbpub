@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 TOOL_NAME = "httpdocs-relink"
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 
 REPORT_MD = "relink-changes.md"
 PLAN_MD = "relink-changes.plan.md"
@@ -62,14 +62,13 @@ URL_RE = re.compile(
     re.IGNORECASE,
 )
 
-LD_START_RE = re.compile(r"<script[^>]*\btype\s*=\s*[\"']?application/ld\+json", re.IGNORECASE)
 SCRIPT_END_RE = re.compile(r"</script\s*>", re.IGNORECASE)
 MAX_TAG_BYTES = 4096
 JSON_LOOKBACK = 1024
 BASE_RE = re.compile(r"<\s*base\b[^>]*\bhref\s*=", re.IGNORECASE)
 ROBOTS_SITEMAP_RE = re.compile(r"^\s*Sitemap\s*:\s*$", re.IGNORECASE)
 JSON_KEY_RE = re.compile(r"[\"'](?:url|@id)[\"']\s*:\s*[\"']\s*$", re.IGNORECASE)
-FETCH_CALL_RE = re.compile(r"\b(?:fetch|axios)\s*\(", re.IGNORECASE)
+FETCH_CALL_RE = re.compile(r"\b(?:fetch|axios(?:\.[A-Za-z]+)?)\s*\(", re.IGNORECASE)
 PAYLOAD_RE = re.compile(
     r"\b(?:mail|header|curl_\w+|curl_init|curl_exec|curl_setopt|json_encode)\s*\("
     r"|\b(?:SELECT|INSERT|UPDATE|DELETE)\b"
@@ -195,38 +194,226 @@ def build_parser() -> argparse.ArgumentParser:
 # URL / line classification
 
 
-def _tag_open_before(text: str, pos: int) -> int:
-    """Index of the last plausible markup open '<' before pos, or -1."""
-    lt = text.rfind("<", 0, pos)
-    while lt != -1:
-        nxt = text[lt + 1:lt + 2]
-        if nxt and nxt in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz/!?":
-            return lt
-        lt = text.rfind("<", 0, lt)
-    return -1
+_TAG_NAME_START = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+_TAG_START_NEXT = _TAG_NAME_START + "/!"
 
 
-def enclosing_tag(text: str, pos: int) -> tuple[str, bool]:
+def _tag_name(tag: str) -> str:
+    match = re.match(r"<\s*([A-Za-z][A-Za-z0-9:_-]*)", tag)
+    return match.group(1).lower() if match else ""
+
+
+def _tag_attrs(tag: str) -> dict[str, str]:
+    """Parse tag attributes quote-aware; '>' inside a quoted value stays in the value."""
+    attrs: dict[str, str] = {}
+    match = re.match(r"<\s*[A-Za-z][A-Za-z0-9:_-]*", tag)
+    i = match.end() if match else 1
+    length = len(tag)
+    while i < length:
+        char = tag[i]
+        if char in " \t\r\n\f/":
+            i += 1
+            continue
+        if char == ">":
+            break
+        start = i
+        while i < length and tag[i] not in " \t\r\n\f=>/\"'":
+            i += 1
+        name = tag[start:i].lower()
+        if not name:
+            i += 1
+            continue
+        while i < length and tag[i] in " \t\r\n\f":
+            i += 1
+        value = ""
+        if i < length and tag[i] == "=":
+            i += 1
+            while i < length and tag[i] in " \t\r\n\f":
+                i += 1
+            if i < length and tag[i] in "\"'":
+                quote = tag[i]
+                i += 1
+                vstart = i
+                while i < length and tag[i] != quote:
+                    i += 1
+                value = tag[vstart:i]
+                if i < length:
+                    i += 1
+            else:
+                vstart = i
+                while i < length and tag[i] not in " \t\r\n\f>":
+                    i += 1
+                value = tag[vstart:i]
+        attrs.setdefault(name, value)
+    return attrs
+
+
+def _tag_spans(text: str) -> list[tuple[int, int, bool]]:
+    """Return (start, end, closed) spans for markup tags, quote-aware.
+
+    A '>' inside a quoted attribute value is not a terminator. A '<' outside
+    quotes starts the next tag; a stray unquoted '<' or an over-long tag makes
+    the current tag unprovable (closed=False). Spans never overlap.
+    """
+    spans: list[tuple[int, int, bool]] = []
+    i = 0
+    length = len(text)
+    while i < length:
+        if (
+            text[i] != "<"
+            or i + 1 >= length
+            or text[i + 1] not in _TAG_START_NEXT
+        ):
+            i += 1
+            continue
+        start = i
+        j = i + 1
+        quote = ""
+        closed = False
+        ambiguous = False
+        too_long = False
+        while j < length:
+            ch = text[j]
+            if quote:
+                if ch == quote:
+                    quote = ""
+            elif ch in "\"'":
+                quote = ch
+            elif ch == ">":
+                j += 1
+                closed = True
+                break
+            elif ch == "<":
+                if j + 1 < length and text[j + 1] in _TAG_START_NEXT:
+                    break
+                ambiguous = True
+            j += 1
+            if j - start > MAX_TAG_BYTES:
+                too_long = True
+        if not closed or ambiguous or too_long:
+            closed = False
+        end = j
+        if end <= start:
+            end = start + 1
+        spans.append((start, end, closed))
+        i = end
+    return spans
+
+
+def _tag_span_at(spans: list[tuple[int, int, bool]], pos: int) -> tuple[int, int, bool] | None:
+    low, high = 0, len(spans)
+    while low < high:
+        mid = (low + high) // 2
+        if spans[mid][0] <= pos:
+            low = mid + 1
+        else:
+            high = mid
+    idx = low - 1
+    if idx < 0:
+        return None
+    start, end, _closed = spans[idx]
+    if start <= pos < end:
+        return spans[idx]
+    return None
+
+
+def enclosing_tag(
+    text: str, pos: int, spans: list[tuple[int, int, bool]] | None = None
+) -> tuple[str, bool]:
     """Return (tag, closed) for the markup tag containing pos in whole text.
 
-    The scan covers the whole text, so a tag split across lines is returned in
-    full. When a tag opened before pos has no closing '>' (or exceeds the span
-    cap), the partial text before pos is returned with closed=False so the
-    caller reports the URL as manual instead of rewriting it.
+    Tag scanning is quote-aware, so '>' inside a quoted attribute value does not
+    end the tag. A tag split across lines is returned in full. When the tag is
+    not closed (or exceeds the span cap, or contains an ambiguous unquoted '<'),
+    the partial text before pos is returned with closed=False so the caller
+    reports the URL as manual instead of rewriting it.
     """
-    lt = _tag_open_before(text, pos)
-    if lt == -1:
+    if spans is None:
+        spans = _tag_spans(text)
+    span = _tag_span_at(spans, pos)
+    if span is None:
         return "", True
-    if ">" in text[lt:pos]:
-        return "", True
-    gt = text.find(">", pos)
-    if gt == -1 or gt - lt > MAX_TAG_BYTES:
-        return text[lt:pos], False
-    return text[lt:gt + 1], True
+    start, end, closed = span
+    if closed:
+        return text[start:end], True
+    return text[start:pos], False
+
+
+def _template_lex(
+    text: str, i: int, spans: list[tuple[int, int, bool]]
+) -> tuple[int, bool]:
+    """Consume one backtick literal at text[i], recording nested literals too."""
+    start = i
+    j = i + 1
+    length = len(text)
+    has_interp = False
+    while j < length:
+        ch = text[j]
+        if ch == "\\":
+            j += 2
+            continue
+        if ch == "`":
+            spans.append((start, j, has_interp))
+            return j + 1, has_interp
+        if ch == "$" and j + 1 < length and text[j + 1] == "{":
+            has_interp = True
+            j = _skip_js_expr(text, j + 2, spans)
+            continue
+        j += 1
+    spans.append((start, length, has_interp))
+    return length, has_interp
+
+
+def _skip_js_expr(text: str, i: int, spans: list[tuple[int, int, bool]]) -> int:
+    """Skip a ${...} expression body, tracking braces, strings and nested literals."""
+    j = i
+    length = len(text)
+    depth = 1
+    while j < length and depth > 0:
+        ch = text[j]
+        if ch in "\"'":
+            quote = ch
+            j += 1
+            while j < length:
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == quote:
+                    j += 1
+                    break
+                j += 1
+            continue
+        if ch == "`":
+            j, _ = _template_lex(text, j, spans)
+            continue
+        if ch == "/" and j + 1 < length and text[j + 1] == "/":
+            j += 2
+            while j < length and text[j] not in "\r\n":
+                j += 1
+            continue
+        if ch == "/" and j + 1 < length and text[j + 1] == "*":
+            j += 2
+            while j + 1 < length and not (text[j] == "*" and text[j + 1] == "/"):
+                j += 1
+            j = min(length, j + 2)
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                j += 1
+                break
+        j += 1
+    return j
 
 
 def _template_spans(text: str) -> list[tuple[int, int, bool]]:
-    """Return (start, end, has_interpolation) spans for backtick literals."""
+    """Return (start, end, has_interpolation) spans for backtick literals.
+
+    Nesting-aware: a template literal inside a ${...} expression is tracked, and
+    the outer literal keeps its true end across the nested literal.
+    """
     spans: list[tuple[int, int, bool]] = []
     i = 0
     length = len(text)
@@ -234,19 +421,8 @@ def _template_spans(text: str) -> list[tuple[int, int, bool]]:
         if text[i] != "`":
             i += 1
             continue
-        j = i + 1
-        while j < length:
-            if text[j] == "\\":
-                j += 2
-                continue
-            if text[j] == "`":
-                break
-            j += 1
-        end = j if j < length else length
-        spans.append((i, end, "${" in text[i + 1:end]))
-        if j >= length:
-            break
-        i = j + 1
+        i, _ = _template_lex(text, i, spans)
+    spans.sort()
     return spans
 
 
@@ -255,13 +431,29 @@ def in_template_with_interpolation(spans: list[tuple[int, int, bool]], pos: int)
     return any(start < pos <= end and has for start, end, has in spans)
 
 
-def _ld_json_spans(text: str) -> list[tuple[int, int]]:
+def _is_ld_json_script_tag(tag: str) -> bool:
+    if _tag_name(tag) != "script":
+        return False
+    attrs = _tag_attrs(tag)
+    return attrs.get("type", "").split(";")[0].strip().lower() == "application/ld+json"
+
+
+def _ld_json_spans(
+    text: str, tag_spans: list[tuple[int, int, bool]] | None = None
+) -> list[tuple[int, int]]:
     """Return whole-text spans for <script type="application/ld+json"> bodies."""
+    if tag_spans is None:
+        tag_spans = _tag_spans(text)
     spans: list[tuple[int, int]] = []
-    for match in LD_START_RE.finditer(text):
-        close = SCRIPT_END_RE.search(text, match.end())
-        end = close.start() if close else len(text)
-        spans.append((match.start(), end))
+    for start, end, closed in tag_spans:
+        if not closed:
+            continue
+        tag = text[start:end]
+        if not _is_ld_json_script_tag(tag):
+            continue
+        close = SCRIPT_END_RE.search(text, end)
+        body_end = close.start() if close else len(text)
+        spans.append((start, body_end))
     return spans
 
 
@@ -270,12 +462,17 @@ def _in_ld_json(spans: list[tuple[int, int]], pos: int) -> bool:
 
 
 def _fetch_concat_spans(text: str) -> list[tuple[int, int]]:
-    """Return whole-text spans for fetch()/axios() calls built with '+'."""
+    """Return whole-text spans for fetch()/axios() calls built with '+'.
+
+    Only a '+' outside a quoted string/template counts, so a literal query
+    string such as '?sum=a+b' is not treated as concatenation.
+    """
     spans: list[tuple[int, int]] = []
     for match in FETCH_CALL_RE.finditer(text):
         i = match.end()
         depth = 1
         quote = ""
+        has_plus = False
         while i < len(text) and depth > 0:
             char = text[i]
             if quote:
@@ -290,9 +487,10 @@ def _fetch_concat_spans(text: str) -> list[tuple[int, int]]:
                 depth += 1
             elif char == ")":
                 depth -= 1
+            elif char == "+":
+                has_plus = True
             i += 1
-        body = text[match.end():i - 1 if depth == 0 else i]
-        if "+" in body:
+        if has_plus:
             spans.append((match.start(), i))
     return spans
 
@@ -318,24 +516,23 @@ def _in_open_loc(text: str, pos: int) -> bool:
 
 
 def _meta_prop(tag: str) -> str:
-    prop_match = re.search(
-        r"(?:property|name)\s*=\s*[\"']?([^\"'\s>]+)", tag, re.IGNORECASE
-    )
-    return prop_match.group(1).lower() if prop_match else ""
+    attrs = _tag_attrs(tag)
+    return attrs.get("property", attrs.get("name", "")).lower()
 
 
-def _tag_domain_bound(tag: str, tag_lower: str) -> bool:
-    if tag_lower.startswith("<link"):
-        rel_match = re.search(r"\brel\s*=\s*[\"']?([^\"'\s>]+)", tag, re.IGNORECASE)
-        rel_value = rel_match.group(1).lower() if rel_match else ""
-        if "canonical" in rel_value:
+def _tag_domain_bound(tag: str) -> bool:
+    name = _tag_name(tag)
+    attrs = _tag_attrs(tag)
+    if name == "link":
+        rel_tokens = attrs.get("rel", "").lower().split()
+        if "canonical" in rel_tokens:
             return True
-        if "alternate" in rel_value and re.search(r"\bhreflang\s*=", tag, re.IGNORECASE):
+        if "alternate" in rel_tokens and "hreflang" in attrs:
             return True
-    elif tag_lower.startswith("<meta"):
+    elif name == "meta":
         if _meta_prop(tag) == "og:url":
             return True
-    elif tag_lower.startswith("<xhtml:link"):
+    elif name == "xhtml:link":
         return True
     return False
 
@@ -763,7 +960,8 @@ class ScanContext:
         original: bytes,
     ) -> None:
         lines = text.splitlines(keepends=True)
-        ld_spans = _ld_json_spans(text)
+        tag_spans = _tag_spans(text)
+        ld_spans = _ld_json_spans(text, tag_spans)
         template_spans = _template_spans(text)
         fetch_spans = _fetch_concat_spans(text)
         new_lines: list[str] = []
@@ -813,11 +1011,11 @@ class ScanContext:
                 match_end = match.end() - removed
                 old_text = original_content[match.start():match_end]
 
-                tag, tag_closed = enclosing_tag(text, abs_pos)
+                tag, tag_closed = enclosing_tag(text, abs_pos, tag_spans)
                 tag_lower = tag.lower()
 
                 if not tag_closed:
-                    if _tag_domain_bound(tag, tag_lower) or _in_open_loc(text, abs_pos):
+                    if _tag_domain_bound(tag) or _in_open_loc(text, abs_pos):
                         self.add_manual(
                             rel, lineno, "domain-bound", match.group(0),
                             "markup tag is not closed; domain-bound reference left untouched",
@@ -877,7 +1075,7 @@ class ScanContext:
                     continue
 
                 is_domain_bound = False
-                if _tag_domain_bound(tag, tag_lower):
+                if _tag_domain_bound(tag):
                     is_domain_bound = True
                 elif _in_open_loc(text, abs_pos):
                     is_domain_bound = True
