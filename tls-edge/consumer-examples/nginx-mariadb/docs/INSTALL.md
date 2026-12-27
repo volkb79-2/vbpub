@@ -8,8 +8,8 @@ Nothing is fetched from PyPI or GitHub after the download, and the stack runs fr
 
 **This release contains no site content and no credential.** No web page, page template, database
 dump or password is part of the bundle: the bundle is the stack and its machinery. The operator
-supplies the domain set at `configure`, puts their own files in the webroot, and lets CIU generate
-the database passwords on first run.
+supplies the domain set at `configure`, puts their own files in the webroot (or stages them with
+`configure --import PATH`), and lets CIU generate the database passwords on first run.
 
 All examples use `example.test`, a reserved placeholder; use your own domain.
 
@@ -25,12 +25,13 @@ All examples use `example.test`, a reserved placeholder; use your own domain.
   stack/                           THE CIU ROOT: always run the stack from here
     ciu                            self-locating stub: execs the ciu pinned by `current`
     bootstrap.sh, bootstrap.env    the stack's one wrapper and its committed config
-    hooks/                         the one-shot jobs and the host-side domain validation
+    hooks/                         the one-shot jobs, domain validation, content import and CSP scanner
     templates/                     the strict/relax nginx site configs and the demo page
     php/Dockerfile, php/zz-site.ini  the local php-fpm image (official base + pdo_mysql/gd/exif/intl) and its php.ini
     versions/oci-images.json       the cmru-resolved image pins this release was built with
     .git, .gitignore               a one-commit repository so ciu can run (see 2)
-    .ciu/                          ciu state: secrets, receipts, the applied domain set
+    .ciu/                          ciu state: secrets, receipts, domain set, csp.env, import.env
+    imports/                       optional gitignored staging dir for `configure --import`
     vol-web-html/                  the webroot hostdir (created by ciu; your content goes here)
 ```
 
@@ -135,13 +136,43 @@ builds the local php image from `stack/php/Dockerfile` (the nginx, mariadb and p
 are the cmru-resolved pins in `stack/versions/oci-images.json`) and waits for the one-shot receipt
 that proves the application database user can connect.
 
-`configure --domain HOST [...]` validates the domains as bare DNS hostnames (the first is
-canonical), runs `ciu up --mode configure` — still private — to seed the demo table with the
-application user and install the demo page into the webroot, records the applied set under
+`configure --domain HOST [...] [--import PATH]` validates the domains as bare DNS hostnames (the
+first is canonical), runs `ciu up --mode configure` — still private — to seed the demo table with
+the application user and install the demo page into the webroot (or, with `--import`, stage your
+content instead and skip the demo page), records the applied set under
 `stack/.ciu/nginx-mariadb/run/domains.env`, and only then publishes with a normal `ciu up` whose
 edge router rule covers exactly that set. `up` re-ups at the recorded set and refuses while the
 last configure receipt is not `ok`. A configured domain set **replaces** the stack's default
 hostname.
+
+### Generic content import: `configure --import PATH`
+
+The stack is generic: no site content and no external origins are committed. Put a content folder
+or a `.zip` **inside the instance root's stack directory** (for example under the gitignored
+`stack/imports/`) and import it:
+
+```bash
+sudo "$ROOT/bin/nginx-mariadb" configure --domain example.test --domain www.example.test \
+  --import imports/site
+sudo "$ROOT/bin/nginx-mariadb" configure --domain example.test --import imports/site.zip
+```
+
+A path outside the CIU root (`stack/`) is refused. A zip with absolute or `..` members, symlinks or
+special files is refused; a single shared top-level directory is stripped; an empty import is
+refused. Importing **replaces** the webroot content in `stack/vol-web-html/` and normalises entries
+to `0644` files and `0755` directories so nginx (uid 101) and php (uid 82) can read them. The seed
+job still seeds the demo table but does not install the demo page. The imported source is recorded
+in `stack/.ciu/nginx-mariadb/run/import.env`.
+
+`configure` also derives the Content-Security-Policy from the webroot content with
+`stack/hooks/content_csp.py`, writing `stack/.ciu/nginx-mariadb/run/csp.env` (mode `0600`) and
+`csp-report.txt`; an empty webroot records no `csp.env`. The strict profile keeps its fixed CSP;
+the relax profile renders the derived policy (or its generic strict-equivalent default when no
+`csp.env` exists). **`csp.env` and `import.env` live under `.ciu/` and survive `update` and
+`rollback`** (`docs/INSTALL.md` section 6). Re-run `configure` (with or without `--import`) after
+changing the webroot content, and `configure-relax` reuses the recorded `csp.env` when present.
+`status` reports `csp: derived (N origins) from csp.env` or `csp: default (none recorded)` and the
+imported source.
 
 ### Opt-in relax profile
 
@@ -192,10 +223,10 @@ consequences.
 | Command | Effect |
 |---|---|
 | `bin/nginx-mariadb init` | private bring-up + db-user proof; builds the local php image |
-| `bin/nginx-mariadb configure --domain HOST ...` | seed the demo table/page, record the domain set, publish |
+| `bin/nginx-mariadb configure --domain HOST ... [--import PATH]` | seed the demo table/page or import content, derive csp.env, record the domain set, publish |
 | `bin/nginx-mariadb configure-relax [--domain HOST ...] [--off]` | record or clear the opt-in relax profile and publish |
 | `bin/nginx-mariadb up` | re-up at the recorded domain set |
-| `bin/nginx-mariadb status` | record, receipts and `ciu status` |
+| `bin/nginx-mariadb status` | record, receipts, derived CSP, imported source and `ciu status` |
 
 Database data lives in the named Docker volume `db_data`; `ciu clean --dir stack --yes` removes the
 containers, the volume and the webroot hostdir, while keeping the generated secrets (pass `--secrets`
@@ -218,13 +249,13 @@ sudo "$ROOT/bin/nginx-mariadb-installer" rollback --root "$ROOT"
 
 `update` installs the newest release (or `--version TAG`), keeps the previous one for rollback, and
 re-syncs `stack/` to the new release. The sync touches only the files the release ships: `.ciu/`
-(secrets, receipts, the applied domain set), `vol-web-html/`, rendered TOML and Compose are never
-written or deleted, and a file you edited under `stack/` that the new release would change makes the
-sync **refuse** before `current` moves (`--overwrite-local` replaces it, saving the original under
-`shared/overwritten/`). `rollback` re-points `current` at the previous release and re-syncs `stack/`
-the same way. Neither action rewrites your domain set or your data. The interpreter variant is
-remembered: a later `update` without `--variant` stays on the interpreter the instance was installed
-with.
+(secrets, receipts, the applied domain set, the derived `csp.env`, `import.env`),
+`vol-web-html/`, rendered TOML and Compose are never written or deleted, and a file you edited under
+`stack/` that the new release would change makes the sync **refuse** before `current` moves
+(`--overwrite-local` replaces it, saving the original under `shared/overwritten/`). `rollback`
+re-points `current` at the previous release and re-syncs `stack/` the same way. Neither action
+rewrites your domain set, your imported content or your data. The interpreter variant is remembered:
+a later `update` without `--variant` stays on the interpreter the instance was installed with.
 
 The images are **pinned per release** in `stack/versions/oci-images.json` (nginx and php-fpm take the
 newest stable release, age window 0 days; mariadb keeps the 14-day window). A new nginx or php
@@ -255,7 +286,7 @@ recreate a container whose image pin changed.
 
 - **No content ships.** The bundle carries the stack, its hooks, templates, php Dockerfile and site ini, docs and
   the versions record. The operator supplies the domain set at `configure` and places their own
-  files in `stack/vol-web-html/`.
+  files in `stack/vol-web-html/` or stages them with `configure --import PATH`.
 - **ciu floor.** Releases are built against the latest released `ciu`, and the floor is `7.31.1`
   (section 2 explains the four reasons). Below it `init` stops or completes under a borrowed
   identity; nothing else changes.

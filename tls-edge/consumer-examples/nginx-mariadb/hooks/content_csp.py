@@ -1,0 +1,658 @@
+"""Host-side content CSP derivation for nginx-mariadb.
+
+Scans a webroot directory (the imported site content) and derives a
+Content-Security-Policy from what the content actually references: external
+scripts/styles/images/fonts/frames/connections/media and inline script/style
+usage. Nothing is guessed from a fixed list of third-party origins; an own
+host (the configured domain set) is covered by ``'self'`` and never repeated.
+
+Stdlib only, pure Python. Importable API:
+
+    scan(root, own_hosts=[]) -> findings
+    policy_from(findings) -> str
+
+CLI:
+
+    content_csp.py --root DIR [--own-host HOST ...] [--format csp|report|json]
+                   [--write FILE] [--domains "a b"]
+    content_csp.py --validate POLICY
+    content_csp.py --count-origins POLICY
+
+``--write FILE`` writes ``FILE`` as ``CSP=...\\nEXPORTED_AT=...\\n`` (mode 0600)
+and a human-readable ``csp-report.txt`` beside it.
+"""
+from __future__ import annotations
+
+import argparse
+import html.parser
+import json
+import os
+import re
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlsplit
+
+MAX_FILE_BYTES = 2 * 1024 * 1024
+SCAN_SUFFIXES = frozenset({
+    ".html", ".htm", ".css", ".js", ".mjs", ".json", ".xml", ".svg", ".php", ".txt",
+})
+DIRECTIVE_ORDER = (
+    "script-src", "style-src", "img-src", "font-src",
+    "frame-src", "connect-src", "media-src",
+)
+FIXED_TAIL = (
+    "form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+)
+GENERIC_DEFAULT_CSP = (
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+    + FIXED_TAIL
+)
+
+_FONT_EXT = (".woff2", ".woff", ".ttf", ".otf", ".eot")
+_IMAGE_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".bmp", ".avif")
+_MEDIA_EXT = (".mp4", ".webm", ".ogg", ".mp3", ".wav", ".m4a", ".m3u8", ".mov", ".oga")
+_SCHEME_URL_RE = re.compile(r"(?:https?|wss?)://[^\s\"'<>`\)\]\\]+", re.IGNORECASE)
+_CSS_URL_RE = re.compile(
+    r"url\s*\(\s*(?P<q>[\"']?)(?P<url>[^\"')]+)(?P=q)\s*\)", re.IGNORECASE
+)
+_CSS_IMPORT_RE = re.compile(
+    r"@import\s+(?:url\s*\(\s*)?(?P<q>[\"']?)(?P<url>[^\"'\)\s;]+)(?P=q)",
+    re.IGNORECASE,
+)
+_FONT_FACE_RE = re.compile(r"@font-face\s*\{[^}]*\}", re.IGNORECASE)
+_HOST_RE = re.compile(r"^[a-z0-9*._-]+$")
+_FORBIDDEN_POLICY_SUBSTRINGS = (
+    ('"', 'a double quote'),
+    ("\r", "a carriage return"),
+    ("\n", "a newline"),
+    ("\\", "a backslash"),
+    ("$", "a dollar sign"),
+    ("{{", "the Jinja opener '{{'"),
+    ("{%", "the Jinja opener '{%'"),
+    ("{#", "the Jinja opener '{#'"),
+)
+
+
+def validate_policy(policy: object) -> str:
+    """Refuse a CSP value that is unsafe to put in a quoted nginx directive.
+
+    The policy lands inside ``add_header Content-Security-Policy "<value>"`` in
+    a Jinja-rendered template, so quotes, CR/LF, backslashes, ``$`` and Jinja
+    delimiters are refused before export. The generated policy must also start
+    with ``default-src 'self'`` and end with the fixed tail.
+    """
+    if not isinstance(policy, str) or not policy:
+        raise ValueError("a CSP policy must be a non-empty string")
+    for needle, label in _FORBIDDEN_POLICY_SUBSTRINGS:
+        if needle in policy:
+            raise ValueError(f"refusing CSP containing {label}")
+    if any(ord(char) < 32 or ord(char) == 127 for char in policy):
+        raise ValueError("refusing CSP containing a control character")
+    if policy != "default-src 'self'" and not policy.startswith("default-src 'self';"):
+        raise ValueError("a derived CSP must start with default-src 'self'")
+    if not policy.endswith(FIXED_TAIL):
+        raise ValueError(f"a derived CSP must end with: {FIXED_TAIL}")
+    return policy
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _normalise_own_hosts(own_hosts: object) -> set[str]:
+    hosts: set[str] = set()
+    for entry in own_hosts or []:
+        if not isinstance(entry, str):
+            continue
+        for token in re.split(r"[,\s]+", entry.strip()):
+            if not token:
+                continue
+            if "://" in token:
+                try:
+                    token = urlsplit(token).hostname or ""
+                except ValueError:
+                    token = ""
+            else:
+                token = token.split("/", 1)[0]
+                if token.startswith("["):
+                    token = token.rsplit("]", 1)[0].lstrip("[")
+                elif token.count(":") == 1:
+                    token = token.split(":", 1)[0]
+            token = token.strip().rstrip(".").lower()
+            if token:
+                hosts.add(token)
+    return hosts
+
+
+def _own_host(host: str, own_hosts: set[str]) -> bool:
+    return host.rstrip(".").lower() in own_hosts
+
+
+def _origin_from_url(raw: str, *, scheme_hint: str = "https") -> str | None:
+    """Concrete origin scheme://host[:port] from one source URL, or None."""
+    value = (raw or "").strip().strip("\"'")
+    if not value:
+        return None
+    if value.startswith("//"):
+        value = f"{scheme_hint}:{value}"
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https", "ws", "wss"):
+        return None
+    try:
+        host = (parts.hostname or "").lower().rstrip(".")
+        port = parts.port
+    except ValueError:
+        return None
+    if not host:
+        return None
+    if ":" in host:  # IPv6: urlsplit strips the brackets from hostname.
+        host = f"[{host}]"
+    elif not _HOST_RE.fullmatch(host):
+        return None
+    elif "*" in host and not host.startswith("*."):
+        return None
+    default_port = 443 if scheme in ("https", "wss") else 80
+    if port is not None and port != default_port:
+        return f"{scheme}://{host}:{port}"
+    return f"{scheme}://{host}"
+
+
+def _record(findings: dict, directive: str, token: str, rel: str) -> None:
+    bucket = findings["directives"].setdefault(directive, {})
+    entry = bucket.setdefault(token, {"count": 0, "examples": []})
+    entry["count"] += 1
+    if rel not in entry["examples"] and len(entry["examples"]) < 5:
+        entry["examples"].append(rel)
+
+
+def _record_origin(
+    findings: dict, directive: str, raw: str, rel: str, own_hosts: set[str]
+) -> None:
+    origin = _origin_from_url(raw)
+    if not origin:
+        return
+    host = origin.split("://", 1)[1]
+    if host.startswith("["):
+        host = host[1:].split("]", 1)[0]
+    else:
+        host = host.split(":", 1)[0]
+    if _own_host(host, own_hosts):
+        return
+    _record(findings, directive, origin, rel)
+
+
+def _record_data_image(findings: dict, raw: str, rel: str) -> bool:
+    value = (raw or "").strip().strip("\"'").lower()
+    if value.startswith("data:image/"):
+        _record(findings, "img-src", "data:", rel)
+        return True
+    return False
+
+
+def _classify_by_extension(url: str) -> str:
+    path = urlsplit(url).path.lower()
+    if path.endswith(_FONT_EXT):
+        return "font-src"
+    if path.endswith(_IMAGE_EXT):
+        return "img-src"
+    if path.endswith(_MEDIA_EXT):
+        return "media-src"
+    if path.endswith((".js", ".mjs")):
+        return "script-src"
+    if path.endswith(".css"):
+        return "style-src"
+    return "connect-src"
+
+
+class _MarkupScanner(html.parser.HTMLParser):
+    def __init__(self, rel: str, findings: dict, own_hosts: set[str]) -> None:
+        super().__init__(convert_charrefs=True)
+        self.rel = rel
+        self.findings = findings
+        self.own_hosts = own_hosts
+        self._script_buf: list[str] = []
+        self._style_buf: list[str] = []
+        self._in_script = False
+        self._in_style = False
+
+    def _url(self, directive: str, raw: str) -> None:
+        if _record_data_image(self.findings, raw, self.rel):
+            return
+        _record_origin(self.findings, directive, raw, self.rel, self.own_hosts)
+
+    def _srcset(self, directive: str, raw: str) -> None:
+        for candidate in raw.split(","):
+            token = candidate.strip().split()
+            if token:
+                self._url(directive, token[0])
+
+    def _classify_link(self, attrs: dict[str, str]) -> None:
+        href = attrs.get("href", "")
+        if not href:
+            return
+        rel_tokens = set(attrs.get("rel", "").lower().split())
+        as_value = attrs.get("as", "").lower()
+        if "stylesheet" in rel_tokens:
+            self._url("style-src", href)
+        elif rel_tokens & {"icon", "apple-touch-icon", "shortcut"}:
+            self._url("img-src", href)
+        elif "modulepreload" in rel_tokens:
+            self._url("script-src", href)
+        elif "preload" in rel_tokens:
+            mapping = {
+                "script": "script-src",
+                "style": "style-src",
+                "font": "font-src",
+                "image": "img-src",
+                "audio": "media-src",
+                "video": "media-src",
+                "track": "media-src",
+                "fetch": "connect-src",
+                "document": "frame-src",
+            }
+            directive = mapping.get(as_value)
+            if directive:
+                self._url(directive, href)
+
+    def _handle_attrs(self, tag: str, attrs: dict[str, str]) -> None:
+        for name, value in attrs.items():
+            if name.startswith("on") and len(name) > 2 and value.strip():
+                _record(self.findings, "script-src", "'unsafe-inline'", self.rel)
+            elif name == "style" and value.strip():
+                _record(self.findings, "style-src", "'unsafe-inline'", self.rel)
+                _scan_css(value, self.rel, self.findings, self.own_hosts)
+
+        if tag == "script":
+            if attrs.get("src"):
+                self._url("script-src", attrs["src"])
+        elif tag in ("iframe", "frame"):
+            if attrs.get("src"):
+                self._url("frame-src", attrs["src"])
+        elif tag == "img":
+            if attrs.get("src"):
+                self._url("img-src", attrs["src"])
+            if attrs.get("srcset"):
+                self._srcset("img-src", attrs["srcset"])
+        elif tag == "input":
+            if attrs.get("type", "").lower() == "image" and attrs.get("src"):
+                self._url("img-src", attrs["src"])
+        elif tag == "link":
+            self._classify_link(attrs)
+        elif tag == "video":
+            if attrs.get("src"):
+                self._url("media-src", attrs["src"])
+            if attrs.get("poster"):
+                self._url("img-src", attrs["poster"])
+        elif tag == "audio":
+            if attrs.get("src"):
+                self._url("media-src", attrs["src"])
+        elif tag == "source":
+            if attrs.get("src"):
+                directive = (
+                    "img-src"
+                    if urlsplit(attrs["src"]).path.lower().endswith(_IMAGE_EXT)
+                    or attrs.get("type", "").lower().startswith("image/")
+                    else "media-src"
+                )
+                self._url(directive, attrs["src"])
+            if attrs.get("srcset"):
+                self._srcset("img-src", attrs["srcset"])
+        elif tag == "track":
+            if attrs.get("src"):
+                self._url("media-src", attrs["src"])
+        elif tag == "image":  # SVG <image href=...>
+            href = attrs.get("href") or attrs.get("xlink:href")
+            if href:
+                self._url("img-src", href)
+        elif tag in ("a", "area"):
+            href = attrs.get("href", "").strip().lower()
+            if href.startswith("javascript:"):
+                _record(self.findings, "script-src", "'unsafe-inline'", self.rel)
+        elif tag == "embed":
+            if attrs.get("src"):
+                self._url("frame-src", attrs["src"])
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        cleaned = {name.lower(): (value or "") for name, value in attrs}
+        if tag == "script":
+            self._in_script = True
+            self._script_buf = []
+        elif tag == "style":
+            self._in_style = True
+            self._style_buf = []
+        self._handle_attrs(tag, cleaned)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag == "script" and self._in_script:
+            content = "".join(self._script_buf)
+            if content.strip():
+                _record(self.findings, "script-src", "'unsafe-inline'", self.rel)
+                _scan_js(content, self.rel, self.findings, self.own_hosts)
+            self._in_script = False
+            self._script_buf = []
+        elif tag == "style" and self._in_style:
+            content = "".join(self._style_buf)
+            if content.strip():
+                _record(self.findings, "style-src", "'unsafe-inline'", self.rel)
+                _scan_css(content, self.rel, self.findings, self.own_hosts)
+            self._in_style = False
+            self._style_buf = []
+
+    def handle_data(self, data: str) -> None:
+        if self._in_script:
+            self._script_buf.append(data)
+        elif self._in_style:
+            self._style_buf.append(data)
+
+
+def _trim_url(url: str) -> str:
+    return url.rstrip(".,;:")
+
+
+def _scan_js(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
+    for match in _SCHEME_URL_RE.finditer(text):
+        url = _trim_url(match.group(0))
+        before = text[max(0, match.start() - 140):match.start()].lower()
+        if url.lower().startswith(("ws://", "wss://")):
+            directive = "connect-src"
+        elif re.search(r"importscript[s]?\s*\($", before):
+            directive = "script-src"
+        elif re.search(r"import\s*\($", before):
+            directive = "script-src"
+        elif re.search(
+            r"(?:fetch|xmlhttprequest|\.open\s*\(|websocket|eventsource|"
+            r"sendbeacon|axios|\.ajax)\s*[\(\.]?",
+            before[-80:],
+        ):
+            directive = "connect-src"
+        else:
+            directive = _classify_by_extension(url)
+        _record_origin(findings, directive, url, rel, own_hosts)
+
+
+def _scan_css(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
+    import_spans: list[tuple[int, int]] = []
+    for match in _CSS_IMPORT_RE.finditer(text):
+        import_spans.append((match.start(), match.end()))
+        raw = match.group("url").strip()
+        if _record_data_image(findings, raw, rel):
+            continue
+        _record_origin(findings, "style-src", raw, rel, own_hosts)
+
+    font_spans = [(m.start(), m.end()) for m in _FONT_FACE_RE.finditer(text)]
+
+    def in_spans(pos: int, spans: list[tuple[int, int]]) -> bool:
+        return any(start <= pos < end for start, end in spans)
+
+    for match in _CSS_URL_RE.finditer(text):
+        if in_spans(match.start(), import_spans):
+            continue
+        raw = match.group("url").strip()
+        if _record_data_image(findings, raw, rel):
+            continue
+        origin = _origin_from_url(raw)
+        if not origin:
+            continue
+        host = origin.split("://", 1)[1]
+        if host.startswith("["):
+            host = host[1:].split("]", 1)[0]
+        else:
+            host = host.split(":", 1)[0]
+        if _own_host(host, own_hosts):
+            continue
+        if in_spans(match.start(), font_spans):
+            directive = "font-src"
+        else:
+            directive = _classify_by_extension(raw)
+            if directive == "connect-src":
+                directive = "img-src"
+        _record(findings, directive, origin, rel)
+
+
+def _scan_plain_text(text: str, rel: str, findings: dict, own_hosts: set[str]) -> None:
+    for match in _SCHEME_URL_RE.finditer(text):
+        url = _trim_url(match.group(0))
+        if url.lower().startswith(("ws://", "wss://")):
+            directive = "connect-src"
+        else:
+            directive = _classify_by_extension(url)
+        _record_origin(findings, directive, url, rel, own_hosts)
+
+
+def _within(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def scan(root: os.PathLike[str] | str, own_hosts: object = None) -> dict:
+    """Scan ``root`` and return the findings used by :func:`policy_from`."""
+    root_path = Path(root)
+    if not root_path.exists():
+        raise ValueError(f"content root does not exist: {root_path}")
+    if not root_path.is_dir():
+        raise ValueError(f"content root is not a directory: {root_path}")
+    try:
+        with os.scandir(root_path) as iterator:
+            next(iterator, None)
+    except OSError as exc:
+        raise ValueError(f"content root is not readable: {root_path} ({exc})") from exc
+    root_path = root_path.resolve()
+    own = _normalise_own_hosts(own_hosts)
+    findings: dict = {"root": str(root_path), "files_scanned": 0, "files_skipped": [], "directives": {}}
+
+    for dirpath, dirnames, filenames in os.walk(root_path, followlinks=False):
+        dirnames[:] = sorted(
+            name for name in dirnames
+            if (not name.startswith(".") or name == ".well-known")
+            and not os.path.islink(os.path.join(dirpath, name))
+        )
+        for name in sorted(filenames):
+            path = Path(dirpath) / name
+            rel = path.relative_to(root_path).as_posix()
+            suffix = path.suffix.lower()
+            if suffix not in SCAN_SUFFIXES:
+                continue
+            if path.is_symlink():
+                target = path.resolve()
+                if not _within(target, root_path) or not target.is_file():
+                    findings["files_skipped"].append(rel)
+                    continue
+                source = target
+            else:
+                source = path
+            try:
+                stat = source.stat()
+                if not source.is_file() or stat.st_size > MAX_FILE_BYTES:
+                    findings["files_skipped"].append(rel)
+                    continue
+                data = source.read_bytes()
+            except OSError:
+                findings["files_skipped"].append(rel)
+                continue
+            if b"\x00" in data[:8192]:
+                findings["files_skipped"].append(rel)
+                continue
+            text = data.decode("utf-8", errors="ignore")
+            findings["files_scanned"] += 1
+            if suffix in (".html", ".htm", ".php", ".svg", ".xml"):
+                parser = _MarkupScanner(rel, findings, own)
+                try:
+                    parser.feed(text)
+                    parser.close()
+                except Exception:  # malformed markup: keep what was parsed
+                    pass
+            elif suffix == ".css":
+                _scan_css(text, rel, findings, own)
+            elif suffix in (".js", ".mjs"):
+                _scan_js(text, rel, findings, own)
+            else:
+                _scan_plain_text(text, rel, findings, own)
+    return findings
+
+
+def policy_from(findings: dict) -> str:
+    """Build the derived CSP from scanner findings (fixed order and tail)."""
+    directives = findings.get("directives", {}) if isinstance(findings, dict) else {}
+    parts = ["default-src 'self'"]
+    for directive in DIRECTIVE_ORDER:
+        bucket = directives.get(directive) or {}
+        if not bucket:
+            continue
+        keywords: list[str] = []
+        if "'unsafe-inline'" in bucket:
+            keywords.append("'unsafe-inline'")
+        if "data:" in bucket:
+            keywords.append("data:")
+        origins = sorted(token for token in bucket if token not in ("'unsafe-inline'", "data:"))
+        if not (keywords or origins):
+            continue
+        sources = ["'self'", *keywords, *origins]
+        parts.append(f"{directive} {' '.join(sources)}")
+    parts.append(FIXED_TAIL)
+    policy = "; ".join(parts)
+    return validate_policy(policy)
+
+
+def count_origins(policy: str) -> int:
+    """Count distinct concrete origins (scheme://...) named in a policy."""
+    tokens = re.split(r"[\s;]+", policy or "")
+    return len({token for token in tokens if "://" in token})
+
+
+def report_text(findings: dict, policy: str) -> str:
+    lines = [
+        "Content-Security-Policy derivation report",
+        f"root: {findings.get('root', '')}",
+        f"files scanned: {findings.get('files_scanned', 0)}",
+    ]
+    skipped = findings.get("files_skipped") or []
+    if skipped:
+        lines.append(f"files skipped: {', '.join(str(item) for item in skipped)}")
+    lines.append(f"policy: {policy}")
+    directives = findings.get("directives", {})
+    found = False
+    for directive in DIRECTIVE_ORDER:
+        bucket = directives.get(directive) or {}
+        if not bucket:
+            continue
+        found = True
+        lines.append(f"{directive}:")
+        for token in sorted(bucket):
+            entry = bucket[token]
+            examples = ", ".join(entry.get("examples", []))
+            lines.append(
+                f"  {token}  count={entry.get('count', 0)}  examples: {examples or '-'}"
+            )
+    for directive in sorted(set(directives) - set(DIRECTIVE_ORDER)):
+        lines.append(f"{directive}: (unexpected directive ignored by policy)")
+    if not found:
+        lines.append("no external origins or inline script/style found")
+    return "\n".join(lines) + "\n"
+
+
+def _write_private(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    os.chmod(path, 0o600)
+
+
+def _write_report(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        os.fchmod(fd, 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _write_outputs(write_path: Path, policy: str, report: str) -> None:
+    validate_policy(policy)
+    env_text = f"CSP={policy}\nEXPORTED_AT={_now()}\n"
+    _write_private(write_path, env_text)
+    _write_report(write_path.parent / "csp-report.txt", report)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="derive a CSP from webroot content")
+    parser.add_argument("--root", help="webroot directory to scan")
+    parser.add_argument("--own-host", action="append", default=[], help="own host (repeatable)")
+    parser.add_argument("--domains", default="", help="configured domain set (space or comma separated)")
+    parser.add_argument("--format", choices=("csp", "report", "json"), default="csp")
+    parser.add_argument("--write", metavar="FILE", help="write csp.env here (mode 0600) + csp-report.txt")
+    parser.add_argument("--validate", metavar="POLICY", help="validate a CSP policy and exit")
+    parser.add_argument("--count-origins", metavar="POLICY", help="print the distinct origin count")
+    args = parser.parse_args(argv)
+
+    if args.count_origins is not None:
+        print(count_origins(args.count_origins))
+        return 0
+    if args.validate is not None:
+        try:
+            validate_policy(args.validate)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        return 0
+    if not args.root:
+        parser.error("--root is required unless --validate/--count-origins is used")
+
+    own_hosts = list(args.own_host)
+    own_hosts.extend(re.split(r"[,\s]+", args.domains))
+    try:
+        findings = scan(args.root, own_hosts=own_hosts)
+        policy = policy_from(findings)
+    except (ValueError, OSError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    report = report_text(findings, policy)
+    if args.write:
+        try:
+            _write_outputs(Path(args.write), policy, report)
+        except (ValueError, OSError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+    if args.format == "report":
+        print(report, end="")
+    elif args.format == "json":
+        print(json.dumps({
+            "policy": policy,
+            "directives": findings.get("directives", {}),
+            "files_scanned": findings.get("files_scanned", 0),
+            "files_skipped": findings.get("files_skipped", []),
+        }, indent=2, sort_keys=True))
+    else:
+        print(policy)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -6,17 +6,22 @@ tracked templates and the cmru versions record.
 from __future__ import annotations
 
 import json
+import os
 import re
+import stat
 import sys
 import tomllib
+import zipfile
 from pathlib import Path
 from typing import Any
 
 import jinja2
+import pytest
 import yaml
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT))
+from hooks import content_csp, import_content  # noqa: E402
 from hooks.validate_public_host import run, validate_config  # noqa: E402
 
 DEFAULTS = PROJECT / "ciu.defaults.toml.j2"
@@ -50,26 +55,6 @@ _ALLOWED_DOMAIN_SUFFIXES = (".example", ".test")
 # Image-registry host names, not site identities: `docker.io/library/nginx` is
 # an image reference the versions record names, never a domain this stack serves.
 _REGISTRY_HOSTS = frozenset({"docker.io"})
-# Third-party origins named in the relax profile's CSP (CDNs, maps, video,
-# widgets, the site's external app/integration hosts). These are external APIs
-# the site loads from, not site identities this stack serves; the concrete
-# site's own domains stay operator-supplied. Test fixtures use only `.example`.
-_THIRD_PARTY_HOSTS = frozenset({
-    "cdn.jsdelivr.net",
-    "cdnjs.cloudflare.com",
-    "widgets.yolawo.de",
-    "maps.googleapis.com",
-    "maps.google.com",
-    "www.youtube.com",
-    "www.instagram.com",
-    "app.getinsign.de",
-    "daten.verwaltungsportal.de",
-    "daten2.verwaltungsportal.de",
-    "fotos.verwaltungsportal.de",
-    "www.google.com",
-})
-
-
 def _is_credential_name(name: str) -> bool:
     # A `*_FILE` variable names the path of a credential, not the credential.
     if name.upper().endswith("_FILE"):
@@ -110,7 +95,7 @@ def test_no_committed_domain():
             token = match.group(0).rstrip(".")
             if token.lower().endswith(_ALLOWED_DOMAIN_SUFFIXES):
                 continue
-            if token.lower() in _REGISTRY_HOSTS or token.lower() in _THIRD_PARTY_HOSTS:
+            if token.lower() in _REGISTRY_HOSTS:
                 continue
             findings.append(f"{path.name}:{token}")
     assert findings == [], "a concrete domain is committed: " + ", ".join(findings)
@@ -125,7 +110,15 @@ def _render(path: Path, context: dict[str, Any]) -> str:
     return _RENDER_ENV().from_string(path.read_text(encoding="utf-8")).render(**context)
 
 
-def _env(public_fqdn: str, public_hosts: str, *, relax: bool, canonical: str, domains: str) -> dict[str, str]:
+def _env(
+    public_fqdn: str,
+    public_hosts: str,
+    *,
+    relax: bool,
+    canonical: str,
+    domains: str,
+    csp: str = "",
+) -> dict[str, str]:
     env = {"PUBLIC_FQDN": public_fqdn, "NGINX_MARIADB_PUBLIC_HOSTS": public_hosts}
     if relax:
         env["NGINX_MARIADB_RELAX"] = "1"
@@ -133,6 +126,8 @@ def _env(public_fqdn: str, public_hosts: str, *, relax: bool, canonical: str, do
         env["NGINX_MARIADB_CANONICAL_HOST"] = canonical
     if domains:
         env["NGINX_MARIADB_DOMAINS"] = domains
+    if csp:
+        env["NGINX_MARIADB_CSP"] = csp
     return env
 
 
@@ -180,9 +175,10 @@ def _render_site(
     canonical: str = "alpha.example",
     hosts: str = "alpha.example www.alpha.example",
     relax: bool = True,
+    csp: str = "",
 ) -> str:
     config = _config(public_hosts=hosts, relax=relax, canonical=canonical, domains=hosts)["nginx_mariadb"]
-    env = _env("example.test", hosts, relax=relax, canonical=canonical, domains=hosts)
+    env = _env("example.test", hosts, relax=relax, canonical=canonical, domains=hosts, csp=csp)
     return _render(template, {"nginx_mariadb": config, "env": env, "ciu": {"mode": {"name": "normal"}}})
 
 
@@ -466,12 +462,25 @@ def test_relax_nginx_template_translates_the_htaccess_site():
     # Canonical host app block and the non-canonical host redirect block.
     assert "server_name alpha.example;" in text
     assert "server_name www.alpha.example;" in text
-    # Relaxed CSP pieces plus the strict security headers.
-    assert "script-src 'self' 'unsafe-inline'" in text
-    assert "https://*.supabase.co" in text
-    assert "wss://*.supabase.co" in text
-    assert "https://cdn.jsdelivr.net" in text
-    assert "https://cdnjs.cloudflare.com" in text
+    # Default relax CSP is the generic strict-equivalent policy for content-free
+    # state: no third-party origins are baked into the template.
+    default_csp = (
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+    )
+    assert f'add_header Content-Security-Policy "{default_csp}" always;' in text
+    for old_fragment in (
+        "jsdelivr", "cloudflare", "supabase", "yolawo", "googleapis",
+        "instagram", "youtube", "getinsign", "verwaltungsportal",
+    ):
+        assert old_fragment not in text, old_fragment
+    derived_csp = (
+        "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.example; "
+        "connect-src 'self' wss://rt.example; "
+        "form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+    )
+    text_with_csp = _render_site(RELAX_SITE, csp=derived_csp)
+    assert f'add_header Content-Security-Policy "{derived_csp}" always;' in text_with_csp
     for header in (
         'add_header X-Content-Type-Options "nosniff" always;',
         'add_header X-Frame-Options "DENY" always;',
@@ -504,7 +513,23 @@ def test_relax_template_contains_no_concrete_site_domain():
         for match in _DOMAIN_LITERAL.finditer(text)
         if not match.group(0).endswith(_ALLOWED_DOMAIN_SUFFIXES)
     }
-    assert tokens <= _THIRD_PARTY_HOSTS, sorted(tokens - _THIRD_PARTY_HOSTS)
+    assert tokens == set(), sorted(tokens)
+
+
+def test_strict_template_keeps_its_fixed_csp():
+    strict_csp = (
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+    )
+    text = _render_site(STRICT_SITE, relax=False)
+    assert f'add_header Content-Security-Policy "{strict_csp}" always;' in text
+    derived = (
+        "default-src 'self'; script-src 'self' https://cdn.example; "
+        "form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+    )
+    with_csp = _render_site(STRICT_SITE, relax=False, csp=derived)
+    assert f'add_header Content-Security-Policy "{strict_csp}" always;' in with_csp
+    assert derived not in with_csp
 
 
 def test_php_image_adds_gd_exif_intl_and_site_ini():
@@ -557,3 +582,356 @@ def test_bootstrap_records_and_honours_the_relax_profile():
     usage = text.split("usage_configure_relax() {", 1)[1].split("\nusage_up() {", 1)[0]
     for needle in ("strict", "opt-in", "OPT-IN", "docs/SECURITY.md", "--off", "FIRST"):
         assert needle in usage, needle
+
+
+# ---------------------------------------------------------------------------
+# Derived CSP scanner (hooks/content_csp.py)
+# ---------------------------------------------------------------------------
+
+def _csp_segments(policy: str) -> list[str]:
+    return [part.strip() for part in policy.split(";") if part.strip()]
+
+
+def test_content_csp_scanner_derives_origins_in_fixed_order(tmp_path):
+    root = tmp_path / "site"
+    root.mkdir()
+    (root / "index.html").write_text(
+        """<!doctype html>
+<html><head>
+<link rel="stylesheet" href="https://assets.example/site.css">
+<link rel="preload" as="font" href="https://fonts.example/a.woff2">
+<style>.hero { background: url("https://images.example/hero.png"); }</style>
+<script src="https://cdn.example/app.js"></script>
+</head><body onload="init()">
+<div style="background: url('https://bg.example/tile.png')"></div>
+<img src="https://images.example/photo.jpg">
+<iframe src="https://frame.example/embed"></iframe>
+<script>fetch("https://api.example/data")</script>
+</body></html>
+""",
+        encoding="utf-8",
+    )
+    (root / "app.js").write_text(
+        'const ws = new WebSocket("wss://rt.example/sock");\n', encoding="utf-8"
+    )
+    (root / "extra.css").write_text(
+        '@import url("https://styles.example/reset.css");\n'
+        '@font-face { src: url("https://fonts.example/f.woff2"); }\n',
+        encoding="utf-8",
+    )
+    findings = content_csp.scan(root, own_hosts=["alpha.example"])
+    policy = content_csp.policy_from(findings)
+    assert policy.startswith("default-src 'self';")
+    assert policy.endswith(content_csp.FIXED_TAIL)
+    order = ["script-src", "style-src", "img-src", "font-src", "frame-src", "connect-src"]
+    positions = [policy.index(f"{name} ") for name in order]
+    assert positions == sorted(positions)
+    assert "script-src 'self' 'unsafe-inline' https://cdn.example" in policy
+    assert "https://assets.example" in policy and "https://styles.example" in policy
+    assert "style-src 'self' 'unsafe-inline'" in policy
+    assert "img-src 'self' https://bg.example" in policy
+    assert "https://images.example" in policy
+    assert "font-src 'self' https://fonts.example" in policy
+    assert "frame-src 'self' https://frame.example" in policy
+    assert "connect-src 'self' https://api.example wss://rt.example" in policy
+    assert "'unsafe-inline'" in findings["directives"]["script-src"]
+    assert "'unsafe-inline'" in findings["directives"]["style-src"]
+
+
+def test_content_csp_omits_unsafe_inline_without_inline_script(tmp_path):
+    root = tmp_path / "site"
+    root.mkdir()
+    (root / "index.html").write_text(
+        '<script src="https://cdn.example/app.js"></script>\n'
+        '<style>.x { color: red; }</style>\n',
+        encoding="utf-8",
+    )
+    policy = content_csp.policy_from(content_csp.scan(root))
+    segments = {segment.split(" ", 1)[0]: segment for segment in _csp_segments(policy)}
+    assert segments["script-src"] == "script-src 'self' https://cdn.example"
+    assert "'unsafe-inline'" not in segments["script-src"]
+    assert segments["style-src"] == "style-src 'self' 'unsafe-inline'"
+
+
+def test_content_csp_excludes_own_hosts_preserves_wildcard_and_data_image(tmp_path):
+    root = tmp_path / "site"
+    root.mkdir()
+    (root / "index.html").write_text(
+        '<script src="https://alpha.example/app.js"></script>\n'
+        '<script src="https://www.alpha.example/app.js"></script>\n'
+        '<script src="https://*.wild.example/app.js"></script>\n'
+        '<img src="data:image/png;base64,AAAA">\n',
+        encoding="utf-8",
+    )
+    findings = content_csp.scan(root, own_hosts=["alpha.example", "www.alpha.example"])
+    policy = content_csp.policy_from(findings)
+    assert "alpha.example" not in policy
+    assert "https://*.wild.example" in policy
+    assert "img-src 'self' data:" == next(
+        segment for segment in _csp_segments(policy) if segment.startswith("img-src")
+    )
+
+
+def test_content_csp_tail_always_and_empty_root(tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    findings = content_csp.scan(empty)
+    policy = content_csp.policy_from(findings)
+    assert policy == f"default-src 'self'; {content_csp.FIXED_TAIL}"
+    assert policy.endswith(content_csp.FIXED_TAIL)
+
+
+def test_content_csp_write_outputs_env_report_and_validates(tmp_path, capsys):
+    root = tmp_path / "site"
+    root.mkdir()
+    (root / "index.html").write_text(
+        '<script src="https://cdn.example/app.js"></script>\n', encoding="utf-8"
+    )
+    out = tmp_path / "state" / "csp.env"
+    rc = content_csp.main([
+        "--root", str(root),
+        "--domains", "alpha.example www.alpha.example",
+        "--own-host", "alpha.example",
+        "--write", str(out),
+    ])
+    assert rc == 0
+    env_text = out.read_text(encoding="utf-8")
+    assert env_text.startswith("CSP=default-src 'self'; script-src 'self' https://cdn.example; ")
+    assert "EXPORTED_AT=" in env_text
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+    report_path = out.parent / "csp-report.txt"
+    report = report_path.read_text(encoding="utf-8")
+    assert "script-src:" in report
+    assert "https://cdn.example" in report
+    assert "count=" in report and "examples: index.html" in report
+    capsys.readouterr()
+
+    assert content_csp.main(["--root", str(root), "--format", "json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["policy"].startswith("default-src 'self';")
+    assert "https://cdn.example" in payload["directives"]["script-src"]
+
+
+def test_content_csp_refuses_bad_policy_and_bad_root(tmp_path, capsys):
+    good = f"default-src 'self'; {content_csp.FIXED_TAIL}"
+    assert content_csp.validate_policy(good) == good
+    for bad in (
+        good.replace("default-src", 'default-src "x"'),
+        good + "\nnext",
+        good.replace("'self'", "sel\\f"),
+        good.replace("'self'", "sel$f"),
+        good.replace("'self'", "sel{{f"),
+        "script-src *; " + content_csp.FIXED_TAIL,
+        "default-src 'self'; script-src *",
+    ):
+        with pytest.raises(ValueError):
+            content_csp.validate_policy(bad)
+        assert content_csp.main(["--validate", bad]) != 0
+    assert content_csp.main(["--validate", good]) == 0
+
+    missing = tmp_path / "missing"
+    not_a_dir = tmp_path / "file.txt"
+    not_a_dir.write_text("x", encoding="utf-8")
+    assert content_csp.main(["--root", str(missing)]) != 0
+    assert content_csp.main(["--root", str(not_a_dir)]) != 0
+    assert capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Content import (hooks/import_content.py) and bootstrap --import wiring
+# ---------------------------------------------------------------------------
+
+def _write_zip(path: Path, members: list[tuple[str, Any]]) -> Path:
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, payload in members:
+            if isinstance(payload, tuple):
+                data, mode = payload
+            else:
+                data, mode = payload, stat.S_IFREG | 0o600
+            if isinstance(data, str):
+                data = data.encode("utf-8")
+            info = zipfile.ZipInfo(name)
+            info.external_attr = (mode & 0xFFFF) << 16
+            archive.writestr(info, data)
+    return path
+
+
+def test_import_content_folder_copy_replaces_webroot_and_normalises_modes(tmp_path):
+    project = tmp_path / "project"
+    source = project / "imports" / "site"
+    (source / "assets").mkdir(parents=True)
+    (source / "index.html").write_text("<h1>site</h1>", encoding="utf-8")
+    (source / "assets" / "app.js").write_text("console.log(1);", encoding="utf-8")
+    os.chmod(source / "index.html", 0o600)
+    os.chmod(source / "assets", 0o700)
+    webroot = project / "vol-web-html"
+    webroot.mkdir()
+    (webroot / "old.txt").write_text("old", encoding="utf-8")
+    run_dir = project / ".ciu" / "nginx-mariadb" / "run"
+
+    result = import_content.stage_import(project, source, webroot, run_dir=run_dir)
+    assert result["kind"] == "dir"
+    assert result["entries"] == 2
+    assert result["sourced_from"] == "imports/site"
+    assert not (webroot / "old.txt").exists()
+    assert (webroot / "index.html").read_text(encoding="utf-8") == "<h1>site</h1>"
+    assert (webroot / "assets" / "app.js").is_file()
+    assert stat.S_IMODE((webroot / "index.html").stat().st_mode) == 0o644
+    assert stat.S_IMODE((webroot / "assets").stat().st_mode) == 0o755
+    env_text = (run_dir / "import.env").read_text(encoding="utf-8")
+    for key in ("SOURCED_FROM=imports/site", "KIND=dir", "IMPORTED_AT=", "ENTRIES=2"):
+        assert key in env_text, key
+    assert stat.S_IMODE((run_dir / "import.env").stat().st_mode) == 0o600
+
+
+def test_import_content_zip_extract_strips_a_single_top_level_dir(tmp_path):
+    project = tmp_path / "project"
+    (project / "imports").mkdir(parents=True)
+    archive = _write_zip(
+        project / "imports" / "site.zip",
+        [
+            ("site/", (b"", stat.S_IFDIR | 0o755)),
+            ("site/index.html", "<h1>zip</h1>"),
+            ("site/assets/app.js", "console.log(2);"),
+        ],
+    )
+    webroot = project / "vol-web-html"
+    result = import_content.stage_import(project, archive, webroot)
+    assert result["kind"] == "zip"
+    assert result["entries"] == 2
+    assert (webroot / "index.html").read_text(encoding="utf-8") == "<h1>zip</h1>"
+    assert (webroot / "assets" / "app.js").is_file()
+    assert not (webroot / "site").exists()
+
+    # Without a single shared top-level directory, the archive layout is kept.
+    flat = _write_zip(
+        project / "imports" / "flat.zip",
+        [("index.html", "flat"), ("css/site.css", "body{}")],
+    )
+    result_flat = import_content.stage_import(project, flat, webroot)
+    assert result_flat["entries"] == 2
+    assert (webroot / "index.html").is_file()
+    assert (webroot / "css" / "site.css").is_file()
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        [("/abs.txt", "x")],
+        [("../escape.txt", "x")],
+        [("site/../../escape.txt", "x")],
+        [("C:/escape.txt", "x")],
+        [("site/link", (b"/etc/passwd", stat.S_IFLNK | 0o777))],
+        [("site/", (b"", stat.S_IFDIR | 0o755))],
+    ],
+)
+def test_import_content_refuses_unsafe_or_empty_zip(tmp_path, members):
+    project = tmp_path / "project"
+    (project / "imports").mkdir(parents=True)
+    archive = _write_zip(project / "imports" / "bad.zip", members)
+    webroot = project / "vol-web-html"
+    webroot.mkdir()
+    (webroot / "marker.txt").write_text("keep", encoding="utf-8")
+    with pytest.raises(ValueError):
+        import_content.stage_import(project, archive, webroot)
+    assert (webroot / "marker.txt").read_text(encoding="utf-8") == "keep"
+
+
+def test_import_content_refuses_empty_folder_outside_path_and_non_zip(tmp_path):
+    project = tmp_path / "project"
+    (project / "imports" / "empty").mkdir(parents=True)
+    webroot = project / "vol-web-html"
+    with pytest.raises(ValueError):
+        import_content.stage_import(project, project / "imports" / "empty", webroot)
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "index.html").write_text("outside", encoding="utf-8")
+    with pytest.raises(ValueError) as excinfo:
+        import_content.stage_import(project, outside, webroot)
+    assert "imports/" in str(excinfo.value)
+
+    text_file = project / "imports" / "content.txt"
+    text_file.write_text("not a zip", encoding="utf-8")
+    with pytest.raises(ValueError):
+        import_content.stage_import(project, text_file, webroot)
+
+    nested = project / "imports" / "linked"
+    nested.mkdir()
+    (nested / "escape").symlink_to(outside / "index.html")
+    with pytest.raises(ValueError):
+        import_content.stage_import(project, nested, webroot)
+
+
+def test_import_content_cli_writes_import_env(tmp_path, capsys):
+    project = tmp_path / "project"
+    (project / "imports" / "site").mkdir(parents=True)
+    (project / "imports" / "site" / "index.html").write_text("cli", encoding="utf-8")
+    run_dir = project / ".ciu" / "run"
+    rc = import_content.main([
+        "--project-root", str(project),
+        "--import", "imports/site",
+        "--webroot", str(project),
+        "--run-dir", str(run_dir),
+    ])
+    assert rc == 0
+    assert "imported 1 file(s)" in capsys.readouterr().out
+    assert "SOURCED_FROM=imports/site" in (run_dir / "import.env").read_text(encoding="utf-8")
+    assert (project / "vol-web-html" / "index.html").read_text(encoding="utf-8") == "cli"
+
+
+def test_configure_overlay_passes_imported_flag_and_seed_hook_skips_demo_page():
+    config = _config(
+        public_hosts="alpha.example", canonical="alpha.example", domains="alpha.example"
+    )["nginx_mariadb"]
+    config["web"]["hostdir"]["html"] = "/physical/nginx-mariadb/vol-web-html"
+    base_env = {
+        "REPO_ROOT": "/physical/nginx-mariadb",
+        "NGINX_MARIADB_DOMAINS": "alpha.example",
+        "NGINX_MARIADB_CANONICAL_HOST": "alpha.example",
+    }
+    context = {
+        "nginx_mariadb": config,
+        "auto_generated": {"uid": "1003", "docker_gid": "994"},
+        "env": base_env,
+    }
+    imported = yaml.safe_load(_render(CONFIGURE_OVERLAY, context))
+    assert imported["services"]["site-configure"]["environment"]["NGINX_MARIADB_IMPORTED"] == ""
+    with_import = yaml.safe_load(
+        _render(CONFIGURE_OVERLAY, {**context, "env": {**base_env, "NGINX_MARIADB_IMPORTED": "1"}})
+    )
+    assert with_import["services"]["site-configure"]["environment"]["NGINX_MARIADB_IMPORTED"] == "1"
+
+    hook = (PROJECT / "hooks" / "configure_site.sh").read_text(encoding="utf-8")
+    assert 'if [ "${NGINX_MARIADB_IMPORTED:-}" = "1" ]; then' in hook
+    assert 'step="imported-content"' in hook
+    # Without --import the demo page is still installed.
+    assert "cp /nginx-mariadb/templates/site-index.php" in hook
+
+
+def test_bootstrap_supports_import_and_derived_csp():
+    text = (PROJECT / "bootstrap.sh").read_text(encoding="utf-8")
+    for needle in (
+        "--import", "import.env", "NGINX_MARIADB_CSP", "NGINX_MARIADB_IMPORTED",
+        "hooks/content_csp.py", "hooks/import_content.py", "imports/",
+        "derive_csp_env", "export_csp_env",
+    ):
+        assert needle in text, needle
+    usage = text.split("usage_configure() {", 1)[1].split("\nusage_configure_relax() {", 1)[0]
+    assert "--import" in usage and "imports/" in usage
+    configure_body = text.split("cmd_configure() {", 1)[1].split("\ncmd_configure_relax() {", 1)[0]
+    for needle in (
+        "hooks/import_content.py", "import.env", "NGINX_MARIADB_IMPORTED=1",
+        "derive_csp_env", "export_csp_env",
+    ):
+        assert needle in configure_body, needle
+    derive_body = text.split("derive_csp_env() {", 1)[1].split("\n}\n", 1)[0]
+    assert "hooks/content_csp.py" in derive_body and "--write" in derive_body
+    assert "csp.env" in derive_body
+    relax_body = text.split("cmd_configure_relax() {", 1)[1].split("\ncmd_up() {", 1)[0]
+    assert "export_csp_env" in relax_body
+    up_body = text.split("cmd_up() {", 1)[1].split("\ncmd_status() {", 1)[0]
+    assert "export_csp_env" in up_body
+    status_body = text.split("cmd_status() {", 1)[1]
+    for needle in ("csp: derived", "csp: default (none recorded)", "imported:", "import.env"):
+        assert needle in status_body, needle
