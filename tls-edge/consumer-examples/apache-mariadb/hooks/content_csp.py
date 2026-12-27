@@ -312,7 +312,7 @@ def _element_tag_for_var(text: str, before_pos: int, obj: str) -> str | None:
     pattern = re.compile(
         r"\b" + re.escape(obj)
         + r"\s*=\s*(?:[A-Za-z_$][\w$]*\s*\.\s*)*createElement\s*\(\s*"
-        + r"['\"](script|iframe|frame)['\"]\s*\)",
+        + r"['\"`](script|iframe|frame)['\"`]\s*\)",
         re.I,
     )
     start = max(0, before_pos - 1200)

@@ -777,7 +777,7 @@ def test_content_csp_runtime_backtick_template_literals(tmp_path):
 <script>
   var s=document.createElement(`script`);s.src=`https://maps.example.test/maps/api/js?key=demo&libraries=places`;
   var f=document.createElement(`iframe`);f.src=`https://frame.example.test/embed`;
-  var a=document.createElement(`script`);a.setAttribute(`src`,`https://attr.example.test/a.js`);
+  var a=document.createElement(`script`);a.setAttribute(`src`,`https://attr.example.test/loader`);
 </script>
 </body></html>
 """,
