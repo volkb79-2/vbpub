@@ -922,9 +922,12 @@ def test_bootstrap_supports_import_and_derived_csp():
     configure_body = text.split("cmd_configure() {", 1)[1].split("\ncmd_configure_relax() {", 1)[0]
     for needle in (
         "hooks/import_content.py", "import.env", "NGINX_MARIADB_IMPORTED=1",
-        "derive_csp_env", "export_csp_env", "csp.env",
+        "derive_csp_env", "export_csp_env",
     ):
         assert needle in configure_body, needle
+    derive_body = text.split("derive_csp_env() {", 1)[1].split("\n}\n", 1)[0]
+    assert "hooks/content_csp.py" in derive_body and "--write" in derive_body
+    assert "csp.env" in derive_body
     relax_body = text.split("cmd_configure_relax() {", 1)[1].split("\ncmd_up() {", 1)[0]
     assert "export_csp_env" in relax_body
     up_body = text.split("cmd_up() {", 1)[1].split("\ncmd_status() {", 1)[0]
