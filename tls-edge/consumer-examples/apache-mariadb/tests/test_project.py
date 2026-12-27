@@ -57,9 +57,16 @@ _DYNAMIC_VALUE = re.compile(r"\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|\$\([^)]*\)|{
 # A bare two-label hostname literal in a tracked file would be a committed site
 # identity. The shipped fallback host is derived from PUBLIC_FQDN, never literal.
 _DOMAIN_LITERAL = re.compile(
-    r"(?<![A-Za-z0-9.-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:de|com|net|org|io|test|example)\b"
+    r"(?<![A-Za-z0-9-])(?:\*\.)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+"
+    r"(?:de|com|net|org|io|co|info|biz|eu|at|ch|uk|us|app|dev|cloud|site|online|shop|test|example)\b",
+    re.IGNORECASE,
 )
 _ALLOWED_DOMAIN_SUFFIXES = (".example", ".test")
+
+
+def _bare_domain_token(token: str) -> str:
+    lowered = token.rstrip(".").lower()
+    return lowered[2:] if lowered.startswith("*.") else lowered
 # Image-registry host names, not site identities: `docker.io/library/httpd` is
 # an image reference the versions record names, never a domain this stack serves.
 _REGISTRY_HOSTS = frozenset({"docker.io"})
@@ -85,7 +92,7 @@ _OLD_ORIGINS = tuple(".".join(parts) for parts in _OLD_ORIGIN_PARTS)
 # Distinctive labels of the old origins: a suffix table assembled from these
 # fragments in a tracked scanner hook must not reappear.
 _OLD_ORIGIN_MARKERS = (
-    "jsdelivr", "cloudflare", "yolawo", "googleapis", "youtube",
+    "jsdelivr", "cloudflare", "yolawo", "googleapis", "google", "youtube",
     "instagram", "getinsign", "verwaltungsportal", "supabase",
 )
 FIXTURES = PROJECT / "tests" / "fixtures"
@@ -134,9 +141,10 @@ def test_no_committed_domain():
             continue
         for match in _DOMAIN_LITERAL.finditer(path.read_text(encoding="utf-8")):
             token = match.group(0).rstrip(".")
-            if token.lower().endswith(_ALLOWED_DOMAIN_SUFFIXES):
+            bare = _bare_domain_token(token)
+            if bare.endswith(_ALLOWED_DOMAIN_SUFFIXES):
                 continue
-            if token.lower() in _REGISTRY_HOSTS | _TOOLING_HOSTS:
+            if bare in _REGISTRY_HOSTS | _TOOLING_HOSTS:
                 continue
             findings.append(f"{path.name}:{token}")
     assert findings == [], "a concrete domain is committed: " + ", ".join(findings)
@@ -147,6 +155,32 @@ def test_no_committed_domain():
             assert origin not in text, f"old origin {origin} in {path.name}"
         for marker in _OLD_ORIGIN_MARKERS:
             assert marker not in lowered, f"old-origin fragment {marker} in {path.name}"
+
+
+def test_domain_oracle_catches_wildcards_case_tlds_and_assembled_old_origins():
+    def flagged(text: str) -> list[str]:
+        found = []
+        for match in _DOMAIN_LITERAL.finditer(text):
+            token = match.group(0).rstrip(".")
+            bare = _bare_domain_token(token)
+            if bare.endswith(_ALLOWED_DOMAIN_SUFFIXES):
+                continue
+            if bare in _REGISTRY_HOSTS | _TOOLING_HOSTS:
+                continue
+            found.append(token)
+        return found
+
+    wildcard = ".".join(("*.evil", "example", "com"))
+    uppercase = ".".join(("CDN", "EXAMPLE", "COM"))
+    tld = ".".join(("api", "foo", "co"))
+    assembled = ".".join(("maps", "google", "com"))
+    assert flagged(wildcard) == [wildcard]
+    assert flagged(uppercase) == [uppercase]
+    assert flagged(tld) == [tld]
+    assert flagged(f"https://{assembled}/maps") == [assembled]
+    assert "google" in _OLD_ORIGIN_MARKERS
+    assert flagged("*.site.example *.app.test") == []
+    assert flagged("docker.io/library/httpd raw.githubusercontent.com/x/y") == []
 
 
 _RENDER_ENV = lambda: jinja2.Environment(  # noqa: E731
@@ -523,7 +557,8 @@ def test_apache_template_has_the_probed_directives_and_headers():
     tokens = {
         match.group(0).rstrip(".")
         for match in _DOMAIN_LITERAL.finditer(text)
-        if not match.group(0).rstrip(".").endswith(_ALLOWED_DOMAIN_SUFFIXES)
+        if not _bare_domain_token(match.group(0)).endswith(_ALLOWED_DOMAIN_SUFFIXES)
+        and _bare_domain_token(match.group(0)) not in _REGISTRY_HOSTS | _TOOLING_HOSTS
     }
     assert tokens == set(), sorted(tokens)
 
@@ -1199,6 +1234,8 @@ def test_import_content_zip_strips_single_top_dir_and_refuses_unsafe(tmp_path, c
         "traversal.zip": {"members": {"../evil.txt": b"x"}},
         "absolute.zip": {"members": {"/abs.txt": b"x"}},
         "backslash.zip": {"members": {"site\\evil.txt": b"x"}},
+        "dot_component.zip": {"members": {"site/./evil.txt": b"x"}},
+        "empty_component.zip": {"members": {"site//evil.txt": b"x"}},
         "symlink.zip": {"members": {"a.txt": b"a"}, "symlinks": {"link.txt": "/etc/passwd"}},
         "empty.zip": {"members": {}},
     }
@@ -1407,6 +1444,133 @@ def test_content_csp_ignores_non_js_script_blocks(tmp_path):
     assert "ld.example.test" not in data_policy
 
 
+def test_content_csp_non_js_script_blocks_contribute_nothing_everywhere(tmp_path):
+    root = tmp_path / "data-blocks"
+    root.mkdir()
+    (root / "index.html").write_text(
+        """<!doctype html>
+<html><body>
+<script type="text/template"><img src="https://cdn.example.test/x.png"></script>
+<script type="text/template">fetch("https://tplapi.example.test/x")</script>
+<script type="application/ld+json">{"url": "https://ldapi.example.test/x"}</script>
+<script type="text/javascript">fetch("https://js.example.test/data")</script>
+<script type="module">fetch("https://module.example.test/data")</script>
+<script>var tpl = '<img src="https://jstag.example.test/noext">';</script>
+<img src="https://normal.example.test/pic.png">
+</body></html>
+""",
+        encoding="utf-8",
+    )
+    (root / "emit.php").write_text(
+        "<?php echo \"hi\"; ?><script type=\"text/template\">"
+        "<img src=\"https://phptpl.example.test/x.png\"></script>\n",
+        encoding="utf-8",
+    )
+    (root / "unclosed.html").write_text(
+        '<script type="text/template"><img src="https://unclosed.example.test/x.png">',
+        encoding="utf-8",
+    )
+    policy = content_csp.policy_from(content_csp.scan(root))
+    directives = _parse_policy(policy)
+    for origin in (
+        "https://cdn.example.test",
+        "https://tplapi.example.test",
+        "https://ldapi.example.test",
+        "https://jstag.example.test",
+        "https://phptpl.example.test",
+        "https://unclosed.example.test",
+    ):
+        assert origin not in policy, origin
+    assert "https://normal.example.test" in directives["img-src"]
+    assert "'unsafe-inline'" in directives["script-src"]
+    for origin in ("https://js.example.test", "https://module.example.test"):
+        assert origin in directives["connect-src"], origin
+
+    data_root = tmp_path / "data-only-template"
+    data_root.mkdir()
+    (data_root / "index.html").write_text(
+        '<script type="text/template">fetch("https://tplonly.example.test/x")</script>',
+        encoding="utf-8",
+    )
+    data_policy = content_csp.policy_from(content_csp.scan(data_root))
+    assert "script-src" not in data_policy
+    assert "tplonly.example.test" not in data_policy
+
+
+def test_content_csp_css_url_classification_matches_shared_contract(tmp_path):
+    root = tmp_path / "css"
+    root.mkdir()
+    (root / "site.css").write_text(
+        '@import url("https://styles.example.test/reset.css");\n'
+        '@font-face { font-family: D; src: url("https://fonts.example.test/f.woff2"); }\n'
+        'a { background: url("https://mediaurl.example.test/v.mp4"); }\n'
+        'b { background: url("https://scripturl.example.test/logo.js"); }\n'
+        'c { background: url("https://imgurl.example.test/pic.png"); }\n',
+        encoding="utf-8",
+    )
+    directives = _parse_policy(content_csp.policy_from(content_csp.scan(root)))
+    assert "https://styles.example.test" in directives["style-src"]
+    assert "https://fonts.example.test" in directives["font-src"]
+    for origin in (
+        "https://mediaurl.example.test",
+        "https://scripturl.example.test",
+        "https://imgurl.example.test",
+    ):
+        assert origin in directives["img-src"], origin
+        assert origin not in directives.get("media-src", [])
+        assert origin not in directives.get("script-src", [])
+
+
+def test_content_csp_script_src_body_is_not_inline(tmp_path):
+    root = tmp_path / "script-src"
+    root.mkdir()
+    (root / "fallback.html").write_text(
+        '<script src="https://cdn.example.test/a.js">fallback()</script>', encoding="utf-8"
+    )
+    fallback = _parse_policy(content_csp.policy_from(content_csp.scan(root)))
+    assert fallback["script-src"] == ["'self'", "https://cdn.example.test"]
+    assert "'unsafe-inline'" not in fallback["script-src"]
+
+    inline_root = tmp_path / "inline-script"
+    inline_root.mkdir()
+    (inline_root / "inline.html").write_text("<script>inline()</script>", encoding="utf-8")
+    inline = _parse_policy(content_csp.policy_from(content_csp.scan(inline_root)))
+    assert "'unsafe-inline'" in inline["script-src"]
+
+
+def test_content_csp_php_emitted_inline_script_sets_unsafe_inline(tmp_path):
+    root = tmp_path / "php-inline"
+    root.mkdir()
+    (root / "page.php").write_text(
+        "<?php echo '<script>alert(1)</script>'; ?>\n", encoding="utf-8"
+    )
+    directives = _parse_policy(content_csp.policy_from(content_csp.scan(root)))
+    assert "'unsafe-inline'" in directives["script-src"]
+
+
+def test_content_csp_connect_literal_adjacency(tmp_path):
+    root = tmp_path / "connect"
+    root.mkdir()
+    (root / "app.js").write_text(
+        'var xhr = new XMLHttpRequest(); var u = "https://mention.example.test/x";\n'
+        'var xhr2 = new XMLHttpRequest(); var img = "https://later.example.test/logo.png";\n'
+        'new XMLHttpRequest(); xhr.open("GET", "https://call.example.test/y");\n'
+        'fetch("https://fetch.example.test/z");\n'
+        'axios.get("https://axios.example.test/w");\n',
+        encoding="utf-8",
+    )
+    policy = content_csp.policy_from(content_csp.scan(root))
+    directives = _parse_policy(policy)
+    assert "https://mention.example.test" not in policy
+    assert "https://later.example.test" not in policy
+    for origin in (
+        "https://call.example.test",
+        "https://fetch.example.test",
+        "https://axios.example.test",
+    ):
+        assert origin in directives["connect-src"], origin
+
+
 def test_content_csp_shared_classification_contract(tmp_path):
     root = tmp_path / "shared"
     root.mkdir()
@@ -1588,6 +1752,130 @@ def _extract_bootstrap_function(name: str) -> str:
     start = text.index(marker)
     end = text.index("\n}\n", start) + 3
     return text[start:end]
+
+
+def test_import_content_refuses_in_tree_folder_symlinks(tmp_path):
+    for kind in ("file", "dir"):
+        root = tmp_path / f"root-{kind}"
+        source = root / "imports" / "linked"
+        (source / "assets").mkdir(parents=True)
+        (source / "index.html").write_text("x", encoding="utf-8")
+        (source / "assets" / "a.txt").write_text("a", encoding="utf-8")
+        if kind == "file":
+            os.symlink(source / "index.html", source / "copy.html")
+        else:
+            os.symlink(source / "assets", source / "assets-link")
+        webroot = root / "vol-web-html"
+        webroot.mkdir()
+        (webroot / "keep.txt").write_text("keep", encoding="utf-8")
+        with pytest.raises(ValueError) as excinfo:
+            import_content.stage(source, webroot, webroot.parent, allowed_root=root)
+        assert "symlink" in str(excinfo.value)
+        assert (webroot / "keep.txt").read_text(encoding="utf-8") == "keep"
+
+
+def _configure_probe_script(tmp_path: Path, functions: tuple[str, ...]):
+    here = tmp_path / "here"
+    (here / "vol-web-html").mkdir(parents=True)
+    (here / "imports" / "x").mkdir(parents=True)
+    (here / "imports" / "x" / "index.html").write_text("x", encoding="utf-8")
+    run_dir = here / ".ciu" / "apache-mariadb" / "run"
+    run_dir.mkdir(parents=True)
+    (run_dir / "init.receipt").write_text("STATUS=ok\nSTEP=seed\n", encoding="utf-8")
+    (run_dir / "import.env").write_text("SOURCED_FROM=old\n", encoding="utf-8")
+    call_log = tmp_path / "calls.log"
+    python_stub = tmp_path / "python-stub.sh"
+    python_stub.write_text(
+        "#!/bin/sh\n"
+        'printf \'%s\\n\' "$*" >> "$CALL_LOG"\n'
+        'case "$*" in\n'
+        "  *--show*) printf 'canonical: a.example\\nhosts: a.example\\n' ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    os.chmod(python_stub, 0o755)
+    ciu_stub = tmp_path / "ciu-stub.sh"
+    ciu_stub.write_text(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CALL_LOG\"\nexit 0\n",
+        encoding="utf-8",
+    )
+    os.chmod(ciu_stub, 0o755)
+    script = tmp_path / "configure-probe.sh"
+    script.write_text(
+        "\n".join(_extract_bootstrap_function(name) for name in functions)
+        + """
+die() { printf 'apache-mariadb: %s\\n' "$*" >&2; exit 2; }
+say() { :; }
+usage_configure() { :; }
+ensure_state_dir() { :; }
+ensure_web_image() { :; }
+ensure_php_image() { :; }
+resolve_docker_gid() { :; }
+derive_content_csp() { :; }
+export_csp_env() { :; }
+run_mode() { :; }
+""",
+        encoding="utf-8",
+    )
+    return here, run_dir, call_log, python_stub, ciu_stub, script
+
+
+def _run_configure_probe(tmp_path: Path, args: list[str]):
+    here, run_dir, call_log, python_stub, ciu_stub, script = _configure_probe_script(
+        tmp_path,
+        ("parse_configure_args", "resolve_import_path", "receipt_value", "receipt_field", "cmd_configure"),
+    )
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    env = {"PATH": os.environ["PATH"], "CALL_LOG": str(call_log)}
+    result = subprocess.run(
+        [
+            "bash", "-c",
+            'set -euo pipefail; HERE=$1; RUN_DIR=$2; HELPER=$3; '
+            'APACHE_MARIADB_PYTHON=$4; APACHE_MARIADB_CIU=$5; '
+            'APACHE_MARIADB_CONFIGURE_TIMEOUT=10; . "$6"; shift 6; cmd_configure "$@"',
+            "bash", str(here), str(run_dir), str(here / "hooks" / "domain_set.py"),
+            str(python_stub), str(ciu_stub), str(script), *args,
+        ],
+        cwd=str(cwd), env=env, capture_output=True, text=True, check=False,
+    )
+    return result, run_dir, call_log, here
+
+
+def test_configure_arguments_and_import_env_behaviour(tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    result, _run_dir, _log, _here = _run_configure_probe(
+        empty, ["--domain", "a.example", "--import", ""]
+    )
+    assert result.returncode == 2
+    assert "configure: --import needs a non-empty path" in result.stderr
+
+    duplicate = tmp_path / "duplicate"
+    duplicate.mkdir()
+    result, _run_dir, _log, _here = _run_configure_probe(
+        duplicate,
+        ["--domain", "a.example", "--import", "imports/x", "--import", "imports/y"],
+    )
+    assert result.returncode == 2
+    assert "only one --import may be given" in result.stderr
+
+    stale = tmp_path / "stale"
+    stale.mkdir()
+    result, run_dir, call_log, _here = _run_configure_probe(stale, ["--domain", "a.example"])
+    assert result.returncode == 0, result.stderr
+    assert not (run_dir / "import.env").exists(), "plain configure removes stale import.env"
+    assert "up --dir" in call_log.read_text(encoding="utf-8")
+
+    relative = tmp_path / "relative"
+    relative.mkdir()
+    result, _run_dir, call_log, here = _run_configure_probe(
+        relative, ["--domain", "a.example", "--import", "imports/x"]
+    )
+    assert result.returncode == 0, result.stderr
+    assert f"--source {here / 'imports' / 'x'}" in call_log.read_text(encoding="utf-8"), (
+        "relative --import resolves under HERE, not the caller CWD"
+    )
 
 
 def test_resolve_docker_gid_precedence_validation_and_empty_array(tmp_path):

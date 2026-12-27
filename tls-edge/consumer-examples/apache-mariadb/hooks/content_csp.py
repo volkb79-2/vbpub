@@ -18,7 +18,8 @@ Scanning rules
 * Exact resource attributes are classified into their directive:
   ``<script src>`` -> ``script-src``; ``<link rel=stylesheet>``, ``@import`` and
   preload ``as=style`` -> ``style-src``; ``<img src/srcset>``,
-  ``<source srcset>``, CSS ``url()`` in image contexts, ``<link rel=icon>``,
+  ``<source srcset>``, CSS ``url()`` outside ``@font-face`` (including the CSS
+  ``style=`` attribute), ``<link rel=icon>``,
   ``<meta property="og:image">``, ``<video poster>`` and SVG
   ``<image href/xlink:href>`` -> ``img-src``; ``@font-face`` URLs, font-file
   URLs and preload ``as=font`` -> ``font-src``; ``<iframe src>``,
@@ -123,7 +124,7 @@ _TAG_RE = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9:-]*)((?:\"[^\"]*\"|'[^']*'|[^>\"
 _ATTR_RE = re.compile(
     r"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'>]+))", re.S
 )
-_SCRIPT_BLOCK_RE = re.compile(r"<script\b([^>]*)>(.*?)</script\s*>", re.I | re.S)
+_SCRIPT_BLOCK_RE = re.compile(r"<script\b([^>]*)>(.*?)(?:</script\s*>|\Z)", re.I | re.S)
 _STYLE_BLOCK_RE = re.compile(r"<style\b([^>]*)>(.*?)</style\s*>", re.I | re.S)
 _CSS_IMPORT_RE = re.compile(
     r"@import\s+(?:url\(\s*)?[\"']?([^\"')\s;]+)", re.I
@@ -311,7 +312,11 @@ def _is_font_url(url: str) -> bool:
 
 
 def _classify_by_extension(url: str) -> str:
-    """Classify a URL literal by its asset extension (else connect-src)."""
+    """Classify a URL literal by its asset extension, else none.
+
+    The ``connect-src`` return is a sentinel for "no asset extension": callers
+    skip a bare literal rather than treating it as a connection.
+    """
     path = urlsplit(url).path.lower()
     if path.endswith(_FONT_EXTENSIONS):
         return "font-src"
@@ -337,6 +342,53 @@ def _is_js_script_type(raw_type: str) -> bool:
     if not value or value == "module":
         return True
     return value.endswith(("javascript", "ecmascript"))
+
+
+def _script_blocks(text: str) -> list[tuple[int, int, int, bool, str, str]]:
+    """Return ``(block_start, body_start, block_end, is_js, attrs_raw, body)``.
+
+    A block whose ``type`` does not name executable JavaScript is a data span
+    running from the ``<script`` open through the closing ``</script>`` (or to
+    the end of the text when unclosed, conservatively).
+    """
+    blocks = []
+    for match in _SCRIPT_BLOCK_RE.finditer(text):
+        attrs_raw = match.group(1)
+        attrs = _parse_attrs(attrs_raw)
+        is_js = _is_js_script_type(attrs.get("type", ""))
+        blocks.append(
+            (match.start(), match.start(2), match.end(), is_js, attrs_raw, match.group(2))
+        )
+    return blocks
+
+
+def _in_spans(pos: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start <= pos < end for start, end in spans)
+
+
+def _mask_spans(text: str, spans: list[tuple[int, int]]) -> str:
+    """Replace the given ``(start, end)`` spans with spaces, preserving length."""
+    if not spans:
+        return text
+    parts: list[str] = []
+    cursor = 0
+    for start, end in sorted(spans):
+        start = max(cursor, min(start, len(text)))
+        end = min(max(end, start), len(text))
+        if start > cursor:
+            parts.append(text[cursor:start])
+        parts.append(" " * (end - start))
+        cursor = end
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
+def _non_js_script_spans(text: str) -> list[tuple[int, int]]:
+    return [
+        (start, end)
+        for start, _body_start, end, is_js, _attrs, _body in _script_blocks(text)
+        if not is_js
+    ]
 
 
 def _element_tag_for_var(text: str, before_pos: int, obj: str) -> str | None:
@@ -384,7 +436,9 @@ def _runtime_url_directive(text: str, start: int) -> str | None:
 
 
 def _scan_css(text: str, rel: str, findings: Findings, own_hosts: set[str]) -> None:
+    import_spans = []
     for match in _CSS_IMPORT_RE.finditer(text):
+        import_spans.append((match.start(), match.end()))
         url = _clean_url(match.group(1))
         findings.add("style-src", origin_of(url), rel, own_hosts)
 
@@ -393,10 +447,13 @@ def _scan_css(text: str, rel: str, findings: Findings, own_hosts: set[str]) -> N
             raw = next(g for g in url_match.groups() if g is not None)
             findings.add("font-src", origin_of(raw), rel, own_hosts)
 
+    font_spans = [(m.start(), m.end()) for m in _FONT_FACE_RE.finditer(text)]
     for match in _FONT_FACE_RE.finditer(text):
         _font_face_urls(match.group(1))
-    stripped = _FONT_FACE_RE.sub(" ", text)
-    for match in _CSS_URL_RE.finditer(stripped):
+    masked = _mask_spans(text, font_spans)
+    for match in _CSS_URL_RE.finditer(masked):
+        if _in_spans(match.start(), import_spans):
+            continue
         raw = next(g for g in match.groups() if g is not None)
         url = _clean_url(raw)
         directive = "font-src" if _is_font_url(url) else "img-src"
@@ -404,14 +461,29 @@ def _scan_css(text: str, rel: str, findings: Findings, own_hosts: set[str]) -> N
 
 
 def _scan_markup(text: str, rel: str, findings: Findings, own_hosts: set[str]) -> None:
-    for match in _SCRIPT_BLOCK_RE.finditer(text):
-        attrs = _parse_attrs(match.group(1))
-        if not _is_js_script_type(attrs.get("type", "")):
+    blocks = _script_blocks(text)
+    non_js_spans = [
+        (start, end)
+        for start, _body_start, end, is_js, _attrs, _body in blocks
+        if not is_js
+    ]
+    # Raw markup tags never come from a <script> block body: JS bodies are
+    # scanned as code below, and non-JS <script type> data blocks are ignored
+    # completely (neither 'unsafe-inline' nor origins). The opening JS tag
+    # itself stays outside its body span so <script src> is still read.
+    raw_exclude_spans = non_js_spans + [
+        (body_start, end)
+        for _start, body_start, end, is_js, _attrs, _body in blocks
+        if is_js
+    ]
+    for _start, _body_start, _end, is_js, attrs_raw, body in blocks:
+        if not is_js:
             continue
-        if "src" not in attrs and match.group(2).strip():
+        attrs = _parse_attrs(attrs_raw)
+        if "src" not in attrs and body.strip():
             findings.inline_script = True
         _scan_code_context(
-            text=match.group(2), rel=rel, findings=findings, own_hosts=own_hosts,
+            text=body, rel=rel, findings=findings, own_hosts=own_hosts,
             js_literals=True,
         )
     for match in _STYLE_BLOCK_RE.finditer(text):
@@ -420,7 +492,7 @@ def _scan_markup(text: str, rel: str, findings: Findings, own_hosts: set[str]) -
         _scan_css(match.group(2), rel, findings, own_hosts)
 
     for match in _TAG_RE.finditer(text):
-        if match.group(1):
+        if match.group(1) or _in_spans(match.start(), raw_exclude_spans):
             continue
         tag = match.group(2).lower()
         attrs = _parse_attrs(match.group(3))
@@ -564,7 +636,9 @@ def _scan_file(text: str, suffix: str, rel: str, findings: Findings, own_hosts: 
         _scan_code_context(text, rel, findings, own_hosts, js_literals=True)
     elif suffix in MARKUP_SUFFIXES:
         _scan_markup(text, rel, findings, own_hosts)
-        _scan_code_context(text, rel, findings, own_hosts)
+        _scan_code_context(
+            _mask_spans(text, _non_js_script_spans(text)), rel, findings, own_hosts
+        )
     elif text_only:
         # Asset tag present: scan the markup tags, never sweep XML/TXT text.
         _scan_markup(text, rel, findings, own_hosts)

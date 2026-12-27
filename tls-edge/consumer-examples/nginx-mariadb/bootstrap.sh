@@ -312,19 +312,46 @@ cmd_init() {
     say "init finished; run 'bootstrap.sh configure --domain <host>' to publish"
 }
 
-cmd_configure() {
-    local -a domains=() gid_args=()
-    local joined="" rendered canonical hosts init_status import_path="" docker_gid
+# Parse the configure options into the globals CONFIGURE_DOMAINS (array),
+# CONFIGURE_IMPORT (string) and CONFIGURE_HELP (1 when --help was given). Kept
+# separate from cmd_configure so the argument rules are testable without
+# running the configure job.
+parse_configure_args() {
+    CONFIGURE_DOMAINS=()
+    CONFIGURE_IMPORT=""
+    CONFIGURE_HELP=0
     while [ "$#" -gt 0 ]; do
         case $1 in
-            --domain) [ "$#" -ge 2 ] || die "configure: --domain needs a hostname"; domains+=("$2"); shift 2 ;;
-            --domain=*) domains+=("${1#*=}"); shift ;;
-            --import) [ "$#" -ge 2 ] && [ -n "$2" ] || die "configure: --import needs a non-empty path"; [ -z "$import_path" ] || die "configure: only one --import may be given"; import_path=$2; shift 2 ;;
-            --import=*) [ -z "$import_path" ] || die "configure: only one --import may be given"; import_path=${1#*=}; [ -n "$import_path" ] || die "configure: --import needs a non-empty path"; shift ;;
-            --help|-h) usage_configure; return 0 ;;
+            --domain) [ "$#" -ge 2 ] || die "configure: --domain needs a hostname"; CONFIGURE_DOMAINS+=("$2"); shift 2 ;;
+            --domain=*) CONFIGURE_DOMAINS+=("${1#*=}"); shift ;;
+            --import) [ "$#" -ge 2 ] && [ -n "$2" ] || die "configure: --import needs a non-empty path"; [ -z "$CONFIGURE_IMPORT" ] || die "configure: only one --import may be given"; CONFIGURE_IMPORT=$2; shift 2 ;;
+            --import=*) [ -z "$CONFIGURE_IMPORT" ] || die "configure: only one --import may be given"; CONFIGURE_IMPORT=${1#*=}; [ -n "$CONFIGURE_IMPORT" ] || die "configure: --import needs a non-empty path"; shift ;;
+            --help|-h) CONFIGURE_HELP=1; return 0 ;;
             *) die "configure: unknown argument '$1' (see 'bootstrap.sh configure --help')" ;;
         esac
     done
+}
+
+# Resolve a --import path: absolute paths stay as given; relative paths resolve
+# against the CIU root (HERE), never the caller's working directory.
+resolve_import_path() { # <path>
+    local path=$1
+    case $path in
+        /*) ;;
+        *) path="$HERE/$path" ;;
+    esac
+    printf '%s\n' "$path"
+}
+
+cmd_configure() {
+    local -a domains=() gid_args=()
+    local joined="" rendered canonical hosts init_status import_path="" docker_gid
+    parse_configure_args "$@"
+    if [ "$CONFIGURE_HELP" = "1" ]; then usage_configure; return 0; fi
+    if [ "${#CONFIGURE_DOMAINS[@]}" -gt 0 ]; then
+        domains=("${CONFIGURE_DOMAINS[@]}")
+    fi
+    import_path=$CONFIGURE_IMPORT
     if [ "${#domains[@]}" -lt 1 ]; then
         die "configure needs at least one --domain (a bare hostname such as site.example)"
     fi
@@ -350,10 +377,7 @@ cmd_configure() {
     fi
     ensure_state_dir
     if [ -n "$import_path" ]; then
-        case $import_path in
-            /*) ;;
-            *) import_path="$HERE/$import_path" ;;
-        esac
+        import_path=$(resolve_import_path "$import_path")
         docker_gid=$(resolve_docker_gid)
         if [ -n "$docker_gid" ]; then
             gid_args=(--docker-gid "$docker_gid")

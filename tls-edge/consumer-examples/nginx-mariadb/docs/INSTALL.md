@@ -158,8 +158,10 @@ sudo "$ROOT/bin/nginx-mariadb" configure --domain example.test --import imports/
 ```
 
 The CIU root itself and a path outside it (`stack/`) are refused; a relative path resolves against
-the CIU root. A zip with absolute, `..`, duplicate, conflicting file/directory or special-file
-members, symlinks or an empty import is refused; a single shared top-level directory is stripped.
+the CIU root. A zip with absolute, `..`, `.`, empty-component, duplicate, conflicting
+file/directory or special-file members, symlinks or an empty import is refused; a symlink
+anywhere in a folder import (in-tree, escaping or broken) is refused as well; a single shared
+top-level directory is stripped.
 Importing **replaces** the webroot content in `stack/vol-web-html/` and normalises entries to
 `0644` files and `0755` directories so nginx (uid 101) and php (uid 82) can read them. The
 top-level `uploads/` directory itself is preserved in place (its inode, group and `0775` write bit

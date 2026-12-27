@@ -190,11 +190,17 @@ What relax changes vs strict:
   `font-src`, `frame-src`, `connect-src` including `ws://`/`wss://`,
   `media-src`). Runtime-injected scripts and frames in script code
   (including backtick template-literal quoting) are classified into
-  `script-src`/`frame-src`; non-JavaScript `<script type>` data blocks are not
-  scanned as code; and a plain URL literal in script code gets no directive by
-  default (only ws/wss, runtime/import/connection context, a
-  `createClient(...)` first argument, or an asset extension classifies it; a
-  protocol-relative `//host/...` literal follows the same rule). Plain-text
+  `script-src`/`frame-src`; non-JavaScript `<script type>` data blocks are data
+  and contribute no `'unsafe-inline'` or origins (and are excluded from PHP raw
+  tag/API scans too); CSS `@import` is `style-src`, `@font-face`/font-file URLs
+  are `font-src`, and every other CSS `url(...)` is `img-src` regardless of
+  extension; `<script src>` blocks never add inline `'unsafe-inline'` for
+  their body, while inline JS scripts (including PHP-emitted ones) set it; and
+  a plain URL literal in script code gets no directive by default (only
+  ws/wss, runtime/import/API call adjacency, a `createClient(...)` first
+  argument, or an asset extension classifies it; a bare literal after merely
+  naming `XMLHttpRequest`/`axios` etc. gets no directive; a protocol-relative
+  `//host/...` literal follows the same rule). Plain-text
   content (`.json`, and `.txt`/`.xml` without an actual asset tag) contributes
   no origins. `data:image/...` adds `data:` to `img-src` and `data:font/...`
   adds `data:` to `font-src`. `'unsafe-inline'` appears in `script-src` only
@@ -205,9 +211,10 @@ What relax changes vs strict:
   content folder or `.zip` from strictly inside the CIU root (the root itself
   and paths outside it are refused, for example the ignored `imports/`
   directory) into `vol-web-html/`, replacing its content, refusing
-  absolute/`..`/duplicate/special-file/conflicting/symlink zip members and
-  empty imports, and normalising modes to `0644`/`0755` except the top-level
-  `uploads/` directory. A pre-existing `uploads/` directory itself is preserved
+  absolute/`..`/`.`/empty-component/duplicate/special-file/conflicting/symlink
+  zip members, refusing any symlink in a folder import (in-tree, escaping or
+  broken), and refusing empty imports, and normalising modes to `0644`/`0755`
+  except the top-level `uploads/` directory. A pre-existing `uploads/` directory itself is preserved
   in place (its inode, group and `0775` write bit for php) while existing files
   inside it are removed by the replacement; a newly imported `uploads/` is
   `0775`. The importer's optional `--docker-gid GID` sets that directory's
@@ -217,25 +224,39 @@ What relax changes vs strict:
   table. The source is recorded in `.ciu/nginx-mariadb/run/import.env`; both
   `csp.env` and `import.env` live under `.ciu/` and survive `update`.
 - **Derived CSP scanner: shared classification contract** (the same rules as
-  `apache-mariadb`, with a shared fixture in both test suites): resource
+  `apache-mariadb`, with mirrored fixtures in both test suites): resource
   attributes map to directives (`<script src>`, `<link rel=stylesheet>`,
   `<iframe>/<embed>/<frame>/<object>`, `<img>/<video>/<audio>/<track>`, `<meta property=og:image>`,
   SVG
   `<image href>`, `<source src>` as `img-src` when image by extension or
   `type=image/...` else `media-src`); `<link as=...>` is honoured only with
-  `rel=preload` (`modulepreload` for scripts); `ws://`/`wss://`, fetch/XHR/
-  WebSocket/EventSource/sendBeacon/axios/ajax/PHP cURL and `createClient(...)`
-  first arguments are `connect-src`; a plain URL literal in script code
-  (inline or external, protocol-relative `//host` included) is classified only
-  by asset extension (`.js`/`.mjs`, `.css`, image, font, media) and a bare URL
-  gets no directive; non-JavaScript `<script type>` blocks are data and
-  contribute no `'unsafe-inline'` or origins; `javascript:` links on
-  `<a>`/`<area>` add `script-src 'unsafe-inline'`; `data:image/` and
-  `data:font/` add `data:` to `img-src`/`font-src`; PHP files also undergo raw
-  markup-tag scanning for tags emitted by PHP code; `.json` and tag-free
-  `.txt`/`.xml` contribute no origins or `data:`. There is no third-party host
-  or loader-path allowlist in either scanner; both are generic and differ only
-  in parser implementation.
+  `rel=preload` (`modulepreload` for scripts). CSS rules: `@import` →
+  `style-src`; `@font-face` and font-file URLs → `font-src`; every other CSS
+  `url(...)` (outside `@font-face`, including a `style=` attribute) → `img-src`
+  regardless of extension. `ws://`/`wss://` and real API call sites — `fetch(`,
+  `axios(`/`axios.get(`, `.open(method, url)`, WebSocket/EventSource,
+  `sendBeacon(`, `.ajax(`, PHP cURL, and `createClient(...)` first arguments —
+  are `connect-src`. A plain URL literal in script code (inline or external,
+  protocol-relative `//host` included) is classified only by asset extension
+  (`.js`/`.mjs` → `script-src`, `.css` → `style-src`, image → `img-src`, font →
+  `font-src`, media → `media-src`); a bare URL with no asset extension or a
+  literal after merely naming `XMLHttpRequest`/`axios` etc. gets no directive.
+  `<script src>` blocks are `script-src` and a fallback body inside them adds
+  no `'unsafe-inline'`; an inline JS `<script>` block without `src` and with
+  non-empty content adds `'unsafe-inline'`, as do inline `on*=` attributes and
+  `javascript:` links on `<a>`/`<area>`. Non-JavaScript `<script type>` blocks
+  (for example `application/ld+json`, `application/json`, `text/template`;
+  executable JS is absent/empty type, `module`, or a MIME type ending in
+  `javascript`/`ecmascript`) are data and contribute neither `'unsafe-inline'`
+  nor origins — their bodies are excluded from raw markup-tag, API-call and
+  code-context scanning, including in PHP files. PHP files additionally undergo
+  raw markup-tag scanning and API-call/raw inline JS `<script>` body detection
+  for tags, calls and inline scripts emitted by PHP code (outside non-JS data
+  spans), so a PHP-emitted inline JS script adds `'unsafe-inline'` in both
+  scanners. `data:image/` and `data:font/` add `data:` to `img-src`/`font-src`;
+  `.json` and tag-free `.txt`/`.xml` contribute no origins or `data:`. There is
+  no third-party host or loader-path allowlist in either scanner; both are
+  generic and differ only in parser implementation.
 - **php egress** — `php` joins an `egress` Docker bridge network (with
   `driver: bridge` and NO `internal: true`) so PHP can call external APIs.
   `db` stays on the internal `private` network only, `web` keeps only its
