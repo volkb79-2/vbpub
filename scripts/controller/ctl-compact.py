@@ -2253,6 +2253,7 @@ def no_pane_message(fold: dict[str, Any] | None) -> str:
 
 def compact(args: argparse.Namespace) -> dict[str, Any]:
     state_dir = Path(args.state_dir).expanduser()
+    operation_id = (getattr(args, "operation_id", "") or "").strip()
     handover_block = Path(args.handover_block) if args.handover_block else None
     for required in (state_dir, handover_block):
         if required is not None and not required.exists():
@@ -2714,6 +2715,33 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
                           exit_code=4)
     launched_at = now_utc() if process is not None else None   # ONE clock reading
 
+    # ── THE PREPARED PUBLICATION RECEIPT (review finding 6) ───────────────────────────────────
+    # A `--no-resume` Pi controller persists its handover + STATE here, then ENDS ITS TURN; the
+    # pi-ctl extension's `agent_end` must consume THIS publication, not compact on fill alone.
+    # The receipt is written where the extension reads it, bound to the session id, the new block
+    # number and the caller's operation id, and ONLY AFTER the handover block and STATE section
+    # actually landed on disk (a refused write never produces a receipt).
+    prepared_receipt_path: str | None = None
+    if no_resume:
+        sid = (environment["COMPACT_RESUME_SESSION_ID"] or args.session_id
+               or environment.get("CTL_SESSION_ID", "") or "")
+        if sid:
+            proc_dir = write_base / "compact-prepared"
+            proc_dir.mkdir(parents=True, exist_ok=True)
+            receipt_name = f"{sid}.json" if ROLE_NAME_RE.fullmatch(sid) else "invalid.json"
+            prepared_receipt_path = str(proc_dir / receipt_name)
+            write_atomic(proc_dir / receipt_name, json.dumps({
+                "schema": "agctl-compact-prepared/1",
+                "operation_id": operation_id or None,
+                "session_id": sid,
+                "role": role,
+                "prepared_at": now_utc(),
+                "handover_number": int(handover.get("written") or 0),
+                "handover_path": str(handoff),
+                "state_path": str(state),
+                "prompt_path": str(prompt_path),
+            }, indent=2, sort_keys=True) + "\n")
+
     if no_resume:
         receipts = {
             "launch": None,
@@ -2790,6 +2818,8 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
                     "command": command} if process is not None else None),
         "no_resume": no_resume,
         "session_id": environment["COMPACT_RESUME_SESSION_ID"] or None,
+        "operation_id": operation_id or None,
+        "prepared_receipt": prepared_receipt_path,
         "next": next_step,
     }
 
@@ -2860,6 +2890,10 @@ def build_parser() -> argparse.ArgumentParser:
                              "nine plus DECISIONS.md when it exists")
     parser.add_argument("--session-id", default="", metavar="UUID",
                         help="expected compaction receipt session id (default: CLAUDE_CODE_SESSION_ID)")
+    parser.add_argument("--operation-id", default="", metavar="ID",
+                        help="caller-chosen operation id recorded in the receipt (and in the Pi "
+                             "prepared-operation receipt); a Pi controller's agent_end compaction "
+                             "consumes only an operation whose receipt matches it")
     parser.add_argument("--defaults", default=str(SCRIPT_DIR / ".env.controller"), metavar="PATH",
                         help="the committed controller defaults the read caps come from")
     # ── CTL-175 item 4: the self-compaction GATE ──────────────────────────────────────────────

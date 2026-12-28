@@ -15,6 +15,9 @@ const CONTROLLER_POLICY = JSON.parse(fs.readFileSync(path.join(CONTROLLER_DIR, "
 function fixture(envExtra = {}, options = {}) {
 	const temp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ctl-core-"));
 	const repo = path.join(temp, "repo");
+	if (typeof envExtra.CTL_STATE_ROOT === "string" && envExtra.CTL_STATE_ROOT.startsWith("__REPO_PLACEHOLDER__")) {
+		envExtra = { ...envExtra, CTL_STATE_ROOT: path.join(repo, envExtra.CTL_STATE_ROOT.slice("__REPO_PLACEHOLDER__".length)) };
+	}
 	const root = path.join(temp, "state");
 	const wrapper = path.join(temp, "pi-pidns-bash");
 	const jobWorktree = path.join(repo, ".worktrees", "job-fixture");
@@ -1157,9 +1160,28 @@ test("monitor batches capped lines, stops only its own child, and reports exit o
 	assert.match(notices[0].message.content, /Re-arm if still needed/);
 });
 
+// REVIEW FINDING 6: helps the new contract by publishing a matching prepared receipt for the
+// fixture's session. `operation_id` is required by the extension's validation.
+function writePreparedReceipt(f, { sessionId = "sid-prepared-1", operationId = "op-prepared-1", handoverNumber = 7 } = {}) {
+	const dir = path.join(f.repo, ".controller-state", "sessions", sessionId);
+	fs.mkdirSync(dir, { recursive: true });
+	const handoverPath = path.join(dir, "HANDOFF.md");
+	fs.writeFileSync(handoverPath, `## RESUME HERE #${handoverNumber} (x) SUPERSEDES #${handoverNumber - 1}\nFIRST ACTION: x\n`, { mode: 0o600 });
+	const receiptDir = path.join(dir, "compact-prepared");
+	fs.mkdirSync(receiptDir, { recursive: true });
+	const receiptPath = path.join(receiptDir, `${sessionId}.json`);
+	fs.writeFileSync(receiptPath, JSON.stringify({
+		schema: "agctl-compact-prepared/1", operation_id: operationId, session_id: sessionId,
+		role: "receiver", prepared_at: "2027-01-15T00:00:00Z", handover_number: handoverNumber,
+		handover_path: handoverPath, state_path: path.join(dir, "STATE.md"), prompt_path: path.join(dir, "p.txt"),
+	}) + "\n", { mode: 0o600 });
+	return receiptPath;
+}
+
 test("self-compaction runs only at agent_end and carries the goal, in-flight ids and role rules", async (t) => {
-	const f = fixture({ PI_CTL_COMPACT_AT: "1000" });
+	const f = fixture({ PI_CTL_COMPACT_AT: "1000", CTL_SESSION_ID: "sid-prepared-1", CTL_STATE_ROOT: path.join("__REPO_PLACEHOLDER__", ".controller-state") });
 	t.after(f.cleanup);
+	const receiptPath = writePreparedReceipt(f, { sessionId: "sid-prepared-1", operationId: "op-prepared-1" });
 	let tokens = 2000;
 	let compactOptions;
 	let compactCalls = 0;
@@ -1175,6 +1197,7 @@ test("self-compaction runs only at agent_end and carries the goal, in-flight ids
 	assert.equal(compactCalls, 0);
 	f.events.get("agent_end")({}, ctx);
 	assert.equal(compactCalls, 1);
+	assert.match(compactOptions.customInstructions, /OPERATION ID \(prepared publication consumed by this compaction\): op-prepared-1/);
 	assert.match(compactOptions.customInstructions, /Keep this original goal verbatim\.\nSecond line\./);
 	assert.match(compactOptions.customInstructions, /wake-/);
 	assert.match(compactOptions.customInstructions, /T4 queue and report to main/);
@@ -1193,6 +1216,8 @@ test("self-compaction runs only at agent_end and carries the goal, in-flight ids
 	assert.equal(f.calls.length, 1);
 	assert.match(f.calls[0].message.content, /scripts\/controller\/resume-read\.sh receiver/);
 	assert.match(f.calls[0].message.content, /continue the original goal/);
+	assert.match(f.calls[0].message.content, /Compaction completed \(operation op-prepared-1\)/);
+	assert.equal(fs.existsSync(receiptPath), false, "the consumed prepared receipt is removed after confirmation");
 	const log = fs.readFileSync(path.join(f.root, "events", "receiver.jsonl"), "utf8");
 	assert.doesNotMatch(log, /Keep this original goal verbatim/);
 	f.events.get("session_shutdown")({});
@@ -1229,8 +1254,9 @@ test("session-start PRIME context captures the first prompt once and survives re
 		{ messageType: "custom", message: { customType: "pi-ctl-inbox", content: "Peer startup goal" } },
 		{ messageType: "custom", message: { customType: "pi-ctl-wakeup", content: "Wake-up startup goal" } },
 	]) {
-		const f = fixture({ PI_CTL_COMPACT_AT: "1000" });
+		const f = fixture({ PI_CTL_COMPACT_AT: "1000", CTL_SESSION_ID: "sid-prepared-1", CTL_STATE_ROOT: "__REPO_PLACEHOLDER__/.controller-state" });
 		t.after(f.cleanup);
+		writePreparedReceipt(f, { sessionId: "sid-prepared-1", operationId: "op-prepared-1" });
 		const ctx = f.fakeContext;
 		await f.events.get("session_start")({ type: "session_start", reason: "startup" }, ctx);
 		assert.equal(f.calls.length, 0, "arming the session context does not start a model turn");
@@ -1311,9 +1337,11 @@ test("session-start PRIME context captures the first prompt once and survives re
 		assert.equal(resumed.handlers.get("before_agent_start")({ systemPrompt: "base prompt", messageType: "user", prompt: "later prompt" }, resumed.context), undefined,
 			"a persisted session marker prevents PRIME from repeating after resume");
 		let compactOptions;
+		writePreparedReceipt(f, { sessionId: "sid-prepared-1", operationId: "op-prepared-resume" });
 		resumed.context.getContextUsage = () => ({ tokens: 2000 });
 		resumed.context.compact = (options) => { compactOptions = options; };
 		resumed.handlers.get("agent_end")({}, resumed.context);
+		assert.ok(compactOptions, "the resurrected session compacts on the prepared receipt");
 		assert.match(compactOptions.customInstructions, new RegExp(firstPrompt.messageType === "user" ? "typed startup goal" : firstPrompt.message.content),
 			"the first prompt remains available to compaction after restart");
 		resumed.handlers.get("session_shutdown")?.({});
@@ -1382,7 +1410,7 @@ test("automatic compaction returns a supported persisted summary with role and g
 });
 
 test("self-compaction backs off after failures and sends one notice to main after three", (t) => {
-	const f = fixture({ PI_CTL_COMPACT_AT: "1000", PI_CTL_COMPACT_BACKOFF_SECONDS: "1" });
+	const f = fixture({ PI_CTL_COMPACT_AT: "1000", PI_CTL_COMPACT_BACKOFF_SECONDS: "1", CTL_SESSION_ID: "sid-prepared-1", CTL_STATE_ROOT: "__REPO_PLACEHOLDER__/.controller-state" });
 	t.after(f.cleanup);
 	let current = 1_800_000_000_000;
 	f.setTime(current);
@@ -1394,6 +1422,7 @@ test("self-compaction backs off after failures and sends one notice to main afte
 		compact(value) { compactCalls++; options = value; },
 	};
 	for (let failure = 1; failure <= 3; failure++) {
+		writePreparedReceipt(f, { sessionId: "sid-prepared-1", operationId: `op-${failure}`, handoverNumber: failure + 1 });
 		f.events.get("agent_end")({}, ctx);
 		assert.equal(compactCalls, failure);
 		options.onError(new Error("no compaction"));
@@ -1414,11 +1443,14 @@ test("self-compaction trigger follows the controller force line by default (DEC-
 	// DEC-015 ("One policy: disable native, pi-ctl at force"): with no PI_CTL_COMPACT_AT override the
 	// agent_end threshold is context-policy.json's force_tokens (300k), not the old 150k
 	// compact_at_tokens. Asserted at the policy's own value so a policy change moves it, not a literal.
-	const f = fixture();
+	// REVIEW FINDING 6: the trigger, the forced-yield guard AND the note resolve through ONE
+	// derivation -- PI_CTL_COMPACT_AT overrides all three, else force_tokens.
+	const f = fixture({ CTL_SESSION_ID: "sid-prepared-1", CTL_STATE_ROOT: "__REPO_PLACEHOLDER__/.controller-state" });
 	t.after(f.cleanup);
 	const force = CONTROLLER_POLICY.force_tokens;
 	assert.equal(f.controller.config.compactAt, force, "the default self-compaction trigger is the force line");
 	assert.equal(f.controller.config.forceAt, force);
+	writePreparedReceipt(f, { sessionId: "sid-prepared-1", operationId: "op-default" });
 	let compactCalls = 0;
 	let tokens = force - 1;
 	const ctx = {
@@ -1428,9 +1460,128 @@ test("self-compaction trigger follows the controller force line by default (DEC-
 	};
 	f.events.get("agent_end")({}, ctx);
 	assert.equal(compactCalls, 0, "below force_tokens the policy default does not self-compact");
+	f.events.get("agent_end")({}, ctx);
+	assert.equal(compactCalls, 0, "a prepared receipt below the threshold does not compact either");
 	tokens = force;
 	f.events.get("agent_end")({}, ctx);
 	assert.equal(compactCalls, 1, "at force_tokens the policy default self-compacts");
+});
+
+test("PI_CTL_COMPACT_AT moves the trigger AND the guard (finding 6: one derivation)", (t) => {
+	const f = fixture({ PI_CTL_COMPACT_AT: "5000" });
+	t.after(f.cleanup);
+	assert.equal(f.controller.config.compactAt, 5000);
+	assert.equal(f.controller.config.forceAt, 5000, "the guard follows the same override the trigger uses");
+	const ctxAt = (tokens) => ({ getContextUsage: () => ({ tokens }), sessionManager: { getEntries: () => [] } });
+	// Below the override, neither the guard nor the trigger fires even at the JSON force line.
+	assert.equal(f.events.get("tool_call")({ toolName: "bash", input: { command: "make" } }, ctxAt(CONTROLLER_POLICY.force_tokens - 1)), undefined,
+		"with the override below the guard, the JSON force line must not block");
+	f.events.get("agent_end")({}, ctxAt(CONTROLLER_POLICY.force_tokens + 1));
+	const log = fs.readFileSync(path.join(f.root, "events", "receiver.jsonl"), "utf8");
+	assert.match(log, /"threshold":5000/, "the trigger used the override, not the JSON force line");
+	f.events.get("session_shutdown")({});
+});
+
+test("agent_end does NOT compact at fill alone without a prepared receipt (finding 6)", (t) => {
+	const f = fixture({ PI_CTL_COMPACT_AT: "1000", CTL_SESSION_ID: "sid-no-receipt", CTL_STATE_ROOT: "__REPO_PLACEHOLDER__/.controller-state" });
+	t.after(f.cleanup);
+	let compactCalls = 0;
+	const ctx = {
+		getContextUsage: () => ({ tokens: 2000 }),
+		sessionManager: { getEntries: () => [{ type: "message", message: { role: "user", content: "Goal" } }] },
+		compact() { compactCalls++; },
+	};
+	f.events.get("agent_end")({}, ctx);
+	assert.equal(compactCalls, 0, "no prepared publication receipt: the normal path must not compact on fill alone");
+	const log = fs.readFileSync(path.join(f.root, "events", "receiver.jsonl"), "utf8");
+	assert.match(log, /"event":"compaction_refused"/);
+	assert.equal(f.calls.length, 1, "one refusal notice to the agent names the --no-resume publication step");
+	assert.match(f.calls[0].message.content, /ctl compact --self --no-resume/);
+	assert.match(f.calls[0].message.content, /sid-no-receipt/);
+	assert.doesNotMatch(f.calls[0].message.content, /Compaction completed/);
+	// A second agent_end below backoff (no attempt was made, no backoff) stays silent: one notice only.
+});
+
+test("a prepared receipt bound to ANOTHER session is refused, not consumed", (t) => {
+	const f = fixture({ PI_CTL_COMPACT_AT: "1000", CTL_SESSION_ID: "sid-mine", CTL_STATE_ROOT: "__REPO_PLACEHOLDER__/.controller-state" });
+	t.after(f.cleanup);
+	const dir = path.join(f.repo, ".controller-state", "sessions", "sid-mine");
+	fs.mkdirSync(path.join(dir, "compact-prepared"), { recursive: true });
+	fs.writeFileSync(path.join(dir, "compact-prepared", "sid-mine.json"), JSON.stringify({
+		schema: "agctl-compact-prepared/1", operation_id: "op-x", session_id: "sid-other", handover_number: 1, handover_path: path.join(dir, "HANDOFF.md"),
+	}) + "\n");
+	let compactCalls = 0;
+	const ctx = { getContextUsage: () => ({ tokens: 2000 }), sessionManager: { getEntries: () => [] }, compact() { compactCalls++; } };
+	f.events.get("agent_end")({}, ctx);
+	assert.equal(compactCalls, 0, "a receipt bound to another session must not authorise compaction");
+	assert.ok(fs.existsSync(path.join(dir, "compact-prepared", "sid-mine.json")), "a refused receipt is not consumed");
+});
+
+test("an ineffective reset is reported as failure and never as 'Compaction completed' (finding 6)", async (t) => {
+	const f = fixture({ PI_CTL_COMPACT_AT: "1000", CTL_SESSION_ID: "sid-prepared-1", CTL_STATE_ROOT: "__REPO_PLACEHOLDER__/.controller-state" });
+	t.after(f.cleanup);
+	const receiptPath = writePreparedReceipt(f, { sessionId: "sid-prepared-1", operationId: "op-ineffective" });
+	let tokens = 2000;
+	let options;
+	const ctx = {
+		getContextUsage: () => ({ tokens }),
+		sessionManager: { getEntries: () => [{ type: "message", message: { role: "user", content: "Goal" } }] },
+		compact(value) { options = value; },
+	};
+	f.events.get("agent_end")({}, ctx);
+	assert.ok(options);
+	// After the reset the fill is still ABOVE the threshold (or unknown): not confirmed.
+	tokens = 2000;
+	await options.onComplete({});
+	assert.equal(f.calls.length, 1);
+	assert.match(f.calls[0].message.content, /Compaction INEFFECTIVE/);
+	assert.doesNotMatch(f.calls[0].message.content, /Compaction completed/);
+	assert.doesNotMatch(f.calls[0].message.content, /resume-read\.sh/, "no successful recovery prompt on an unconfirmed reset");
+	assert.ok(fs.existsSync(receiptPath), "an ineffective reset leaves the prepared receipt in place for a retry");
+	const state = JSON.parse(fs.readFileSync(path.join(f.root, "compaction", "receiver.json"), "utf8"));
+	assert.equal(state.failures, 1, "the ineffective reset counts as a failure");
+	// Unknown post-reset fill is also NOT confirmation.
+	const f2 = fixture({ PI_CTL_COMPACT_AT: "1000", CTL_SESSION_ID: "sid-prepared-2", CTL_STATE_ROOT: "__REPO_PLACEHOLDER__/.controller-state" });
+	t.after(f2.cleanup);
+	writePreparedReceipt(f2, { sessionId: "sid-prepared-2", operationId: "op-unknown" });
+	let options2;
+	let usage = { tokens: 2000 };
+	const ctx2 = {
+		getContextUsage: () => usage,
+		sessionManager: { getEntries: () => [] },
+		compact(value) { options2 = value; },
+	};
+	f2.events.get("agent_end")({}, ctx2);
+	usage = {};
+	await options2.onComplete({});
+	assert.equal(f2.calls.length, 1);
+	assert.match(f2.calls[0].message.content, /Compaction INEFFECTIVE/);
+	assert.doesNotMatch(f2.calls[0].message.content, /Compaction completed/);
+});
+
+test("an authorized emergency reset (PI_CTL_EMERGENCY_COMPACT=1) has its own explicit outcome (finding 6)", async (t) => {
+	const f = fixture({ PI_CTL_COMPACT_AT: "1000", PI_CTL_EMERGENCY_COMPACT: "1", CTL_SESSION_ID: "sid-emergency", CTL_STATE_ROOT: "__REPO_PLACEHOLDER__/.controller-state" });
+	t.after(f.cleanup);
+	let tokens = 2000;
+	let options;
+	const ctx = {
+		getContextUsage: () => ({ tokens }),
+		sessionManager: { getEntries: () => [{ type: "message", message: { role: "user", content: "Goal" } }] },
+		compact(value) { options = value; },
+	};
+	f.events.get("agent_end")({}, ctx);
+	assert.ok(options, "the authorized emergency reset may run without a prepared receipt");
+	assert.match(options.customInstructions, /EMERGENCY COMPACTION: no prepared publication receipt/);
+	tokens = 500;
+	await options.onComplete({});
+	assert.equal(f.calls.length, 1);
+	const content = f.calls[0].message.content;
+	assert.match(content, /Resume after EMERGENCY compaction/);
+	assert.doesNotMatch(content, /Compaction completed/);
+	assert.match(content, /WITHOUT a prepared handover publication/);
+	const log = fs.readFileSync(path.join(f.root, "events", "receiver.jsonl"), "utf8");
+	assert.match(log, /"event":"compaction_complete".*"outcome":"emergency"/);
+	assert.match(log, /"event":"compaction_start".*"outcome":"emergency"/);
 });
 
 test("forced-compaction guard: below force no block, grace passes, then only the handover path", (t) => {
