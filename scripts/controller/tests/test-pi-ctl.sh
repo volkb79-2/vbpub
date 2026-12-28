@@ -451,6 +451,7 @@ grep -Fq 'signalled extension session_start but its pane is no longer running' "
 # A missing role rules file must say what to do, naming the knob and the mistake the operator made:
 : > "$TMUX_ARGV"
 if env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_ROOT="$STATE_ROOT" PI_CTL_CWD="$WORK_DIR" \
+  ${PI_CTL_REPO_ROOT:+PI_CTL_REPO_ROOT="$PI_CTL_REPO_ROOT"} \
   PI_CTL_PRIME="$ROOT/no-such-dir/PRIME-vbpub-assay.md" PI_CTL_BIN="$BIN/pi" \
   PI_CTL_SESSION_DIR="$ROOT/sessions" PI_CTL_TEST_TMUX_ARGV="$TMUX_ARGV" \
   PI_CTL_TEST_TMUX_KEYS="$ROOT/tmux.keys" PI_CTL_TEST_TMUX_STATE="$TMUX_STATE" \
@@ -470,6 +471,7 @@ UNKNOWN_ROOT=$ROOT/state-unknown
 : > "$TMUX_ARGV"; : > "$TMUX_LAUNCH"; : > "$TMUX_SETOPT"
 unset PI_CTL_TEST_HAS_SESSION_RC PI_CTL_TEST_READY_MODE PI_CTL_TEST_PANE_DIES
 if env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_ROOT="$STATE_ROOT" PI_CTL_CWD="$WORK_DIR" \
+  ${PI_CTL_REPO_ROOT:+PI_CTL_REPO_ROOT="$PI_CTL_REPO_ROOT"} \
   PI_CTL_STATE_ROOT="$UNKNOWN_ROOT" PI_CTL_BIN="$BIN/pi" \
   PI_CTL_SESSION_DIR="$ROOT/sessions" PI_CTL_TEST_TMUX_ARGV="$TMUX_ARGV" \
   PI_CTL_TEST_TMUX_KEYS="$ROOT/tmux.keys" PI_CTL_TEST_TMUX_STATE="$TMUX_STATE" \
@@ -493,6 +495,7 @@ pane_command=$(last_pane_command)
 : > "$TMUX_ARGV"; : > "$TMUX_LAUNCH"
 PRINT_ROOT=$ROOT/state-print
 if ! env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_ROOT="$STATE_ROOT" PI_CTL_CWD="$WORK_DIR" \
+  ${PI_CTL_REPO_ROOT:+PI_CTL_REPO_ROOT="$PI_CTL_REPO_ROOT"} \
   PI_CTL_STATE_ROOT="$PRINT_ROOT" PI_CTL_BIN="$BIN/pi" \
   PI_CTL_SESSION_DIR="$ROOT/sessions" PI_CTL_TEST_TMUX_ARGV="$TMUX_ARGV" \
   PV_IGNORE=1 bash "$LAUNCHER" --print-command newtopic > "$ROOT/print-unknown.out" 2>&1; then
