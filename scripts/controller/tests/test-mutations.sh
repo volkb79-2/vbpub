@@ -910,4 +910,36 @@ for wait_mutant in any-token dead-pane-alive session-not-moved paste-success-bef
       bash "$SCRIPT_DIR/test-pi-ctl-wait.sh"
 done
 
+# Brief I (Step 0/1 follow-ups): register_session guards, prepared publication receipt, pi-ctl
+# validation/confirmation/emergency/derivation, CTL_REGISTER_DEFERRED guard and launcher exports,
+# and the waiter's composer probe / receipt file.
+for compact_mutant in expected-prior-ignored unreadable-index-as-empty prior-bases-pre-lock prepared-receipt-schema prepared-receipt-no-opid; do
+  expect_killed "ctl-compact-$compact_mutant" \
+    env CTL_COMPACT_SCRIPT="$ROOT/mutants/scripts/controller/ctl-compact-$compact_mutant.py" \
+      "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-compact.py"
+done
+for pi_ctl_mutant in no-receipt-compaction-allowed prepared-session-bind-ignored emergency-flag-ignored confirmation-without-threshold force-line-ignores-override; do
+  expect_assertion_killed_with_address_space_limit "pi-ctl-$pi_ctl_mutant" 2147483648 \
+    env NODE_OPTIONS=--max-old-space-size=256 \
+      PI_CTL_CORE_MODULE="$ROOT/mutants/scripts/controller/pi-ctl-$pi_ctl_mutant/core.mjs" \
+      bash "$SCRIPT_DIR/test-pi-ctl.sh"
+done
+expect_killed ctx-hooks-deferred-guard-ignored \
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/hooks/ctx-hooks-deferred-guard-ignored.py" \
+    bash "$SCRIPT_DIR/test-ctx-hooks.sh"
+expect_killed topic-claude-window-deferred-export-dropped \
+  env CW_SCRIPT="$ROOT/mutants/scripts/controller/topic-claude-window-deferred-export-dropped/claude-window.sh" \
+    bash "$SCRIPT_DIR/test-claude-window.sh"
+expect_killed topic-claude-window-empty-row-gate-dropped \
+  env CW_SCRIPT="$ROOT/mutants/scripts/controller/topic-claude-window-empty-row-gate-dropped/claude-window.sh" \
+    bash "$SCRIPT_DIR/test-claude-window.sh"
+expect_killed topic-pi-ctl-launch-deferred-export-dropped \
+  env PI_CTL_LAUNCH_SCRIPT="$ROOT/mutants/scripts/controller/topic-pi-ctl-launch-deferred-export-dropped/pi-ctl-launch.sh" \
+    PI_CTL_REPO_ROOT="$REPO_ROOT" bash "$SCRIPT_DIR/test-pi-ctl.sh"
+for wait_mutant in composer-probe-skipped receipt-not-published failed-final-ok; do
+  expect_killed "pi-ctl-wait-$wait_mutant" \
+    env PI_CTL_WAIT_SCRIPT="$ROOT/mutants/scripts/controller/pi-ctl-wait-$wait_mutant.sh" \
+      bash "$SCRIPT_DIR/test-pi-ctl-wait.sh"
+done
+
 mutation_runner_finish || exit $?

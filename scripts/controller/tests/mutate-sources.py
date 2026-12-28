@@ -3025,6 +3025,12 @@ def topic_sibling_dir(variant: Path) -> None:
     agctl_src = root / "mutants/agctl/src"
     if not agctl_src.exists():
         shutil.copytree(repo / "agctl/src", agctl_src)
+    # A variant directory one level DEEPER (`.../controller/topic-<name>/`) has parents[2] ==
+    # `<root>/mutants/scripts`, so the controller verbs resolve `agctl/src` beside `scripts/` too.
+    nested_agctl_src = root / "mutants/scripts/agctl/src"
+    if not nested_agctl_src.exists():
+        nested_agctl_src.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(repo / "agctl/src", nested_agctl_src)
     os.chmod(variant, 0o755)
 
 
@@ -3070,7 +3076,7 @@ topic_python_mutant("scripts/controller/ctl-start.py", "ctl-start-state-overwrit
     '    if not state_file.exists():',
     '    if True:')
 topic_python_mutant("scripts/controller/ctl-start.py", "ctl-start-commit-no-register.py",
-    '    module = load_compact()\n    result = module.register_session(root, topic, session_dir)',
+    '    module = load_compact()\n    result = module.register_session(root, topic, session_dir, operation_id=normalized_operation_id)',
     '    module = load_compact()\n    result = {"ok": True}')
 
 # claude-window.sh is a top-level launcher `ctl start -H claude` execs by SCRIPT_DIR: variant dir.
@@ -3204,6 +3210,88 @@ topic_shell_mutant("scripts/controller/pi-ctl-wait.sh", "pi-ctl-wait-paste-succe
 topic_shell_mutant("scripts/controller/pi-ctl-wait.sh", "pi-ctl-wait-commit-skipped.sh",
     'if [[ -n $commit_state_root ]]; then',
     'if false; then')
+
+# Brief I (Step 0/1 follow-ups, review #2 findings 3-6): mutants for the register_session guards,
+# the prepared publication receipt, the pi-ctl validation/confirmation/emergency/threshold
+# derivations, the CTL_REGISTER_DEFERRED guard/export and the launcher/waiter receipt surfaces.
+topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-expected-prior-ignored.py",
+    '            if expected_prior is not None and prior_row != expected_prior:',
+    '            if False:')
+topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-unreadable-index-as-empty.py",
+    '            lines, read_error = _index_rows(root)\n'
+    '            if lines is None:\n'
+    '                return {"ok": False, "reason": read_error}',
+    '            lines, read_error = _index_rows(root)\n'
+    '            if lines is None:\n'
+    '                lines = []')
+topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-prior-bases-pre-lock.py",
+    '            old_state, old_handoff = _prior_bases_from_rows(root, role, lines, leaf)',
+    '            old_state, old_handoff = _prior_bases_from_rows(root, role, [], leaf)')
+topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-prepared-receipt-schema.py",
+    '                "schema": "agctl-compact-prepared/1",\n'
+    '                "operation_id": operation_id or None,',
+    '                "schema": "agctl-compact-prepared/0",\n'
+    '                "operation_id": operation_id or None,')
+topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-prepared-receipt-no-opid.py",
+    '                "operation_id": operation_id or None,',
+    '                "operation_id": None,')
+
+# pi-ctl/core.mjs: no-receipt refusal, session bind, emergency flag, confirmation, one force line.
+pi_ctl_mutant(
+    "no-receipt-compaction-allowed",
+    '\t\treturn { ok: false, reason: "no prepared publication receipt for this session" };',
+    '\t\treturn { ok: true, path: "", operationId: "unguarded", handoverNumber: 1 };',
+)
+pi_ctl_mutant(
+    "prepared-session-bind-ignored",
+    '\t\t\tif (record.session_id !== sid) return { ok: false, reason: `prepared receipt ${candidate} is bound to another session` };',
+    '\t\t\tif (false) return { ok: false, reason: `prepared receipt ${candidate} is bound to another session` };',
+)
+pi_ctl_mutant(
+    "emergency-flag-ignored",
+    '\t\t} else if (config.emergencyCompaction) {',
+    '\t\t} else if (false) {',
+)
+pi_ctl_mutant(
+    "confirmation-without-threshold",
+    '\t\t\t\t\tconst confirmed = afterTokens !== null && afterTokens < config.compactAt;',
+    '\t\t\t\t\tconst confirmed = afterTokens !== null;',
+)
+pi_ctl_mutant(
+    "force-line-ignores-override",
+    '\t\tforceAt: envInteger(env, "PI_CTL_COMPACT_AT", controllerPolicyValue("force_tokens"), { min: 1, max: 2_000_000 }),',
+    '\t\tforceAt: controllerPolicyValue("force_tokens"),',
+)
+
+# ctx-hooks.py: the deferred-ownership guard (CTL_REGISTER_DEFERRED=1).
+mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-deferred-guard-ignored.py",
+    '        deferred = (os.environ.get("CTL_REGISTER_DEFERRED") or "").strip() == "1"',
+    '        deferred = False')
+
+# claude-window.sh (variant dir): exports the deferred flag, and the ready probe requires an
+# EMPTY prompt row.
+topic_variant_mutant("scripts/controller/claude-window.sh", "claude-window-deferred-export-dropped",
+    '(( need_commit )) && pane_env+=("CTL_REGISTER_DEFERRED=1")',
+    ': # mutant: deferred flag not exported')
+topic_variant_mutant("scripts/controller/claude-window.sh", "claude-window-empty-row-gate-dropped",
+    "    elif grep -qE '^(❯|>|│)[[:space:]]*$' <<<\"$frame\" && grep -qE '^[─━]{10,}' <<<\"$frame\"; then ready=1; break",
+    "    elif grep -qE '^(❯|>|│)' <<<\"$frame\" && grep -qE '^[─━]{10,}' <<<\"$frame\"; then ready=1; break")
+
+# pi-ctl-launch.sh (variant dir): exports CTL_REGISTER_DEFERRED=1 into the pane env.
+topic_variant_mutant("scripts/controller/pi-ctl-launch.sh", "pi-ctl-launch-deferred-export-dropped",
+    'controller_env+=("CTL_SESSION_DIR=$ctl_session_dir" "CTL_SESSION_ID=$session_id" "CTX_TOPIC=$role" "CTL_STATE_ROOT=$ctl_state_root" "CTL_REGISTER_DEFERRED=1")',
+    'controller_env+=("CTL_SESSION_DIR=$ctl_session_dir" "CTL_SESSION_ID=$session_id" "CTX_TOPIC=$role" "CTL_STATE_ROOT=$ctl_state_root")')
+
+# pi-ctl-wait.sh: composer probe enforced before paste; receipt file renamed atomically.
+topic_shell_mutant("scripts/controller/pi-ctl-wait.sh", "pi-ctl-wait-composer-probe-skipped.sh",
+    '  pi_wait_composer_empty "$ready_timeout"; probe_rc=$?',
+    '  probe_rc=0')
+topic_shell_mutant("scripts/controller/pi-ctl-wait.sh", "pi-ctl-wait-receipt-not-published.sh",
+    '  chmod 0600 -- "$tmp"\n  mv -f -- "$tmp" "$receipt_file" || { rm -f -- "$tmp"; return 1; }',
+    '  chmod 0600 -- "$tmp"')
+topic_shell_mutant("scripts/controller/pi-ctl-wait.sh", "pi-ctl-wait-failed-final-ok.sh",
+    '  if (( $1 != 0 )); then final_status=failed final_rc=$1 final_reason=$2; fi',
+    '  :')
 
 
 write_manifest()

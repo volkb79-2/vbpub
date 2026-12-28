@@ -3134,3 +3134,51 @@ def test_register_session_expected_prior_blocks_a_stale_retry_from_displacing_a_
     fresh = compact.register_session(root, "role", c, expected_prior="b", operation_id="op-new")
     assert fresh["ok"] and fresh["operation_id"] == "op-new", fresh
     assert (root / "sessions" / "index.tsv").read_text(encoding="utf-8").splitlines() == ["role\tc"]
+
+
+# ── Review finding 6 (2026-12-28b): the prepared publication receipt ────────────────────────────
+def test_no_resume_writes_the_prepared_publication_receipt_bound_to_the_session(tmp_path, monkeypatch):
+    """A `--no-resume` Pi publication writes `compact-prepared/<sid>.json` (schema
+    agctl-compact-prepared/1) bound to the session id and the caller's operation id, ONLY after
+    the handover and STATE landed, and echoes its path as `prepared_receipt`."""
+    compact = self_module()
+    directory = self_state(tmp_path / "role")
+    for name in ("TMUX_PANE", "TMUX"):
+        monkeypatch.delenv(name, raising=False)
+    (directory / "spec.md").write_text(
+        "=== HANDOVER ===\n## RESUME HERE #4 (x) SUPERSEDES #3\n\nnew body.\n"
+        "=== GUIDANCE ===\n\n=== PROMPT ===\n"
+        f"FIRST ACTION: read {COMPACT}\n=== STATE ===\n## newest\n\nnew section.\n",
+        encoding="utf-8")
+    argv = ["--self", "--no-resume", "--state-dir", str(directory),
+            "--guidance", "out-guidance.txt", "--prompt", "out-prompt.txt",
+            "--keep", SELF_KEEP, "--spec", str(directory / "spec.md"),
+            "--session-id", "sid-prep-1", "--operation-id", "op-prep-1",
+            "--defaults", str(DEFAULTS)]
+    result = compact.compact(compact.build_parser().parse_args(argv))
+    receipt = Path(result["prepared_receipt"])
+    assert receipt == directory / "compact-prepared" / "sid-prep-1.json", receipt
+    assert receipt.is_file(), "the prepared receipt was not written under the write base"
+    payload = json.loads(receipt.read_text(encoding="utf-8"))
+    assert payload["schema"] == "agctl-compact-prepared/1"
+    assert payload["session_id"] == "sid-prep-1"
+    assert payload["operation_id"] == "op-prep-1"
+    assert payload["handover_number"] == 4
+    assert payload["handover_path"] == str(directory / "HANDOFF.md")
+    assert "## RESUME HERE #4" in (directory / "HANDOFF.md").read_text(encoding="utf-8")
+    # No session id (no --session-id/CTL_SESSION_ID/COMPACT_RESUME_SESSION_ID) -> NO receipt: a
+    # receipt that cannot be bound to a session must never be written.
+    for name in ("CLAUDE_CODE_SESSION_ID", "CTL_SESSION_ID", "COMPACT_RESUME_SESSION_ID"):
+        monkeypatch.delenv(name, raising=False)
+    other = self_state(tmp_path / "other")
+    (other / "spec.md").write_text(
+        "=== HANDOVER ===\n## RESUME HERE #4 (x) SUPERSEDES #3\n\nnew body.\n"
+        "=== GUIDANCE ===\n=== PROMPT ===\nFIRST ACTION: x\n=== STATE ===\n## n\n\nb\n",
+        encoding="utf-8")
+    argv2 = ["--self", "--no-resume", "--state-dir", str(other),
+             "--guidance", "out-guidance.txt", "--prompt", "out-prompt.txt",
+             "--keep", SELF_KEEP, "--spec", str(other / "spec.md"),
+             "--defaults", str(DEFAULTS)]
+    result2 = compact.compact(compact.build_parser().parse_args(argv2))
+    assert result2["prepared_receipt"] is None
+    assert not (other / "compact-prepared").exists(), "a receipt without a session id was written"
