@@ -46,12 +46,37 @@ files and launch NOTHING and type NOTHING. It needs no `--pane` (preflight skipp
 or on claude when the operator will reopen the pane later. Resume later by pasting the prompt file or running
 `scripts/controller/resume-read.sh <role>` in a fresh session.
 
+### The prepared publication receipt (Pi normal path)
+
+On Pi, a `--no-resume` run with a known session id — pass `--session-id <sid>` (it also falls back to
+`CTL_SESSION_ID`/`COMPACT_RESUME_SESSION_ID`) and `--operation-id <op>` — writes
+`<write_base>/compact-prepared/<sid>.json` ONLY AFTER the handover block and STATE section actually landed
+on disk. Schema `agctl-compact-prepared/1`: `session_id`, `operation_id`, `role`, `prepared_at`,
+`handover_number`, `handover_path`, `state_path`, `prompt_path`. Its path is echoed as `prepared_receipt`
+in the verb's JSON receipt.
+
+The pi-ctl extension's `agent_end` consumes ONLY that receipt: it must be bound to this session
+(`CTL_SESSION_ID`), carry a non-empty `operation_id`, a positive `handover_number`, and a handover file that
+still contains the named `## RESUME HERE #N` block. Without one, the normal path REFUSES to compact and
+injects `[Self-compaction withheld]` naming the exact `ctl compact --self --no-resume --session-id … --operation-id …`
+call — fill alone never triggers compaction. On success the receipt is unlinked (an ineffective reset
+leaves it for a retry).
+
+- **Confirmation**: success is declared only when the post-reset fill was MEASURED and is `< compactAt`;
+  unknown fill or fill still at/above the threshold is a failure (`[Compaction INEFFECTIVE]`, backoff),
+  never "Compaction completed".
+- **Emergency**: `PI_CTL_EMERGENCY_COMPACT=1` runs an explicit `emergency` outcome with NO prepared receipt
+  (`EMERGENCY COMPACTION: no prepared publication receipt`, `[Resume after EMERGENCY compaction]`); it is the
+  operator-authorized bypass, never the default.
+- One threshold derivation: `compactAt`, `forceAt` and the note all read `PI_CTL_COMPACT_AT` else
+  `context-policy.json` `force_tokens`.
+
 ## Per harness
 - claude: the call above is all. The helper types `/compact`, waits for the session's compact receipt, then
   pastes the prompt.
 - pi: pi-ctl compacts IN PROCESS at `agent_end` at the shared force threshold (pi `compaction.enabled=false`).
-  Persist first with `--no-resume`, then end the turn; pi-ctl's own compaction + resume prompt do the rest.
-- codex: NOT a controller harness (implementers/reviewers only). No self-compact.
+  Persist first with `--self --no-resume --session-id "$CTL_SESSION_ID" --operation-id <fresh>`, then end the
+  turn; pi-ctl consumes the prepared receipt and its own resume prompt does the rest.
 
 ## Resume flows (no helper resumed)
 - Fresh session: SessionStart prints the first command and the newest block's FIRST ACTION + READ FIRST.

@@ -103,6 +103,12 @@ mkdir -p "$STATE/sessions/44444444-4444-4444-4444-444444444444"
 python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" commit --topic wp-aio --session-id 44444444-4444-4444-4444-444444444444 --state-dir "$STATE" --repo-root "$ROOT/repo" >/dev/null 2>"$ROOT/commit2.err" || fail "second commit failed: $(cat "$ROOT/commit2.err")"
 [[ $(grep -c $'^wp-aio\t' "$STATE/sessions/index.tsv") == 1 ]] || fail 'second commit left two rows for one topic'
 grep -qxF $'wp-aio\t44444444-4444-4444-4444-444444444444' "$STATE/sessions/index.tsv" || fail 'second commit did not replace the topic row'
+# commit accepts an optional --operation-id and echoes it in the TSV (Broker I, retry safety);
+# an omitted id emits an empty field, never a null literal.
+out=$(python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" commit --topic wp-aio --session-id 44444444-4444-4444-4444-444444444444 --operation-id op-commit-1 --state-dir "$STATE" --repo-root "$ROOT/repo" 2>"$ROOT/commit3.err") || fail "commit with --operation-id failed: $(cat "$ROOT/commit3.err")"
+grep -qxF $'operation_id\top-commit-1' <<<"$out" || fail "commit --operation-id was not echoed in the TSV: $out"
+out=$(python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" commit --topic wp-aio --session-id 44444444-4444-4444-4444-444444444444 --state-dir "$STATE" --repo-root "$ROOT/repo" 2>"$ROOT/commit4.err") || fail "commit without --operation-id failed: $(cat "$ROOT/commit4.err")"
+grep -qxF $'operation_id\t' <<<"$out" || fail "commit without --operation-id did not emit an empty field: $out"
 # existing topic files are never overwritten
 printf 'CUSTOM-STATE\n' >> "$STATE/wp-aio/STATE.md"
 cp "$STATE/wp-aio/STATE.md" "$ROOT/state.before"

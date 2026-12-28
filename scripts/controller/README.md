@@ -208,6 +208,10 @@ The pi parity is `pi-compact-resume.sh <tmux-pane-id> <guidance-file> <prompt-fi
 
 pi honours `/compact <text>`: the text becomes `customInstructions` on the summariser prompt (`Additional focus: …`), so guidance works as in Claude Code; compaction itself uses the session's own model. Unlike Claude's TUI, pi's editor DROPS a literal LF byte (it is neither submit nor newline), so both pi helpers pass guidance and prompt through `pi_send_text`, which flattens them to one line (` | ` marks a blank-line run) before typing. Never send a prompt file with `send_text` directly.
 
+### Pi prepared-publication receipt (`ctl compact --self --no-resume --operation-id`)
+
+A pi controller's `agent_end` compaction consumes ONLY a prepared publication receipt: `ctl compact --self --no-resume --session-id <sid> --operation-id <op>` writes `<write_base>/compact-prepared/<sid>.json` (schema `agctl-compact-prepared/1`: `session_id`, `operation_id`, `role`, `prepared_at`, `handover_number`, `handover_path`, `state_path`, `prompt_path`; echoed as `prepared_receipt` in the verb receipt) only after the HANDOVER block and STATE section landed. `pi-ctl/core.mjs` accepts it only when bound to `CTL_SESSION_ID`, with a non-empty `operation_id`, a positive `handover_number`, and a handover file still holding `## RESUME HERE #N`; without it the normal path refuses to compact on fill alone and injects `[Self-compaction withheld]` naming the exact `ctl compact --self --no-resume ...` call. `PI_CTL_EMERGENCY_COMPACT=1` is the explicit emergency outcome (no receipt; `[Resume after EMERGENCY compaction]`). Success is confirmed only by a measured post-reset fill `< compactAt` (else `[Compaction INEFFECTIVE]`, backoff; the receipt stays for a retry); `compactAt`/`forceAt`/the note share ONE derivation (`PI_CTL_COMPACT_AT` else `force_tokens`). The `ctl-start.py commit --operation-id` flag is an optional echo passed to the register writer.
+
 `ctl-keepalive.sh [--once]` is the prompt-cache keep-alive watcher: one detached process (`setsid nohup`, singleton lock, log `~/controller/logs/keepalive.log`) that types a short ping into the idle, empty prompt box of named controller panes, at most `KEEPALIVE_MAX` (3) in a row. Its eligible age comes from the newest assistant record's `requestedModel` and the measured `controller.keepalive.observed` policy in `context-policy.json`; a real record carries no `provider`, so a model arms only when exactly one provider claims it (an explicit provider is looked up exactly, and two claimants are refused). `promptCacheRequested` is a requested lower bound, not a lifetime. Unknown or ambiguous routes log `ttl unknown; keepalive not armed for this route` and send nothing. It takes the same per-pane lock as the two resume helpers. See the [cache-age design](docs/DESIGN-GUIDE.md#keepalive-age-uses-the-observed-route-policy) and [watcher specification](../../docs/design/agctl/CONTEXT-ECONOMY.md#2-keep-alive-watcher-d-specification-for-p-plat-22b).
 
 ## Controller loop
@@ -1903,6 +1907,16 @@ carries the launch template). Wiring this script is a path change in
 `.claude/settings.local.json` (`python3 <repo>/scripts/controller/hooks/ctx-hooks.py <mode>`
 per mode) plus one new `PreToolUse` entry. Controller thresholds: 200k INFORM, 250k urge,
 300k forced (`CTX_INFORM_AT`, `CTX_URGE_AT`, `CTX_FORCE_AT`, `CTX_FORCE_GRACE`).
+**Deferred ownership and the SessionStart matcher (`startup|resume|compact`).** A managed launch
+(`claude-window.sh`, `pi-ctl-launch.sh`) owns the `sessions/index.tsv` registration and commits it only
+after confirmed readiness; its panes export `CTL_REGISTER_DEFERRED=1`, the same contract Pi's
+`recordRoleForSession` honours. With that variable set, `session-start` delivers orientation but writes
+NO `sessions/index.tsv` row and seeds nothing in a prepared session dir (so the settings' SessionStart
+hook may fire on `startup|resume|compact` before the waiter commits). Direct/legacy wiring with the
+variable unset keeps the index refresh. The template `mdt-cockpit/customization/claude-od.d/settings.json`
+wires `SessionStart` on matcher `startup|resume|compact` to `ctx-hooks.py session-start`; a host's live
+settings file is operator-owned and may still match only `compact`.
+
 Configuration is flags or environment (`CTX_STATE_DIR`,
 `CTX_EXTRACT_CMD`,
 `CTX_READBACK_BUDGET_TOKENS` and `CTX_READBACK_TAIL_PROSE_TOKENS` (defaults
