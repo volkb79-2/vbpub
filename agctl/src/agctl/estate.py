@@ -117,14 +117,12 @@ BUDGET_EXCEEDED = "BUDGET_EXCEEDED"
 # over-budget lane UNPROVEN rather than failed: 0 SURVIVED and 0 FAIL means no mutant
 # finished, so the lane never judged the code.
 MUTATION_PREFIXES = ("KILLED:", "SURVIVED:", "FAIL:")
-# The stall/hung thresholds belong to the host (`.env.controller`) and the hook already
-# refuses to invent a default; the digest DERIVES them through the same precedence (caller
-# environment > host file > committed default) and SAYS when it could not.
+# The stall/hung thresholds are typed controller settings (`status.stall_seconds` and
+# `status.hung_tool_seconds` in `controller.defaults.toml`); the digest reads them from
+# `controller_config.snapshot` -- the ONE evaluator (caller environment > host
+# `~/.config/agctl/controller.toml` > wheel defaults) -- and SAYS when the snapshot refused.
 STALL_SETTING = "JOB_STATUS_STALL_SECONDS"
 HUNG_SETTING = "JOB_STATUS_HUNG_TOOL_SECONDS"
-CONTROLLER_ENV_DIR = "scripts/controller"
-HOST_ENV_FILE = ".env.controller.local"
-SHIPPED_ENV_FILE = ".env.controller"
 HOOK_LOG = "hooks/hook-log.jsonl"
 HOOK_STATE_ENV = "CTX_STATE_DIR"
 BLOCKED_EVENT = "blocked-call"
@@ -827,7 +825,6 @@ def _truncate(lines: list[str], limit: int = HEADER_LIMIT, marker: str = HEADER_
     return "\n".join([*lines[:fit], marker])
 
 
-ENV_FILE_LIMIT = 1_000_000
 HOOK_LOG_TAIL_BYTES = 65_536
 
 
@@ -898,45 +895,60 @@ def _run_health(payload: dict[str, Any], now: float, stall: int | None, hung: in
     return None
 
 
-def _setting(name: str, config: ag_config.Config, root: str) -> tuple[int | None, str]:
-    """`(seconds, detail)` of a controller setting, with NO literal default.
+def _snapshot(config: ag_config.Config, root: str):
+    """The typed controller snapshot for this estate, evaluated once per call site.
 
-    Precedence is the estate's rule: the caller's environment, then the host's
-    `.env.controller.local`, then the shipped `.env.controller` beside the resolved repo.
-    A value that is absent or not a positive integer yields (None, why): the digest then
-    SAYS it could not decide a stall rather than inventing a threshold.
+    `config.live_config_dir` is the resolved `~/.config/agctl/` the caller already derived; a
+    Config built by hand without it falls back to the snapshot's own derivation from the
+    environment. Warnings (the wheel-default notice when no host `controller.toml` exists) are
+    collected rather than printed: the digest reports the source on the STALL-CONFIG row.
     """
 
-    raw = os.environ.get(name)
-    if raw:
-        return _positive(raw, name, "")
-    candidates = [config.home / HOST_ENV_FILE]
-    if root:
-        candidates.append(Path(root) / CONTROLLER_ENV_DIR / SHIPPED_ENV_FILE)
-    tried = []
-    for path in candidates:
-        tried.append(str(path))
-        text = bounded.whole(path, ENV_FILE_LIMIT)
-        if text is None:
-            continue
-        for line in text.splitlines():
-            stripped = line.strip()
-            if stripped.startswith("#") or "=" not in stripped:
-                continue
-            key, _, value = stripped.partition("=")
-            if key.strip() != name:
-                continue
-            return _positive(value.strip(), name, f" in {path}")
-    return None, f"{name} is not set (tried {'; '.join(tried)})"
+    from . import controller_config as cc
+
+    warnings: list[str] = []
+    return cc.snapshot(
+        env=os.environ,
+        base=Path(root) if root else Path.cwd(),
+        live=config.live_config_dir,
+        warn=warnings.append,
+    )
 
 
-def _positive(raw: str, name: str, where: str) -> tuple[int | None, str]:
+def _setting(name: str, config: ag_config.Config, root: str) -> tuple[int | None, str]:
+    """`(seconds, detail)` of a controller setting, read from the TYPED controller snapshot.
+
+    The value comes from `controller_config.snapshot` — the ONE evaluator (caller environment,
+    one host `~/.config/agctl/controller.toml`, the wheel's `controller.defaults.toml`) — never
+    a line scan of `.env.controller*` here. `name` is the key-map ENV key; the TOML leaf is the
+    key map's `toml` binding, so the two readers cannot drift on which key it is. A value that
+    is absent or not a positive integer yields (None, why): the digest then SAYS it could not
+    decide a stall rather than inventing a threshold. The reported source path is the
+    snapshot's host source (or the wheel default when no host file exists), never the old
+    `.env.controller.local` the snapshot does not read.
+    """
+
+    from . import controller_config as cc
+
+    entry = cc.load_key_map().by_env(name)
+    if entry is None or entry.toml is None:
+        return None, f"{name} has no controller.toml binding in the key map"
     try:
-        value = int(raw)
-    except ValueError:
-        return None, f"{name}={raw!r}{where} is not integer seconds"
+        snap = _snapshot(config, root)
+    except ag_config.ConfigError as error:
+        return None, f"{name}: controller configuration refused: {error}"
+    try:
+        field = snap.field(entry.toml)
+    except KeyError:
+        return None, f"{name} is not in the controller snapshot"
+    if not field.present:
+        return None, f"{name} is not set (no layer supplies {entry.toml}; host source {snap.host_source.path})"
+    value = field.value
+    where = f" in {field.source}"
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None, f"{name}={value!r}{where} is not integer seconds"
     if value <= 0:
-        return None, f"{name}={raw!r}{where} is not a positive integer"
+        return None, f"{name}={value!r}{where} is not a positive integer"
     return value, ""
 
 
@@ -1024,7 +1036,13 @@ def digest_items(config: ag_config.Config, view: View, now: float | None = None)
     hung, hung_detail = _setting(HUNG_SETTING, config, root)
     unresolved = [detail for detail in (stall_detail, hung_detail) if detail]
     if unresolved:
-        items.append(("STALL-CONFIG", "; ".join(unresolved), str(config.home / HOST_ENV_FILE), ""))
+        from . import controller_config as cc
+
+        try:
+            host_source = _snapshot(config, root).host_source.path
+        except ag_config.ConfigError:
+            host_source = (config.live_config_dir or ag_config.live_config_dir(os.environ)) / cc.CONTROLLER_NAME
+        items.append(("STALL-CONFIG", "; ".join(unresolved), str(host_source), ""))
     for record in view.run_set.records:
         transport = Path(record.source) / f"{record.id}.transport"
         if _transport(transport) == "print":
