@@ -1527,6 +1527,16 @@ def build_cli(cli_identity: CliIdentity | None = None):
             delegate=build_config_cli(resolved_identity),
         )
     )
+    from .handle_cli import build_handle_cli
+
+    registry.register(
+        VerbSpec(
+            "handle",
+            description="place a steerable agent as a durable handle: list, start (one selection "
+            "rule), steer with a delivery receipt, state, stop (AGC-84)",
+            delegate=build_handle_cli(resolved_identity),
+        )
+    )
     from .watch_cli import build_watch_cli
 
     registry.register(
