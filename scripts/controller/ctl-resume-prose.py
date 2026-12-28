@@ -75,18 +75,41 @@ def _fail(message: str, remedy: str) -> int:
 
 
 def resolve_extract() -> str:
-    """The extract executable: a real env var, else the committed default, never a literal here.
+    """The extract executable: a real env var, else the typed controller snapshot, never a literal.
 
     Precedence mirrors `controller_load_config` in lib.sh (a real environment variable wins over
-    the committed file), which lib.sh documents and which this verb cannot reach directly because
-    the `ctl` dispatcher execs this backend WITHOUT loading the config into its environment. The
-    parsing rule is `^KEY=value$` on a stripped line (the shape `.env.controller` itself uses); a
-    key this file does not carry is a REFUSAL naming the file, not a silent guess, because a
-    literal default is exactly what `test-config-centralized.sh` forbids.
+    the committed file), which this verb cannot reach directly because the `ctl` dispatcher execs
+    this backend WITHOUT loading the config into its environment. The committed `.env.controller`
+    and a controller.toml host path are read through agctl's `controller_config.snapshot`
+    (`launch.extract_bin`); a differently-named text file is a legacy-shaped fixture still parsed
+    as `^KEY=value$` lines. A key neither carries is a REFUSAL naming the file, not a silent guess,
+    because a literal default is exactly what `test-config-centralized.sh` forbids.
     """
     explicit = os.environ.get(EXTRACT_KEY)
     if explicit:
         return explicit
+    committed = (Path(__file__).resolve().parent / ".env.controller").resolve()
+    try:
+        is_committed = DEFAULTS.resolve() == committed
+    except OSError:
+        is_committed = False
+    if DEFAULTS.suffix == ".toml" or is_committed:
+        source = Path(__file__).resolve().parents[2] / "agctl/src"
+        if (source / "agctl/controller_config.py").is_file() and str(source) not in sys.path:
+            sys.path.insert(0, str(source))
+        try:
+            from agctl import controller_config
+            snap = controller_config.snapshot(
+                host_path=DEFAULTS if DEFAULTS.suffix == ".toml" else None,
+                warn=lambda _message: None,
+            )
+            value = snap.value("launch.extract_bin")
+        except Exception as error:  # noqa: BLE001 - ConfigError / import failure are the refusal
+            raise Refusal(f"cannot read the controller configuration: {error}") from None
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        raise Refusal(f"{DEFAULTS} does not define {EXTRACT_KEY}; it is not guessed here "
+                      "(no controller script invents a config default)")
     try:
         lines = DEFAULTS.read_text(encoding="utf-8").splitlines()
     except OSError as error:

@@ -236,49 +236,83 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-# The ladder's numbers are NOT literals here: context-policy.json's `controller` block is the
-# ONE owner (the same keys pi-ctl/core.mjs and pi-ctx-note-extension.js read), so the four
-# consumers cannot drift. These module constants are DERIVATIONS of that file, not defaults:
-# a missing or invalid value refuses the hook instead of silently choosing a number.
-_POLICY_PATH = Path(__file__).resolve().parent.parent / "context-policy.json"
+# The ladder's numbers are NOT literals here: the typed controller configuration
+# (`controller.defaults.toml` shipped with agctl, one host override ~/.config/agctl/controller.toml
+# or explicit AGCTL_CONTROLLER_TOML, caller env overriding both) is the ONE owner, read through
+# `agctl.controller_config.snapshot` exactly as the other converted consumers read it. These
+# module constants are DERIVATIONS of that snapshot, not defaults: a missing or invalid value
+# refuses the hook instead of silently choosing a number.
+_AGCTL_SRC = Path(__file__).resolve().parents[3] / "agctl/src"
+_SNAPSHOT_CACHE: dict[str, object] = {}
+
+# context-policy.json's flattened names -> the schema keys of controller.toml.
+_CONTROLLER_TOML = {
+    "inform_tokens": "context.controller.inform_tokens",
+    "urge_tokens": "context.controller.urge_tokens",
+    "force_tokens": "context.controller.force_tokens",
+    "force_grace_calls": "context.controller.force_grace_calls",
+    "compact_at_tokens": "context.controller.compact_at_tokens",
+    "note_every_calls": "context.controller.note_every_calls",
+    "compact_hint_percent": "context.controller.compact_hint_percent",
+    "arm_tokens": "context.controller.arm_tokens",
+    "agent_soft_tokens": "context.controller.agent_soft_tokens",
+    "estate_batch_seconds": "context.controller.estate_batch_seconds",
+    "pressure_step_tokens": "context.controller.pressure_step_tokens",
+    "note_step_tokens": "context.controller.note_step_tokens",
+    "compaction_readback_requirement": "context.controller.compaction_readback_requirement",
+    "readback_budget_tokens": "readback.budget_tokens",
+    "readback_tail_prose_tokens": "readback.tail_prose_tokens",
+}
+
+
+def _controller_snapshot():
+    """The typed controller snapshot (agctl.controller_config; stdlib-only)."""
+    if "snap" not in _SNAPSHOT_CACHE:
+        source = Path(os.environ["AGCTL_SRC"]) if os.environ.get("AGCTL_SRC") else _AGCTL_SRC
+        if (source / "agctl/controller_config.py").is_file() and str(source) not in sys.path:
+            sys.path.insert(0, str(source))
+        try:
+            from agctl import controller_config
+            _SNAPSHOT_CACHE["snap"] = controller_config.snapshot(warn=lambda _message: None)
+        except Exception as error:  # noqa: BLE001 - ConfigError / import failure are the refusal
+            raise SystemExit(f"ctx-hooks: cannot read the controller configuration: {error}")
+    return _SNAPSHOT_CACHE["snap"]
+
+
+def _controller_raw(key: str):
+    dotted = _CONTROLLER_TOML.get(key)
+    if dotted is None:
+        raise SystemExit(f"ctx-hooks: unknown controller configuration key {key!r}")
+    snap = _controller_snapshot()
+    try:
+        return snap.value(dotted)
+    except KeyError:
+        return None
 
 
 def _controller_value(key: str) -> int:
-    try:
-        with open(_POLICY_PATH, encoding="utf-8") as source:
-            value = json.load(source).get("controller", {}).get(key)
-    except (OSError, json.JSONDecodeError) as error:
-        raise SystemExit(f"ctx-hooks: cannot read the controller policy {_POLICY_PATH}: {error}")
+    value = _controller_raw(key)
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-        raise SystemExit(f"ctx-hooks: {_POLICY_PATH}: controller.{key} must be a positive integer")
+        raise SystemExit(f"ctx-hooks: controller.{key} must be a positive integer (got {value!r})")
     return value
 
 
 def _controller_text(key: str) -> str:
-    """A controller-policy STRING, read from the same file as every threshold here (CTL-224).
+    """A controller-policy STRING, read from the same snapshot as every threshold here (CTL-224).
 
     The compaction readback requirement is the ONE thing both harnesses must say IDENTICALLY
     (goal clause i: whatever a claude session is given, a pi session must be given, and the
-    reverse). It was carried as two hand-written sentences -- one in `summariser_note` here, one
-    in pi-ctl/core.mjs's `compactionInstructions` -- and CTL-214 updated only pi's, so claude kept
-    designating FOUR in-flight categories while pi named SEVEN: a controller compacted on claude
-    was never told to preserve dispatched work, wake-ups or monitors. A second copy is what made
-    that possible, so the fix is not a second copy of the corrected sentence: the sentence lives
-    in context-policy.json and this function reads it, exactly as `_controller_value` reads the
-    numeric keys.
+    reverse). It lives in controller.defaults.toml (`context.controller.compaction_readback_requirement`)
+    and this function reads it, exactly as `_controller_value` reads the numeric keys.
 
     REFUSES on absence, like its numeric sibling. A missing key must not fall back to a stale
     literal in this file -- that fallback is the drift the shared file exists to prevent, and it
     is silent. A key that is present but empty or non-string is refused for the same reason.
     """
-    try:
-        with open(_POLICY_PATH, encoding="utf-8") as source:
-            value = json.load(source).get("controller", {}).get(key)
-    except (OSError, json.JSONDecodeError) as error:
-        raise SystemExit(f"ctx-hooks: cannot read the controller policy {_POLICY_PATH}: {error}")
+    value = _controller_raw(key)
     if not isinstance(value, str) or not value.strip():
         raise SystemExit(
-            f"ctx-hooks: {_POLICY_PATH}: controller.{key} must be a non-empty string "
+            f"ctx-hooks: controller.{key} must be a non-empty string "
             "(the compaction readback requirement the harnesses share)"
         )
     return value
