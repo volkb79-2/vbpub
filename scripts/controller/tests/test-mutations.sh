@@ -870,6 +870,14 @@ for claude_window_mutant in live-pane-replaced ignore-tmux-prose-ok commit-skipp
     env CLAUDE_WINDOW_SCRIPT="$ROOT/mutants/scripts/controller/topic-claude-window-$claude_window_mutant/claude-window.sh" \
       bash "$SCRIPT_DIR/test-ctl-start.sh"
 done
+expect_killed "topic-codex-window-busy-frame-ready" \
+  env CW_SCRIPT="$ROOT/mutants/scripts/controller/topic-codex-window-busy-frame-ready/codex-window.sh" \
+    bash "$SCRIPT_DIR/test-codex-window.sh"
+for codex_window_mutant in commit-skipped live-pane-replaced ignore-tmux-prose-ok; do
+  expect_killed "topic-codex-window-$codex_window_mutant" \
+    env CW_SCRIPT="$ROOT/mutants/scripts/controller/topic-codex-window-$codex_window_mutant/codex-window.sh" \
+      bash "$SCRIPT_DIR/test-codex-window.sh"
+done
 for ctl_mutant in review-not-canonical py-backend-via-bash harness-row-codex-resume role-vocab-drops-series; do
   expect_killed "topic-ctl-$ctl_mutant" \
     env CTL_SCRIPT="$ROOT/mutants/scripts/controller/topic-ctl-$ctl_mutant/ctl" bash "$SCRIPT_DIR/test-ctl.sh"

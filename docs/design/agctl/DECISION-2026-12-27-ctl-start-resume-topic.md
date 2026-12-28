@@ -142,6 +142,9 @@ marker. An existing topic's STATE/HANDOFF/DECISIONS/PRIME is never rewritten by 
 - **Pi: aligned** (fresh vs recorded-session resume, same pane contract, `--topic`, `--prose-from`
   pasted unsent after pi readiness; lock/ready-token contract unchanged).
 - **Codex:** `ctl start -H codex` stays the codex-tmux implementer path, not a controller harness;
+  *superseded 2026-12-28 by CTL-236*: `ctl -H codex start` is now a topic-bound codex controller
+  launcher (`codex-window.sh`, no brief paste; `resume` not implemented — fresh session with
+  `--prose-from`);
   no controller resume. Its transcripts are still readable for prose extraction.
 - **OpenCode:** refused for controller start/resume (`ctl harness` table says so).
 

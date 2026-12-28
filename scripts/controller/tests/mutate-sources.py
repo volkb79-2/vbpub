@@ -3178,6 +3178,20 @@ topic_variant_mutant("scripts/controller/claude-window.sh", "claude-window-commi
     'if (( need_commit )); then\n  commit_registration "$topic_use" "$session_id_use" "$state_root_out" "$prep_repo" || {\n    if [[ $target_mode == new-window ]]; then',
     'if false; then\n  commit_registration "$topic_use" "$session_id_use" "$state_root_out" "$prep_repo" || {\n    if [[ $target_mode == new-window ]]; then')
 
+# CTL-236: codex-window.sh is the codex controller launcher `ctl -H codex start` execs by SCRIPT_DIR.
+topic_variant_mutant("scripts/controller/codex-window.sh", "codex-window-busy-frame-ready",
+    "    if grep -qE 'Waiting for startup|esc cancel|esc to interrupt|tab to queue message|Queued follow-up inputs' <<<\"$frame\"; then",
+    "    if false; then")
+topic_variant_mutant("scripts/controller/codex-window.sh", "codex-window-commit-skipped",
+    'if (( need_commit )); then\n  commit_registration "$topic_use" "$session_id_use" "$state_root_out" "$prep_repo" || {\n    if [[ $target_mode == new-window ]]; then',
+    'if false; then\n  commit_registration "$topic_use" "$session_id_use" "$state_root_out" "$prep_repo" || {\n    if [[ $target_mode == new-window ]]; then')
+topic_variant_mutant("scripts/controller/codex-window.sh", "codex-window-live-pane-replaced",
+    "    if (( ! replaceable )); then\n      printf 'ERROR: pane %s (%s) is still running a process (%s); refusing to replace a live pane\\n' \"$target_pane\" \"$pane\" \"${cmd:-unknown}\" >&2",
+    "    if false; then\n      printf 'ERROR: pane %s (%s) is still running a process (%s); refusing to replace a live pane\\n' \"$target_pane\" \"$pane\" \"${cmd:-unknown}\" >&2")
+topic_variant_mutant("scripts/controller/codex-window.sh", "codex-window-ignore-tmux-prose-ok",
+    "if (( ignore_tmux )) && [[ -n $prose_from ]]; then",
+    "if false && [[ -n $prose_from ]]; then")
+
 # ctl dispatcher: variant dir (its backends resolve from SELF_DIR).
 topic_variant_mutant("scripts/controller/ctl", "ctl-review-not-canonical",
     "  [[ $role != review ]] || role=reviewer",

@@ -20,8 +20,10 @@
 #                                  refused with --prose-from). A lone positional <topic> on start is
 #                                  the topic (like --topic NAME), never a harness prompt, and
 #                                  --prose-from without a topic refuses loudly (exit 2; CTL-237).
-#                                  codex remains the codex-tmux
-#                                  implementer path, not a controller harness.
+#                                  The harness is DECOUPLED from the role (CTL-236): each harness
+#                                  has a controller launcher (pi/claude/codex) and implementer
+#                                  paths (pi/codex/claude job); codex starts a topic-bound Codex
+#                                  TUI controller session via codex-window.sh (no brief paste).
 #   resume   (with -H pi|claude) continue the SAME old conversation: claude `--resume <id>`;
 #                                  pi resumes the recorded session. --topic NAME resolves the
 #                                  recorded id from sessions/index.tsv; no prose seeding.
@@ -221,7 +223,9 @@ case $verb in
     done
     case $harness in
       pi) run pi-ctl-launch.sh --fresh "$@" ;;
-      codex) run codex-tmux.sh "$@" ;;
+      # CTL-236: a controller start on codex is a TOPIC-bound Codex TUI session (codex-window.sh),
+      # not the implementer codex-tmux.sh brief path (`ctl -H codex job` is unchanged).
+      codex) run codex-window.sh "$@" ;;
       # A claude "start" is a FRESH conversation (with --topic it auto-creates the topic and
       # registers a new session id); pane targeting is the current pane by default, --pane %N|NAME,
       # --new-window, or --ignore-tmux (see `claude-window.sh --help`).
@@ -240,7 +244,8 @@ case $verb in
     case $harness in
       pi) run pi-ctl-launch.sh --resume "$@" ;;
       claude) run claude-window.sh --resume "$@" ;;
-      *) refuse "resume is implemented for pi (a recorded topic) and claude (--resume <session id>)" 'use: ctl -H codex start …' ;;
+      codex) refuse "resume is not implemented for codex: the codex CLI accepts no launch-time session id, so a controller successor is a FRESH topic session seeded from the old prose" 'use: ctl -H codex start --topic <topic> --prose-from <old-session-id> (or resume the recorded conversation on claude/pi)' ;;
+      *) refuse "resume is implemented for pi (a recorded topic) and claude (--resume <session id>)" 'use: ctl -H pi|claude resume …' ;;
     esac ;;
   restart)
     mode='' args=()
@@ -379,6 +384,9 @@ case $verb in
     # (claude printed `job -  review -` while `ctl:106`/`ctl:113` dispatch both).
     # tests/test-ctl.sh derives every row from the dispatcher arms, so an edit to
     # one and not the other is a failing witness rather than a false promise.
+    # CTL-236: harness is decoupled from role -- every harness with a `start` arm
+    # starts a topic-bound controller session (`codex` via codex-window.sh, no
+    # resume; a successor is a fresh topic session seeded with `--prose-from`).
     printf 'harness   pane   resume   job   review   restart\n'
     printf 'pi        yes    yes      yes   yes      compact|new\n'
     printf 'codex     yes    no       yes   yes      -\n'

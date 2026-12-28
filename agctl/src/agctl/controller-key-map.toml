@@ -201,6 +201,12 @@ class = "setting"
 source = "claude-window.sh"
 
 [[key]]
+env = "CTL_CODEX_WINDOW_READY_SECONDS"
+toml = "pane.codex_ready_seconds"
+class = "setting"
+source = "codex-window.sh (CTL-236)"
+
+[[key]]
 env = "CTL_MODEL_WINDOW_OPENAI"
 class = "derivation"
 owner = "routes.toml (model id lives in the route registry)"

@@ -30,6 +30,7 @@ shell_commands = ["bash", "zsh", "sh", "fish"]
 idle_seconds = 120
 poll_seconds = 5
 claude_ready_seconds = 30
+codex_ready_seconds = 30
 startup_timeout_seconds = 30
 
 [transport]

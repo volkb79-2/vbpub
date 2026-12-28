@@ -339,9 +339,20 @@ operator's verbatim wording: `DECISION-2026-12-27-ctl-start-resume-topic.md`.
    `--new-window` creates a new detached window in the caller's tmux session. `remain-on-exit on`
    is set for every path (AGC-22). Claude's readiness probe (idle prompt box, exit-3 classes) is
    kept; prose is pasted only once the harness is ready and the composer empty.
-6. **Harness boundaries.** Claude full and pi aligned; `ctl start -H codex` stays the codex-tmux
-   implementer path (not a controller harness); opencode is refused for controller start/resume
-   (see `ctl harness`).
+6. **Harness boundaries (decoupled from the role, CTL-236 2026-12-28).** The harness is a
+   launch PARAMETER, not the role: `ctl -H <harness> start` starts a topic-bound controller
+   session on pi (`pi-ctl-launch.sh`), claude (`claude-window.sh`) and codex (`codex-window.sh`,
+   which reuses the codex-tmux composer/remain-on-exit machinery with NO brief paste: topic prep
+   via `ctl-start.py`, `CTX_TOPIC`/`CTL_SESSION_DIR`/`CTL_SESSION_ID`/`CTX_STATE_DIR`/
+   `RESUME_READ_STATE`/`CTL_REGISTER_DEFERRED=1` in the pane env, `CODEX_HOME` from
+   `account-home.py`, model from config, registration committed after the composer is observed,
+   `--prose-from` pasted UNSENT after commit). `ctl -H codex job/review` stay the implementer
+   paths (`codex-impl.sh`/`codex-review.sh`); `codex-tmux.sh` stays the brief-pasting
+   interactive implementer launcher. Codex `resume` is NOT implemented (the CLI accepts no
+   launch-time session id): `ctl -H codex resume` refuses naming `--prose-from`, so a codex
+   controller successor is a FRESH topic session seeded from the old prose, and self-compaction
+   uses `ctl compact --self --no-resume` (the save path) with a fresh session. opencode is
+   refused for controller start/resume (see `ctl harness`).
 7. **`agctl` inherits this contract.** When agctl's handle path (§ `DECISION-2026-12-22-agctl-owns-
    the-session.md`) starts a controller, "start" means fresh topic-bound conversation and "resume"
    means the same conversation; the dead-or-shell-only pane rule and the paste-unsent prose seed
@@ -481,7 +492,9 @@ repository root (`--driver` overrides it). Worked examples: `agctl/docs/CONSUMER
 ### 14.5 What remains (explicitly not in this change)
 
 - **Other adapters:** Claude Code and Codex are declared capability-only; OpenCode is unsupported
-  for controller placement. No Claude/Codex placement driver yet.
+  for controller placement. No Claude/Codex placement driver yet. The shell controller launchers
+  are owner-owned beside them: `claude-window.sh` (claude) and `codex-window.sh` (codex,
+  CTL-236); an agctl placement adapter for either does not change those launch paths.
 - **`start` is a detached driver process** with `pane` recorded as data; creating or reusing a real
   tmux pane/window is not yet performed by `agctl handle start`.
 - **Caller migration:** `route-resolve.sh` callers move to `build_launch_spec` in a separate

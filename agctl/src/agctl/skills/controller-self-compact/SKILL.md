@@ -1,6 +1,6 @@
 ---
 name: controller-self-compact
-description: Controller sessions (claude or pi). Persist the handover and STATE and compact in ONE call with `ctl compact --self` (or save everything without resuming with `--no-resume`). Use at a semantic boundary past 200k, when the pressure note says compact, or when the forced-yield deny appears. Not for implementers or reviewers.
+description: Controller sessions (claude, pi, or codex). Persist the handover and STATE and compact in ONE call with `ctl compact --self` (or save everything without resuming with `--no-resume`). Use at a semantic boundary past 200k, when the pressure note says compact, or when the forced-yield deny appears. Not for implementers or reviewers.
 ---
 
 # Controller self-compact — ONE call, then END THE TURN
@@ -77,6 +77,11 @@ leaves it for a retry).
 - pi: pi-ctl compacts IN PROCESS at `agent_end` at the shared force threshold (pi `compaction.enabled=false`).
   Persist first with `--self --no-resume --session-id "$CTL_SESSION_ID" --operation-id <fresh>`, then end the
   turn; pi-ctl consumes the prepared receipt and its own resume prompt does the rest.
+- codex: no in-harness `/compact` helper or `resume` launcher (the CLI accepts no launch-time
+  session id). Use the SAVE path `ctl compact --self --no-resume --spec -` (writes HANDOFF block,
+  STATE section, guidance/prompt files; launches nothing), then hand over to a FRESH session:
+  `ctl -H codex start --topic <topic> --prose-from <your-session-id>` (or resume on claude/pi).
+  Never fake a `/compact`.
 
 ## Resume flows (no helper resumed)
 - Fresh session: SessionStart prints the first command and the newest block's FIRST ACTION + READ FIRST.
