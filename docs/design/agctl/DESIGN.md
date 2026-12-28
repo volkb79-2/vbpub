@@ -453,6 +453,14 @@ naming the ask and the obstacle.
 | `codex` (`harnesses/codex.py`) | no | no | no | no | no | no | no | no — capability-only, no qualified placement transport yet |
 | `opencode` (`harnesses/__init__.py`) | no | no | no | no | no | no | no | no — no qualified controller transport |
 
+The table above is the capability declaration for **placement** only. Separately, from review
+step 5, `harnesses.claude` and `harnesses.pi` each own a native compaction OPERATION
+(`compact_argv`, `compact_preflight`, `compact_confirmed`, `COMPACT_HELPER`) reached through
+`harnesses.compact_adapter(harness)`; the `compact` column in the table is unchanged (Claude is
+still `supported=false` as a placement adapter), and any other harness goes through
+`get(h).require("compact")` and refuses with its named obstacle (Codex: no qualified native
+compaction). See §15.3 for the operation and §15.4 for the refusal matrix.
+
 `get(name)` refuses an unknown harness naming the declared ones. The Pi adapter translates the
 spec to native argv and DATA: `provider_token` (a subscription account's declared `home` keeps the
 provider id; a key account spells `<provider>_<last key_var component, lowercased>`),
@@ -480,3 +488,169 @@ repository root (`--driver` overrides it). Worked examples: `agctl/docs/CONSUMER
   follow-up (agent H); the shell wrappers stay the launchers until then.
 - **Deploy ownership:** the cmru verb / deploy ownership (CTL-158) and the host flip are outside
   this package; `scripts/controller/**` stays owned by rollback until the cutover agreement.
+
+## 15. Prompt templates and compaction execution (review step 5, 2026-12-28)
+
+The shared lifecycle gains two modules from review step 5: `agctl.controller.templates` (prompt
+blocks packaged with provenance and composed by role/workflow) and `agctl.controller.compaction`
+(one compaction operation id across validated spec, receipt, native request, completion and
+delivery). Both are module API only in this change: no `agctl` CLI verb exposes them yet, the
+`h-*-job.sh` wrappers and `ctl-compact.py`'s main flow are untouched, and the originals in
+`scripts/controller/` remain the launchers' inputs until the Step 7 wiring.
+
+### 15.1 Packaged prompt blocks (`agctl.controller.templates`)
+
+**Blocks.** Thirteen versioned Markdown blocks live under `agctl/src/agctl/templates/blocks/`
+(`rules`, `brief-template`, `implementer-prompt-rules`, `review-prompt-rules`,
+`series-review-prompt-rules`, `implementer-yield-block`, `implementer-run-and-selfcheck-block`,
+`implementer-successor-block`, `backlog-burn-generic`, `continue-empty-completion`,
+`finisher-generic`, `finisher-audit`, `sonnet-continuation-preamble`). Each carries three
+provenance header lines — `<!-- block: NAME -->`,
+`<!-- source: scripts/controller/<file> -->`, `<!-- block-version: 1 -->` — and its body is
+byte-identical to the `scripts/controller/` original they were packaged from (the originals
+are untouched). The DELIVERED text is the body with those three lines removed; a missing or
+mismatched header refuses by name. `agctl/pyproject.toml` package-data ships `templates/blocks/*`.
+
+**Composition.** `block(name)` loads one block (validating its provenance). `render_block(name,
+values)` fills every `@NAME@` placeholder from `values` and refuses an unsupplied one by name.
+`compose(role, workflow, *, include_yield=False, values=None)` selects the ordered blocks from a
+closed role/workflow table: `implement` -> implementer/`implementer-prompt-rules`, `review` ->
+reviewer/`review-prompt-rules`, `series-review` -> series-reviewer/`series-review-prompt-rules`,
+`controller-brief` -> controller/(`rules`, `brief-template`). A role/workflow pair outside the
+table refuses naming the expected role; the yield block is appended ONLY for the implement
+workflow, and requesting it without the placeholder values it renders refuses (an implementer
+prompt that omitted the thresholds would state none). `compose_prompt(role, workflow, brief, ...)`
+returns the brief unmodified, one newline, then the composed rule text — the wrappers' own
+`printf '%s\n%s' brief rules` construction byte for byte.
+
+**Provenance and self-review.** `Composition` carries `role`, `workflow`, `blocks` (each a
+`Block` with `name`, `version`, `source`, `body`), a `self_review` flag (True when a composed
+block carries the internal self-review marker) and the prompt. `provenance()` returns one
+`{block, version, source}` row per block; `text()` is the rule blocks joined by one newline;
+`delivered()` is the full prompt when one was composed, else `text()`.
+
+**Builders for later consumers.** `next_action(action)` returns one `NEXT ACTION: <text>` line
+(refusing an empty action). `growth_note(current_tokens, *, soft_tokens, hard_tokens)` returns
+the context growth note for a fill and its thresholds (validating positive integers and soft <=
+hard as the wrappers do). `bounded_orientation(role, first_action, read_first, *, limit_bytes)`
+builds a byte-bounded `ROLE` / `NEXT ACTION` / `READ FIRST` orientation, truncating only at a
+line boundary with a marker naming the limit (and a positive `limit_bytes`). The Step 7 wiring
+uses these instead of assembling prose on its own; `agctl/controller/orientation.py` already
+renders its NEXT ACTION line through `next_action`.
+
+### 15.2 One operation id (`agctl.controller.compaction`)
+
+`compaction.compact(ctl, state_dir, payload, *, operation_id, harness="claude", pane="", role="",
+session_id=None, save_only=False, ...)` is ONE compaction operation under ONE operation id:
+**validate -> plan -> publish -> native request -> outcome**. `ctl` is the
+`scripts/controller/ctl-compact.py` module, loaded by path as one module object per process
+(`AGCTL_CTL_COMPACT` overrides the path, else the repository root is discovered); the module
+never reimplements the script's `parse_spec`, `check_texts`, `resolve_write_targets`,
+`prepend_handover_block`, `append_state_section`, `write_atomic`, `claimed` or its decisions
+module. The operation result carries schema `agctl-compact-operation/1`.
+
+- **Validate before write.** `plan(ctl, state_dir, payload, ...)` validates the `=== SECTION ===`
+  spec (missing/duplicated/unknown markers, an empty handover, prompt or STATE section, the
+  content checks `check_texts` applies, decision ids), resolves role/write targets the way
+  `ctl compact` does, checks any decision archive plan, and dry-runs the handover and STATE
+  steps (`write=False`) before a byte changes. A refusal here reports `landed_steps == []`.
+- **Targets and the write base.** `write_targets(ctl, state_dir, role)` resolves the role's
+  write base and file names exactly like the ctl verb (role from `--topic` or derived, the
+  handoff base as an override where it differs, a redirected/colliding/escaping target refused
+  before anything changes, the base must exist and be writable).
+- **Receipts.** The per-session receipt (`agctl-compact-receipt/1`) lives at
+  `<write_base>/receipts/<operation_id>.json` and is written atomically (`write_atomic`) under the
+  `ctl-compact` claim: BEFORE the first element (`completed: false`, `landed_steps: []`) and
+  again after each step lands. Its fields include `schema`, `operation_id`, `role`, `session_id`,
+  `started_at`, `guidance_mode` (`bare` when no guidance text, else `typed`), `handover_number`,
+  `landed_steps`, `targets`, and then the outcome detail (`state`, `handover`,
+  `decisions_archived`, `native`, `completed`, `completed_at`). A save-only operation also writes
+  the prepared receipt `agctl-compact-prepared/1` at `<write_base>/compact-prepared/<session>.json`
+  (shape of `ctl-compact.py`: `session_id`, `operation_id`, `role`, `prepared_at`,
+  `handover_number`, `handover_path`, `state_path`, `prompt_path`), only when a session id is
+  known.
+- **`landed_steps`.** `STEP_ORDER = (handover, state, decisions_archive, guidance, prompt,
+  receipt)`. Every outcome reports exactly which of these landed; a refusal never claims a step
+  it did not cause.
+- **Idempotent replay.** A receipt with `completed: true` naming the same session and role is
+  returned as `replayed: true` with nothing re-applied and `native.kind = "replayed"`.
+
+### 15.3 Native execution through the adapters (`agctl.harnesses.compact_adapter`)
+
+`harnesses.compact_adapter(harness)` returns the adapter module that owns native compaction:
+`claude` or `pi`. Any other declared harness goes through `get(harness).require("compact")` and
+refuses with its named obstacle (`codex`: cannot serve `compact`); an unknown harness refuses
+naming the declared ones. `harnesses.run_helper` is the default injectable runner seam (a
+synchronous `subprocess.run`; `TimeoutExpired` returns exit `-1`, and an `OSError` is NOT caught
+here so the caller tells an unlaunchable helper from one that exited).
+
+- **Claude** (`harnesses/claude.py`, `COMPACT_HELPER = h-claude-compact.sh`): `compact_argv(helper,
+  *, pane, guidance, prompt, log)` returns `[helper, pane, guidance, prompt, log]` (an empty
+  guidance is the bare compact, AGC-39); `compact_preflight(ctl, pane)` reuses `ctl.preflight`
+  (idle-pane; a busy or unknown pane refuses before anything is typed); `compact_confirmed`
+  judges a changed session-bound `SessionStart(compact)` JSON receipt — missing or unchanged
+  content is no receipt, a changed receipt naming ANOTHER session is flagged `wrong_session`,
+  and a JSON object bound to the expected session id confirms.
+- **Pi** (`harnesses/pi.py`, `COMPACT_HELPER = pi-compact-resume.sh`): `compact_argv` has the
+  same contract as the Claude one; `compact_preflight(ctl, pane, capture=None)` requires a `%N`
+  pane whose captured footer reads `NN.N%/NNNk` and is not busy (Pi's busy markers; a fresh
+  `0.0%` or unknown `?` footer refuses); `compact_confirmed` reads the helper's own exit status
+  first (0 confirms a drop and the sent resume prompt; 9 is the documented unconfirmed
+  fallback; 4/8 are unconfirmed), then a supplied fill/threshold pair (a fill not below the
+  threshold is an ineffective reset even at exit 0), then the supplied footer percentages and
+  thresholds (the percent must have dropped).
+- **`native_request(ctl, harness, *, pane, targets, guidance_mode, session_id, root=None,
+  capture=None, controller_home=None, runner=run_helper, timeout=3900)`** runs the helper
+  synchronously and returns the raw facts (argv, preflight, exit code, stderr, receipt
+  before/after for Claude). The helper receives `COMPACT_RESUME_SESSION_ID` and the controller
+  home; the pane preflight runs BEFORE the request. No live pane is touched in the module's own
+  tests (`runner` and `capture` are the injectable seams), and `judge_native` turns the raw facts
+  into `confirmed` or a named failure kind via `adapter.compact_confirmed`.
+- **Known limit (design follow-up).** `compact()`'s native request runs the helper synchronously
+  (`timeout` default 3900 s), while `ctl-compact.py` launches it detached; Step 7 wiring must
+  choose a detached Popen with a later receipt poll or an async seam (the `runner` is already
+  injectable).
+
+### 15.4 Refusal matrix, save-only, and recovery flows
+
+Every refusal is a `CompactionError` (exit 2) with a `kind`; the matrix, each class tested:
+
+| kind | when |
+|---|---|
+| `invalid-spec` | the spec fails `parse_spec` / `check_texts`, an empty section or bad decision id, or a redirected/colliding/escaping target |
+| `stale-plan` | the handover block number is not the next one, or the payload is already applied (`prepend_handover_block(write=False)` refuses) |
+| `interrupted-publication` | a receipt records a published prefix without `completed: true`; the refusal names the exact `landed_steps` and what has not landed, or an unreadable/wrong-schema receipt |
+| `wrong-session` | a receipt names another session or role; or the changed Claude receipt names another session; or a native receipt is bound to a different session |
+| `partial-launch-failure` | no pane given, the helper is missing or could not be launched, the pane preflight refuses, or the helper exited without confirming |
+| `ineffective-reset` | the Pi helper exited 0 (or 4/8) but the fill was not measured below the threshold or the footer percent did not drop |
+| `unconfirmed-fallback` | the Pi helper's exit 9 sent the resume prompt without a confirmed compaction |
+
+- **Native failure never hides publication.** Publication is complete before the native request;
+  a native failure leaves `completed` false/true and the full `landed_steps` in the result and
+  receipt. The refusal kinds at the receipt level (`invalid-spec`, `stale-plan`,
+  `interrupted-publication`, `wrong-session`) and an unsupported harness refuse BEFORE any write.
+- **Save-only.** `save_only=True` publishes and finalises the receipt independently of native
+  compaction (no pane, no helper), reporting `native.kind = "save-only"` and writing the
+  `agctl-compact-prepared/1` receipt when a session id is known.
+- **Recovery (DEC-017).** `recovery_flows(handoff_text, prompt_path)` reports the two flows from
+  the newest `## RESUME HERE #N` block's FIRST ACTION and READ FIRST pointers (both the bare
+  `FIRST ACTION: ...` / `READ FIRST: ...` lines and the divider style's `## FIRST ACTION` /
+  `## READ FIRST` headings are read): `fresh-session` (a new session runs `resume-read.sh <role>`,
+  which serves those pointers) and `reopen-pane` (the compacted pane is reopened and the resume
+  prompt file is pasted). A block with neither label reports `pointers_ready: false` rather than
+  inventing pointers.
+- **DEC-018** (declared order and whole-section STATE rotation) is delegated to the reused
+  `append_state_section` in `ctl-compact.py`; the module adds no second rule.
+
+### 15.5 What remains (explicitly not in this change)
+
+- **Not exposed yet:** no `agctl` CLI verb calls `templates` or `compaction`, and
+  `controller/__init__.py` does not export them.
+- **Wiring (Step 7):** `h-claude-job.sh`, `h-codex-job.sh` and `h-pi-job.sh` still select their
+  rule files by `$SCRIPT_DIR/<role>.md`; they move to `templates.compose_prompt(role, workflow,
+  brief, include_yield=..., values=...)`. The native helpers `compact-resume.sh` (a symlink to
+  `h-claude-compact.sh`) and `pi-compact-resume.sh` are the two `compaction.py` wraps; rollback
+  keeps `ctl-compact.py`'s main flow as the former executor.
+- **Docs:** `docs/design/agctl/DESIGN.md` §15 (this section) and `agctl/README.md` "Prompt
+  templates and compaction execution (DESIGN §15)" are the user-facing surface for this step;
+  `agctl/docs/CONSUMERS.md` was not changed.

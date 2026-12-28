@@ -244,6 +244,37 @@ is the only supported placement adapter today: Claude Code and Codex are capabil
 OpenCode is unsupported for controller placement. The `pane` is recorded as data; creating a real
 tmux pane is not yet performed here, and the shell wrappers stay the launchers until the cutover.
 
+### Prompt templates and compaction execution (DESIGN §15)
+
+Two shared modules carry prompt assembly and compaction execution; neither is exposed through an
+`agctl` verb yet (module API only).
+
+- **`agctl.controller.templates`** packages the 13 role/workflow prompt blocks under
+  `agctl/src/agctl/templates/blocks/` (each with `block`, `source` and `block-version: 1`
+  provenance header lines; the originals in `scripts/controller/` are untouched). `block(name)`
+  loads one block, `render_block(name, values)` fills `@NAME@` placeholders and refuses a missing
+  one, `compose(role, workflow, include_yield=False, values=None)` selects the ordered blocks by
+  role and workflow, and `compose_prompt(role, workflow, brief)` returns the brief then the rule
+  text; `Composition.provenance()`, `text()`, `delivered()` and `self_review` report what was
+  composed. The small builders `next_action`, `growth_note` and `bounded_orientation` replace
+  prose assembled on the fly. Today the wrappers still read the rule files directly; the
+  composer is the shared module that wiring uses later.
+- **`agctl.controller.compaction`** runs one compaction operation under one operation id
+  (`agctl-compact-operation/1`) across the validated spec, the per-session receipt
+  (`agctl-compact-receipt/1`, `<write_base>/receipts/<operation_id>.json`), the native request and
+  its completion. It reuses `scripts/controller/ctl-compact.py`'s own validation, rotation and
+  archive functions (loaded by path, not reimplemented). The refusal matrix is `invalid-spec`,
+  `stale-plan`, `interrupted-publication` (naming the exact `landed_steps`), `wrong-session`,
+  `partial-launch-failure`, `ineffective-reset` and `unconfirmed-fallback`; a complete receipt for
+  the same operation id and session replays as `replayed: true` with nothing re-applied.
+  `save_only=True` publishes without touching a harness and writes the prepared receipt
+  `agctl-compact-prepared/1`; `recovery_flows()` reports the two DEC-017 flows (`fresh-session`
+  and `reopen-pane`) from the newest handover block's FIRST ACTION and READ FIRST pointers.
+  Native execution goes through `agctl.harnesses.compact_adapter`: Claude and Pi own a `compact`
+  operation (helper argv, idle-pane preflight, session-bound receipt or footer-drop confirmation),
+  Codex refuses `compact` with its named obstacle, and the capability table stays capability-only.
+  See DESIGN §15 for the full contract.
+
 ### Rows: what the key is, and what a row is not
 
 One row per **package key**, and the key is derived per input because the inputs' own keys
