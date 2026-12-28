@@ -5,12 +5,15 @@
 // tool call on it and no controller watches the session. At the hard limit (or
 // after a compaction) only the calls needed to write the priming brief run.
 //
-// Thresholds and note texts live in context-policy.json beside this file.
-// E021_SOFT and E021_HARD override the two thresholds. PI_CTX_RUN and
-// PI_CTX_PRIME are set by the wrapper.
+// Thresholds and note texts live in the typed controller snapshot (wheel
+// controller.defaults.toml < host controller.toml < caller env), read through the shared Node
+// projection (`controller-config-projection.mjs`), never in a JSON literal beside this file.
+// E021_SOFT and E021_HARD override the two thresholds. PI_CTX_RUN and PI_CTX_PRIME are set by
+// the wrapper.
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { controllerConfigProjection, projectionFieldValue } from "./controller-config-projection.mjs";
 
 const NUMBERS = ["soft_tokens", "hard_tokens", "step_tokens", "window_reserve_tokens", "hard_grace_calls", "hard_max_blocked"];
 const TEXTS = ["status", "soft", "soft_repeat", "hard", "compacted", "blocked", "blocked_repeat", "how"];
@@ -19,8 +22,32 @@ const BLOCKED_PREFIX = "[context] Blocked";
 const FIELDS = ["used", "window", "soft", "hard", "left", "run", "prime", "how"];
 const READ_ONLY_BASH = /^[ \t]*(?:git[ \t]+(?:status|log|diff|rev-parse)(?:[ \t][^\n\r;&|`$<>()]*)?|wc[ \t]+-c[ \t][^\n\r;&|`$<>()]*)[ \t]*$/;
 
-export function loadPolicy(path, env) {
-  const policy = JSON.parse(readFileSync(path, "utf8"));
+// The worker policy object (the same JSON shape as the retired context-policy.json) built from
+// the typed projection. Holds no defaults of its own: an absent or wrongly typed field refuses.
+export function snapshotPolicy(projection = controllerConfigProjection()) {
+  const { doc, origin } = projection;
+  const policy = {};
+  for (const key of NUMBERS) {
+    const value = projectionFieldValue(doc, `context.worker.${key}`);
+    if (!Number.isInteger(value) || value < 0) {
+      throw new Error(`context policy: ${key} must be a non-negative integer (${origin})`);
+    }
+    policy[key] = value;
+  }
+  policy.texts = {};
+  for (const key of TEXTS) {
+    const text = projectionFieldValue(doc, `context.texts.${key}`);
+    if (typeof text !== "string" || text === "") {
+      throw new Error(`context policy: texts.${key} is missing (${origin})`);
+    }
+    policy.texts[key] = text;
+  }
+  return policy;
+}
+
+// Pure validation + env override of a policy object. `loadPolicy(path, env)` reads a JSON file
+// (kept for fixtures/tests) and the extension default builds the object from the projection.
+export function validatePolicy(policy, env) {
   for (const [key, name] of [["soft_tokens", "E021_SOFT"], ["hard_tokens", "E021_HARD"]]) {
     if (env[name] !== undefined && env[name] !== "") policy[key] = Number(env[name]);
   }
@@ -44,6 +71,10 @@ export function loadPolicy(path, env) {
     if (!policy.texts[key].startsWith(BLOCKED_PREFIX)) throw new Error(`context policy: texts.${key} must start with "${BLOCKED_PREFIX}"`);
   }
   return policy;
+}
+
+export function loadPolicy(path, env) {
+  return validatePolicy(JSON.parse(readFileSync(path, "utf8")), env);
 }
 
 // The runs directory may be reached through a symlink: compare real paths. The
@@ -166,6 +197,6 @@ export default function (pi) {
   const run = process.env.PI_CTX_RUN;
   const prime = process.env.PI_CTX_PRIME;
   if (!run || !prime) throw new Error("pi context extension: PI_CTX_RUN and PI_CTX_PRIME must be set");
-  const policy = loadPolicy(fileURLToPath(new URL("./context-policy.json", import.meta.url)), process.env);
+  const policy = validatePolicy(snapshotPolicy(), process.env);
   createContextSignals(pi, { policy, run, prime: resolve(prime) });
 }

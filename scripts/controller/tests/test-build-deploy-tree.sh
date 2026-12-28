@@ -59,6 +59,10 @@ stage_source() {   # <git-root>
   done < <(BUILD --list)
   # The staged builder derives its reviewed inventory from git just like the real
   # checkout. Stage the copied payload, then leave later witness additions untracked.
+  # The builder generates bin/controller-config.json from the checkout's agctl/src (stdlib-only
+  # projection entry): the staged tree mirrors the repository layout so it resolves its own copy.
+  mkdir -p -- "$dir/agctl"
+  cp -a -- "$REPO_ROOT/agctl/src" "$dir/agctl/src"
   git -C "$dir" init -q
   git -C "$dir" add -A -- scripts/controller
 }
@@ -321,12 +325,13 @@ contains "$ROOT/occupied.err" 'not empty' 'the non-empty refusal was not explain
 # (removed once, in review, for exactly that reason) would not notice. A staged
 # builder whose manifest step is broken is a late failure that is easy to induce.
 LATE_SRC=$ROOT/late-src/scripts/controller
-mkdir -p -- "$LATE_SRC"
+mkdir -p -- "$LATE_SRC" "$ROOT/late-src/agctl"
 cp -a -- "$REAL_SCRIPT" "$LATE_SRC/build-deploy-tree.sh"
 while IFS= read -r rel; do
   mkdir -p -- "$LATE_SRC/$(dirname -- "$rel")"
   cp -a -- "$SCRIPT_DIR/../$rel" "$LATE_SRC/$rel"
 done < <(BUILD --list)
+cp -a -- "$REPO_ROOT/agctl/src" "$ROOT/late-src/agctl/src"
 git -C "$ROOT/late-src" init -q
 git -C "$ROOT/late-src" add -A -- scripts/controller
 # Break the manifest step so the build fails AFTER the copy loop has run.
@@ -334,7 +339,9 @@ python3 - "$LATE_SRC/build-deploy-tree.sh" <<'PY'
 import sys
 path = sys.argv[1]
 text = open(path).read()
-text = text.replace('    while IFS= read -r rel; do sha256sum -- "bin/$rel"; done < <(sorted_set) | LC_ALL=C sort',
+needle = '    while IFS= read -r rel; do sha256sum -- "bin/$rel"; done < <(sorted_set; generated_set) | LC_ALL=C sort'
+assert needle in text, "the late-failure witness no longer matches the manifest step it breaks"
+text = text.replace(needle,
                     '    false  # a deliberate late failure, after the copy loop')
 open(path, "w").write(text)
 PY
@@ -432,14 +439,57 @@ verify_ref 'pi-ctl-launch.sh:253 resolves "$SCRIPT_DIR/pi-ctl/extension.mjs"' \
   test -f "$TREE1/bin/pi-ctl/extension.mjs"
 verify_ref 'h-pi-job.sh:1187 resolves "$SCRIPT_DIR/pi-shims" with the three shims' \
   bash -c 'for s in pkill killall pgrep; do [[ -x $1/pi-shims/$s ]] || exit 1; done' _ "$TREE1/bin"
-if node -e 'const p=require("path"),fs=require("fs");
-  const core=process.argv[1];
-  const policy=p.join(p.dirname(core),"..","context-policy.json");
-  process.exit(fs.existsSync(policy)?0:1)' "$TREE1/bin/pi-ctl/core.mjs" 2>/dev/null; then
-  ok 'pi-ctl/core.mjs:14 resolves ../context-policy.json at the bin/ level'
+if [[ -f $TREE1/bin/controller-config-projection.mjs && -f $TREE1/bin/controller-config.json ]]; then
+  ok 'the deployed tree carries controller-config-projection.mjs and the generated controller-config.json'
 else
-  bad 'pi-ctl/core.mjs:14 cannot reach bin/context-policy.json'
+  bad 'the deployed tree is missing controller-config-projection.mjs or bin/controller-config.json'
 fi
+# The deployed tree has NO agctl/src to spawn: the Node reader must fall back to the GENERATED
+# bin/controller-config.json and read a value from it. Run node against the tree, with a clean
+# environment (no AGCTL_SRC / AGCTL_CONTROLLER_CONFIG_JSON / host TOML) so the deployed path is the
+# one exercised.
+deployed_doc=$(env -u AGCTL_SRC -u AGCTL_CONTROLLER_CONFIG_JSON -u AGCTL_CONTROLLER_TOML \
+  HOME="$ROOT/empty-home" XDG_CONFIG_HOME="$ROOT/empty-home/xdg" node --input-type=module -e '
+import { pathToFileURL } from "node:url";
+const mod = await import(pathToFileURL(process.argv[1]).href);
+const { doc, origin } = mod.controllerConfigProjection();
+process.stdout.write(JSON.stringify({ schema: doc.schema, version: doc.schema_version, force: doc.fields["context.controller.force_tokens"].value, origin }));' \
+  "$TREE1/bin/controller-config-projection.mjs" 2>"$ROOT/deployed-node.err")
+if [[ -n $deployed_doc ]]; then
+  ok 'a deployed Node reader falls back to bin/controller-config.json and reads a value from it'
+else
+  bad "a deployed Node reader could not read bin/controller-config.json: $(cat "$ROOT/deployed-node.err")"
+fi
+# The generated file is the WHEEL-DEFAULT projection (clean environment), byte-identical to a fresh
+# clean-env projection from the checkout's agctl/src: a host value baked in at build time would differ.
+clean_projection=$(mktemp "${TMPDIR:-/tmp}/clean-projection.XXXXXX")
+if env -i HOME="$ROOT/empty-home" XDG_CONFIG_HOME="$ROOT/empty-home/xdg" PATH="/usr/bin:/bin" \
+    python3 -I -c 'import sys
+sys.path.insert(0, sys.argv[1])
+from agctl.controller_config_main import main
+raise SystemExit(main([], sys.stdout))' "$REPO_ROOT/agctl/src" > "$clean_projection" 2>"$ROOT/clean-projection.err"; then
+  if cmp -s "$clean_projection" "$TREE1/bin/controller-config.json"; then
+    ok 'bin/controller-config.json is the clean-environment wheel-default projection'
+  else
+    bad 'bin/controller-config.json differs from a clean-environment projection of the wheel defaults'
+  fi
+else
+  bad "the clean-environment projection probe failed: $(cat "$ROOT/clean-projection.err")"
+fi
+rm -f -- "$clean_projection"
+# And --verify, which compares the manifest to the tracked inventory, must FAIL if the generated
+# file is pruned from both the tree and the manifest: it belongs to the expected set.
+TREE2D=$ROOT/tree2d
+BUILD "$TREE2D" witness-2d >/dev/null 2>&1 || fail 'a fresh tree was needed for witness 2d and the build failed'
+rm -- "$TREE2D/bin/controller-config.json"
+awk '$2 != "bin/controller-config.json"' "$TREE2D/MANIFEST.sha256" > "$ROOT/manifest-pruned-config"
+mv -- "$ROOT/manifest-pruned-config" "$TREE2D/MANIFEST.sha256"
+if BUILD --verify "$TREE2D" >"$ROOT/verify2d.out" 2>&1; then
+  bad '--verify PASSED after the generated bin/controller-config.json and its manifest row were removed'
+else
+  ok '--verify FAILS when the generated bin/controller-config.json is pruned with its manifest row'
+fi
+contains "$ROOT/verify2d.out" 'bin/controller-config.json' 'the generated-file prune failure did not name bin/controller-config.json'
 if node -e 'const p=require("path"),fs=require("fs");
   const hook=p.resolve(p.dirname(process.argv[1]),"../hooks/ctx-hooks.py");
   process.exit(fs.existsSync(hook)?0:1)' "$TREE1/bin/pi-ctl/core.mjs" 2>/dev/null; then

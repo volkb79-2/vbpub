@@ -27,6 +27,8 @@
 # The tree built:
 #   <target>/bin/<each deployed file at its repository-relative path>
 #               (pi-ctl/..., pi-shims/..., hooks/ctx-hooks.py keep their subdirectory)
+#   <target>/bin/controller-config.json  GENERATED projection of the wheel defaults for the
+#                               deployed Node readers (a clean environment, no host file)
 #   <target>/VERSION            the version string, one line
 #   <target>/MANIFEST.sha256    one `sha256sum` line per deployed file, sorted,
 #                               paths relative to <target>, so `sha256sum -c` runs
@@ -114,11 +116,19 @@ NON_DEPLOYED_DIRS=(docs reports tests .run-gate __pycache__)
 LAYOUT_REFS=(
   "pi-ctl-launch.sh:253 \$SCRIPT_DIR/pi-ctl/extension.mjs|bin/pi-ctl/extension.mjs"
   "h-pi-job.sh:1187 \$SCRIPT_DIR/pi-shims|bin/pi-shims"
-  "pi-ctl/core.mjs:14 dirname()/../context-policy.json|bin/context-policy.json"
+  "pi-ctl/core.mjs ../controller-config-projection.mjs|bin/controller-config-projection.mjs"
+  "pi-ctx-note-extension.js ./controller-config-projection.mjs|bin/controller-config-projection.mjs"
+  "controller-config-projection.mjs deployed fallback controller-config.json|bin/controller-config.json"
   "pi-ctl/core.mjs:318 ../hooks/ctx-hooks.py|bin/hooks/ctx-hooks.py"
-  "hooks/ctx-hooks.py:204 parent.parent/context-policy.json|bin/context-policy.json"
+  "hooks/ctx-hooks.py parent.parent/context-policy.json|bin/context-policy.json"
   "lib.sh:394 \$lib_dir/.env.controller|bin/.env.controller"
 )
+# Files GENERATED into bin/ by the build (not in the git inventory). They are written into
+# the stage before the manifest, hashed and listed there like every deployed file, and added
+# to --verify's expected set so pruning one fails verification. Their generation is
+# deterministic from the shipped wheel defaults: the environment is CLEANED (HOME/XDG point
+# at an empty scratch dir, no explicit host file), so no host value can be baked in.
+GENERATED_FILES=(controller-config.json)
 # The shim set is a PATH, so its presence is not enough: the shim names are the
 # interface (h-pi-job.sh:1188 iterates them and refuses the launch if one is absent).
 LAYOUT_SHIMS=(pkill killall pgrep)
@@ -251,6 +261,27 @@ deploy_set() {
 }
 
 sorted_set() { deploy_set | LC_ALL=C sort -u; }
+
+# The generated files, one per line, relative to bin/.
+generated_set() { local name; for name in "${GENERATED_FILES[@]}"; do printf '%s\n' "$name"; done; }
+
+# generate_controller_config STAGE_BIN AGCTL_SRC — write bin/controller-config.json from a CLEAN
+# environment snapshot of the wheel defaults using the checkout's stdlib-only projection entry.
+generate_controller_config() {
+  local bin=$1 agctl_src=$2 scratch
+  [[ -f $agctl_src/agctl/controller_config_main.py ]] \
+    || die "cannot generate controller-config.json: agctl/src not found at $agctl_src (set AGCTL_SRC)"
+  scratch=$(mktemp -d "${TMPDIR:-/tmp}/agctl-config-gen.XXXXXX")
+  (
+    env -i HOME="$scratch" XDG_CONFIG_HOME="$scratch/xdg" PATH="/usr/bin:/bin" \
+      python3 -I -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from agctl.controller_config_main import main
+raise SystemExit(main([], sys.stdout))' "$agctl_src" > "$bin/controller-config.json"
+  ) || { rm -rf -- "$scratch"; die "the controller projection refused while generating bin/controller-config.json"; }
+  rm -rf -- "$scratch"
+}
 
 # Derive file dependencies from deployable source text, rather than maintain a
 # second hand-written REQUIRED_FILES list. Literal SCRIPT_DIR/SELF_DIR paths cover
@@ -389,7 +420,7 @@ verify_dir() {
     printf '%s\n' "$out" >&2
     rc=1
   fi
-  expected=$({ sorted_set; runtime_required_files; } | LC_ALL=C sort -u | sed 's#^#bin/#') \
+  expected=$({ sorted_set; runtime_required_files; generated_set; } | LC_ALL=C sort -u | sed 's#^#bin/#') \
     || { echo 'FAIL verify: cannot derive the tracked runtime inventory' >&2; return 1; }
   listed=$(awk '{ print $2 }' "$manifest" | LC_ALL=C sort)
   while IFS= read -r rel; do
@@ -471,6 +502,9 @@ main() {
     cp -a -- "$SRC/$rel" "$BUILD_STAGE/bin/$rel" \
       || die "cannot copy $SRC/$rel into $BUILD_STAGE/bin/$rel"
   done < <(sorted_set)
+  # The deployed Node readers have no agctl/src to spawn, so their projection of the WHEEL
+  # defaults is generated here from a clean environment (no host value can leak into it).
+  generate_controller_config "$BUILD_STAGE/bin" "${AGCTL_SRC:-$REPO_ROOT/agctl/src}"
   printf '%s\n' "$ver" > "$BUILD_STAGE/VERSION"
   # The layout check runs BEFORE the manifest, so an unusable staged tree is never
   # described as complete and never published.
@@ -478,7 +512,7 @@ main() {
   # Manifest last. sha256sum follows symlinks, so it proves content, not link shape.
   (
     cd -- "$BUILD_STAGE" || exit 1
-    while IFS= read -r rel; do sha256sum -- "bin/$rel"; done < <(sorted_set) | LC_ALL=C sort
+    while IFS= read -r rel; do sha256sum -- "bin/$rel"; done < <(sorted_set; generated_set) | LC_ALL=C sort
   ) > "$BUILD_STAGE/MANIFEST.sha256"
   verify_dir "$BUILD_STAGE" >/dev/null \
     || die "the tree staged at $BUILD_STAGE does not verify; nothing was published"
