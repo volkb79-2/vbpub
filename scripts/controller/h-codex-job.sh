@@ -102,6 +102,8 @@ case $run_mode in
   reviewer|series-reviewer) codex_exec_flags+=(--ephemeral) ;;
 esac
 rule_file=$SCRIPT_DIR/implementer-prompt-rules.md
+# The flat md files are the no-agctl fallback/rollback (a deployed flat tree has no
+# agctl/src beside it); the packaged templates through ctl-templates.py are primary.
 case $run_mode in
   reviewer) rule_file=$SCRIPT_DIR/review-prompt-rules.md ;;
   # The role decides the PARAGRAPH (AGC-10): a series review states a whole-diff
@@ -660,7 +662,7 @@ printf '%s\n' "$run_mode" > "$out/$name.role"
 prompt_text=''
 IFS= read -r -d '' prompt_text < "$prompt" || :
 rules_text=''
-IFS= read -r -d '' rules_text < "$rule_file" || :
+controller_rules_text "$rule_file" rules_text
 printf -v prompt_text '%s\n%s' "$prompt_text" "$rules_text"
 if [[ $run_mode == implementer ]]; then
   if [[ $prompt_text == *"Your run name is $name, your priming-brief path is $out/$name.prime.md"* ]]; then
@@ -668,13 +670,8 @@ if [[ $run_mode == implementer ]]; then
       "$name" >&2
   else
     yield_block_text=''
-    IFS= read -r -d '' yield_block_text < "$yield_block_file" || :
-    # QUOTED substitutions: bash 5.2 expands an unquoted `&` to the matched text,
-    # and a run name or runs directory may contain one.
-    yield_block_text=${yield_block_text//@E021_RUN@/"$name"}
-    yield_block_text=${yield_block_text//@E021_PRIME@/"$out/$name.prime.md"}
-    yield_block_text=${yield_block_text//@E021_SOFT@/"$e021_soft"}
-    yield_block_text=${yield_block_text//@E021_HARD@/"$e021_hard"}
+    controller_yield_block_text "$yield_block_file" "$name" "$out/$name.prime.md" \
+      "$e021_soft" "$e021_hard" yield_block_text
     printf -v prompt_text '%s\n%s' "$prompt_text" "$yield_block_text"
     printf 'codex-impl: implementer prompt carries the E-021 yield block for %s (soft %s, hard %s)\n' \
       "$name" "$e021_soft" "$e021_hard" >&2
