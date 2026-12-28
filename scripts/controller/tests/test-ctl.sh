@@ -7,7 +7,7 @@ set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 CTL=$SCRIPT_DIR/../ctl
 fail() { echo "FAIL: $*" >&2; exit 1; }
-norm() { sed -E 's/-[0-9]{4,}/-PID/g' | sed -E 's/328[0-9]{4}/PID/g'; }
+norm() { sed -E 's/-[0-9]{8}T[0-9]{6}Z/-STAMP/g' | sed -E 's/-[0-9]{4,}/-PID/g' | sed -E 's/328[0-9]{4}/PID/g'; }
 
 [[ -x $CTL ]] || fail 'ctl is not executable'
 
