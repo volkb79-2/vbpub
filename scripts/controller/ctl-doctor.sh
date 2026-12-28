@@ -143,40 +143,67 @@ if [[ ! -d $home_in ]]; then
   report
 fi
 record OK home "CONTROLLER_HOME exists: $home_in"
-# WHICH host file the loader will read, and in which layer: an explicit
-# CONTROLLER_CONFIG_HOST_FILE wins; else the new name; else the legacy name
-# (lib.sh reads it with a WARNING for one release). ctl-doctor must NAME this,
-# or an operator cannot tell a missing override from an ignored one.
-if [[ -n ${CONTROLLER_CONFIG_HOST_FILE:-} ]]; then
-  env_file=$CONTROLLER_CONFIG_HOST_FILE layer='explicit CONTROLLER_CONFIG_HOST_FILE'
-elif [[ -f $home_in/.env.controller.local ]]; then
-  env_file=$home_in/.env.controller.local layer='host override (.env.controller.local)'
-elif [[ -f $home_in/controller.local.env ]]; then
-  env_file=$home_in/controller.local.env layer='LEGACY host override (controller.local.env; move it to .env.controller.local)'
+config_source=$(controller_config_source) || {
+  record FAIL env-file "AGCTL_CONTROLLER_CONFIG_SOURCE is not legacy or toml: '${AGCTL_CONTROLLER_CONFIG_SOURCE-}'" "export AGCTL_CONTROLLER_CONFIG_SOURCE=legacy or toml (unset = legacy until the controller flips it)"
+  report
+}
+if [[ $config_source == toml ]]; then
+  # TOML host source: ONE typed host override read through agctl's snapshot. The
+  # doctor names its path and lets controller_init/controller_load_config validate
+  # it (schema, types, unknown keys, legacy-only refusal) below; the shell grammar
+  # checks (bash -n, NAME=value lines) belong to the legacy launcher-format file only.
+  env_file=$(controller_config_host_toml_path)
+  layer='host override (controller.toml)'
+  if [[ -e $env_file ]]; then
+    legacy_present=''
+    if [[ -n ${CONTROLLER_CONFIG_HOST_FILE:-} ]]; then
+      [[ -e $CONTROLLER_CONFIG_HOST_FILE ]] && legacy_present=$CONTROLLER_CONFIG_HOST_FILE
+    elif [[ -e $home_in/.env.controller.local ]]; then
+      legacy_present=$home_in/.env.controller.local
+    elif [[ -e $home_in/controller.local.env ]]; then
+      legacy_present=$home_in/controller.local.env
+    fi
+    [[ -z $legacy_present ]] || record WARN env-file "the TOML host override $env_file SHADOWS the legacy host file $legacy_present; the legacy file is ignored and the two are never merged (rollback: AGCTL_CONTROLLER_CONFIG_LEGACY=1)" "remove the legacy host file, or roll back with AGCTL_CONTROLLER_CONFIG_LEGACY=1"
+  else
+    record FAIL env-file "the host override is missing ($env_file)" "write the typed host override at '$env_file' (schema_version = 1; run: agctl config import-preview), or roll back with AGCTL_CONTROLLER_CONFIG_LEGACY=1"
+    report
+  fi
 else
-  env_file=$home_in/.env.controller.local layer='host override (.env.controller.local)'
-fi
-if [[ ! -f $env_file ]]; then
-  record FAIL env-file "the host override is missing ($env_file)" "cp scripts/controller/.env.controller.local.example '$env_file' and edit it"
-  report
-fi
-if ! bash -n "$env_file" 2>/dev/null; then
-  record FAIL env-file "the host override does not parse as shell ($env_file)" "fix the syntax error in '$env_file' (check it with: bash -n '$env_file')"
-  report
-fi
-# The grammar decision comes from lib.sh, the same classifier the loader uses;
-# the doctor must not carry a second regexp that can admit or reject different lines.
-stray=''
-line_no=0
-while IFS= read -r config_line || [[ -n $config_line ]]; do
-  line_no=$((line_no + 1))
-  controller_config_line_kind "$config_line"
-  [[ $REPLY == unsupported ]] || continue
-  stray+="$line_no "
-done < "$env_file"
-if [[ -n $stray ]]; then
-  record FAIL env-file "the host override has lines that are not NAME=value assignments (line ${stray% }); the loader REFUSES them (exit 2), so no script can continue on defaults" "keep one NAME=value assignment per line (comments allowed) in '$env_file'"
-  report
+  # WHICH host file the loader will read, and in which layer: an explicit
+  # CONTROLLER_CONFIG_HOST_FILE wins; else the new name; else the legacy name
+  # (lib.sh reads it with a WARNING for one release). ctl-doctor must NAME this,
+  # or an operator cannot tell a missing override from an ignored one.
+  if [[ -n ${CONTROLLER_CONFIG_HOST_FILE:-} ]]; then
+    env_file=$CONTROLLER_CONFIG_HOST_FILE layer='explicit CONTROLLER_CONFIG_HOST_FILE'
+  elif [[ -f $home_in/.env.controller.local ]]; then
+    env_file=$home_in/.env.controller.local layer='host override (.env.controller.local)'
+  elif [[ -f $home_in/controller.local.env ]]; then
+    env_file=$home_in/controller.local.env layer='LEGACY host override (controller.local.env; move it to .env.controller.local)'
+  else
+    env_file=$home_in/.env.controller.local layer='host override (.env.controller.local)'
+  fi
+  if [[ ! -f $env_file ]]; then
+    record FAIL env-file "the host override is missing ($env_file)" "cp scripts/controller/.env.controller.local.example '$env_file' and edit it"
+    report
+  fi
+  if ! bash -n "$env_file" 2>/dev/null; then
+    record FAIL env-file "the host override does not parse as shell ($env_file)" "fix the syntax error in '$env_file' (check it with: bash -n '$env_file')"
+    report
+  fi
+  # The grammar decision comes from lib.sh, the same classifier the loader uses;
+  # the doctor must not carry a second regexp that can admit or reject different lines.
+  stray=''
+  line_no=0
+  while IFS= read -r config_line || [[ -n $config_line ]]; do
+    line_no=$((line_no + 1))
+    controller_config_line_kind "$config_line"
+    [[ $REPLY == unsupported ]] || continue
+    stray+="$line_no "
+  done < "$env_file"
+  if [[ -n $stray ]]; then
+    record FAIL env-file "the host override has lines that are not NAME=value assignments (line ${stray% }); the loader REFUSES them (exit 2), so no script can continue on defaults" "keep one NAME=value assignment per line (comments allowed) in '$env_file'"
+    report
+  fi
 fi
 
 # Read by lib.sh's controller_init_resolve (a read-only caller keeps the
@@ -192,7 +219,11 @@ if (( init_status != 0 )); then
   record FAIL env-file "the loader refused the configuration with status $init_status: ${loader_message:-no diagnostic was printed}" "correct the named file and line, then rerun ctl-doctor.sh; the same load must pass before any controller script can run"
   report
 fi
-record OK env-file "host override parses (assignments only): $layer at $env_file"
+if [[ $config_source == toml ]]; then
+  record OK env-file "host override parses (typed controller snapshot): $layer at $env_file"
+else
+  record OK env-file "host override parses (assignments only): $layer at $env_file"
+fi
 # Successful loads may still carry the legacy-name warning; preserve it on stderr.
 [[ ! -s $loader_error ]] || cat -- "$loader_error" >&2
 if [[ ! -d $CONTROLLER_HOME ]]; then

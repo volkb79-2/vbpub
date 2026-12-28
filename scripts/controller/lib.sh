@@ -156,7 +156,7 @@ controller_apply_config_file() {
   # already names. It may only replace keys whose value CAME from the default
   # set, which is tracked in `CONTROLLER_CONFIG_DEFAULT_KEYS`; a key the caller
   # exported is still never touched.
-  local file=$1 may_replace_defaults=${2:-0} line key value line_no=0 first_token
+  local file=$1 may_replace_defaults=${2:-0} only_keys=${3-} line key value line_no=0 first_token
   local expanded='' ansi_c=0 single_quoted=0 expansion_rc=0
   local config_re_single="^'([^']*)'\$" config_re_double='^"([^"]*)"$'
   local config_re_ansi="^[$]'([^'\\\\]|\\\\.)*'\$"
@@ -188,6 +188,9 @@ controller_apply_config_file() {
     fi
     key=$CONTROLLER_CONFIG_LINE_KEY
     value=$CONTROLLER_CONFIG_LINE_VALUE
+    # An optional key filter (the TOML loader's derivation-class compatibility pass):
+    # only the named keys are read; nothing else in the file is interpreted.
+    if [[ -n $only_keys && " $only_keys " != *" $key "* ]]; then continue; fi
     # A value that references an EARLIER key in this same file must see it
     # (`CONTROLLER_LOGS_DIR=$CONTROLLER_PROGRAM_DIR/logs` is the real shape), so
     # the expansion below happens line by line as the file is read. Replacing a
@@ -390,6 +393,154 @@ controller_source_env_files() {
   done
 }
 
+controller_config_source() {
+  # The staged switch for the host configuration source. Prints `legacy` or `toml`.
+  # Default `legacy` (NOT flipped yet: the shell launchers keep reading
+  # .env.controller/.env.controller.local until the controller flips it after the
+  # canary). `AGCTL_CONTROLLER_CONFIG_SOURCE` selects explicitly; the rollback
+  # override `AGCTL_CONTROLLER_CONFIG_LEGACY=1` forces `legacy` regardless (a host
+  # can always step back without editing anything else). An unknown value is a
+  # REFUSAL (return 2), never a silent choice.
+  local source=${AGCTL_CONTROLLER_CONFIG_SOURCE-}
+  if [[ ${AGCTL_CONTROLLER_CONFIG_LEGACY-} == 1 ]]; then
+    source=legacy
+  fi
+  if [[ -z $source ]]; then
+    source=legacy
+  fi
+  case $source in
+    legacy|toml) printf '%s\n' "$source" ;;
+    *) printf 'controller: ERROR: AGCTL_CONTROLLER_CONFIG_SOURCE must be legacy or toml (got %s)\n' "$source" >&2; return 2 ;;
+  esac
+}
+
+controller_config_live_dir() {
+  # The live-config home: $XDG_CONFIG_HOME/agctl, else ~/.config/agctl (the same
+  # rule agctl.config.live_config_dir applies).
+  local xdg=${XDG_CONFIG_HOME:-}
+  if [[ -n $xdg ]]; then printf '%s/agctl\n' "${xdg%/}"; else printf '%s/.config/agctl\n' "$HOME"; fi
+}
+
+controller_config_host_toml_path() {
+  # The ONE host override controller.toml: explicit AGCTL_CONTROLLER_TOML, else the
+  # live-config home's controller.toml. Never $CONTROLLER_HOME/controller.toml.
+  local live
+  if [[ -n ${AGCTL_CONTROLLER_TOML:-} ]]; then printf '%s\n' "$AGCTL_CONTROLLER_TOML"; return 0; fi
+  live=$(controller_config_live_dir)
+  printf '%s/controller.toml\n' "$live"
+}
+
+controller_config_derivation_keys() {
+  # Names the derivation-class keys the committed .env.controller still supplies in
+  # TOML mode: they are NOT controller.toml settings (their owners are the route,
+  # provider and account registries), so the typed projection does not carry them
+  # and the launchers must keep the committed labels/homes until AGC-84 replaces
+  # launcher decisions (REVIEW-2026-12-28b trap: 22 derivation keys). Emitted from
+  # the key map so the list cannot drift from the map.
+  local agctl_src
+  agctl_src=$(controller_agctl_src) || return 1
+  python3 -I - "$agctl_src" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from agctl import controller_config as cc
+
+km = cc.load_key_map()
+print(" ".join(e.env for e in km.entries if e.klass == cc.CLASS_DERIVATION))
+PY
+}
+
+controller_config_load_projection() {
+  # Load the TOML-source configuration as shell variables. Runs the stdlib-only
+  # projection (`python3 -m agctl.controller_config projection --format nul --layers`)
+  # from THIS checkout's agctl/src (the cockpit's installed agctl resolves the main
+  # checkout, so the path is pinned like `ctl config`). The producer's TEMP-FILE
+  # output is consumed ONLY after its exit status is checked: command substitution
+  # would drop NUL bytes, and a failed producer must refuse BEFORE anything is read.
+  #   * Records are `KEY=value` NUL-terminated; a value may contain newlines, so the
+  #     split is at the FIRST `=`.
+  #   * `@layer=KEY:<wheel|host|env>` records follow the values and supply the
+  #     provenance (`CONTROLLER_CONFIG_DEFAULT_KEYS` / `CONTROLLER_CONFIG_HOST_KEYS`).
+  #   * Caller precedence is preserved: a set-and-non-empty caller value wins.
+  local lib_dir agctl_src out tmp rc key value layer only_keys
+  lib_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 1
+  agctl_src=$(controller_agctl_src) || return 1
+  if [[ ! -f $agctl_src/agctl/controller_config.py ]]; then
+    printf 'controller: ERROR: controller.toml requires the agctl source beside this kit (%s is missing)\n' "$agctl_src/agctl/controller_config.py" >&2
+    return 2
+  fi
+  tmp=$(mktemp "${TMPDIR:-/tmp}/controller-config-projection.XXXXXX") || {
+    printf 'controller: ERROR: cannot create a temporary file for the configuration projection\n' >&2
+    return 2
+  }
+  python3 -I - "$agctl_src" >"$tmp" 2>"$tmp.err" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from agctl import config as ag_config
+from agctl import controller_config as cc
+from agctl.config import ConfigError
+
+try:
+    snap = cc.snapshot(warn=lambda _message: None)
+    km = cc.load_key_map()
+    chunks = [cc.null_projection(snap, km)]
+    for item in snap.fields:
+        if item.env is None:
+            continue
+        entry = km.by_env(item.env)
+        if entry is None or entry.klass != cc.CLASS_SETTING or entry.toml != item.key:
+            continue
+        if item.value is None:
+            continue
+        chunks.append(f"@layer={item.env}:{item.layer}".encode("utf-8") + b"\x00")
+    sys.stdout.buffer.write(b"".join(chunks))
+    sys.stdout.buffer.flush()
+except ConfigError as error:
+    print(f"controller: ERROR: controller configuration refused: {error}", file=sys.stderr)
+    raise SystemExit(2)
+PY
+  rc=$?
+  if (( rc != 0 )); then
+    sed 's/^/controller: ERROR: /' "$tmp.err" >&2
+    rm -f -- "$tmp" "$tmp.err"
+    return 2
+  fi
+  rm -f -- "$tmp.err"
+  local -A layers=()
+  while IFS= read -r -d '' out; do
+    [[ $out == @layer=* ]] || continue
+    out=${out#@layer=}
+    layers[${out%%:*}]=${out#*:}
+  done < "$tmp"
+  # The derivation-class keys still come from the committed .env.controller; the
+  # caller wins over them and they count as the committed default layer.
+  only_keys=$(controller_config_derivation_keys) || { rm -f -- "$tmp"; return 2; }
+  if [[ -r $lib_dir/.env.controller && -n $only_keys ]]; then
+    controller_apply_config_file "$lib_dir/.env.controller" 0 "$only_keys" || { rm -f -- "$tmp"; return 2; }
+  fi
+  while IFS= read -r -d '' out; do
+    [[ $out == @layer=* ]] && continue
+    key=${out%%=*}
+    value=${out#*=}
+    [[ $key =~ ^[A-Z][A-Z0-9_]*$ ]] || continue
+    # Caller wins: a set-and-non-empty caller value is never replaced. An explicitly
+    # EMPTY caller value does not win (L8): the snapshot's env layer already applied
+    # its empty=inherit/clear rule, and the projection carries that effective value.
+    if [[ -v $key && -n ${!key-} && ${layers[$key]-} != env ]]; then continue; fi
+    layer=${layers[$key]-wheel}
+    printf -v "$key" '%s' "$value"
+    export "$key"
+    if [[ $layer == host ]]; then
+      CONTROLLER_CONFIG_HOST_KEYS="${CONTROLLER_CONFIG_HOST_KEYS-} $key"
+    else
+      CONTROLLER_CONFIG_DEFAULT_KEYS="${CONTROLLER_CONFIG_DEFAULT_KEYS-} $key"
+    fi
+  done < "$tmp"
+  rm -f -- "$tmp"
+  return 0
+}
+
 controller_load_config() {
   # Load the controller's configuration, centralised and layered. Precedence,
   # lowest first:
@@ -404,6 +555,19 @@ controller_load_config() {
   #      `CONTROLLER_CONFIG_HOST_FILE` replaces the search entirely.
   #   3. The caller's real environment, which always wins.
   #
+  # STAGED SWITCH (REVIEW-2026-28b row 3): `AGCTL_CONTROLLER_CONFIG_SOURCE=toml`
+  # switches the host layer to the ONE typed host override `~/.config/agctl/controller.toml`
+  # (or explicit `AGCTL_CONTROLLER_TOML`), read through agctl's typed snapshot
+  # projection. In that mode:
+  #   * a host TOML SHADOWS any legacy host file with a WARNING naming both; the two
+  #     are NEVER merged (one key, two files would be ambiguous);
+  #   * a host carrying ONLY a legacy `.env.controller.local` / `controller.local.env`
+  #     / explicit legacy file is REFUSED (return 2) naming the old path, the
+  #     destination and `agctl config import-preview`; bootstrap/external keys come
+  #     from the caller environment;
+  #   * `AGCTL_CONTROLLER_CONFIG_LEGACY=1` rolls back to this legacy path.
+  # The default stays `legacy` until the controller flips it after the canary.
+  #
   # A missing default set is reported, not tolerated silently: without it a script
   # would fall back to whatever literal it still carries, which is the sprawl this
   # replaced.
@@ -412,11 +576,39 @@ controller_load_config() {
   # Entrypoints exit 2; report-oriented callers may capture the status and
   # diagnostic. Skipping it would let the caller continue on defaults after
   # only partly reading the file.
-  local lib_dir defaults_file host_file legacy_file
+  local lib_dir defaults_file host_file legacy_file source toml_host
   lib_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 0
   defaults_file=$lib_dir/.env.controller
   host_file=${CONTROLLER_CONFIG_HOST_FILE:-"${CONTROLLER_HOME:-$HOME/controller}/.env.controller.local"}
   legacy_file=${CONTROLLER_HOME:-$HOME/controller}/controller.local.env
+  source=$(controller_config_source) || return 2
+  if [[ $source == toml ]]; then
+    toml_host=$(controller_config_host_toml_path)
+    # Which legacy host file exists, if any: an explicit CONTROLLER_CONFIG_HOST_FILE
+    # wins the search exactly as the legacy loader does.
+    local legacy_present=''
+    if [[ -n ${CONTROLLER_CONFIG_HOST_FILE:-} ]]; then
+      [[ -e $host_file ]] && legacy_present=$host_file
+    elif [[ -e $host_file ]]; then
+      legacy_present=$host_file
+    elif [[ -e $legacy_file ]]; then
+      legacy_present=$legacy_file
+    fi
+    if [[ -e $toml_host ]]; then
+      if [[ -n $legacy_present ]]; then
+        printf 'controller: WARNING: %s SHADOWS the legacy host file %s; the legacy file is ignored and the two are never merged (remove it, or set AGCTL_CONTROLLER_CONFIG_LEGACY=1 to roll back)\n' "$toml_host" "$legacy_present" >&2
+      fi
+      controller_config_load_projection || return 2
+      return 0
+    fi
+    if [[ -n $legacy_present ]]; then
+      printf 'controller: ERROR: this host carries ONLY the legacy host file %s; the TOML configuration source requires ~/.config/agctl/controller.toml (or AGCTL_CONTROLLER_TOML)\n' "$legacy_present" >&2
+      printf 'controller: ERROR: export it to the caller environment, import the setting keys with `agctl config import-preview` (read-only) and write ~/.config/agctl/controller.toml; bootstrap/external keys (CONTROLLER_HOME/REPO/PROGRAM_DIR, CONTROLLER_HOSTS_FILE, CONTROLLER_REMOTE_GATE_HOSTS, CODEX_HOME_*, ...) come from the caller environment, never from controller.toml; rollback: AGCTL_CONTROLLER_CONFIG_LEGACY=1\n' >&2
+      return 2
+    fi
+    controller_config_load_projection || return 2
+    return 0
+  fi
   if [[ -r $defaults_file ]]; then
     controller_apply_config_file "$defaults_file" 0 || return 2
   else
@@ -472,38 +664,78 @@ controller_gate_slots_default() {
   printf '2\n'
 }
 
+controller_agctl_src() {
+  # The agctl source root for typed controller-config reads. `readlink -f` resolves a
+  # symlinked lib.sh (a copied-dir fixture symlinking it) to the checkout kit; a host
+  # `AGCTL_SRC` overrides for a copied kit directory that has no agctl/src beside it.
+  local lib_file
+  if [[ -n ${AGCTL_SRC:-} ]]; then printf '%s\n' "$AGCTL_SRC"; return 0; fi
+  lib_file=$(readlink -f -- "${BASH_SOURCE[0]}") || return 1
+  printf '%s\n' "$(dirname -- "$lib_file")/../../agctl/src"
+}
+
 controller_policy_threshold() {
-  # $1 = the key in `context-policy.json` beside this file (soft_tokens, hard_tokens).
-  # Prints the value, or fails with a reason on stderr. `python3 -I` keeps the
-  # caller's PYTHONPATH and user site out of the read, like the other reads in
-  # the kit. A missing, unparsable or unusable policy is a REFUSAL, not a silent
-  # zero: the caller turns the failure into a launch refusal.
-  local key=${1:?controller_policy_threshold needs a key} policy_file value
-  policy_file=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/context-policy.json
-  value=$(python3 -I - "$policy_file" "$key" <<'PY'
-import json
+  # $1 = a policy key (the legacy `context-policy.json` dotted path, soft_tokens /
+  # hard_tokens / controller.compact_at_tokens / texts.soft / readback.budget_tokens, or
+  # the controller.toml dotted key itself). Prints the value from the typed controller
+  # snapshot (agctl.controller_config; caller env > host controller.toml > wheel
+  # defaults), or fails with a reason on stderr. `python3 -I` keeps the caller's
+  # PYTHONPATH and user site out of the read, like the other reads in the kit. A
+  # missing, invalid or unusable policy is a REFUSAL, not a silent zero: the caller
+  # turns the failure into a launch refusal.
+  local key=${1:?controller_policy_threshold needs a key} agctl_src value
+  agctl_src=$(controller_agctl_src) || return 1
+  if [[ ! -f $agctl_src/agctl/controller_config.py ]]; then
+    printf 'controller: ERROR: controller policy requires the agctl source beside this kit (%s is missing; set AGCTL_SRC for a copied kit)\n' "$agctl_src/agctl/controller_config.py" >&2
+    return 1
+  fi
+  value=$(python3 -I - "$agctl_src" "$key" <<'PY'
 import sys
 
-path, key = sys.argv[1], sys.argv[2]
+sys.path.insert(0, sys.argv[1])
+key = sys.argv[2]
 try:
-    with open(path, encoding="utf-8") as source:
-        policy = json.load(source)
-except OSError as error:
-    raise SystemExit(f"cannot read {path}: {error}")
-except json.JSONDecodeError as error:
-    raise SystemExit(f"{path} is not valid JSON: {error}")
-value = policy
-for part in key.split("."):
-    value = value.get(part) if isinstance(value, dict) else None
+    from agctl import controller_config as cc
+    from agctl.config import ConfigError
+except Exception as error:  # noqa: BLE001 - any import failure is the same refusal
+    raise SystemExit(f"cannot import agctl.controller_config: {error}")
+try:
+    snap = cc.snapshot(warn=lambda _message: None)
+except ConfigError as error:
+    raise SystemExit(f"controller configuration refused: {error}")
+
+WORKER = ("soft_tokens", "hard_tokens", "step_tokens", "window_reserve_tokens",
+          "hard_grace_calls", "hard_max_blocked")
+
+
+def translate(name):
+    if name in WORKER:
+        return "context.worker." + name
+    if name.startswith("controller.") or name.startswith("texts."):
+        return "context." + name
+    if name in ("readback_budget_tokens", "readback_tail_prose_tokens"):
+        return "readback." + name[len("readback_"):]
+    if name.startswith("readback.") or name.startswith("context.") or name.startswith("relaunch."):
+        return name
+    return None
+
+
+dotted = translate(key)
+if dotted is None:
+    raise SystemExit(f"unknown controller policy key {key!r}")
+try:
+    value = snap.value(dotted)
+except KeyError:
+    raise SystemExit(f"controller policy key {dotted!r} is not in the schema")
 if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-    raise SystemExit(f"{path}: {key} must be a positive integer (got {value!r})")
+    raise SystemExit(f"controller.{key}: {dotted} must be a positive integer (got {value!r})")
 if value > 999999999:
-    raise SystemExit(f"{path}: {key} must be at most 9 digits (got {value})")
+    raise SystemExit(f"controller.{key}: {dotted} must be at most 9 digits (got {value})")
 print(value)
 PY
 ) || return 1
   [[ $value =~ ^[0-9]{1,9}$ ]] || {
-    printf '%s: %s is not a 1-9 digit positive integer (got %s)\n' "$policy_file" "$key" "$value" >&2
+    printf '%s is not a 1-9 digit positive integer (got %s)\n' "$key" "$value" >&2
     return 1
   }
   printf '%s\n' "$value"
@@ -512,70 +744,80 @@ PY
 controller_policy_keepalive_window() {
   # $1/$2 = provider and requestedModel from the same assistant record.
   # Returns `<first eligible age> <last eligible age>`, or `unknown` when the
-  # route has no empirical policy. A REAL assistant record carries NO `provider`
-  # field (measured: 65 transcripts, 24,117 assistant records, provider on none),
-  # so an absent provider (`unknown` or empty) is the production shape and does
-  # not refuse the route: the model then resolves ONLY when exactly one provider
-  # claims it, and an unclaimed or multiply-claimed model stays `unknown`. A
-  # provider that IS present is looked up exactly and never falls back to the
+  # route has no empirical policy. The observations are the typed snapshot's
+  # `context.keepalive.observed.<provider>.<model>.<leaf>` leaves (caller env >
+  # host controller.toml > wheel defaults). A REAL assistant record carries NO
+  # `provider` field (measured: 65 transcripts, 24,117 assistant records, provider
+  # on none), so an absent provider (`unknown` or empty) is the production shape and
+  # does not refuse the route: the model then resolves ONLY when exactly one
+  # provider claims it, and an unclaimed or multiply-claimed model stays `unknown`.
+  # A provider that IS present is looked up exactly and never falls back to the
   # model-only rule. Malformed policy is an error, never a guessed default. The
   # response timestamp margin is deducted from the observed safe age before
   # deriving the window.
-  local provider=${1-} model=${2-} policy_file window
+  local provider=${1-} model=${2-} agctl_src window
   if [[ -z $model ]]; then printf 'unknown\n'; return 0; fi
-  policy_file=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/context-policy.json
-  window=$(python3 -I - "$policy_file" "$provider" "$model" <<'PY'
-import json
+  agctl_src=$(controller_agctl_src) || return 1
+  if [[ ! -f $agctl_src/agctl/controller_config.py ]]; then
+    printf 'controller: ERROR: keepalive policy requires the agctl source beside this kit (%s is missing; set AGCTL_SRC for a copied kit)\n' "$agctl_src/agctl/controller_config.py" >&2
+    return 1
+  fi
+  window=$(python3 -I - "$agctl_src" "$provider" "$model" <<'PY'
 import sys
 
-path, provider, model = sys.argv[1:4]
+sys.path.insert(0, sys.argv[1])
+provider, model = sys.argv[2:4]
 try:
-    with open(path, encoding="utf-8") as source:
-        policy = json.load(source)
-except OSError as error:
-    raise SystemExit(f"cannot read {path}: {error}")
-except json.JSONDecodeError as error:
-    raise SystemExit(f"{path} is not valid JSON: {error}")
-controller = policy.get("controller")
-keepalive = controller.get("keepalive") if isinstance(controller, dict) else None
-observed = keepalive.get("observed") if isinstance(keepalive, dict) else None
-if not isinstance(observed, dict):
-    raise SystemExit(f"{path}: controller.keepalive.observed must be an object")
-for name, rows in observed.items():
-    if not isinstance(rows, dict):
-        raise SystemExit(f"{path}: controller.keepalive.observed.{name} must be an object")
+    from agctl import controller_config as cc
+    from agctl.config import ConfigError
+except Exception as error:  # noqa: BLE001 - any import failure is the same refusal
+    raise SystemExit(f"cannot import agctl.controller_config: {error}")
+try:
+    snap = cc.snapshot(warn=lambda _message: None)
+except ConfigError as error:
+    raise SystemExit(f"controller configuration refused: {error}")
+prefix = "context.keepalive.observed."
+LEAVES = ("observed_safe_ping_age_seconds", "response_anchor_margin_seconds", "window_seconds")
+entries = {}
+for item in snap.fields:
+    if not item.key.startswith(prefix):
+        continue
+    rest = item.key[len(prefix):]
+    leaf = rest.rsplit(".", 1)[-1]
+    if leaf not in LEAVES or "." not in rest:
+        continue
+    owner = rest[: -(len(leaf) + 1)]
+    provider_name, _, model_name = owner.partition(".")
+    rows = entries.setdefault(provider_name, {}).setdefault(model_name, {})
+    rows[leaf] = item.value
 if provider not in ("", "unknown"):
     # An exact route: a provider the record names is never widened to a model-only guess.
-    entry = observed[provider].get(model) if provider in observed else None
+    entry = entries.get(provider, {}).get(model)
 else:
     # The production shape: no provider on the record. Accept the model only when ONE provider
     # claims it; zero claimants or a second claimant is unknown, never a guessed window.
-    claimants = [name for name in observed if observed[name].get(model) is not None]
+    claimants = [name for name, rows in entries.items() if model in rows]
     if len(claimants) != 1:
         print("unknown")
         raise SystemExit(0)
     provider = claimants[0]
-    entry = observed[provider][model]
+    entry = entries[provider][model]
 if entry is None:
     print("unknown")
     raise SystemExit(0)
-if not isinstance(entry, dict):
-    raise SystemExit(f"{path}: controller.keepalive.observed.{provider}.{model} must be an object")
-values = (entry.get("observed_safe_ping_age_seconds"),
-          entry.get("response_anchor_margin_seconds"),
-          entry.get("window_seconds"))
+values = tuple(entry.get(leaf) for leaf in LEAVES)
 if any(type(value) is not int or value < 0 or value > 999999999 for value in values):
-    raise SystemExit(f"{path}: controller.keepalive.observed.{provider}.{model} has invalid age values")
+    raise SystemExit(f"controller.keepalive.observed.{provider}.{model} has invalid age values")
 safe_age, response_margin, width = values
 last_age = safe_age - response_margin
 first_age = last_age - width
 if safe_age <= 0 or response_margin >= safe_age or width <= 0 or first_age <= 0:
-    raise SystemExit(f"{path}: controller.keepalive.observed.{provider}.{model} has an unusable ping window")
+    raise SystemExit(f"controller.keepalive.observed.{provider}.{model} has an unusable ping window")
 print(first_age, last_age)
 PY
 ) || return 1
   [[ $window == unknown || $window =~ ^[0-9]{1,9}[[:space:]][0-9]{1,9}$ ]] || {
-    printf '%s: invalid keepalive policy result for %s/%s: %s\n' "$policy_file" "$provider" "$model" "$window" >&2
+    printf 'invalid keepalive policy result for %s/%s: %s\n' "$provider" "$model" "$window" >&2
     return 1
   }
   printf '%s\n' "$window"

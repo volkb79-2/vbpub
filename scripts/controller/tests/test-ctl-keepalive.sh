@@ -506,23 +506,37 @@ if called 'send-keys %1 -l' || ! logged 'skip ttl unknown; keepalive not armed f
 else echo 'PASS AGC65_PROVIDER_EXACT_MISS'; fi
 # 9d. ambiguity: TWO providers claiming one model must resolve unknown and ping nothing. The committed policy is
 # deployment-owned and claims each real model once, so this arm runs the watcher from a COPY of its script
-# directory plus a policy that adds a second claimant for one real model.
+# directory plus a TYPED host controller.toml that ADDS a second claimant for one real model (the open-map
+# keepalive leaves merge per key on overlay). The copied kit has no agctl/src beside it, so AGCTL_SRC names
+# the checkout's source root.
 scenario ambiguous-model 3400 'I' 'ROK'
 amb=$D/amb
 mkdir -p -- "$amb"
 cp -- "$SCRIPT_DIR/../ctl-keepalive.sh" "$SCRIPT_DIR/../resume-lib.sh" "$SCRIPT_DIR/../lib.sh" "$amb/"
-awk '/"observed": {/ { print; print "      \"duplicate-provider\": { \"claude-sonnet-5-5\": { \"observed_safe_ping_age_seconds\": 3600, \"response_anchor_margin_seconds\": 60, \"window_seconds\": 240 } },"; next } { print }' \
-  "$SCRIPT_DIR/../context-policy.json" >"$amb/context-policy.json"
-amb_single=$(KEEPALIVE_SOURCE_ONLY=1 bash -c 'set -uo pipefail; source "$1"; controller_policy_keepalive_window anthropic claude-sonnet-5-5' _ "$amb/lib.sh") \
-  || fail "the ambiguity arm cannot read its copied policy"
-[[ $amb_single == '3300 3540' ]] || fail "the ambiguity arm's copied policy is unusable: got '$amb_single' (want '3300 3540')"
-amb_ambiguous=$(KEEPALIVE_SOURCE_ONLY=1 bash -c 'set -uo pipefail; source "$1"; controller_policy_keepalive_window unknown claude-sonnet-5-5' _ "$amb/lib.sh") \
+cat > "$amb/controller.toml" <<'TOML'
+schema_version = 1
+
+[context.keepalive.observed."duplicate-provider"."claude-sonnet-5-5"]
+observed_safe_ping_age_seconds = 3600
+response_anchor_margin_seconds = 60
+window_seconds = 240
+TOML
+amb_agctl_src=$(cd -- "$SCRIPT_DIR/../../../agctl/src" && pwd -P)
+amb_single=$(KEEPALIVE_SOURCE_ONLY=1 AGCTL_SRC="$amb_agctl_src" AGCTL_CONTROLLER_TOML="$amb/controller.toml" bash -c 'set -uo pipefail; source "$1"; controller_policy_keepalive_window anthropic claude-sonnet-5-5' _ "$amb/lib.sh") \
+  || fail "the ambiguity arm cannot read its host controller.toml"
+[[ $amb_single == '3300 3540' ]] || fail "the ambiguity arm's host controller.toml is unusable: got '$amb_single' (want '3300 3540')"
+amb_ambiguous=$(KEEPALIVE_SOURCE_ONLY=1 AGCTL_SRC="$amb_agctl_src" AGCTL_CONTROLLER_TOML="$amb/controller.toml" bash -c 'set -uo pipefail; source "$1"; controller_policy_keepalive_window unknown claude-sonnet-5-5' _ "$amb/lib.sh") \
   || fail "the ambiguity arm cannot resolve the duplicated model"
 if [[ $amb_ambiguous != unknown ]]; then
   echo "FAIL: AGC65_AMBIGUOUS_MODEL: two providers claiming one model must resolve as unknown, got '$amb_ambiguous'"
   oracle_failures=$((oracle_failures + 1))
 else
-  saved_ka=$KA; KA=$amb/ctl-keepalive.sh; run; KA=$saved_ka
+  saved_ka=$KA
+  KA=$amb/ctl-keepalive.sh
+  export AGCTL_SRC="$amb_agctl_src" AGCTL_CONTROLLER_TOML="$amb/controller.toml"
+  run
+  unset AGCTL_SRC AGCTL_CONTROLLER_TOML
+  KA=$saved_ka
   if called 'send-keys %1 -l' || ! logged 'skip ttl unknown; keepalive not armed for this route'; then
     echo 'FAIL: AGC65_AMBIGUOUS_MODEL: an ambiguous route must send nothing and log the unknown route'
     oracle_failures=$((oracle_failures + 1))

@@ -90,6 +90,11 @@ exit "${FAKE_PIDNS_WRAPPER_RC:-0}"
 SH
 chmod 0755 "$TEST_CONTROLLER/pi-pidns-bash"
 SRC=$TEST_CONTROLLER/pi-impl.sh
+# The copied kit has no agctl/src beside it; the wrapper's policy read (lib.sh
+# controller_policy_threshold -> agctl.controller_config snapshot) resolves it
+# through AGCTL_SRC, inherited by every launch below.
+AGCTL_SRC=$(cd -- "$SCRIPT_DIR/../../../agctl/src" && pwd -P)
+export AGCTL_SRC
 # The copied wrapper resolves shims and PID namespace files beside itself.
 SHIM_DIR=$TEST_CONTROLLER/pi-shims
 PI_PIDNS_PROBE_LOG=$ROOT/pidns-probe.argv
@@ -3311,23 +3316,31 @@ check_yield_block_threshold_override() {
   argv_elements
   assert_yield_block yield-block-equal "${ARGV[${#ARGV[@]}-1]}" "$(resolved_runs)" 70000 70000
 
-  # M4: with NEITHER variable set the thresholds are the POLICY FILE's, not a
-  # literal in the wrapper. A copy of the script directory with other numbers
+  # M4: with NEITHER variable set the thresholds are the POLICY's, not a
+  # literal in the wrapper: a copy of the script directory launched with a typed
+  # host controller.toml stating other numbers (AGCTL_CONTROLLER_TOML; the copied
+  # kit has no agctl/src beside it, so AGCTL_SRC names the checkout's source root)
   # renders those numbers into the prompt and announces them.
   local policy_dir=$ROOT/policy-thresholds soft=88000 hard=99000
+  local amb_agctl_src
+  amb_agctl_src=$(cd -- "$SCRIPT_DIR/../../../agctl/src" && pwd -P)
   rm -rf "$policy_dir"; mkdir -p "$policy_dir"
   cp -a -- "$(dirname -- "$SRC")"/. "$policy_dir/"
-  sed -e "s/\"soft_tokens\": [0-9]*/\"soft_tokens\": $soft/" \
-    -e "s/\"hard_tokens\": [0-9]*/\"hard_tokens\": $hard/" \
-    "$policy_dir/context-policy.json" > "$policy_dir/context-policy.json.new"
-  mv -- "$policy_dir/context-policy.json.new" "$policy_dir/context-policy.json"
-  contains "$policy_dir/context-policy.json" "\"soft_tokens\": $soft" 'the copied policy carries the injected soft threshold'
-  contains "$policy_dir/context-policy.json" "\"hard_tokens\": $hard" 'the copied policy carries the injected hard threshold'
+  cat > "$policy_dir/controller.toml" <<TOML
+schema_version = 1
+
+[context.worker]
+soft_tokens = $soft
+hard_tokens = $hard
+TOML
+  contains "$policy_dir/controller.toml" "soft_tokens = $soft" 'the copied policy carries the injected soft threshold'
+  contains "$policy_dir/controller.toml" "hard_tokens = $hard" 'the copied policy carries the injected hard threshold'
   clean_worktree
   argv_reset
   local real_src=$SRC
   SRC=$policy_dir/pi-impl.sh
-  PI_LIVE=0 wait_launch_sequence yield-block-policy deepseek-pi-volker pi-success
+  AGCTL_SRC=$amb_agctl_src AGCTL_CONTROLLER_TOML=$policy_dir/controller.toml \
+    PI_LIVE=0 wait_launch_sequence yield-block-policy deepseek-pi-volker pi-success
   SRC=$real_src
   argv_elements
   assert_yield_block yield-block-policy "${ARGV[${#ARGV[@]}-1]}" "$(resolved_runs)" "$soft" "$hard"
@@ -3344,8 +3357,9 @@ check_yield_block_threshold_override() {
   argv_elements
   assert_yield_block yield-block-policy-env "${ARGV[${#ARGV[@]}-1]}" "$(resolved_runs)" 60000 65000
 
-  # Bad thresholds: a policy value that is not positive, and a huge env value
-  # that would wrap in shell arithmetic (L6). Both refuse before the claim.
+  # Bad thresholds: a policy value that is not positive / not an integer (a typed
+  # host controller.toml; the snapshot refuses it: int+ / int), and a huge env
+  # value that would wrap in shell arithmetic (L6). All refuse before the claim.
   local name before
   local -a threshold_env
   for name in yield-block-policy-zero yield-block-policy-text yield-block-huge yield-block-wrap; do
@@ -3354,14 +3368,11 @@ check_yield_block_threshold_override() {
     cp -a -- "$(dirname -- "$SRC")"/. "$policy_dir/"
     case $name in
       yield-block-policy-zero)
-        sed -e 's/"soft_tokens": [0-9]*/"soft_tokens": 0/' \
-          "$policy_dir/context-policy.json" > "$policy_dir/context-policy.json.new";;
+        printf 'schema_version = 1\n\n[context.worker]\nsoft_tokens = 0\n' > "$policy_dir/controller.toml";;
       yield-block-policy-text)
-        sed -e 's/"soft_tokens": [0-9]*/"soft_tokens": "soon"/' \
-          "$policy_dir/context-policy.json" > "$policy_dir/context-policy.json.new";;
-      *) cp -- "$policy_dir/context-policy.json" "$policy_dir/context-policy.json.new" ;;
+        printf 'schema_version = 1\n\n[context.worker]\nsoft_tokens = "soon"\n' > "$policy_dir/controller.toml";;
+      *) printf 'schema_version = 1\n' > "$policy_dir/controller.toml" ;;
     esac
-    mv -- "$policy_dir/context-policy.json.new" "$policy_dir/context-policy.json"
     before=$(pi_invocations)
     case $name in
       yield-block-huge) threshold_env=(E021_SOFT=18446744073709551617 E021_HARD=250000) ;;
@@ -3369,6 +3380,7 @@ check_yield_block_threshold_override() {
       *) threshold_env=(E021_HARD=250000) ;;
     esac
     expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      AGCTL_SRC="$amb_agctl_src" AGCTL_CONTROLLER_TOML="$policy_dir/controller.toml" \
       "${threshold_env[@]}" FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" \
       FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
       FAKE_PI_SESSION_ID="$name-session" FAKE_PI_RC=0 \

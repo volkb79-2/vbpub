@@ -17,7 +17,8 @@ set -u
 # keepalive.pid, locks/keepalive.lock. Skips are logged on change only.
 #
 # Requested promptCacheRequested is a lower bound from the selected assistant record, not the observed lifetime.
-# Provider/model observed ages and bounded response-anchor margins live in context-policy.json. A REAL assistant record
+# Provider/model observed ages and bounded response-anchor margins live in the typed controller snapshot
+# (`context.keepalive.observed.*`; controller.toml / agctl defaults, read via lib.sh). A REAL assistant record
 # carries no `provider` field, so the route resolves by `requestedModel` when exactly one provider claims that model;
 # an unclaimed or multiply-claimed model is unknown and nothing is pinged (never a guessed window).
 # NOTE (DeepSeek / Open Design): retain the operator's 110/100-minute values as provenance. The current policy's
@@ -62,11 +63,12 @@ log=$home_dir/logs/keepalive.log
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/resume-lib.sh"
 # shellcheck source=lib.sh
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
-# The cap is NOT a second copy of the compact trigger: context-policy.json's
-# `controller.compact_at_tokens` is the ONE owner (`controller_policy_threshold` reads it),
-# so the watcher and the hook cannot disagree about when a session should compact.
+# The cap is NOT a second copy of the compact trigger: the typed controller
+# snapshot's `context.controller.compact_at_tokens` is the ONE owner
+# (`controller_policy_threshold` reads it), so the watcher and the hook cannot
+# disagree about when a session should compact.
 KEEPALIVE_CTX_MAX=$(controller_policy_threshold controller.compact_at_tokens) \
-  || { printf 'ctl-keepalive: cannot read controller.compact_at_tokens from context-policy.json\n' >&2; exit 2; }
+  || { printf 'ctl-keepalive: cannot read controller.compact_at_tokens from the controller configuration snapshot\n' >&2; exit 2; }
 BUSY_MARKERS+=("$COMPACTING_MARKER")   # the spinner of a running compaction counts as busy, as in compact-resume.sh
 FOOT_LINES=6                           # ... and it sits higher than the working spinner
 
