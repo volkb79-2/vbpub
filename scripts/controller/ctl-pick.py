@@ -78,9 +78,12 @@ def _agctl_path() -> Path:
 
 
 def _ensure_agctl() -> None:
-    source = str(_agctl_path())
-    if source not in sys.path:
-        sys.path.insert(0, source)
+    """This worktree's `agctl/src` and the vendored cli-extended package on sys.path."""
+
+    for path in (_agctl_path(), REPO_ROOT / "libraries" / "cli-extended" / "src"):
+        source = str(path)
+        if source not in sys.path:
+            sys.path.insert(0, source)
 
 
 def _env() -> Mapping[str, str]:
@@ -253,6 +256,28 @@ def _source(args: argparse.Namespace, decision) -> str:
     return decision.source
 
 
+def _role_from_env() -> str:
+    """The role the caller's AGENT_ROLE names, or `controller` when none is set.
+
+    A cross-harness role selector (AGC-10) names where a launch sits in the placement roles;
+    `reviewer`/`review` maps to `reviewer`, an unknown role is refused (never guessed), and an
+    unset role is a controller launch by default.
+    """
+
+    from agctl.controller import lifecycle
+
+    raw = (_env().get("AGENT_ROLE") or "").strip()
+    if not raw:
+        return "controller"
+    mapped = {"review": "reviewer"}.get(raw, raw)
+    if mapped not in lifecycle.ROLES:
+        raise Refusal(
+            f"AGENT_ROLE {raw!r} is not a placement role; the roles are: "
+            f"{', '.join(lifecycle.ROLES)}"
+        )
+    return mapped
+
+
 def pick_view(args: argparse.Namespace) -> int:
     _ensure_agctl()
     from agctl import accounts as accounts_registry
@@ -266,7 +291,7 @@ def pick_view(args: argparse.Namespace) -> int:
     environment = _env()
     config = ag_config.load(environment)
     roles = {policy.role: policy for policy in ag_config.selection_policies(config)}
-    role = args.role
+    role = args.role if args.role else _role_from_env()
     if role not in lifecycle.ROLES:
         raise Refusal(
             f"role {role!r} is not a placement role; the roles are: {', '.join(lifecycle.ROLES)}"
@@ -357,7 +382,9 @@ def pick_view(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ctl pick", description=__doc__.splitlines()[0])
-    parser.add_argument("--role", required=True, help="placement role")
+    parser.add_argument(
+        "--role", help="placement role (default: AGENT_ROLE when set, else controller)"
+    )
     parser.add_argument("--account", help="explicit account label override")
     parser.add_argument("--model", help="explicit model override")
     parser.add_argument("--effort", help="explicit effort/thinking override")

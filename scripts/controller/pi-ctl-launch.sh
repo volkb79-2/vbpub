@@ -72,6 +72,10 @@ role=
 route_provider=''
 route_model=''
 route_thinking=''
+# CTL-238: explicit picker overrides. A caller-named --route/--hint feeds the picker; an
+# explicit --provider/--model/--thinking wins over the picker and is explained.
+pick_hint=''
+pick_route=''
 # AGC-32: the SUBSCRIPTION account's selector. Absent means "this launch uses the provider's
 # API-key dialect", which is every launch that existed before this flag.
 route_agent_dir=''
@@ -131,6 +135,18 @@ while (($#)); do
       [[ -n ${1#--agent-dir=} ]] || { echo 'ERROR: --agent-dir needs a non-empty path' >&2; exit 2; }
       route_agent_dir=${1#--agent-dir=}
       ;;
+    --hint)
+      (($# >= 2)) || { echo 'ERROR: --hint needs a route' >&2; exit 2; }
+      pick_hint=$2
+      shift
+      ;;
+    --hint=*) pick_hint=${1#--hint=} ;;
+    --route)
+      (($# >= 2)) || { echo 'ERROR: --route needs a route' >&2; exit 2; }
+      pick_route=$2
+      shift
+      ;;
+    --route=*) pick_route=${1#--route=} ;;
     --help|-h) usage; exit 0 ;;
     --*) usage; exit 2 ;;
     *)
@@ -240,9 +256,65 @@ thinking=${PI_CTL_THINKING:?PI_CTL_THINKING is not configured (see .env.controll
 # PI_CTL_PROVIDER is a broken configuration, not something a flag papers over). The
 # kit's precedence rule is one-directional: a caller's value beats a file's value,
 # and a file's value is a default rather than an override.
+# CTL-238: the limit-aware picker. On a FRESH controller start with no explicit --provider/
+# --model/--thinking, ctl-pick.py (probe-free) names the route from the role's selection policy;
+# the configured PI_CTL_* values are the LAST fallback when the picker refuses or is off. A
+# resume never re-picks: the session keeps the account/model it was launched on.
+pick_enabled=${CTL_PICK:?CTL_PICK is not configured (see .env.controller)}
+case $pick_enabled in on|off) ;; *) printf 'ERROR: CTL_PICK=%s; use on or off\n' "$pick_enabled" >&2; exit 2 ;; esac
+pick_explicit=0
+[[ -z $route_provider ]] || pick_explicit=1
+[[ -z $route_model ]] || pick_explicit=1
+[[ -z $route_thinking ]] || pick_explicit=1
+pick_receipt=''
+if [[ $pick_enabled == on && $fresh == 1 && $pick_explicit == 0 ]]; then
+  pick_args=(--role controller --json)
+  [[ -n $pick_hint ]] && pick_args+=(--hint "$pick_hint")
+  [[ -n $pick_route ]] && pick_args+=(--route "$pick_route")
+  pick_json=''
+  if pick_json=$(python3 "$SCRIPT_DIR/ctl-pick.py" "${pick_args[@]}" 2>/dev/null) && [[ -n $pick_json ]]; then
+    pick_account=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("account",""))' "$pick_json" 2>/dev/null) || pick_account=''
+    pick_model=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("model",""))' "$pick_json" 2>/dev/null) || pick_model=''
+    pick_effort=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("effort",""))' "$pick_json" 2>/dev/null) || pick_effort=''
+    case $pick_account in
+      opendesign:volker) provider=opendesign_volker ;;
+      opendesign:github2) provider=opendesign_github2 ;;
+      opendesign:*)
+        printf 'pi-ctl-launch: picker chose account %s, which this launcher does not serve (opendesign_volker|opendesign_github2); keeping the configured default %s\n' "$pick_account" "$provider" >&2
+        pick_model='' pick_effort='' ;;
+      '') : ;; # picker answered without an account: keep the static default
+      *) printf 'pi-ctl-launch: picker chose account %s, not a pi Open Design account; keeping the configured default %s\n' "$pick_account" "$provider" >&2
+         pick_model='' pick_effort='' ;;
+    esac
+    if [[ -n $pick_model ]]; then model=$pick_model; fi
+    if [[ -n $pick_effort ]]; then
+      case $pick_effort in
+        off|minimal|low|medium|high|xhigh|max) thinking=$pick_effort ;;
+        *) printf 'pi-ctl-launch: picker chose effort %q, which is not a pi thinking level; keeping %s\n' "$pick_effort" "$thinking" >&2 ;;
+      esac
+    fi
+    pick_receipt=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print("receipt: pick role={} route={} account={} model={} effort={} source={} reason={}".format(d.get("role",""),d.get("route",""),d.get("account",""),d.get("model",""),d.get("effort",""),d.get("source",""),d.get("reason") or "none"))' "$pick_json" 2>/dev/null) || pick_receipt=''
+  fi
+fi
+if [[ -n $pick_receipt ]]; then printf '%s\n' "$pick_receipt" >&2; fi
+# AGC-20: a caller-NAMED route wins over the configured default (and over the picker), and it
+# wins HERE -- after the config is loaded, so the default is still required to EXIST (an unset
+# PI_CTL_PROVIDER is a broken configuration, not something a flag papers over). The kit's
+# precedence rule is one-directional: a caller's value beats a file's value, and a file's value
+# is a default rather than an override.
 [[ -z $route_provider ]] || provider=$route_provider
 [[ -z $route_model ]] || model=$route_model
 [[ -z $route_thinking ]] || thinking=$route_thinking
+if [[ -z $pick_receipt && ( -n $route_provider || -n $route_model || -n $route_thinking || -n $pick_hint || -n $pick_route ) ]]; then
+  ov=''
+  [[ -n $route_provider ]] && ov="${ov:+$ov; }explicit --provider $provider"
+  [[ -n $route_model ]] && ov="${ov:+$ov; }explicit --model $model"
+  [[ -n $route_thinking ]] && ov="${ov:+$ov; }explicit --thinking $thinking"
+  [[ -n $pick_hint ]] && ov="${ov:+$ov; }hint $pick_hint"
+  [[ -n $pick_route ]] && ov="${ov:+$ov; }explicit --route $pick_route"
+  printf 'receipt: pick role=controller route=%s account=%s model=%s effort=%s source=override reason=%s\n' \
+    "${pick_route:--}" "$provider" "$model" "$thinking" "$ov" >&2
+fi
 
 # A value that was overridden is ANNOUNCED, never silently discarded: the kit's
 # rule for a configured value is "a default for launches that name none", and a

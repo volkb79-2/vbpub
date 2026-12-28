@@ -137,14 +137,34 @@ def _home_key(value: str) -> str:
 
 
 def _homes_by_label(registry: AccountRegistry) -> dict[str, list[str]]:
-    """home path -> every declared account label carrying that `auth_home`."""
+    """home path -> every declared account label carrying that `auth_home`.
+
+    A Codex-home row for an Open Design account (`~/.codex-opendesign-volker`) names a
+    `codex:opendesign-volker` login; the policy's `od-eco*` routes resolve to the
+    `opendesign:volker` label that shares the SAME `key_var` (one API key, one account,
+    two harness spellings). A label sharing the key variable of a home-matching account is
+    therefore carried under the same observation — a fact join on the declared credential,
+    never a name rewrite — so the route the selector ranks sees the window its account has.
+    """
 
     homes: dict[str, list[str]] = {}
     for label, account in registry.accounts.items():
         if account.auth_home is None:
             continue
         homes.setdefault(_home_key(account.auth_home), []).append(label)
-    return homes
+    result: dict[str, list[str]] = {}
+    for home, labels in homes.items():
+        expanded = list(labels)
+        keys = {
+            registry.accounts[label].key_var
+            for label in labels
+            if registry.accounts[label].key_var is not None
+        }
+        for label, account in registry.accounts.items():
+            if label not in expanded and account.key_var in keys:
+                expanded.append(label)
+        result[home] = sorted(expanded)
+    return result
 
 
 def _window(fact: Any, minutes: float) -> Window | None:

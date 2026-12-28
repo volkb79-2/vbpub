@@ -169,6 +169,17 @@ rc=0; out=$(AGCTL_LIMITS_JSON=$DOC_UNKNOWN python3 "$PICK" --role not-a-role 2>&
 [[ $rc -eq 2 ]] || fail "an unknown role exited $rc, expected 2"
 grep -q 'not a placement role' <<<"$out" || fail "unknown role refusal did not say why: $out"
 
+# 8b. Omitted --role: AGENT_ROLE names the role; unset means controller; an unknown role refuses.
+r=$(AGCTL_LIMITS_JSON=$DOC_UNKNOWN AGENT_ROLE=implementer python3 "$PICK" --now 1000 --json 2>/dev/null) \
+  || fail 'pick with AGENT_ROLE=implementer failed'
+grep -q '"role": "implementer"' <<<"$r" || fail "AGENT_ROLE did not select the implementer policy: $r"
+r=$(AGCTL_LIMITS_JSON=$DOC_CONTROLLER python3 "$PICK" --now 1000 --json 2>/dev/null) \
+  || fail 'pick with no role failed'
+grep -q '"role": "controller"' <<<"$r" || fail "an unset role did not default to controller: $r"
+rc=0; out=$(AGCTL_LIMITS_JSON=$DOC_UNKNOWN AGENT_ROLE=auditor python3 "$PICK" --now 1000 2>&1) || rc=$?
+[[ $rc -eq 2 ]] || fail "an unknown AGENT_ROLE exited $rc, expected 2"
+grep -q 'AGENT_ROLE' <<<"$out" || fail "the unknown-role refusal did not name AGENT_ROLE: $out"
+
 # 9. The picker never started `codex` (no RPC, no probe): the fake's log is empty.
 [[ ! -s $FAKE_CODEX_CALLED ]] || fail "ctl pick started codex (it must never query a provider with an injected document): $(cat "$FAKE_CODEX_CALLED")"
 

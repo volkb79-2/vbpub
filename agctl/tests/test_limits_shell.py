@@ -254,6 +254,24 @@ def test_a_future_block_is_a_hint_and_a_past_or_unset_block_is_not(tmp_path: Pat
     assert payload["hints"][0]["account"] == "codex:github2"
 
 
+def test_an_account_sharing_the_key_variable_is_carried_under_the_same_observation(tmp_path: Path):
+    # A Codex-home OD row (~/.codex-opendesign-volker, label codex:opendesign-volker) is the
+    # SAME Open Design account as `opendesign:volker` (same key_var): the policy route's label
+    # must see the window. Facts only: same declared key variable.
+    reg = registry_of(
+        tmp_path, OD,
+        '[[account]]\nlabel = "codex:opendesign-volker"\nid = "opendesign-volker"\n'
+        'harness = "pi"\nprovider = "opendesign"\nkey_var = "OD_KEY"\n'
+        'auth_home = "~/.codex-opendesign-volker"\n',
+    )
+    joined = shell.from_shell(
+        document(row(home="~/.codex-opendesign-volker", five=window(5.0, 600.0, False))), reg
+    )
+    assert sorted(o.account for o in joined.observations) == [
+        "codex:opendesign-volker", "opendesign:volker"
+    ]
+
+
 def test_hints_are_emitted_for_every_label_sharing_a_home(tmp_path: Path):
     shared = (
         '[[account]]\nlabel = "codex:shared"\nid = "shared"\nharness = "pi"\n'
