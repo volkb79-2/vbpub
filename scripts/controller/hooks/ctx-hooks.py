@@ -492,7 +492,7 @@ WEIGH = (
 
 COMPACT_ONE_CALL = (
     "compact in ONE call: `scripts/controller/ctl compact --self --pane \"$TMUX_PANE\" "
-    "--state-dir .controller-state/<role> --role <role> --keep 'marker-prefix:## <heading>' "
+    "--state-dir .controller-state/<topic> --topic <topic> --keep 'marker-prefix:## <heading>' "
     "--guidance compact-guidance.txt --prompt compact-prompt.txt --spec -`, with ONE payload on "
     "STDIN (`=== HANDOVER ===`, `=== GUIDANCE ===` (EMPTY is normal), `=== PROMPT ===`, "
     "`=== STATE ===`, optional `=== DECISIONS ===`) -- the verb validates the payload FIRST, then "
@@ -2472,7 +2472,7 @@ def plan_refusal_note(hook: dict, state: Path, role: str, source: str) -> str:
         resolved = os.path.realpath(os.path.join(base, target))
         if resolved != os.path.realpath(str(own)):
             named = f" This call named {resolved}, which is NOT your plan file. "
-    return f"{named}Your own plan file is {own} (role {role}, from {source})."
+    return f"{named}Your own plan file is {own} (topic {role}, from {source})."
 
 
 def force_decision(
@@ -2534,7 +2534,7 @@ def force_decision(
         "Optional '=== DECISIONS ===' lists decision ids to archive (one per line). Start from this "
         "line, append your payload, then a line that is only SPEC:\n"
         f"{controller_dir()}/ctl compact --self --pane \"$TMUX_PANE\" --state-dir {state} "
-        f"{'--role ' + role + ' ' if role else ''}"
+        f"{'--topic ' + role + ' ' if role else ''}"
         "--keep 'marker-prefix:## <heading>' "
         "--guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC'\n"
         "(3) end the turn. Every other tool call is denied until the context is below the limit again. "
@@ -2594,7 +2594,7 @@ def run(mode: str, args: argparse.Namespace) -> int:
         role = name or resolve_plan_role(hook, state)[0]
         if not role:
             print("plan-path: no topic carrier (CTX_TOPIC/PI_CTL_NAME/<session>/topic) was set and no "
-                  "topic was named, so a topic's plan path cannot be derived; pass --role", file=sys.stderr)
+                  "topic was named, so a topic's plan path cannot be derived; pass --topic", file=sys.stderr)
             return 2
         print(plan_path(state, role))
         return 0
