@@ -682,5 +682,15 @@ rc=0; out=$(run_direct ready 2>&1) || rc=$?
 [[ $rc -eq 0 ]] || fail "direct ready launch exited $rc (want 0): $out"
 grep -q $'^direct\tvbpub-direct-' "$DIR_ROOT/sessions/index.tsv" || fail 'direct launch that acknowledged readiness did not register: '"$(cat "$DIR_ROOT/sessions/index.tsv")"
 grep -q '^vbpub-direct-' "$DIR_ROOT/sessions/direct.session" || fail 'direct ready launch did not update the Pi pointer'
+# Finding 4: the direct ready launch prints the ordered receipts (process-started, session-ready
+# bound to the launch generation, registration-committed) and never claims a paste (no composer).
+grep -q '^receipt: process-started topic=direct pane=- mode=direct session_id=vbpub-direct-' <<<"$out" || fail "direct launch printed no process-started receipt: $out"
+grep -q '^receipt: session-ready topic=direct pane=- session_id=vbpub-direct-' <<<"$out" || fail "direct launch printed no generation-bound session-ready receipt: $out"
+grep -q '^receipt: registration-committed topic=direct session_id=vbpub-direct-' <<<"$out" || fail "direct launch printed no registration-committed receipt: $out"
+ps_line=$(grep -n '^receipt: process-started' <<<"$out" | cut -d: -f1)
+sr_line=$(grep -n '^receipt: session-ready' <<<"$out" | cut -d: -f1)
+rc_line=$(grep -n '^receipt: registration-committed' <<<"$out" | cut -d: -f1)
+(( ps_line < sr_line && sr_line < rc_line )) || fail "direct launch receipts out of order: process=$ps_line ready=$sr_line commit=$rc_line"
+grep -q '^receipt: seed-' <<<"$out" && fail 'direct launch claimed a seed receipt without a composer probe (--prose-from is refused with --ignore-tmux)'
 node --test --test-timeout=180000 --test-force-exit --test-reporter=tap "$CONTROLLER_DIR/pi-ctl/test-core.mjs"
 echo 'PASS pi controller harness tests'

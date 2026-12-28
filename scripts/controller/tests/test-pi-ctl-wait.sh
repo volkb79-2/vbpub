@@ -30,6 +30,19 @@ case ${1-} in
   load-buffer|paste-buffer)
     [[ ${WAIT_PASTE_FAIL:-} == "$1" ]] && exit 1
     exit 0 ;;
+  capture-pane)
+    # The pi composer geometry pi-resume-lib.sh pi_parse/pi_state_of reads: footer NN.N%/NNNk,
+    # flat bottom rule, top rule, editor region between the rules. WAIT_COMPOSER selects the
+    # evidence: empty (idle+empty, the only pasteable state), text (draft in the composer),
+    # busy (status label on the top rule).
+    rule=$(printf '\xe2\x94\x80%.0s' $(seq 40))
+    case ${WAIT_COMPOSER:-empty} in
+      empty) printf 'out\n%s\n%s\n/tmp • probe\n0.0%%/328k (auto)  model\n' "$rule" "$rule" ;;
+      text) printf 'out\n%s\nhalf typed draft\n%s\n/tmp • probe\n0.0%%/328k (auto)  model\n' "$rule" "$rule" ;;
+      busy) printf 'out\n%s Working %s\n%s\n/tmp • probe\n0.0%%/328k (auto)  model\n' "$rule" "$rule" "$rule" ;;
+      *) exit 2 ;;
+    esac
+    exit 0 ;;
   *) exit 2 ;;
 esac
 TMUX
@@ -61,8 +74,9 @@ run_wait() { # $1 state root; env WAIT_* overrides read by direct env prefix
   local state_root=${1:-$STATE}
   env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" WAIT_TMUX_ARGV="$WAIT_TMUX_ARGV" \
     WAIT_PANE_DEAD="${WAIT_PANE_DEAD:-0}" WAIT_PASTE_FAIL="${WAIT_PASTE_FAIL:-}" \
+    WAIT_COMPOSER="${WAIT_COMPOSER:-empty}" \
     bash "$WAIT" '%1' "$READY_FILE" "$TOKEN" "${WAIT_TIMEOUT:-2}" "$SESSION_FILE" "$SESSION" "$TOPIC" \
-      "vbpub-$TOPIC" "${WAIT_PROSE:-}" "$state_root" "$ROOT/repo"
+      "vbpub-$TOPIC" "${WAIT_PROSE:-}" "$state_root" "$ROOT/repo" "${WAIT_RECEIPT:-}"
 }
 
 # 1. Ready path: the waiter commits AFTER readiness, registers the prepared session, THEN writes
@@ -71,8 +85,18 @@ rm -f "$SESSION_FILE" "$READY_FILE"
 printf '%s\n' "$TOKEN" > "$READY_FILE"
 : > "$WAIT_TMUX_ARGV"
 rc=0
-run_wait "$STATE" >"$ROOT/commit-ok.out" 2>&1 || rc=$?
+WAIT_RECEIPT=$ROOT/ok.receipt run_wait "$STATE" >"$ROOT/commit-ok.out" 2>&1 || rc=$?
 [[ $rc -eq 0 ]] || fail "ready path waiter exited $rc: $(cat "$ROOT/commit-ok.out")"
+# Finding 4: the waiter prints its ordered receipts and writes the receipt file atomically.
+grep -q '^receipt: session-ready ' "$ROOT/commit-ok.out" || fail 'waiter did not print receipt: session-ready'
+grep -q '^receipt: registration-committed ' "$ROOT/commit-ok.out" || fail 'waiter did not print receipt: registration-committed'
+[[ -f $ROOT/ok.receipt ]] || fail 'waiter did not write its receipt file'
+grep -q '^final status=ok rc=0 reason=none$' "$ROOT/ok.receipt" || fail "receipt file lacks final status=ok: $(cat "$ROOT/ok.receipt")"
+compgen -G "$ROOT/ok.receipt.tmp.*" >/dev/null && fail 'waiter left a receipt temp file behind'
+[[ $(stat -c %a "$ROOT/ok.receipt") == 600 ]] || fail 'receipt file is not mode 0600'
+ready_line=$(grep -n '^receipt: session-ready' "$ROOT/commit-ok.out" | cut -d: -f1)
+commit_line=$(grep -n '^receipt: registration-committed' "$ROOT/commit-ok.out" | cut -d: -f1)
+(( ready_line < commit_line )) || fail 'waiter printed registration-committed before session-ready'
 grep -q $'^waittopic\t' "$STATE/sessions/index.tsv" || fail 'waiter ready path did not commit/register the session'
 [[ $(<"$SESSION_FILE") == "$SESSION" ]] || fail 'waiter did not write the session file after commit'
 
@@ -98,6 +122,8 @@ WAIT_PROSE=$PROSE WAIT_PASTE_FAIL=paste-buffer run_wait "$STATE" >"$ROOT/paste-f
 if grep -q 'pasted UNSENT' "$ROOT/paste-fail.out"; then fail 'paste failure claimed the prose was pasted UNSENT'; fi
 grep -Fq 'could not paste the seed prose' "$ROOT/paste-fail.out" || fail 'paste failure did not print a distinct failure line'
 grep -Fq 'NOT pasted' "$ROOT/paste-fail.out" || fail 'paste failure did not say NOT pasted'
+grep -q '^receipt: seed-not-pasted reason=paste-failed artifact=' "$ROOT/paste-fail.out" || fail 'paste failure did not print the seed-not-pasted receipt with reason and artifact'
+grep -Fq "$PROSE" "$ROOT/paste-fail.out" || fail 'paste failure receipt did not name the saved artifact path'
 
 # 4. Paste success: both tmux calls succeed -> success line printed once, after the paste.
 rm -f "$SESSION_FILE" "$READY_FILE"
@@ -107,6 +133,11 @@ WAIT_PROSE=$PROSE WAIT_PASTE_FAIL='' run_wait "$STATE" >"$ROOT/paste-ok.out" 2>&
 [[ $rc -eq 0 ]] || fail "paste-success waiter exited $rc: $(cat "$ROOT/paste-ok.out")"
 grep -Fq 'pasted UNSENT' "$ROOT/paste-ok.out" || fail 'paste success did not report pasted UNSENT'
 grep -Fq 'Enter NOT sent' "$ROOT/paste-ok.out" || fail 'paste success did not say Enter not sent'
+grep -q '^receipt: seed-pasted-unsent ' "$ROOT/paste-ok.out" || fail 'paste success did not print receipt: seed-pasted-unsent'
+commit_line=$(grep -n '^receipt: registration-committed' "$ROOT/paste-ok.out" | cut -d: -f1)
+paste_line=$(grep -n '^receipt: seed-pasted-unsent' "$ROOT/paste-ok.out" | cut -d: -f1)
+[[ -n $commit_line ]] || fail 'paste success lacks registration-committed receipt (commit must precede paste)'
+(( commit_line < paste_line )) || fail 'waiter pasted the seed before committing the registration (one order: commit then paste)'
 
 # 4b. Session file contract: content is `<sid>\n` (one line), mode 0600, and the temp file is gone.
 rm -f "$SESSION_FILE" "$READY_FILE"
@@ -174,4 +205,28 @@ WAIT_TIMEOUT=1 run_wait "$STATE_FRESH" >"$ROOT/commit-not-before.out" 2>&1 || rc
 [[ $rc -eq 2 ]] || fail "commit-not-before-ready rc was $rc (want 2)"
 [[ ! -e $STATE_FRESH/sessions/index.tsv ]] || fail 'the waiter committed the registration BEFORE readiness'
 
-echo 'PASS pi-ctl-wait: ready commits+registers then writes session file, commit failure loud+no session file, paste failure has no success line, timeout exits 2'
+# 11. Empty-composer evidence (finding 4): the seed is pasted ONLY when the pi composer probe
+#     shows an idle, empty editor region. A draft in the composer (probe 2) keeps the saved
+#     artifact, prints seed-not-pasted reason=composer-has-text, makes NO paste call, exits 2.
+rm -f "$SESSION_FILE" "$READY_FILE" "$ROOT/not-pasted.receipt"
+printf '%s\n' "$TOKEN" > "$READY_FILE"
+: > "$WAIT_TMUX_ARGV"
+rc=0
+WAIT_PROSE=$PROSE WAIT_PASTE_FAIL='' WAIT_COMPOSER=text WAIT_RECEIPT=$ROOT/not-pasted.receipt run_wait "$STATE" >"$ROOT/composer-text.out" 2>&1 || rc=$?
+[[ $rc -eq 2 ]] || fail "composer-has-text rc was $rc (want 2)"
+grep -q '^receipt: seed-not-pasted reason=composer-has-text artifact=' "$ROOT/composer-text.out" || fail "composer-has-text did not print its receipt: $(cat "$ROOT/composer-text.out")"
+grep -q 'pasted UNSENT' "$ROOT/composer-text.out" && fail 'composer-has-text claimed the prose was pasted'
+if tr '\0' '\n' < "$WAIT_TMUX_ARGV" | grep -qx 'paste-buffer'; then fail 'composer-has-text called paste-buffer on a non-empty composer'; fi
+grep -q '^final status=failed rc=2 reason=composer-has-text$' "$ROOT/not-pasted.receipt" || fail "failed receipt file lacks its status: $(cat "$ROOT/not-pasted.receipt")"
+# 12. A busy top rule (status label on the rule) is not idle evidence: reason=composer-not-idle.
+rm -f "$SESSION_FILE" "$READY_FILE"
+printf '%s\n' "$TOKEN" > "$READY_FILE"
+: > "$WAIT_TMUX_ARGV"
+rc=0
+WAIT_PROSE=$PROSE WAIT_PASTE_FAIL='' WAIT_COMPOSER=busy WAIT_TIMEOUT=1 run_wait "$STATE" >"$ROOT/composer-busy.out" 2>&1 || rc=$?
+[[ $rc -eq 2 ]] || fail "composer-not-idle rc was $rc (want 2)"
+grep -q '^receipt: seed-not-pasted reason=composer-not-idle artifact=' "$ROOT/composer-busy.out" || fail 'composer-not-idle did not print its receipt'
+if tr '\0' '\n' < "$WAIT_TMUX_ARGV" | grep -qx 'paste-buffer'; then fail 'composer-not-idle called paste-buffer on a busy composer'; fi
+[[ -f $PROSE ]] || fail 'composer-not-idle discarded the saved seed artifact'
+
+echo 'PASS pi-ctl-wait: ready commits+registers then writes session file, receipts ordered + atomic receipt file, empty-composer evidence gates the paste, commit failure loud+no session file, paste failure has no success line, timeout exits 2'

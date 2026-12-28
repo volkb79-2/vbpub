@@ -124,6 +124,42 @@ remain-on-exit) runs before `ctl-start.py` prepares anything, and the pi launche
 follows the same ordering (deferring the pi extension's own registration with
 `CTL_REGISTER_DEFERRED=1` and committing after readiness + pane alive). It accepts a Claude label only when the selected account's
 live login is confirmed; it never chooses a registered label by default.
+
+### Launch receipts, commit-before-paste, and the current-pane waiter's receipt file (review #2 finding 4)
+
+Readiness, registration and seed delivery used to mean different things in the Claude and Pi
+launchers (Claude pasted before committing, Pi committed before pasting; Pi's session_start token
+proved extension startup, not an idle composer). Both launchers now emit the SAME ordered receipts
+on stderr, one `receipt: <name> key=value...` line each:
+
+| receipt | meaning |
+|---|---|
+| `process-started` | the harness process was spawned (tmux create/respawn or direct child) |
+| `session-ready` | the harness baseline is up. Claude: idle, EMPTY prompt box. Pi: the extension's `session_start` token; it does NOT prove an idle/empty composer. Carries `session_id=` and `generation=` (pi: the `<session_id>-$$` token; Claude: the expected `CTL_SESSION_ID`) so a stale ready cannot satisfy a new launch generation |
+| `registration-committed` | the topic's row is in `sessions/index.tsv` (only when a commit was needed) |
+| `seed-pasted-unsent` | the saved `seed-prose.md` was pasted UNSENT (Enter NOT sent) |
+| `seed-not-pasted reason=<why> artifact=<path>` | the saved seed was kept, NOT pasted; exit 2 |
+
+**One order for both launchers:** confirm readiness, commit the registration, THEN attempt the
+paste. Ownership of a confirmed-started session is recorded first; a paste refusal leaves the
+registration in place and the saved artifact on disk, reports `seed-not-pasted artifact=<path>`,
+and exits 2.
+
+**Empty-composer evidence before pasting into pi.** The `session_start` token proves extension
+startup only. The launcher and `pi-ctl-wait.sh` probe the SAME measured pane geometry the restart
+helpers use (`pi-resume-lib.sh` `pi_parse`/`pi_state_of`: footer `NN.N%/NNNk`, flat bottom rule, top
+rule, editor region between the rules blank, no busy marker on the top rule); `reason=composer-has-text`
+or `reason=composer-not-idle` keeps the seed. Claude already requires the empty input row. Where the
+harness exposes no probe (direct `--ignore-tmux` launch), prose is never pasted (already refused).
+
+**Current-pane waiter receipt file.** Launchers that respawn the pane they run in return immediately
+with only the pane id on stdout; a detached waiter (`pi-ctl-wait.sh`, `claude-window.sh --_wait-ready`)
+finishes the launch. The launcher's stderr line names the waiter log AND the receipt file
+(`receipt-file=<path>`, also carried by its `process-started` receipt; for Claude `--_receipt-file`).
+The waiter prints and records the remaining receipts and writes the receipt file ATOMICALLY at the
+end (temp + rename, mode 0600): the receipt lines followed by
+`final status=ok rc=0 reason=none` or `final status=failed rc=<n> reason=<slug>`. A failed launch
+still writes a `status=failed` file, so absence of the file means the waiter has not finished.
 `account-home.py --list` supplies labels and config homes, not auth state, so
 `ctl start` probes `CLAUDE_CONFIG_DIR=<registered-home> claude auth status --json`
 and accepts only a boolean `loggedIn: true`. A row is `label<TAB>provider<TAB>home`

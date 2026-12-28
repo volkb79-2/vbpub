@@ -50,7 +50,7 @@ case ${1-} in
   set-option) printf '%s\0' "$@" >> "$CW_SETOPT"; exit 0 ;;
   respawn-pane) printf '%s\0' "$@" >> "$CW_ARGV"; exit 0 ;;
   load-buffer) printf '%s\0' "$@" >> "$CW_ARGV"; exit 0 ;;
-  paste-buffer) printf '%s\0' "$@" >> "$CW_ARGV"; exit 0 ;;
+  paste-buffer) printf '%s\0' "$@" >> "$CW_ARGV"; [[ ${CW_PASTE_FAIL:-0} == 1 ]] && exit 1; exit 0 ;;
   send-keys) printf '%s\0' "$@" >> "$CW_ARGV"; exit 0 ;;
   capture-pane)
     [[ ${CW_DEAD:-0} == 1 ]] && exit 1
@@ -89,6 +89,22 @@ case ${1-} in
   *) exit 2 ;;
 esac
 TMUX
+# Finding 4 fixtures: a prepared topic + --prose-from so the launch carries an expected session id
+# and a saved seed artifact. Fake extractor emits prose; transcript exists under $HOME/.claude.
+mkdir -p "$ROOT/repo/scripts/controller" "$ROOT/repo/agctl/src/agctl/templates" "$ROOT/home/.claude/projects/x"
+cp -- "$CONTROLLER_DIR/ctl-start.py" "$CONTROLLER_DIR/ctl-compact.py" "$CONTROLLER_DIR/ctl-prime.py" \
+  "$CONTROLLER_DIR/ctl-resume-prose.py" "$CONTROLLER_DIR/account-home.py" "$ROOT/repo/scripts/controller/"
+cp -- "$CONTROLLER_DIR/../../agctl/src/agctl/templates/controller-state.md" \
+  "$CONTROLLER_DIR/../../agctl/src/agctl/templates/controller-prime.md" "$ROOT/repo/agctl/src/agctl/templates/"
+: > "$ROOT/repo/agctl/src/agctl/__init__.py"
+printf '{"type":"user","message":{"role":"user","content":"old"}}\n' \
+  > "$ROOT/home/.claude/projects/x/33333333-3333-3333-3333-333333333333.jsonl"
+cat > "$BIN/fake-extract" <<'EXTRACT'
+#!/usr/bin/env bash
+[[ ${1-} == extract ]] || exit 2
+printf 'old prose line\n'
+EXTRACT
+chmod 0700 "$BIN/fake-extract"
 cat > "$BIN/claude" <<'CLAUDE'
 #!/usr/bin/env bash
 printf '%s\0' "$@" > "$CW_CLAUDE_ARGV"
@@ -117,7 +133,8 @@ run() { # rest = verb argv; CW_ACCOUNT overrides the default label for one call
     CW_SESSION_RC="${CW_SESSION_RC:-0}" CW_DEAD="${CW_DEAD:-0}" CW_READY="${CW_READY:-1}" \
     CW_NOT_LOGGED_IN="${CW_NOT_LOGGED_IN:-0}" CW_BUSY="${CW_BUSY:-0}" \
     CW_BOX_TEXT="${CW_BOX_TEXT:-0}" CW_DELAY_TICKS="${CW_DELAY_TICKS:-0}" \
-    CW_ASCII_SPACE="${CW_ASCII_SPACE:-0}" \
+    CW_ASCII_SPACE="${CW_ASCII_SPACE:-0}" CW_PASTE_FAIL="${CW_PASTE_FAIL:-0}" \
+    CTL_EXTRACT_BIN="$BIN/fake-extract" \
     "${role_env[@]}" \
     bash "$CW_SCRIPT" --cwd "$ROOT/cwd" --new-window \
       --state-dir "$ROOT/state" --repo-root "$ROOT/repo" "$@"
@@ -265,5 +282,37 @@ grep -Fq 'NOT LOGGED IN' "$ROOT/err14" || fail "a logged-out pane lost its own b
 CW_TOPIC="" CW_DEAD=0 CW_READY=1 CW_NOT_LOGGED_IN=0 CW_BUSY=0 CW_BOX_TEXT=0 CW_DELAY_TICKS=0 \
   CW_ASCII_SPACE=1 CW_TIMEOUT=2 out=$(run --name ascii 2>"$ROOT/err15"); rc=$?
 [[ $rc -eq 0 ]] || fail "the ASCII-space prompt row was not accepted (exit $rc): $(cat "$ROOT/err15")"
+
+# 13. Finding 4: ordered receipts (process-started, session-ready bound to session_id,
+#     registration-committed, seed-pasted-unsent) and commit BEFORE paste.
+OLD_ID=33333333-3333-3333-3333-333333333333
+: > "$CW_ARGV"
+out=$(run --name rcpt --topic rcptopic --prose-from "$OLD_ID" 2>"$ROOT/err16"); rc=$?
+[[ $rc -eq 0 ]] || fail "receipt launch exited $rc: $(cat "$ROOT/err16")"
+SEED=$(ls "$ROOT"/state/sessions/*/seed-prose.md 2>/dev/null | head -1)
+[[ -n $SEED && -s $SEED ]] || fail 'receipt launch did not save seed-prose.md'
+grep -q '^receipt: process-started ' "$ROOT/err16" || fail 'no process-started receipt'
+grep -q '^receipt: session-ready .*session_id=' "$ROOT/err16" \
+  || fail "session-ready receipt not bound to the launch session id (generation): $(grep receipt: "$ROOT/err16")"
+ready_sid=$(grep '^receipt: session-ready ' "$ROOT/err16" | sed 's/.*session_id=\([^ ]*\).*/\1/')
+[[ -n $ready_sid && $ready_sid != '-' ]] || fail "session-ready receipt carries no session id: $ready_sid"
+grep -aq -- '--session-id' "$CW_ARGV" || fail 'fresh receipt launch was not a fresh --session-id launch'
+grep -q '^receipt: registration-committed ' "$ROOT/err16" || fail 'no registration-committed receipt'
+grep -q '^receipt: seed-pasted-unsent ' "$ROOT/err16" || fail 'no seed-pasted-unsent receipt'
+ready_line=$(grep -n '^receipt: session-ready' "$ROOT/err16" | cut -d: -f1)
+commit_line=$(grep -n '^receipt: registration-committed' "$ROOT/err16" | cut -d: -f1)
+paste_line=$(grep -n '^receipt: seed-pasted-unsent' "$ROOT/err16" | cut -d: -f1)
+(( ready_line < commit_line && commit_line < paste_line )) \
+  || fail 'claude receipts out of order (want session-ready < registration-committed < seed-pasted-unsent)'
+# Paste failure AFTER commit (a fresh topic seeded from prose): seed-not-pasted receipt names the
+# artifact, exit 2, saved seed kept, and the registration was committed BEFORE the paste attempt.
+: > "$CW_ARGV"
+CW_PASTE_FAIL=1 out=$(run --name pastefail --topic pfail --prose-from "$OLD_ID" 2>"$ROOT/err17"); rc=$?
+[[ $rc -eq 2 ]] || fail "paste failure rc was $rc (want 2): $(cat "$ROOT/err17")"
+grep -q '^receipt: seed-not-pasted reason=paste-failed artifact=' "$ROOT/err17" || fail "no seed-not-pasted receipt: $(cat "$ROOT/err17")"
+grep -q '^receipt: seed-pasted-unsent' "$ROOT/err17" && fail 'paste failure claimed seed-pasted-unsent'
+grep -q '^receipt: registration-committed ' "$ROOT/err17" || fail 'paste failure did not commit before the paste (one order: commit then paste)'
+pf_seed=$(sed -n 's/.*artifact=\([^ ]*\).*/\1/p' "$ROOT/err17" | head -1)
+[[ -n $pf_seed && -s $pf_seed ]] || fail "paste failure lost the saved seed artifact: $pf_seed"
 
 echo "PASS claude-window: detached window + remain-on-exit, resume vs new, account route, role forwarded, name-derived role, death reported, busy/placeholder/no-box/logged-out timeout reasons, delayed box ready, NBSP and ASCII-space prompt rows"
