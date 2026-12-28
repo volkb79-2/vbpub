@@ -668,11 +668,30 @@ def limits_view(
 
     from . import accounts as accounts_registry
     from . import limits as limits_reader
+    from . import limits_shell
 
     resolved = ag_config.load(env) if config is None else config
     environment = os.environ if env is None else env
     source = _registry("accounts.toml", args.registry, resolved, environment)
     registry = accounts_registry.load(source.path)
+    shell_path = getattr(args, "from_shell", None)
+    if shell_path is not None:
+        # The document join (CTL-238 slice 2): convert an already-collected shell
+        # document (ctl-limits.sh --json) and read NO provider channel — the
+        # `--from-shell` path never starts an app-server query and never probes.
+        joined = limits_shell.join_file(Path(str(shell_path)), registry)
+        if runtime.json_mode:
+            runtime.output.primary(joined.payload(registry=registry.path))
+            return 0
+        viewed = limits_reader.LimitsView(
+            registry=registry.path,
+            observations=list(joined.observations),
+            hints=list(joined.hints),
+        )
+        lines = [limits_reader.render(viewed)]
+        lines.extend(f"unmapped {item}" for item in joined.unmapped)
+        runtime.output.primary("\n".join(lines))
+        return 0
     viewed = limits_reader.view(registry, env=environment)
     rendered = limits_reader.payload(viewed) if runtime.json_mode else limits_reader.render(viewed)
     runtime.output.primary(rendered)
@@ -1323,6 +1342,7 @@ def build_cli(cli_identity: CliIdentity | None = None):
                 "agctl limits",
                 "agctl limits --json",
                 "agctl limits --registry ~/controller/accounts.toml",
+                "agctl limits --from-shell /tmp/ctl-limits.json --json",
             ),
             include_progress=False,
             options=(
@@ -1331,6 +1351,14 @@ def build_cli(cli_identity: CliIdentity | None = None):
                     "the account registry file to read; unnamed, it resolves "
                     "~/.config/agctl/accounts.toml, then $CONTROLLER_HOME/accounts.toml "
                     "(legacy, WARN), then the shipped accounts.defaults.toml (WARN)",
+                    group="INPUT",
+                    metavar="PATH",
+                ),
+                OptionSpec(
+                    ("--from-shell",),
+                    "convert an already-collected `ctl-limits.sh --json` document into the "
+                    "agctl-limits/1 observations/hints (the document join, CTL-238); reads no "
+                    "provider channel and never probes",
                     group="INPUT",
                     metavar="PATH",
                 ),
