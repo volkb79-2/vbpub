@@ -533,3 +533,35 @@ bypass with its own explicit `emergency` outcome.
 the Pi extension deliver orientation without writing `sessions/index.tsv` or seeding the prepared
 session directory until the waiter commits. `ctl-start.py commit --operation-id <id>` echoes the id
 in its TSV result for a retrying caller (the row-comparison guard still decides).
+
+## 11. Placement handles: `agctl handle list|start|steer|state|stop`
+
+`agctl handle` places a steerable agent through the ONE selection rule (DESIGN §14). `start`
+builds the resolved launch spec (the same `selection.select` call `agctl select` makes), starts the
+handle's Pi driver and writes one durable record at `<CONTROLLER_HOME>/handles/<id>.json` (schema
+`agctl-handle/1`, `protocol_version` 1). `list` and `state` are read-only; `steer` reports a
+positive delivery receipt and exits 2 unless the driver's journal confirms delivery; `stop` exits
+2 unless the record became `exited`. Every refusal exits 2 naming its reason.
+
+```bash
+agctl handle list
+agctl handle start --topic review --role reviewer --prompt 'review the change'
+agctl handle start --topic demo --role implementer --route review-sol \
+  --id demo-impl --prompt 'carry on' --json
+agctl handle steer --id demo-impl --text 'keep going with the review' --wait 60
+agctl handle state --id demo-impl --json
+agctl handle stop --id demo-impl
+```
+
+`--route` is a NAMED route: honoured when it can be served, refused (exit 2) naming the ask and
+the obstacle (exhausted account, credential not ready, undeclared) otherwise. `--hint` is a
+HINTED route: the policy winner may substitute for it and the substitution with its reason is
+printed on the start line and stored on the spec under `substitution`. `--role` is one of
+`controller, implementer, reviewer, series-reviewer`; `--session-kind` is `controller` or
+`spawned` (default); `--policy-role` picks the `[[selection]]` policy role when it differs from
+the role. `start` needs `[[selection]]` policies and the provider/route/account registries in
+`agctl.toml` and the usual layers; `--registry`, `--routes-registry` and `--accounts-registry`
+override each file, `--limits-json PATH` supplies allowance observations collected earlier, and
+`--driver`, `--runs-dir`, `--pi-bin`, `--session-dir`, `--pane`, `--conversation`, `--state-root`,
+`--python` adjust the placement recorded on the handle. Only the Pi adapter supports placement in
+this change; a route that places on `claude`, `codex` or `opencode` refuses naming the obstacle.

@@ -357,3 +357,117 @@ Implemented at `scripts/controller/`: `ctl` (dispatcher/help), `ctl-start.py`, `
 `pi-ctl-launch.sh` + `pi-ctl-wait.sh` + `pi-ctl/core.mjs`, `ctl-resume-prose.py`, `hooks/ctx-hooks.py`,
 `ctl-session*.py|sh`, `ctl-compact.py`, `resume-read.sh`, `.env.controller`; README, docs and the
 controller-onboarding skill updated in the same change.
+
+## 14. Lifecycle and handle interface + adapter boundary (AGC-84, 2026-12-28)
+
+The placement path (slices 1–3, merged: `agctl.controller.lifecycle`, `agctl.controller.handles`,
+`agctl.harnesses.{pi,claude,codex}` and the `agctl handle` CLI). One selection rule, one resolved
+spec, a durable handle record, and a thin per-harness adapter boundary.
+
+### 14.1 The resolved launch specification (`agctl.controller.lifecycle`)
+
+`build_launch_spec(request, inputs)` is the **ONE** builder; dry resolution and real placement
+both call it, and it calls `selection.select` internally — it never re-implements the selection
+rule, so the placed `(route, provider, account, model, effort)` tuple equals `agctl select`'s
+for the same request by construction.
+
+- **Inputs:** the loaded provider/route/account registries, the `[[selection]]` policy in
+  `agctl.toml`, the caller environment, any already-collected allowance observations and `now`.
+- **`LaunchRequest`:** `operation` (`start` | `resume`), `topic` (non-empty), `role`
+  (`controller|implementer|reviewer|series-reviewer`), `session_kind` (`controller` | `spawned`),
+  plus at most one of `route` (NAMED) or `hint` (HINTED), and optional `policy_role`,
+  `state_root`, `conversation`, `pane`.
+- **The NAMED/HINTED refusal rule (operator wording in AGC-84):**
+  - a **NAMED** route that cannot be served (exhausted, credential not ready, undeclared, or with
+    candidate exclusions) **refuses** (exit 2), naming both the ask and the obstacle;
+  - a **NAMED** route that can be served though it is not the policy default is **honoured**;
+  - a **HINT** may be substituted by the policy winner; the substitution and its reason are
+    carried on the spec in `substitution` (and printed by `agctl handle start`), so nothing is
+    silently corrected. A hint that is undeclared or ineligible with no placeable fallback
+    refuses naming both obstacles.
+- **Harness is a placement decision, not part of identity:** chosen by
+  `HARNESS_PREFERENCE = ("pi", "claude", "codex")` from `route.harnesses`, and checked against
+  `account.harness`; a route declaring none of the placement harnesses or a mismatched account
+  harness refuses.
+- **`Credential` is a reference only (`agctl-credential-reference/1`):** account label, harness,
+  provider, and the declared locator fields `home` (`auth_home`), `key_var`, `env_file`,
+  `credential_file` — **never credential material**. The adapter receives this data; it never
+  derives a credential home from a naming convention.
+- **`config_revision`:** a content hash (sha256 over the sorted route and account facts plus the
+  policy, first 16 hex chars) — never an env value.
+- **`LaunchSpec` fields:** `operation, topic, role, session_kind, harness, provider, account,
+  model, effort, credential, state_root, conversation, pane, config_revision, route,
+  selection_source, substitution`; `tuple()` returns `(route, provider, account, model, effort)`.
+
+### 14.2 The durable handle store (`agctl.controller.handles`)
+
+One JSON record per handle at `<CONTROLLER_HOME>/handles/<id>.json` (same directory-and-atomic-write
+pattern as the run/job registries):
+
+- **Schema:** `schema = "agctl-handle/1"`, `protocol_version = 1`, `id`, `status`
+  (`starting | running | exited | lost`), `spec` (the `LaunchSpec.as_dict()`), `pid`, `pane`,
+  `conversation`, `run`, `runs_dir`, `driver`, `python`, `pi_bin`, `journal`, `created`, `updated`.
+- **Refusals:** a plain-name id only (no path), a corrupt or wrong-schema record, an id whose
+  content disagrees with its file name, and a record created on another `protocol_version` (a
+  handle stays tied to its creating protocol) are refused by name, never guessed.
+- **Writes** are atomic (mkstemp + `os.replace`) under a per-record `flock` (`<id>.json.lock`);
+  `create` refuses an existing id (two handles never share one); `list()` is read-only, newest
+  `updated` first, and an unreadable record appears as a `status = "unreadable"` row instead of
+  vanishing.
+- **`start`** takes the already-built `spec` (it never builds one itself), obtains the child's
+  environment DATA from the adapter (secret values never enter argv or the record), spawns the
+  driver detached, and writes the record.
+- **`steer`** sends the note through the driver's `send --action steer` and returns a **positive
+  delivery receipt** (`agctl-handle-receipt/1`): `delivered = true` **only** when the driver's
+  journal (`<run>.control.journal`) carries a `phase = "delivered"`, `ok = true` line for that
+  command id within `wait`. An accepted-but-unconfirmed steer is returned `delivered: false` with
+  its reason; `agctl handle steer` exits 2 in that case.
+- **`state`** merges the durable record with the driver's live answer (`agctl-handle-state/1`); a
+  dead or refusing driver reads `lost` with its detail, never a guessed status; an `exited` record
+  stays `exited`.
+- **`exit_handle`** sends the adapter's exit action (`abort` for Pi) and marks the record `exited`
+  when the driver accepted it, `lost` otherwise (`agctl handle stop` exits 2 unless `exited`).
+- **Reconnect:** a second process reads the record alone and queries the same driver (the driver
+  path, runs dir and journal are in the record), so state/steer/stop need no in-memory handle.
+
+### 14.3 Adapter boundary and capability table (`agctl.harnesses`)
+
+Each adapter declares `Adapter(name, capabilities, supported, reason)` with the closed capability
+names `launch, steer, state, abort, resume, readiness, compact`. `require(capability)` refuses an
+unsupported harness, an undeclared capability name, or a capability the adapter does not offer,
+naming the ask and the obstacle.
+
+| adapter | launch | steer | state | abort | resume | readiness | compact | supported |
+|---|---|---|---|---|---|---|---|---|
+| `pi` (`harnesses/pi.py`) | yes | yes | yes | yes | yes | yes | yes | **yes** — over `scripts/controller/pi-rpc-driver.py` |
+| `claude` (`harnesses/claude.py`) | no | no | no | no | no | no | no | no — capability-only; `claude-window.sh` remains the launch owner |
+| `codex` (`harnesses/codex.py`) | no | no | no | no | no | no | no | no — capability-only, no qualified placement transport yet |
+| `opencode` (`harnesses/__init__.py`) | no | no | no | no | no | no | no | no — no qualified controller transport |
+
+`get(name)` refuses an unknown harness naming the declared ones. The Pi adapter translates the
+spec to native argv and DATA: `provider_token` (a subscription account's declared `home` keeps the
+provider id; a key account spells `<provider>_<last key_var component, lowercased>`),
+`environment` (`PI_CODING_AGENT_DIR` from `Credential.home`, or the resolved `key_var` — the value
+never enters argv or the record), `child_argv` (`pi --mode rpc --provider --model --thinking`,
+so effort reaches the child), `driver_argv`, `send_argv`, `readiness`, `resume_argv` (same child
+argv bound to the conversation id) and `exit_action` (`abort`).
+
+### 14.4 CLI surface (`agctl handle`)
+
+`agctl handle list` (read-only), `agctl handle start` (mutating: resolve via
+`build_launch_spec`, then start through the Pi adapter), `agctl handle steer --id --text` (exit 2
+unless the journal confirms delivery), `agctl handle state --id` (record + live), `agctl handle
+stop --id` (exit action; exit 2 unless the record became `exited`). Every refusal is exit 2 naming
+its reason. The driver path defaults to `scripts/controller/pi-rpc-driver.py` under the discovered
+repository root (`--driver` overrides it). Worked examples: `agctl/docs/CONSUMERS.md` §11.
+
+### 14.5 What remains (explicitly not in this change)
+
+- **Other adapters:** Claude Code and Codex are declared capability-only; OpenCode is unsupported
+  for controller placement. No Claude/Codex placement driver yet.
+- **`start` is a detached driver process** with `pane` recorded as data; creating or reusing a real
+  tmux pane/window is not yet performed by `agctl handle start`.
+- **Caller migration:** `route-resolve.sh` callers move to `build_launch_spec` in a separate
+  follow-up (agent H); the shell wrappers stay the launchers until then.
+- **Deploy ownership:** the cmru verb / deploy ownership (CTL-158) and the host flip are outside
+  this package; `scripts/controller/**` stays owned by rollback until the cutover agreement.

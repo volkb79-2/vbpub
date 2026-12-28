@@ -126,6 +126,8 @@ agctl watch add --kind gate --selector tests   # subscribe this session to a thi
 agctl watch list         # every session's subscriptions (a successor reads its predecessor's)
 agctl providers          # the loaded provider registry: service facts and credential readiness
 agctl routes             # the loaded route registry: each route's own model, effort, harnesses
+agctl handle list        # durable placement handles, newest update first (read-only)
+agctl handle start --topic demo --role implementer --prompt 'carry on'  # resolve + place (Pi)
 ```
 
 ### The two launch registries (DESIGN §5)
@@ -227,6 +229,20 @@ resolver reads every named file, in this order:
 A value in `~/.config/agctl/` is therefore never silently ignored, and a shipped default is never
 silently believed either. Adoption steps and pasteable examples:
 [`docs/CONSUMERS.md`](docs/CONSUMERS.md); why it works this way: [`docs/DESIGN-GUIDE.md`](docs/DESIGN-GUIDE.md).
+
+### Placement handles (`agctl handle`)
+
+`agctl handle` gives a controller a durable handle to a placed, steerable agent (AGC-84, DESIGN §14):
+`list` shows the store under `<CONTROLLER_HOME>/handles/` (schema `agctl-handle/1`,
+`protocol_version` 1); `start` resolves ONE launch spec through the same `selection.select` rule
+`agctl select` uses (a named route is honoured-or-refused naming the obstacle; a hint may be
+substituted and the substitution is printed), then starts the handle's Pi driver over
+`scripts/controller/pi-rpc-driver.py`; `steer` reports a **positive delivery receipt** (exit 2
+unless the driver's journal confirms delivery); `state` shows the durable record beside the live
+driver answer; `stop` sends the adapter's exit action and marks the record `exited`. The Pi adapter
+is the only supported placement adapter today: Claude Code and Codex are capability-only and
+OpenCode is unsupported for controller placement. The `pane` is recorded as data; creating a real
+tmux pane is not yet performed here, and the shell wrappers stay the launchers until the cutover.
 
 ### Rows: what the key is, and what a row is not
 
