@@ -906,6 +906,49 @@ with `REVIEW-NO-REPORT` in the marker, because line 1 there is still pi-impl's
 `EXIT=0 OUTCOME=SUCCESS`. Two concurrent reviews of one worktree
 are not serialised; each sees the other's writes and both flag.
 
+## Limit-aware route picking (CTL-238)
+
+The launchers used to choose provider/account/model/effort from static `.env.controller` defaults,
+so an account that hit a 402 kept being chosen until the operator passed
+`--account opendesign:github2` by hand. CTL-238 adds a **deterministic, probe-free picker** that
+they consult on fresh launches:
+
+- `scripts/controller/ctl-pick.py` (`ctl pick --role <role> [--account A] [--model M] [--effort E]
+  [--hint H] [--harness H] [--route R] [--json]`) reads the role's `[[selection]]` policy
+  (shipped in `agctl/src/agctl/selection.defaults.toml` when `agctl.toml` declares none), ranks
+  the candidates through `selection.select` by allowance class and soonest usable reset, and
+  prints one JSON tuple (`role route harness provider account model effort source reason
+  candidates`) or the receipt line `receipt: pick role=… route=… account=… model=… effort=…
+  source=… reason=…`. It never generates a token (`--probe` is never called) and writes nothing.
+  Exit 0 chose; exit 2 refused (no eligible route, bad usage, bad limits document) — the caller
+  keeps its static default. `AGCTL_LIMITS_JSON` is the test seam that replaces live observation
+  collection; `CTL_PICK_LIMITS_SHELL` overrides the `ctl-limits.sh --json` reader it calls.
+  The shell document is joined to `agctl-limits/1` observations by `agctl limits --from-shell
+  <file>` (`agctl/src/agctl/limits_shell.py`). Contract: `docs/design/agctl/DESIGN.md` §16.
+- `scripts/controller/lib.sh`'s `controller_pick_query <role> <mode> <explicit>` is the ONE seam
+  the job/review wrappers call (with `controller_pick_field` and `controller_pick_receipt`). It
+  reads `CTL_PICK` (`on|off`; anything else refuses the launch, exit 2), skips **silently** for
+  `CTL_PICK=off`, a resume (`mode != new`) or `explicit=1`, prints ONE explanation line when the
+  picker was consulted and refused, and prints the picker's JSON when it answered. The wrappers
+  decide `explicit` with `agent_role_origin <KEY>`: a `.env.controller` or host-file value is a
+  default a picker may replace, while a key the calling process exported is the caller's decision
+  and skips the pick.
+
+| launcher | picks when (`CTL_PICK=on` and …) | picked account → wrapper route |
+|---|---|---|
+| `h-pi-job.sh` (`pi-impl.sh`) | `mode==new`, `PI_ROUTE/PI_MODEL/PI_THINKING` origin != caller | `opendesign:<acct>` → `PI_ROUTE=deepseek-pi-<acct>`; `codex:<acct>` → `PI_ROUTE=openai-codex-<acct>` + `PI_COROUTE_MODEL/PI_COROUTE_THINKING` when `$HOME/.pi-codex-<acct>/auth.json` is readable (else static default + one line) |
+| `h-codex-job.sh` (`codex-impl.sh`) | `mode==new`, `CODEX_ROUTE/CODEX_MODEL/CODEX_EFFORT/CODEX_HOME_OVERRIDE` origin != caller | `impl-github2-luna`/`impl-volker-luna` → `luna` + the account home; `review-sol` → `sol` + github2 home + picked model/effort for this launch (divergence line); `od-eco`/`od-eco-github2` → `deepseek-volker`/`deepseek-github2` (pinned) |
+| `h-claude-job.sh` | fresh (not `--resume`), `ANTHROPIC_MODEL/CLAUDE_OD_ACCOUNT/CLAUDE_JOB_ROUTE/CLAUDE_JOB_EFFORT` origin != caller | `opendesign:<acct>` → `CLAUDE_OD_ACCOUNT=<acct>`, `ANTHROPIC_MODEL=<picked>`, `claude-launch=(env CLAUDE_OD_ACCOUNT=<acct> claude-od)` unless `CLAUDE_JOB_CLAUDE` is set; `anthropic:*` → model applied; any other account (the shipped policies give `codex:*`) → static default + one line |
+| `claude-window.sh` | `mode==start`, no explicit `--account` | `opendesign:*`/`anthropic:*` → `account=<picked>`; anything else → static default + one line |
+| `pi-ctl-launch.sh` (`--fresh`) | `fresh==1`, no explicit `--provider/--model/--thinking` | `opendesign:volker|github2` → `provider=opendesign_volker|opendesign_github2`; anything else → static default + one line |
+
+The review wrappers (`h-codex-review.sh`, `h-pi-review.sh`) export `CODEX_ROUTE`/`PI_ROUTE` (and
+model/effort) explicitly, so their values are caller-origin and the picker is never consulted —
+the review account choice stays explicit. **Resume never re-picks.** A picked tuple applies to
+THIS launch only (wrapper shell variables, never written to config). **Fallback rule:** the
+picker is optional — a refusal, an absent/malformed picker, `CTL_PICK=off`, a caller-named key or
+a resume always keeps the configured static default; the picker never fails a launch.
+
 ## Every route in one table (what a controller can start, and with what)
 
 A controller needs one answer to "which launcher, which harness, which account, which model, how

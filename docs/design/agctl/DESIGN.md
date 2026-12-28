@@ -783,3 +783,145 @@ Every refusal is a `CompactionError` (exit 2) with a `kind`; the matrix, each cl
 - **Docs:** `docs/design/agctl/DESIGN.md` §15 (this section) and `agctl/README.md` "Prompt
   templates and compaction execution (DESIGN §15)" are the user-facing surface for this step;
   `agctl/docs/CONSUMERS.md` was not changed.
+
+## 16. Limit-aware route picking (CTL-238, 2026-12-28)
+
+The launchers used to ship static account/model/effort defaults (`.env.controller`), so an
+account that hit a 402 or had an exhausted window kept being chosen until the operator passed
+`--account opendesign:github2` by hand. CTL-238 joins the existing selector, the existing
+allowance readers, and the launchers: a **deterministic, probe-free picker** (`scripts/controller/ctl-pick.py`,
+`ctl pick`) ranks the candidates a role's selection policy declares by their allowance class and
+the soonest usable reset, and the fresh job/review/controller launches consult it unless the
+caller named a route key.
+
+### 16.1 Selection policy defaults (`selection.defaults.toml`)
+
+`agctl/src/agctl/selection.defaults.toml` is the shipped `[[selection]]` policy set a fresh
+install runs on when `agctl.toml` declares no `[[selection]]` (`schema_version = 1`). It is read
+through the ONE resolver (`config.resolve("selection.toml")`): live `~/.config/agctl/selection.toml`
+> legacy `$CONTROLLER_HOME/selection.toml` (WARN) > the shipped default (WARN, naming the file).
+The warning is HELD on the loaded `Config` and emitted only by `config.selection_policies(config)`,
+so verbs that do not select stay silent; a user `agctl.toml` carrying any `[[selection]]`
+replaces the shipped defaults entirely. Unknown top keys, a missing `schema_version`, a duplicate
+role and an empty routes list refuse at load (exit 2).
+
+The shipped roles are the placement roles `agctl/controller/lifecycle.py`'s `ROLES` declare, and
+their shipped routes (ids from `routes.defaults.toml`, which gained `od-eco-github2` and
+`impl-volker-luna` in slice 1):
+
+| policy role | shipped routes | meaning |
+|---|---|---|
+| `controller` | `od-eco`, `od-eco-github2` | the two Open Design accounts of the eco route |
+| `implementer` | `impl-github2-luna`, `impl-volker-luna` | the luna subscription accounts (github2 full catalog, volker free plan) |
+| `reviewer` | `review-sol` | the independent second-opinion route |
+| `series-reviewer` | `review-sol` | same route, separate policy role |
+
+`routes.defaults.toml` `review-sol` states `gpt-6.2-sol`/`medium`, while `.env.controller` holds
+`CODEX_MODEL_SOL=gpt-6-sol` and `CODEX_REVIEW_EFFORT=xhigh`. That divergence is a **documented
+fact, not a defect to pick a side on**: the picker applies the policy's pair for the launch it
+picks and the codex job wrapper prints one divergence line naming the configured static default
+(see `h-codex-job.sh`). Do not "fix" one config to match the other without an operator decision.
+
+### 16.2 The `ctl pick` contract (`scripts/controller/ctl-pick.py`)
+
+`ctl pick --role <role>` (dispatched by `scripts/controller/ctl`'s `pick` verb) is the ONE
+deterministic, probe-free picker. It reads and ranks; it never starts a pane, writes a file,
+launches anything or generates a token — it never calls `ctl-limits.sh --probe`.
+
+```
+ctl pick [--role controller|implementer|reviewer|series-reviewer]
+         [--account A] [--model M] [--effort E] [--hint H] [--harness H] [--route R]
+         [--json] [--now EPOCH]
+```
+
+- **Role:** `--role` is one of `lifecycle.ROLES`; an unknown role refuses (exit 2). Unset, the
+  role is `AGENT_ROLE` (`review` maps to `reviewer`) and an unset `AGENT_ROLE` means `controller`;
+  an `AGENT_ROLE` that is not a placement role refuses (never guessed).
+- **Observations (non-generating):** `AGCTL_LIMITS_JSON` is the test seam: when set, it IS the
+  observation set (no RPC, no shell reader). It accepts either an `agctl-limits/1` document
+  (`observations`) or a `ctl-limits.sh --json` document (`routes`, joined through
+  `limits_shell`). When unset, the picker merges the live `agctl limits` read-only Codex RPC
+  with the document produced by `ctl-limits.sh --json` (the shell reader is
+  `CTL_PICK_LIMITS_SHELL` when set, and is bounded to 15 s; it never probes). Open Design local
+  block/window state is a hint, never a percentage. Hints are NOT yet used by the selector
+  ranking — a documented limit, not a silent behaviour.
+- **Ranking:** `selection.select` ranks inside the suitability class (effort floor, credential
+  ready, capability check, earliest usable reset — a reset in the past is usable now; an
+  exhausted window with a near reset is no winner). An `unknown` allowance stays eligible and is
+  LABELLED. Tie-break is the route id, so dict order never decides.
+- **Overrides:** explicit `--route`/`--hint` go to `selection.select`; `--account`, `--model`,
+  `--effort` and `--harness` are overrides honoured as given and stated in `reason`, never
+  silently substituted (an unknown account label is labelled, not refused, so a launcher can
+  still act on it). `source` is `override` when any explicit tuple flag is set, `hint` for a
+  hint, else the selector's own `policy`.
+- **Output:** `--json` prints only the JSON object (`role, route, harness, provider, account,
+  model, effort, source, reason, candidates`). Without `--json`, one receipt line
+  `receipt: pick role=… route=… account=… model=… effort=… source=… reason=…` plus the candidate
+  table. Launchers always pass `--json` and print their own receipt line on stderr.
+- **Exit codes:** `0` a choice was made; `2` usage, an unreadable/invalid injected limits
+  document, or NO eligible route and no override. Exit 2 is the fallback contract: the caller
+  keeps its static default.
+- The picker reads `<repo>/agctl/src` (the code beside it), never a venv-installed copy.
+
+### 16.3 The document join: `agctl limits --from-shell <file>`
+
+`ctl-limits.sh --json` and `agctl limits --json` answer the same question in two shapes. The
+shell reader reports four Codex routes keyed by `codex_home` with `five_hour`/`weekly` windows;
+the selector consumes `Observation`/`Hint` records keyed by the account registry's
+`prefix:account` label. `agctl/src/agctl/limits_shell.py` (`agctl limits --from-shell <file>`,
+`--json`) is the ONE pure join between them: it starts no process (never `--probe`), takes the
+shell's JSON object as input and emits an `agctl-limits/1` document (`observations` + `hints`),
+readable directly by `agctl select --limits-json`.
+
+- **Attribution is by HOME, not by route name.** A shell row's `codex_home` is matched against
+  the account registry's `auth_home` (expanded and compared equal). A row whose home matches no
+  declared account is reported in `unmapped`, never guessed at and never dropped.
+- **One home, several labels.** When several accounts declare the same home, the observation is
+  emitted under every label the home declares, with the same facts (picking one would leave the
+  other looking `unknown`, an eligible class that could silently win).
+- **A renewed window is carried honestly.** `resets_at_epoch` is absolute even when the window
+  has renewed; then `used_percent` describes the previous window and is emitted as `None`
+  (`unknown`), keeping the future reset epoch as the window's own fact.
+- **The observation time is the document's own `generated_at`**, parsed to an epoch, never "now".
+- **Hints stay hints.** `blocked_until_epoch` becomes a `Hint` only when it is in the future at
+  `generated_at`.
+
+### 16.4 Job/review wiring and the fallback rule
+
+The shared seam is `scripts/controller/lib.sh` `controller_pick_query <role> <mode> <explicit>`
+(plus `controller_pick_field` and `controller_pick_receipt`):
+
+- It reads `CTL_PICK` (`.env.controller`, shipped `on`; anything but `on|off` refuses the launch,
+  exit 2).
+- It returns 1 **silently** for a deliberate skip: `CTL_PICK=off`, a non-`new` mode (a resume), or
+  `explicit=1` (the caller named a route key). It returns 1 with **ONE explanation line** on
+  stderr when the picker was consulted and refused (`ctl-pick: the picker refused for role …;
+  keeping the configured static default`). It prints the picker's JSON and returns 0 when the
+  picker answered.
+- The wrappers decide caller-explicitness with `agent_role_origin <KEY>` (lib.sh: returns
+  `caller` for a key the calling process exported, `default` for `.env.controller`, `host` for a
+  host file, `unset` otherwise). A host-file value is a default for launches that name none, so
+  it yields to the picker; only caller-origin values skip the pick.
+- **Fallback rule:** the picker is optional. A refusal, an absent or malformed picker, a resume,
+  `CTL_PICK=off` or a caller-named key always leaves the wrapper's configured static default in
+  place; a picked tuple applies to THIS launch only (assigned to the wrapper's own variables,
+  never written to config) and prints one `receipt: pick …` line on stderr.
+- **Review wrappers skip automatically:** `h-codex-review.sh` exports `CODEX_ROUTE`,
+  `CODEX_MODEL`, `CODEX_EFFORT`, `CODEX_HOME_OVERRIDE`, and `h-pi-review.sh` passes
+  `PI_ROUTE="$review_route"`; those are caller-origin to the child wrapper, so the picker is
+  never consulted and the review account choice stays explicit. A direct job launch with
+  `PI_RUN_MODE=review` still picks, with role `reviewer`.
+
+Per-wrapper mapping (`mode=new` and no caller-key origin only):
+
+| wrapper | gate | pick role | picked account → wrapper route | notes |
+|---|---|---|---|---|
+| `h-pi-job.sh` (`pi-impl.sh`) | `CTL_PICK=on && mode==new && PI_ROUTE/PI_MODEL/PI_THINKING origin != caller` | `agent_role_canonical "${requested_role:-$run_mode}"` | `opendesign:<acct>` → `PI_ROUTE=deepseek-pi-<acct>`; `codex:<acct>` → `PI_ROUTE=openai-codex-<acct>` + `PI_COROUTE_MODEL/PI_COROUTE_THINKING` when `$HOME/.pi-codex-<acct>/auth.json` is readable | the picked model/thinking must be non-empty and in the pi thinking whitelist `off|minimal|low|medium|high|xhigh|max`; a subscription route with no seeded pi credential home keeps the static default + one explanation line |
+| `h-codex-job.sh` (`codex-impl.sh`) | `CTL_PICK=on && mode==new && CODEX_ROUTE/CODEX_MODEL/CODEX_EFFORT/CODEX_HOME_OVERRIDE origin != caller` | `run_mode` | by route id first: `impl-github2-luna` → `luna` + `$HOME/.codex-github2`; `impl-volker-luna` → `luna` + `$HOME/.codex-volker`; `review-sol` → `sol` + github2 home + picked `CODEX_MODEL`/`CODEX_EFFORT` for this launch + divergence line; `od-eco` → `deepseek-volker`; `od-eco-github2` → `deepseek-github2` (pinned, never `od_start_kind=auto`). Unknown route ids fall back by account (`opendesign:*`, `codex:*`) | subscription home must be `-s auth.json`; effort must be in `minimal|low|medium|high|xhigh|max`; `--harness` is never passed to `ctl-pick.py` |
+| `h-claude-job.sh` | `CTL_PICK=on && -z $resume && ANTHROPIC_MODEL/CLAUDE_OD_ACCOUNT/CLAUDE_JOB_ROUTE/CLAUDE_JOB_EFFORT origin != caller` | `role` | `opendesign:<acct>` → `CLAUDE_OD_ACCOUNT=<acct>`, `ANTHROPIC_MODEL=<picked>`, `claude_launch=(env CLAUDE_OD_ACCOUNT=<acct> claude-od)` unless `CLAUDE_JOB_CLAUDE` is set; `anthropic:*` → model applied, plain `claude`; any other account (the shipped policies give `codex:*`) → static default + one explanation line | no shipped policy admits an anthropic route today, so the shipped default keeps the static default |
+| `claude-window.sh` (controller start) | `CTL_PICK=on && mode==start && no explicit --account` | `controller` | `opendesign:*` or `anthropic:*` → `account=<picked>`; anything else → static default + one explanation line | explicit `--model/--effort/--hint/--route` are forwarded/explained; resume never re-picks |
+| `pi-ctl-launch.sh` (`--fresh`) | `CTL_PICK=on && fresh==1 && no explicit --provider/--model/--thinking` | `controller` | `opendesign:volker|github2` → `provider=opendesign_volker|opendesign_github2`; anything else → static default + one explanation line | model/effort applied only when valid |
+
+Resume never re-picks: the session keeps the account/model it was launched on. `ctl start`
+remains a pure pass-through to the launchers (no pick in the dispatcher), so the
+`test-ctl.sh` byte-identity witness holds.

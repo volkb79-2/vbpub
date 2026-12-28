@@ -330,6 +330,25 @@ Exit 0 selects a route; exit 2 selects none (every candidate excluded) or refuse
 role. JSON emits `agctl-selection/1` with a class, a usable-reset figure and its exclusions for
 every candidate.
 
+### 7b. Convert the shell limits document (`agctl limits --from-shell`)
+
+`scripts/controller/ctl-limits.sh --json` reports the Codex routes keyed by `codex_home` with
+their `five_hour` and `weekly` windows. `agctl limits --from-shell <file> [--json]` converts that
+already-collected document into the `agctl-limits/1` observations and hints the selector consumes
+— a pure document join that starts no process and never probes. A row whose home matches no
+declared account is listed in `unmapped`; a renewed window carries `used_percent: null` (the old
+percentage is not carried as the present state); the observation time is the document's own
+`generated_at`.
+
+```bash
+scripts/controller/ctl-limits.sh --json > /tmp/ctl-limits.json
+agctl limits --from-shell /tmp/ctl-limits.json --json
+agctl select --role implementer --limits-json <(agctl limits --from-shell /tmp/ctl-limits.json --json)
+```
+
+The launchers' picker (`ctl pick`, DESIGN §16) uses this join internally; a controller who wants
+a pick by hand runs `ctl pick --role <role> --json` from `scripts/controller/` instead.
+
 ## 8. Configure and run context economics
 
 `agctl context` accepts caller-named JSON or normalized event inputs. It does not find a live

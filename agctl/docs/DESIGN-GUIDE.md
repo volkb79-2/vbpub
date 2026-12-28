@@ -466,3 +466,33 @@ the next boundary can be cheaper than a stop below the continuous optimum when i
 window. Finer-grained markers (with context size at each marker and per-source attribution of
 the resume package) are what tell the analyzer how far the next boundary is and which part of
 the floor is worth trimming (AGC-91).
+
+## Selection policy defaults ship with agctl, and the picker never generates (DESIGN §16, CTL-238)
+
+A fresh install had no `[[selection]]` policy until the operator wrote one, so `agctl select` had
+nothing to rank. The shipped `selection.defaults.toml` is a default in the only legitimate sense:
+a policy choice correct in the absence of information, read through the SAME resolver as every
+other file and named in a `[WARN]` line when used. The alternative (an inline policy table in
+`config.py`) was rejected because it would be un-overridable, un-reviewable data in code. One
+home, however, is the `routes.defaults.toml` fact `review-sol` = `gpt-6.2-sol`/`medium`: it does
+not match `.env.controller`'s `CODEX_MODEL_SOL=gpt-6-sol`/`CODEX_REVIEW_EFFORT=xhigh`. Neither
+side is "fixed" to the other without an operator decision; the picker applies the policy pair
+for the launch it picks and the codex wrapper prints a divergence line, so the difference is
+visible on every such launch instead of buried in two files that disagree.
+
+The picker (`ctl pick`, DESIGN §16.2) is probe-free by construction: a selector that probed for
+allowance would spend the very window it is choosing against. It reads only already-collected
+documents or the read-only Codex RPC; `AGCTL_LIMITS_JSON` replaces live collection so tests and
+fixtures never touch the network, and `ctl-limits.sh --probe` is never called. The document join
+(`agctl limits --from-shell`) is PURE and attributes by the account's `auth_home`, not by a
+route name: naming a home twice must not make one label `unknown`, because `unknown` is an
+eligible class that could silently win, and a renewed window's old percentage must not be read
+as the present state.
+
+The picker's exit 2 is a FALLBACK contract, not a launch failure: no eligible route, an
+unusable limits document, or an absent picker leaves the launcher's configured static default.
+`CTL_PICK=off`, a resume, and a caller-named route key all skip the picker deliberately (silent);
+only a consulted-and-refused picker prints ONE explanation line. Caller-origin is decided by
+`agent_role_origin` rather than by variable non-emptiness, because a `.env.controller` or host
+value is a default that a picker may replace, while a value a caller or a review wrapper
+exported is the caller's decision. The review wrappers skip the picker for exactly that reason.
