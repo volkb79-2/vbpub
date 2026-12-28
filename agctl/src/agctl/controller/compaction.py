@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from ..config import ConfigError
-from ..harnesses import compact_adapter, run_helper
+from ..harnesses import compact_adapter, run_helper, spawn_helper
 
 OPERATION_SCHEMA = "agctl-compact-operation/1"
 RECEIPT_SCHEMA = "agctl-compact-receipt/1"
@@ -155,13 +155,15 @@ class Spec:
         return texts
 
 
-def parse_spec(ctl: Any, payload: str) -> Spec:
+def parse_spec(ctl: Any, payload: str, *,
+               bases: Sequence[tuple[str, Path]] | None = None) -> Spec:
     """Validate a `=== SECTION ===` payload through the reused parser (never re-implemented).
 
     Every refusal here is an exit-2 caller-content refusal decidable before a byte is written:
     missing/duplicated/unknown markers, an empty handover, prompt or STATE section, content
     checks (duplicate text, missing referenced path, no first action), invalid/duplicated
-    decision ids.
+    decision ids. `bases` is handed to `check_texts` unchanged (the commit-relative path bases
+    `ctl compact` derives from the state dir; None keeps the script's own default).
     """
 
     try:
@@ -197,7 +199,8 @@ def parse_spec(ctl: Any, payload: str) -> Spec:
     spec = Spec(block=block, guidance=guidance, prompt=prompt, section=section,
                 decision_ids=tuple(decision_ids))
     try:
-        ctl.check_texts(spec.texts(), spec.prompt)
+        ctl.check_texts(spec.texts(), spec.prompt,
+                        bases=list(bases) if bases is not None else None)
     except ctl.Refusal as error:
         raise CompactionError(str(error), kind="invalid-spec") from None
     return spec
@@ -325,6 +328,13 @@ def _check_receipt(write_base: Path, operation_id: str, receipt: dict[str, Any] 
             landed_steps=landed, operation_id=operation_id, kind="wrong-session")
     if receipt.get("completed") is True:
         return "replay"
+    native = receipt.get("native")
+    if (isinstance(native, dict) and native.get("kind") == "launched-detached"
+            and "receipt" in landed):
+        # A detached launch is neither confirmed nor failed: every step landed and the helper
+        # was started. Re-invoking the SAME operation id must not launch a second helper, so it
+        # is reported as a replay (nothing re-applied) rather than as an interrupted prefix.
+        return "replay"
     missing = [step for step in STEP_ORDER if step not in landed]
     raise CompactionError(
         f"the receipt for operation {operation_id!r} records an INTERRUPTED PUBLICATION: the "
@@ -441,7 +451,7 @@ def _strip(text: str) -> str:
 
 def plan(ctl: Any, state_dir: Path, payload: str, *, operation_id: str, role: str = "",
          session_id: str | None = None, names: Mapping[str, str] | None = None,
-         ctl_defaults: Path | None = None) -> dict[str, Any]:
+         ctl_defaults: Path | None = None, rotate: bool = True) -> dict[str, Any]:
     """Validate the spec, resolve the targets, and PLAN every element (writes NOTHING).
 
     A refusal here is decidable before a byte on disk changes: invalid spec, redirected or
@@ -454,7 +464,7 @@ def plan(ctl: Any, state_dir: Path, payload: str, *, operation_id: str, role: st
     _configure_ctl(ctl, ctl_defaults)
     info = write_targets(ctl, state_dir, role, names=names)
     targets = info["targets"]
-    spec = parse_spec(ctl, payload)
+    spec = parse_spec(ctl, payload, bases=ctl.referenced_path_bases(state_dir))
     decision_ids = list(spec.decision_ids)
     if decision_ids:
         try:
@@ -475,13 +485,18 @@ def plan(ctl: Any, state_dir: Path, payload: str, *, operation_id: str, role: st
                                               has_decisions=has_decisions)
         state_result = ctl.append_state_section(
             targets["state"], spec.section, targets["archive"],
-            info["write_base"] / "DECISIONS.md", write=False, rotate=True)
+            info["write_base"] / "DECISIONS.md", write=False, rotate=rotate)
     except ctl.Refusal as error:
         raise CompactionError(str(error), kind="stale-plan") from None
+    defaults = ctl_defaults if ctl_defaults is not None else ctl.SCRIPT_DIR / ".env.controller"
+    try:
+        dispositions = ctl.decision_dispositions(info["write_base"], Path(defaults))
+    except ctl.Refusal as error:
+        raise CompactionError(str(error), kind="invalid-spec") from None
     return {
         "replay": None, "info": info, "spec": spec, "handover": handover,
         "state": state_result, "has_decisions": has_decisions,
-        "decision_ids": decision_ids,
+        "decision_ids": decision_ids, "decision_dispositions": dispositions,
     }
 
 
@@ -489,7 +504,8 @@ def plan(ctl: Any, state_dir: Path, payload: str, *, operation_id: str, role: st
 
 
 def _publish(ctl: Any, planned: dict[str, Any], operation_id: str, *,
-             session_id: str | None, role: str) -> tuple[list[str], dict[str, Any], dict[str, Any]]:
+             session_id: str | None, role: str,
+             rotate: bool = True) -> tuple[list[str], dict[str, Any], dict[str, Any]]:
     """Apply the planned elements under the claim and return (landed_steps, receipt, details).
 
     The receipt is written BEFORE the first element (`completed: false`, `landed_steps: []`) and
@@ -530,7 +546,7 @@ def _publish(ctl: Any, planned: dict[str, Any], operation_id: str, *,
             step("handover")
             state_result = ctl.append_state_section(
                 targets["state"], spec.section, targets["archive"],
-                write_base / "DECISIONS.md", rotate=True)
+                write_base / "DECISIONS.md", rotate=rotate)
             step("state")
             archived: list[dict[str, Any]] = []
             if planned["decision_ids"]:
@@ -554,7 +570,59 @@ def _publish(ctl: Any, planned: dict[str, Any], operation_id: str, *,
     receipt["state"] = state_result
     receipt["handover"] = handover
     receipt["decisions_archived"] = len(archived)
-    return landed, receipt, {"handover": handover, "state": state_result}
+    receipt["decisions_archived_rows"] = archived
+    return landed, receipt, {"handover": handover, "state": state_result,
+                             "decisions_archived": archived}
+
+
+def _report(ctl: Any, info: Mapping[str, Any], planned: Mapping[str, Any],
+            details: Mapping[str, Any], *, state_dir: Path, payload_source: str | None,
+            handover_path: str | None, fold: Mapping[str, Any] | None,
+            guidance_mode: str) -> dict[str, Any]:
+    """The reader-facing report facts `ctl compact` carries (element checks + read geometry).
+
+    Reuses the script's own `file_report` and `geometry_report` so the numbers a caller compares
+    against caps stay the script's arithmetic. `decision_dispositions` and the fold are carried in
+    from the planning half (computed BEFORE any write, as the script does).
+    """
+
+    targets = info["targets"]
+    role = info["role"]
+    reported: dict[str, Path] = {"resume_prompt": targets["prompt"]}
+    if guidance_mode == "typed":
+        reported["guidance"] = targets["guidance"]
+    in_memory: dict[str, tuple[str, str]] = {}
+    if handover_path is None:
+        in_memory["handover_block"] = (payload_source or "<payload>", planned["spec"].block)
+    else:
+        reported["handover_block"] = Path(handover_path)
+    try:
+        elements = ctl.file_report(reported, targets["prompt"], in_memory)
+        plan_path = ctl.plan_file_for(state_dir, role)
+        has_decisions = planned["has_decisions"]
+        handover = details["handover"]
+        state_result = details["state"]
+        geometry_entries: list[tuple[str, str, str, int]] = [
+            ("handoff_block", str(targets["handoff"]), "block", handover["block_bytes"]),
+            ("state", str(targets["state"]), "state", state_result["bytes"]),
+        ]
+        absent: list[str] = []
+        if plan_path.is_file():
+            geometry_entries.append(("plan", str(plan_path), "plan",
+                                     len(plan_path.read_bytes())))
+        else:
+            absent.append(str(plan_path))
+        if role != "main" and has_decisions:
+            decisions_path = info["write_base"] / "DECISIONS.md"
+            geometry_entries.append(("decisions", str(decisions_path), "decision_file",
+                                     len(decisions_path.read_bytes())))
+        read_geometry = ctl.geometry_report(role, has_decisions, geometry_entries)
+    except ctl.Refusal as error:
+        raise CompactionError(str(error), kind="invalid-spec") from None
+    read_geometry["role_source"] = info["role_source"]
+    read_geometry["absent_files"] = absent
+    return {"elements": elements, "read_geometry": read_geometry,
+            "decision_dispositions": planned["decision_dispositions"], "fold": fold}
 
 
 def _prepared_receipt(ctl: Any, write_base: Path, operation_id: str, *, session_id: str,
@@ -625,6 +693,9 @@ def native_request(
     controller_home: str | Path | None = None,
     runner: Callable[..., tuple[int, str, str]] = run_helper,
     timeout: int = DEFAULT_HELPER_TIMEOUT,
+    detached: bool = False,
+    spawn: Callable[..., int] | None = None,
+    helper: str | Path | None = None,
 ) -> dict[str, Any]:
     """Ask the harness adapter to run the native compaction helper and return the raw facts.
 
@@ -638,13 +709,16 @@ def native_request(
     """
 
     adapter = compact_adapter(harness)
-    helper = _helper_path(adapter, root)
+    helper_path = Path(helper) if helper is not None else _helper_path(adapter, root)
+    if not helper_path.is_file():
+        raise CompactionError(f"the compaction helper is missing: {helper_path}",
+                              kind="partial-launch-failure")
     if harness == "claude":
         facts = adapter.compact_preflight(ctl, pane)
     else:
         facts = adapter.compact_preflight(ctl, pane, capture=capture)
     guidance_arg = str(targets["guidance"]) if guidance_mode == "typed" else ""
-    argv = adapter.compact_argv(str(helper), pane=pane, guidance=guidance_arg,
+    argv = adapter.compact_argv(str(helper_path), pane=pane, guidance=guidance_arg,
                                 prompt=str(targets["prompt"]), log=str(targets["log"]))
     environment = dict(os.environ)
     environment["COMPACT_RESUME_SESSION_ID"] = session_id or environment.get(
@@ -663,6 +737,19 @@ def native_request(
             context["receipt_before"] = receipt_path.read_text(encoding="utf-8")
         except OSError:
             context["receipt_before"] = ""
+    if detached:
+        launcher = spawn if spawn is not None else spawn_helper
+        try:
+            pid = launcher(argv, environment, timeout)
+        except OSError as error:
+            context["exit_code"] = None
+            context["launch_error"] = str(error)
+            context["stderr"] = ""
+            return context
+        context["exit_code"] = None
+        context["launched_pid"] = int(pid)
+        context["stderr"] = ""
+        return context
     try:
         exit_code, _stdout, stderr = runner(argv, environment, timeout)
     except OSError as error:
@@ -696,9 +783,15 @@ def judge_native(
     """
 
     adapter = compact_adapter(harness)
+    if context.get("launched_pid") is not None:
+        return {"confirmed": None, "kind": "launched-detached",
+                "detail": "the helper was launched DETACHED; its completion is not observed by "
+                          "this call (watch the helper log and the pane's own receipt)",
+                "launched_pid": context.get("launched_pid"), "argv": context.get("argv", [])}
     if context.get("exit_code") is None:
         return {"confirmed": False, "kind": "partial-launch-failure",
-                "detail": f"the helper could not be launched: {context.get('launch_error')}"}
+                "detail": f"the helper could not be launched: {context.get('launch_error')}",
+                "launch_error": str(context.get("launch_error"))}
     merged = dict(context)
     for key, value in (("fill_tokens", fill_tokens), ("fill_threshold", fill_threshold),
                        ("before_percent", before_percent), ("after_percent", after_percent),
@@ -745,6 +838,13 @@ def compact(
     controller_home: str | Path | None = None,
     runner: Callable[..., tuple[int, str, str]] = run_helper,
     timeout: int = DEFAULT_HELPER_TIMEOUT,
+    detached: bool = False,
+    spawn: Callable[..., int] | None = None,
+    helper: str | Path | None = None,
+    rotate: bool = True,
+    payload_source: str | None = None,
+    handover_path: str | None = None,
+    fold: Mapping[str, Any] | None = None,
     fill_tokens: int | None = None,
     fill_threshold: int | None = None,
     before_percent: float | None = None,
@@ -771,7 +871,8 @@ def compact(
     if not save_only:
         compact_adapter(harness)  # unsupported harness refuses BEFORE any write
     planned = plan(ctl, state_dir, payload, operation_id=operation_id, role=role,
-                   session_id=session_id, names=names, ctl_defaults=ctl_defaults)
+                   session_id=session_id, names=names, ctl_defaults=ctl_defaults,
+                   rotate=rotate)
     info = planned["info"]
     targets = info["targets"]
     spec: Spec = planned["spec"]
@@ -785,15 +886,39 @@ def compact(
             "receipt_path": str(_receipt_path(info["write_base"], operation_id)),
             "handover_number": replay.get("handover_number"),
             "prepared_receipt": replay.get("prepared_receipt"),
-            "recovery": None,
+            "recovery": replay.get("recovery"),
+            "decisions_archived": replay.get("decisions_archived_rows", []),
+            "write_base_source": replay.get("write_base_source", ""),
+            "handoff_source": replay.get("handoff_source", ""),
+            "elements": replay.get("elements", {}),
+            "read_geometry": replay.get("read_geometry", {}),
+            "decision_dispositions": replay.get("decision_dispositions", {}),
+            "fold": replay.get("fold"),
             "native": {"confirmed": None, "kind": "replayed",
-                       "detail": "this operation id already ran; nothing was re-applied"},
+                       "detail": "this operation id already ran; nothing was re-applied",
+                       "launched_pid": (replay.get("native") or {}).get("launched_pid")},
         }
     landed, receipt, details = _publish(ctl, planned, operation_id,
-                                        session_id=session_id, role=info["role"])
+                                        session_id=session_id, role=info["role"],
+                                        rotate=rotate)
     recovery = recovery_flows(targets["handoff"].read_text(encoding="utf-8"),
                               str(targets["prompt"]))
     handover_number = int(details["handover"].get("written") or 0)
+    archived_rows = details["decisions_archived"]
+    # The report facts `ctl compact` carries beside this operation (element checks, geometry,
+    # dispositions, fold). They are recorded in the receipt so the script can rebuild its
+    # reader-facing receipt from the ONE operation without re-deriving any of it.
+    report = _report(ctl, info, planned, details, state_dir=state_dir,
+                     payload_source=payload_source, handover_path=handover_path,
+                     fold=fold, guidance_mode=spec.guidance_mode)
+    receipt["elements"] = report["elements"]
+    receipt["read_geometry"] = report["read_geometry"]
+    receipt["decision_dispositions"] = report["decision_dispositions"]
+    receipt["fold"] = report["fold"]
+    receipt["write_base_source"] = info["write_base_source"]
+    receipt["handoff_source"] = info["handoff_source"]
+    receipt["caller_state_dir"] = str(state_dir)
+    receipt["recovery"] = recovery
     if save_only:
         prepared_path = None
         if session_id:
@@ -811,6 +936,10 @@ def compact(
             "recovery": recovery,
             "native": {"confirmed": None, "kind": "save-only",
                        "detail": "save-only: nothing was typed and no harness compaction ran"},
+            "decisions_archived": archived_rows, "write_base_source": info["write_base_source"],
+            "handoff_source": info["handoff_source"], "fold": report["fold"],
+            "elements": report["elements"], "read_geometry": report["read_geometry"],
+            "decision_dispositions": report["decision_dispositions"],
         }
     if not pane:
         native = {"confirmed": False, "kind": "partial-launch-failure",
@@ -821,7 +950,8 @@ def compact(
             context = native_request(
                 ctl, harness, pane=pane, targets=targets, guidance_mode=spec.guidance_mode,
                 session_id=session_id, root=helper_root, capture=capture,
-                controller_home=controller_home, runner=runner, timeout=timeout)
+                controller_home=controller_home, runner=runner, timeout=timeout,
+                detached=detached, spawn=spawn, helper=helper)
         except (CompactionError, ctl.Refusal) as error:
             native = {"confirmed": False, "kind": getattr(error, "kind", "partial-launch-failure"),
                       "detail": str(error)}
@@ -830,6 +960,28 @@ def compact(
                 harness, context, fill_tokens=fill_tokens, fill_threshold=fill_threshold,
                 before_percent=before_percent, after_percent=after_percent, min_drop=min_drop,
                 ratio=ratio)
+            if context.get("launched_pid") is not None:
+                native["launched_pid"] = context["launched_pid"]
+                native["argv"] = context.get("argv", [])
+                native["pane"] = context.get("pane", "")
+    if native.get("kind") == "launched-detached":
+        # Neither confirmed nor failed: the publication is complete and the helper was started
+        # DETACHED. `completed` stays false (nothing observed completion), and the receipt carries
+        # the native verdict while `_check_receipt` treats this full prefix as a replay.
+        receipt["native"] = native
+        receipt_path = _finalize(ctl, info["write_base"], receipt, landed, completed=False)
+        return {
+            "schema": OPERATION_SCHEMA, "operation_id": operation_id, "replayed": False,
+            "completed": None, "mode": "detached", "role": info["role"],
+            "write_base": str(info["write_base"]), "landed_steps": landed,
+            "receipt_path": str(receipt_path), "handover_number": handover_number,
+            "recovery": recovery, "native": native,
+            "decisions_archived": archived_rows, "write_base_source": info["write_base_source"],
+            "handoff_source": info["handoff_source"],
+            "prepared_receipt": None, "fold": report["fold"],
+            "elements": report["elements"], "read_geometry": report["read_geometry"],
+            "decision_dispositions": report["decision_dispositions"],
+        }
     receipt["native"] = native
     completed = native["confirmed"] is True
     receipt_path = _finalize(ctl, info["write_base"], receipt, landed, completed=completed)
@@ -839,4 +991,9 @@ def compact(
         "write_base": str(info["write_base"]), "landed_steps": landed,
         "receipt_path": str(receipt_path), "handover_number": handover_number,
         "recovery": recovery, "native": native,
+        "decisions_archived": archived_rows, "write_base_source": info["write_base_source"],
+        "handoff_source": info["handoff_source"], "prepared_receipt": None,
+        "fold": report["fold"], "elements": report["elements"],
+        "read_geometry": report["read_geometry"],
+        "decision_dispositions": report["decision_dispositions"],
     }
