@@ -31,7 +31,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERB = Path(__file__).resolve().parent.parent / "ctl-resume-prose.py"
+VERB = Path(os.environ.get("CTL_RESUME_PROSE_SCRIPT") or (Path(__file__).resolve().parent.parent / "ctl-resume-prose.py"))
 failures = 0
 
 
@@ -223,6 +223,54 @@ def main() -> int:
         os.utime(older, (1_797_000_000, 1_797_000_000))
         check("resolve-later-name-newest-mtime", served_name() == newer.name,
               f"mtime, not name order, must decide: served {served_name()!r}, want {newer.name!r}")
+
+        # 7. CODEX STORE: resolve_id finds a codex transcript (rollout-*-<sid>.jsonl) when the
+        #    claude and pi stores carry no match, and the format names codex.
+        codex_sid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        codex_store = root / "codex-store"
+        codex_file = codex_store / "2026/12/28" / f"rollout-2026-12-28T00-00-00-{codex_sid}.jsonl"
+        write_jsonl(codex_file, pi_records(20))
+        saved_codex = module.CODEX_STORE
+        module.CODEX_STORE = codex_store
+        try:
+            fmt, codex_path = module.resolve_id(codex_sid)
+            check("resolve-codex-store", fmt == "codex" and codex_path == codex_file,
+                  f"codex rollout must resolve to codex: got {fmt!r} {codex_path!r}")
+        except Exception as error:  # noqa: BLE001 - the failure IS the assertion
+            check("resolve-codex-store", False, f"codex store did not resolve: {type(error).__name__}: {error}")
+        finally:
+            module.CODEX_STORE = saved_codex
+
+        # 8. --session-id EXPLICIT ID through the CLI: a claude transcript under a fake HOME is
+        #    resolved by id without any index row; the header names the format and the source.
+        claude_sid = "11111111-2222-3333-4444-555555555555"
+        fake_home = root / "fakehome"
+        claude_file = fake_home / ".claude/projects/p" / f"{claude_sid}.jsonl"
+        write_jsonl(claude_file, claude_records(30))
+        fake_extract = root / "fake-extract"
+        fake_extract.write_text(
+            "#!/usr/bin/env bash\n"
+            "if [[ ${1-} != extract ]]; then exit 2; fi\n"
+            "printf 'sid prose line one\nsid prose line two\n'\n",
+            encoding="utf-8")
+        fake_extract.chmod(0o755)
+        empty_pi = root / "empty-pi-store"
+        empty_pi.mkdir()
+        sid_env = {"HOME": str(fake_home), "CTL_EXTRACT_BIN": str(fake_extract),
+                   "PI_CTL_SESSION_DIR": str(empty_pi), "CTL_STATE_ROOT": str(root / "no-state")}
+        outcome = run(["--session-id", claude_sid, "--words", "30", "--budget", "9000"], env=sid_env)
+        check("session-id-claude", outcome.returncode == 0 and "sid prose line one" in outcome.stdout,
+              f"--session-id must resolve the claude transcript: rc={outcome.returncode} stderr={outcome.stderr.strip()[:300]}")
+        check("session-id-claude-header", "[claude-code]" in outcome.stderr and str(claude_file) in outcome.stderr,
+              f"header must name the format and source: {outcome.stderr.strip()[:300]}")
+
+        # 9. --format MISMATCH on an explicit session id: claude id declared as pi REFUSES, names
+        #    what it resolved to, and serves nothing.
+        outcome = run(["--session-id", claude_sid, "--format", "pi"], env=sid_env)
+        check("session-id-format-mismatch", outcome.returncode != 0 and not outcome.stdout.strip(),
+              f"--format pi over a claude id must refuse and serve nothing: rc={outcome.returncode}")
+        check("session-id-format-mismatch-names", "resolves to claude-code, not pi" in outcome.stderr,
+              f"the mismatch refusal must name the resolved format: {outcome.stderr.strip()[:300]}")
 
     if failures:
         print(f"FAIL: ctl-resume-prose ({failures} assertion(s))", file=sys.stderr)

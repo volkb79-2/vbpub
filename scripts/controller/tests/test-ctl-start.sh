@@ -4,6 +4,10 @@
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 CONTROLLER_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
+# Test-side seams: the mutation harness points these at a staged copy; production is unchanged.
+CTL_START_SCRIPT=${CTL_START_SCRIPT:-$CONTROLLER_DIR/ctl-start.py}
+CLAUDE_WINDOW_SCRIPT=${CLAUDE_WINDOW_SCRIPT:-$CONTROLLER_DIR/claude-window.sh}
+CTL_SCRIPT=${CTL_SCRIPT:-$CONTROLLER_DIR/ctl}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/ctl-start-test.XXXXXX")
 cleanup() { rm -rf -- "$ROOT"; }
 trap cleanup EXIT
@@ -11,9 +15,13 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
 BIN=$ROOT/bin; HOME=$ROOT/home; STATE=$ROOT/state; WORK=$ROOT/work
 mkdir -p "$BIN" "$HOME" "$STATE" "$WORK" "$ROOT/repo/scripts/controller"
-cp -- "$CONTROLLER_DIR/ctl-start.py" "$CONTROLLER_DIR/ctl-compact.py" "$CONTROLLER_DIR/ctl-prime.py" \
-  "$CONTROLLER_DIR/ctl-resume-prose.py" "$CONTROLLER_DIR/account-home.py" "$CONTROLLER_DIR/ctl" \
-  "$CONTROLLER_DIR/claude-window.sh" "$CONTROLLER_DIR/lib.sh" "$ROOT/repo/scripts/controller/"
+# Explicit destinations: a seam may name a staged copy under any basename.
+cp -- "$CTL_START_SCRIPT" "$ROOT/repo/scripts/controller/ctl-start.py"
+cp -- "$CLAUDE_WINDOW_SCRIPT" "$ROOT/repo/scripts/controller/claude-window.sh"
+cp -- "$CTL_SCRIPT" "$ROOT/repo/scripts/controller/ctl"
+cp -- "$CONTROLLER_DIR/ctl-compact.py" "$CONTROLLER_DIR/ctl-prime.py" \
+  "$CONTROLLER_DIR/ctl-resume-prose.py" "$CONTROLLER_DIR/account-home.py" \
+  "$CONTROLLER_DIR/lib.sh" "$ROOT/repo/scripts/controller/"
 chmod +x "$ROOT/repo/scripts/controller/"*.sh "$ROOT/repo/scripts/controller/"*.py "$ROOT/repo/scripts/controller/ctl"
 cp -r -- "$CONTROLLER_DIR/pi-ctl" "$ROOT/repo/scripts/controller/" 2>/dev/null || true
 cp -- "$CONTROLLER_DIR/.env.controller" "$CONTROLLER_DIR/model-defaults.json" "$CONTROLLER_DIR/context-policy.json" "$ROOT/repo/scripts/controller/" 2>/dev/null || true
@@ -87,6 +95,11 @@ out=$(python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" prepare --topic wp
 if ! grep -qF 'topic_created' <<<"$out" || ! grep -qF 'session_created' <<<"$out"; then fail 'prepare TSV lacks topic_created/session_created fields'; fi
 python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" commit --topic wp-aio --session-id 11111111-1111-1111-1111-111111111111 --state-dir "$STATE" --repo-root "$ROOT/repo" >/dev/null 2>"$ROOT/commit.err" || fail "commit failed: $(cat "$ROOT/commit.err")"
 grep -qxF $'wp-aio\t11111111-1111-1111-1111-111111111111' "$STATE/sessions/index.tsv" || fail 'commit did not register the session row'
+# A SECOND commit for the same topic REPLACES the row (ONE row per topic, newest registration wins).
+mkdir -p "$STATE/sessions/44444444-4444-4444-4444-444444444444"
+python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" commit --topic wp-aio --session-id 44444444-4444-4444-4444-444444444444 --state-dir "$STATE" --repo-root "$ROOT/repo" >/dev/null 2>"$ROOT/commit2.err" || fail "second commit failed: $(cat "$ROOT/commit2.err")"
+[[ $(grep -c $'^wp-aio\t' "$STATE/sessions/index.tsv") == 1 ]] || fail 'second commit left two rows for one topic'
+grep -qxF $'wp-aio\t44444444-4444-4444-4444-444444444444' "$STATE/sessions/index.tsv" || fail 'second commit did not replace the topic row'
 # existing topic files are never overwritten
 printf 'CUSTOM-STATE\n' >> "$STATE/wp-aio/STATE.md"
 cp "$STATE/wp-aio/STATE.md" "$ROOT/state.before"
@@ -265,12 +278,12 @@ row_session=${row#*$'\t'}
 [[ $(cat "$STATE/sessions/$row_session/topic") == success-new ]] || fail 'successful start did not write the topic marker'
 
 # 5. `ctl new` is gone (operator verb removed), `ctl start` help uses topic and pane flags.
-out=$(bash "$CONTROLLER_DIR/ctl" --help 2>&1)
+out=$(bash "$CTL_SCRIPT" --help 2>&1)
 ! grep -qE '^  new( |$)' <<<"$out" || fail 'ctl --help still advertises the removed new verb'
 grep -q 'start' <<<"$out" || fail 'ctl --help does not list start'
-grep -q -- '--pane' <<<"$(bash "$CONTROLLER_DIR/claude-window.sh" --help 2>&1)" || fail 'claude-window help lacks --pane'
+grep -q -- '--pane' <<<"$(bash "$CLAUDE_WINDOW_SCRIPT" --help 2>&1)" || fail 'claude-window help lacks --pane'
 rc=0
-bash "$CONTROLLER_DIR/ctl" new demo >/dev/null 2>&1 || rc=$?
+bash "$CTL_SCRIPT" new demo >/dev/null 2>&1 || rc=$?
 [[ $rc -eq 2 ]] || fail "removed ctl new did not exit 2 (rc=$rc)"
 
 # 6. TOPIC-ONLY RENAME (2026-12-28): a LEGACY `<session>/role` marker is IGNORED (resume
