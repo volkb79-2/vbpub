@@ -122,6 +122,7 @@ fi
 out=${CONTROLLER_RUNS_DIR:?CONTROLLER_RUNS_DIR is not configured (see .env.controller)}
 mkdir -p -- "$out" || exit 2
 claude_bin=${CLAUDE_JOB_CLAUDE:-claude}
+claude_launch=("$claude_bin")
 
 # One run name carries one run: a live owner refuses this launch before any file
 # is touched, so a second launch can never overwrite a running run's records.
@@ -156,6 +157,64 @@ fi
 # ANTHROPIC_MODEL is REQUIRED, not defaulted: an unpinned session is exactly what
 # claude-od refuses at launch (CTL-122), and recording `unknown` as the model of a
 # run that DID pin one would make the record lie about what ran.
+# --- CTL-238: the limit-aware route picker -----------------------------------
+# A FRESH launch that names no ANTHROPIC_MODEL / CLAUDE_OD_ACCOUNT of its own
+# may let the probe-free picker (`ctl-pick.py`) name them from the role's
+# selection policy. A caller-named model/account (which includes the explicit
+# values h-claude-review.sh exports: CLAUDE_JOB_ROLE, CLAUDE_JOB_EFFORT,
+# CLAUDE_JOB_ROUTE) and a resume keep the configured values untouched. No shipped
+# selection policy admits an anthropic or claude route today, so for the shipped
+# defaults the picker answers a codex/opendesign account that this wrapper does
+# not serve: ONE explanation line is printed and the static default stays. The
+# picker never fails a launch.
+pick_enabled=${CTL_PICK:?CTL_PICK is not configured (see .env.controller)}
+case $pick_enabled in on|off) ;; *) printf 'ERROR: CTL_PICK=%s; use on or off\n' "$pick_enabled" >&2; controller_run_release; exit 2 ;; esac
+if [[ $pick_enabled == on && -z $resume ]] \
+  && [[ $(agent_role_origin ANTHROPIC_MODEL) != caller && $(agent_role_origin CLAUDE_OD_ACCOUNT) != caller \
+     && $(agent_role_origin CLAUDE_JOB_ROUTE) != caller && $(agent_role_origin CLAUDE_JOB_EFFORT) != caller ]]; then
+  pick_json=''
+  if pick_json=$(controller_pick_query "$role" new 0); then
+    pick_account=$(controller_pick_field "$pick_json" account)
+    pick_model=$(controller_pick_field "$pick_json" model)
+    pick_applied=0
+    pick_skip=''
+    pick_od_account=''
+    case $pick_account in
+      opendesign:volker|opendesign:github2)
+        pick_od_account=${pick_account#opendesign:}; pick_applied=1 ;;
+      anthropic:*)
+        pick_od_account=''; pick_applied=1 ;;
+      '') pick_skip='the picker answered without an account' ;;
+      *) pick_skip="account $pick_account is not a Claude route (anthropic:<x> or opendesign:<x>)" ;;
+    esac
+    if (( pick_applied == 1 )) && [[ -z $pick_model ]]; then
+      pick_skip='the picker answered without a model'; pick_applied=0
+    fi
+    if (( pick_applied == 1 )); then
+      # The picked tuple applies to THIS launch only. The account reaches the run
+      # record and the purpose-built claude-od launcher the same way
+      # claude-window.sh does: `env CLAUDE_OD_ACCOUNT=<acct> claude-od` for an
+      # Open Design account, plain `claude` for an anthropic one. CLAUDE_JOB_CLAUDE
+      # (the test seam) always wins: when a caller named a launcher, that launcher
+      # runs and the account is only recorded.
+      if [[ -n $pick_od_account ]]; then
+        CLAUDE_OD_ACCOUNT=$pick_od_account
+        export CLAUDE_OD_ACCOUNT
+        if [[ -z ${CLAUDE_JOB_CLAUDE:-} ]]; then
+          claude_launch=(env "CLAUDE_OD_ACCOUNT=$pick_od_account" claude-od)
+        fi
+      fi
+      ANTHROPIC_MODEL=$pick_model
+      export ANTHROPIC_MODEL
+      pick_receipt=$(controller_pick_receipt "$pick_json")
+      [[ -z $pick_receipt ]] || printf '%s\n' "$pick_receipt" >&2
+    else
+      printf 'claude-job: picker chose %s, but %s; keeping the configured static default\n' \
+        "${pick_account:-<none>}" "${pick_skip:-the route is not expressible}" >&2
+    fi
+  fi
+fi
+
 model=${ANTHROPIC_MODEL:?ANTHROPIC_MODEL is not set: the launcher pins the real model id (CTL-122)}
 route=${CLAUDE_JOB_ROUTE:?CLAUDE_JOB_ROUTE is not configured (see .env.controller)}
 
@@ -230,7 +289,7 @@ trap 'controller_run_release' EXIT
 # (or from a pipe) would otherwise block forever waiting for input the prompt
 # already supplied. Measured 2026-12-14: without this the first test hung.
 if (cd -- "$worktree" && \
-  nice "$claude_bin" "${child_args[@]}" -- "$prompt_text" \
+  nice "${claude_launch[@]}" "${child_args[@]}" -- "$prompt_text" \
   < /dev/null > "$out/$name.jsonl" 2> "$out/$name.err"); then
   rc=0
 else

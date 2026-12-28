@@ -17,6 +17,11 @@ set -uo pipefail
 #   bad-name     a name with a path separator    -> exit 2, nothing launched
 #   ruled        the role paragraph is appended and its trailer example rendered
 #   bad-role     a role that is neither implementer nor review -> exit 2, no record
+# CTL-238: the job/review wrappers consult the limit-aware picker (ctl-pick.py) when
+# CTL_PICK=on and no caller named a route key. These checks exercise the STATIC defaults
+# and their explicit route overrides, so the caller layer pins the picker off (a caller
+# export is the highest layer and wins over the copied .env.controller's CTL_PICK=on).
+export CTL_PICK=off
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 WRAPPER=$SCRIPT_DIR/../h-claude-job.sh
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/claude-job-test.XXXXXX")

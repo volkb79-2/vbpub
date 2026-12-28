@@ -24,6 +24,11 @@ unset PI_TRANSPORT PI_RUN_CTL_FROM PI_LIVE PI_EMPTY_RETRY_LIMIT PI_REPORT
 unset AGENT_ROLE
 unset OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2 BASH_ENV ENV PI_CODING_AGENT_DIR
 unset FAKE_PIDNS_WRAPPER_RC
+# CTL-238: the job/review wrappers consult the limit-aware picker (ctl-pick.py) when
+# CTL_PICK=on and no caller named a route key. These checks exercise the STATIC defaults
+# and their explicit route overrides, so the caller layer pins the picker off (a caller
+# export is the highest layer and wins over the copied .env.controller's CTL_PICK=on).
+export CTL_PICK=off
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 PI_IMPL_SOURCE=${PI_IMPL_SCRIPT:-$SCRIPT_DIR/../pi-impl.sh}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-pi-rpc-test.XXXXXX")

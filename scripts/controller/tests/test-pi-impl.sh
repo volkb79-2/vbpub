@@ -16,6 +16,11 @@ unset PI_RUN_MODE PI_REVIEW_WRAPPER
 # controller shell) would refuse or widen every launch this check makes.
 unset PI_EXTRA_ARGS PI_REVIEW_MAX_SECONDS PI_REVIEW_MAX_STREAM_BYTES PI_REVIEW_POLL_SECONDS PI_REVIEW_KILL_WAIT_SECONDS
 unset BASH_ENV ENV
+# CTL-238: the job/review wrappers consult the limit-aware picker (ctl-pick.py) when
+# CTL_PICK=on and no caller named a route key. These checks exercise the STATIC defaults
+# and their explicit route overrides, so the caller layer pins the picker off (a caller
+# export is the highest layer and wins over the copied .env.controller's CTL_PICK=on).
+export CTL_PICK=off
 # pi's agent directory decides a launch refusal (pi prepends its bin dir to the
 # agent's PATH), so the caller's ambient value must not decide these checks:
 # every check that cares names it explicitly.

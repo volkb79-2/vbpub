@@ -272,6 +272,90 @@ if [[ $mode == new ]]; then
   fi
 fi
 
+# --- CTL-238: the limit-aware route picker -----------------------------------
+# A FRESH launch that names no route/model/effort/home of its own may let the
+# probe-free picker (`ctl-pick.py`) name them from the role's selection policy.
+# A caller-named CODEX_ROUTE/CODEX_MODEL/CODEX_EFFORT/CODEX_HOME_OVERRIDE (which
+# includes the explicit values h-codex-review.sh exports) and a resume keep the
+# resolved route untouched. When the picker refuses, or its route cannot be
+# expressed in this wrapper's grammar, the configured static default stays and
+# ONE explanation line is printed on stderr; the picker never fails a launch.
+pick_enabled=${CTL_PICK:?CTL_PICK is not configured (see .env.controller)}
+case $pick_enabled in on|off) ;; *) printf 'ERROR: CTL_PICK=%s; use on or off\n' "$pick_enabled" >&2; exit 2 ;; esac
+if [[ $pick_enabled == on && $mode == new ]] \
+  && [[ $(agent_role_origin CODEX_ROUTE) != caller && $(agent_role_origin CODEX_MODEL) != caller \
+     && $(agent_role_origin CODEX_EFFORT) != caller && $(agent_role_origin CODEX_HOME_OVERRIDE) != caller ]]; then
+  pick_json=''
+  if pick_json=$(controller_pick_query "$run_mode" "$mode" 0); then
+    pick_route_id=$(controller_pick_field "$pick_json" route)
+    pick_account=$(controller_pick_field "$pick_json" account)
+    pick_model=$(controller_pick_field "$pick_json" model)
+    pick_effort=$(controller_pick_field "$pick_json" effort)
+    pick_applied=0
+    pick_skip=''
+    pick_route=''
+    pick_home=''
+    pick_model_override=0
+    case $pick_route_id in
+      impl-github2-luna) pick_route=luna; pick_home=$HOME/.codex-github2; pick_applied=1 ;;
+      impl-volker-luna) pick_route=luna; pick_home=$HOME/.codex-volker; pick_applied=1 ;;
+      review-sol) pick_route=sol; pick_home=$HOME/.codex-github2; pick_applied=1; pick_model_override=1 ;;
+      od-eco) pick_route=deepseek-volker; pick_applied=1 ;;
+      od-eco-github2) pick_route=deepseek-github2; pick_applied=1 ;;
+      *)
+        case $pick_account in
+          opendesign:volker) pick_route=deepseek-volker; pick_applied=1 ;;
+          opendesign:github2) pick_route=deepseek-github2; pick_applied=1 ;;
+          codex:github2) pick_route=luna; pick_home=$HOME/.codex-github2; pick_applied=1 ;;
+          codex:volker) pick_route=luna; pick_home=$HOME/.codex-volker; pick_applied=1 ;;
+          '') pick_skip='the picker answered without an account' ;;
+          *) pick_skip="route '$pick_route_id' / account $pick_account is not a codex route this wrapper serves" ;;
+        esac ;;
+    esac
+    if (( pick_applied == 1 )) && [[ $pick_route == luna || $pick_route == sol ]]; then
+      if [[ ! -s $pick_home/auth.json ]]; then
+        pick_skip="the picked subscription home $pick_home carries no auth.json"; pick_applied=0
+      fi
+    fi
+    if (( pick_applied == 1 )); then
+      case $pick_effort in
+        minimal|low|medium|high|xhigh|max) ;;
+        *) pick_skip="effort '$pick_effort' is not a codex effort"; pick_applied=0 ;;
+      esac
+    fi
+    if (( pick_applied == 1 )) && (( pick_model_override == 1 )) && [[ -z $pick_model ]]; then
+      pick_skip='the picker answered without a model'; pick_applied=0
+    fi
+    if (( pick_applied == 1 )); then
+      # The picked tuple applies to THIS launch only: assigned to the wrapper's
+      # own variables, never written to a config file. An Open Design route is
+      # PINNED to the picked account (deepseek-volker|deepseek-github2), never
+      # the automatic `deepseek` old-alternates-between-accounts route.
+      CODEX_ROUTE=$pick_route
+      if [[ $pick_route == luna || $pick_route == sol ]]; then
+        CODEX_HOME_OVERRIDE=$pick_home
+        export CODEX_HOME_OVERRIDE
+      fi
+      if (( pick_model_override == 1 )); then
+        # review-sol's routes.defaults.toml entry states the pair (gpt-6.2-sol,
+        # medium); the sol route's config default (CODEX_MODEL_SOL) may differ,
+        # so the picked pair is used for THIS launch only and the divergence is
+        # announced below rather than silently resolved in either direction.
+        CODEX_MODEL=$pick_model
+        CODEX_EFFORT=$pick_effort
+        export CODEX_MODEL CODEX_EFFORT
+        printf 'codex-job: picked route %s launches model %s effort %s for this launch (the configured route default stays %s/%s)\n' \
+          "$pick_route_id" "$pick_model" "$pick_effort" "$CODEX_MODEL_SOL" "$CODEX_REVIEW_EFFORT" >&2
+      fi
+      pick_receipt=$(controller_pick_receipt "$pick_json")
+      [[ -z $pick_receipt ]] || printf '%s\n' "$pick_receipt" >&2
+    else
+      printf 'codex-job: picker chose %s, but %s; keeping the configured static default %s\n' \
+        "${pick_account:-<none>}" "${pick_skip:-the route is not expressible}" "$CODEX_ROUTE" >&2
+    fi
+  fi
+fi
+
 route=${CODEX_ROUTE:?CODEX_ROUTE is not set: it comes from scripts/controller/.env.controller (luna, sol, deepseek-volker, deepseek-github2)}
 route_record=$route
 od_account=''
