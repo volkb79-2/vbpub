@@ -3419,7 +3419,7 @@ topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-executor-g
     '    if compact_executor() == LEGACY_EXECUTOR:\n        return _compact_legacy(args)',
     '    if False:\n        return _compact_legacy(args)')
 topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-operation-id-not-derived.py",
-    '    return f"random-hex-{sid}"',
+    '    return f"random-hex-{sid}-{digest}"',
     '    return "op"')
 topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-detached-not-set.py",
     '        start_new_session=True, env=env,',

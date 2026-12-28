@@ -12,6 +12,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -3237,15 +3238,18 @@ def test_compaction_executor_is_the_default_and_legacy_is_the_rollback_parity(tm
     for name in ("HANDOFF.md", "STATE.md", "out-prompt.txt", "out-guidance.txt"):
         assert (comp["_dir"] / name).read_bytes() == (legacy["_dir"] / name).read_bytes(), name
     # The shared operation's per-session receipt and operation id exist ONLY on the compaction path.
+    # Step 7E: the default id is PER BOUNDARY: random-hex-<session>-<payload digest>.
     assert comp["operation"]["schema"] == "agctl-compact-operation/1"
-    assert comp["operation_id"].startswith("random-hex-")
+    assert re.fullmatch(r"random-hex-[^-]+(?:-[^-]+)*-[0-9a-f]{12}", comp["operation_id"])
     assert comp["operation"]["native"]["kind"] == "launched-detached"
     assert comp["operation"]["landed_steps"] == ["handover", "state", "guidance", "prompt", "receipt"]
     op_receipt = Path(comp["write_base"]) / "receipts" / f"{comp['operation_id']}.json"
     assert op_receipt.is_file(), op_receipt
     assert json.loads(op_receipt.read_text(encoding="utf-8"))["operation_id"] == comp["operation_id"]
     assert not (Path(legacy["write_base"]) / "receipts").exists()
-    assert legacy["operation_id"].startswith("random-hex-")
+    assert re.fullmatch(r"random-hex-[^-]+(?:-[^-]+)*-[0-9a-f]{12}", legacy["operation_id"])
+    # The SAME payload under either executor yields the SAME default operation id.
+    assert comp["operation_id"] == legacy["operation_id"]
 
 
 def test_a_typo_in_the_executor_gate_refuses_exit_2(tmp_path, monkeypatch):
@@ -3304,3 +3308,91 @@ def _launch_rec(launched: list, pid: int, seen_kwargs: dict | None = None):
         run=subprocess.run, TimeoutExpired=subprocess.TimeoutExpired,
         CalledProcessError=subprocess.CalledProcessError,
     )
+
+
+# ── Step 7E: the default operation id is PER BOUNDARY, not per session ──────────────────────────
+# The Step 7B default was random-hex-<session>, so the SECOND `ctl compact --self` in one session
+# computed the first run's id, found its receipt, and silently replayed: nothing written, nothing
+# launched, exit 0 with the OLD receipt's handover/pid. These witnesses hold both directions: a
+# new payload gets a fresh operation, the same payload stays idempotent.
+
+def test_a_second_compaction_in_one_session_with_NO_operation_id_runs_fresh(tmp_path, monkeypatch):
+    compact = self_module()
+    monkeypatch.setenv("AGCTL_COMPACT_EXECUTOR", "compaction")  # the shared operation path
+    directory = self_state(tmp_path / "state")
+    _executor_payload(directory)
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    launched = []
+    monkeypatch.setattr(compact, "subprocess", _launch_rec(launched, 4242))
+    base_argv = _executor_argv(directory) + ["--session-id", "sid-two-1"]
+    first = compact.compact(compact.build_parser().parse_args(base_argv))
+    assert first["replayed"] is False
+    assert first["handover"]["written"] == 4
+    assert len(launched) == 1
+    id1 = first["operation_id"]
+    # Second boundary: block #5 with DIFFERENT content (the STATE section differs too). Same session,
+    # same state dir, NO --operation-id.
+    (directory / "spec.txt").write_text(
+        "=== HANDOVER ===\n## RESUME HERE #5 (y) SUPERSEDES #4\n\nsecond body.\n"
+        "=== GUIDANCE ===\nKEEP the ids\n=== PROMPT ===\n"
+        f"FIRST ACTION: read {COMPACT}\n=== STATE ===\n## newer\n\nsecond section.\n",
+        encoding="utf-8")
+    second = compact.compact(compact.build_parser().parse_args(base_argv))
+    assert second["replayed"] is False, "the next boundary replayed the previous operation's receipt"
+    id2 = second["operation_id"]
+    assert id2 != id1, "a new payload reused the per-session operation id"
+    assert second["handover"]["written"] == 5
+    assert len(launched) == 2, "the second boundary did not launch a second helper"
+    receipts = Path(second["write_base"]) / "receipts"
+    assert (receipts / f"{id1}.json").is_file() and (receipts / f"{id2}.json").is_file()
+    assert "## RESUME HERE #5" in (directory / "HANDOFF.md").read_text(encoding="utf-8")
+
+
+def test_the_same_payload_twice_with_NO_operation_id_replays_without_relaunch(tmp_path, monkeypatch):
+    compact = self_module()
+    monkeypatch.setenv("AGCTL_COMPACT_EXECUTOR", "compaction")  # the shared operation path
+    directory = self_state(tmp_path / "state")
+    _executor_payload(directory)
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    launched = []
+    monkeypatch.setattr(compact, "subprocess", _launch_rec(launched, 4242))
+    argv = _executor_argv(directory) + ["--session-id", "sid-same-1"]
+    first = compact.compact(compact.build_parser().parse_args(argv))
+    assert first["replayed"] is False and len(launched) == 1
+    # The SAME payload, SAME session, NO --operation-id: the derived id is identical the second time,
+    # so it REPLAYS (or refuses ALREADY APPLIED at plan) and never launches a second helper.
+    try:
+        second = compact.compact(compact.build_parser().parse_args(argv))
+    except compact.Refusal as raised:
+        assert "ALREADY APPLIED" in str(raised)
+    else:
+        assert second["operation_id"] == first["operation_id"]
+        assert second["replayed"] is True
+        assert second["operation"]["native"]["kind"] == "replayed"
+        # A replay must not claim a NEW launch time: it reports the original receipt's clock.
+        original = json.loads(Path(first["operation"]["receipt_path"]).read_text(encoding="utf-8"))
+        assert second["launched_at"] == original["completed_at"]
+        assert second["receipts"]["launch"]["pid"] == first["receipts"]["launch"]["pid"]
+    assert len(launched) == 1
+
+
+def test_a_payload_change_alone_changes_the_default_operation_id(tmp_path, monkeypatch):
+    compact = self_module()
+    monkeypatch.setenv("AGCTL_COMPACT_EXECUTOR", "compaction")  # the shared operation path
+    directory = self_state(tmp_path / "state")
+    _executor_payload(directory)
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    launched = []
+    monkeypatch.setattr(compact, "subprocess", _launch_rec(launched, 4242))
+    argv = _executor_argv(directory) + ["--session-id", "sid-digest-1"]
+    first = compact.compact(compact.build_parser().parse_args(argv))
+    # A second fresh state dir with the same session, only the STATE section text changed.
+    other = self_state(tmp_path / "other")
+    _executor_payload(other)
+    (other / "spec.txt").write_text(
+        (other / "spec.txt").read_text(encoding="utf-8").replace("new section.", "changed section."),
+        encoding="utf-8")
+    argv2 = _executor_argv(other) + ["--session-id", "sid-digest-1"]
+    second = compact.compact(compact.build_parser().parse_args(argv2))
+    assert second["operation_id"] != first["operation_id"]
+    assert second["replayed"] is False

@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import importlib.util
 import json
 import os
@@ -1627,10 +1628,6 @@ def no_pane_message(fold: dict[str, Any] | None) -> str:
 
 def _compact_legacy(args: argparse.Namespace) -> dict[str, Any]:
     state_dir = Path(args.state_dir).expanduser()
-    # STEP 7B single source of truth for the operation id: --operation-id, else the SAME
-    # deterministic derivation the compaction executor uses (random-hex-<session>), so both
-    # executors name the operation identically in their receipts.
-    operation_id = _executor_operation_id(args, _executor_session_id(args))
     handover_block = Path(args.handover_block) if args.handover_block else None
     for required in (state_dir, handover_block):
         if required is not None and not required.exists():
@@ -1803,6 +1800,14 @@ def _compact_legacy(args: argparse.Namespace) -> dict[str, Any]:
             decision_ids.append(candidate)
         # An EMPTY === DECISIONS === body is the normal template shape (nothing to archive): it
         # leaves DECISIONS.md untouched, exactly like an absent marker.
+
+    # STEP 7B/7E: the operation id is derived from the payload it will write, through the ONE
+    # derivation both executors use (--operation-id, else per-boundary random-hex-<session>-<digest>).
+    # Reading the payload first is what makes a second compaction in the same session a fresh
+    # operation while a retry of the same payload still replays.
+    operation_id = _executor_operation_id(
+        args, _executor_session_id(args),
+        _canonical_payload_text(block, guidance_text, prompt_text, section_text, decisions_body))
 
     # Step 1b: every CONTENT refusal is decided here, BEFORE the first write (and before the fold).
     # A refusal after the writes is a partial run: the handoff gains a block and STATE gains a
@@ -2145,6 +2150,9 @@ def _compact_legacy(args: argparse.Namespace) -> dict[str, Any]:
 
     return {
         "schema": "agctl-compact/1",
+        # The legacy flow has no per-operation receipt and never replays: same shape key as the
+        # compaction executor's receipt (Step 7E) so a caller reads one field on either path.
+        "replayed": False,
         # THE THREE RECEIPTS ARE SEPARATE FACTS (A7, A8). This object is returned the moment the
         # helper is LAUNCHED, while the restart and the prompt are still in the future; one
         # `completed_at` beside a `next` sentence asked a reader to tell the three apart from the
@@ -2262,14 +2270,28 @@ def _executor_spawn(argv: list[str], env: dict[str, str], timeout: int = 0) -> i
     return int(process.pid)
 
 
-def _executor_operation_id(args: argparse.Namespace, session_id: str) -> str:
-    """The ONE operation id: caller --operation-id, else deterministic random-hex-<session>."""
+def _executor_operation_id(args: argparse.Namespace, session_id: str,
+                           canonical_payload: str) -> str:
+    """The ONE operation id: caller --operation-id, else deterministic
+    random-hex-<session>-<payload digest>.
+
+    PER BOUNDARY, NOT PER SESSION: the digest of the canonical payload text the operation will
+    write makes a retry of the SAME boundary (same payload, no --operation-id) hit the same id and
+    replay, while the NEXT block (a different payload) gets a fresh id and runs as a new
+    operation. A per-session-only id replayed the first run's receipt forever for the second
+    compaction.
+
+    `canonical_payload` is the `_canonical_payload_text()` form (identical on both executors for
+    the same elements), never the raw file text, so an extra trailing newline in a `--spec` file
+    does not change the id.
+    """
 
     given = (getattr(args, "operation_id", "") or "").strip()
     if given:
         return given
     sid = re.sub(r"[^A-Za-z0-9._-]", "_", session_id or "no-session") or "no-session"
-    return f"random-hex-{sid}"
+    digest = hashlib.sha256(canonical_payload.encode("utf-8")).hexdigest()[:12]
+    return f"random-hex-{sid}-{digest}"
 
 
 def _executor_session_id(args: argparse.Namespace) -> str:
@@ -2278,6 +2300,34 @@ def _executor_session_id(args: argparse.Namespace) -> str:
     return (getattr(args, "session_id", "") or os.environ.get("COMPACT_RESUME_SESSION_ID", "")
             or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
             or os.environ.get("CTL_SESSION_ID", ""))
+
+
+def _canonical_payload_text(block: str, guidance_text: str, prompt_text: str,
+                            section_text: str, decisions_body: str | None = None) -> str:
+    """THE canonical text one compaction payload is identified by (the default operation id hashes
+    it). Both executors build it from the SAME elements, so an identical payload hashes identically
+    whatever form it arrived in, and the NEXT block's payload hashes differently."""
+
+    sections = [("HANDOVER", block), ("GUIDANCE", guidance_text),
+                ("PROMPT", prompt_text), ("STATE", section_text)]
+    if decisions_body is not None:
+        sections.append(("DECISIONS", decisions_body))
+    parts = []
+    for name, body in sections:
+        parts.append(f"=== {name} ===")
+        parts.append(body.rstrip("\n"))
+    return "\n".join(parts) + "\n"
+
+
+def _canonical_payload_from_text(text: str) -> str:
+    """The `_canonical_payload_text()` form of a raw `=== SECTION ===` payload text: parse it and
+    rebuild the canonical form, so the default operation id is the same whatever the raw newline
+    shape of the spec file was. A parse refusal is the same exit-2 Refusal `plan()` would raise."""
+
+    sections = parse_spec(text)
+    return _canonical_payload_text(
+        sections["HANDOVER"], sections["GUIDANCE"], sections["PROMPT"], sections["STATE"],
+        sections.get("DECISIONS"))
 
 
 def _executor_payload(args: argparse.Namespace, state_dir: Path,
@@ -2363,7 +2413,6 @@ def _compact_with_operation(args: argparse.Namespace, state_dir: Path) -> dict[s
     module = _compaction_module()
     if module is None:
         return _compact_legacy(args)
-    operation_id = _executor_operation_id(args, _executor_session_id(args))
     handover_block = Path(args.handover_block) if args.handover_block else None
     for required in (state_dir, handover_block):
         if required is not None and not required.exists():
@@ -2399,6 +2448,8 @@ def _compact_with_operation(args: argparse.Namespace, state_dir: Path) -> dict[s
     self_mode = bool(getattr(args, "self_mode", False))
     payload_text, spec_source = _executor_payload(args, state_dir,
                                                   str(handover_block) if handover_block else None)
+    operation_id = _executor_operation_id(args, _executor_session_id(args),
+                                          _canonical_payload_from_text(payload_text))
     if self_mode and not args.keep:
         # decided before any write: a fold with nothing kept is never chosen here
         raise Refusal(
@@ -2452,7 +2503,15 @@ def _compact_with_operation(args: argparse.Namespace, state_dir: Path) -> dict[s
     receipt_path = Path(result["receipt_path"])
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     launched_pid = native.get("launched_pid")
-    launched_at = now_utc() if launched_pid is not None else None
+    replayed = bool(result.get("replayed"))
+    if replayed:
+        # A REPLAY IS NOT A NEW LAUNCH: the old receipt's own clock, never now_utc(), and the pid
+        # is the one recorded by the run that actually launched the helper. A save-only replay
+        # (no pid recorded) launched nothing, so its `launched_at` stays None.
+        launched_at = ((receipt.get("completed_at") or receipt.get("started_at"))
+                       if launched_pid is not None else None)
+    else:
+        launched_at = now_utc() if launched_pid is not None else None
     log_path = targets["log"]
     if no_resume:
         receipts = {
@@ -2465,6 +2524,18 @@ def _compact_with_operation(args: argparse.Namespace, state_dir: Path) -> dict[s
         }
         next_step = ("--no-resume: files written and NOTHING launched or typed; paste the prompt "
                      "file when reopening, or run resume-read.sh <role> in a fresh session")
+    elif replayed:
+        receipts = {
+            "launch": {"at": launched_at, "pid": launched_pid, "log": str(log_path)},
+            "restart": {"confirmed": None,
+                        "reason": "this operation id already ran; nothing was re-applied and no "
+                                  "second helper was launched"},
+            "prompt": {"submitted": None,
+                       "reason": "this operation id already ran; nothing was re-applied"},
+        }
+        next_step = ("this operation id already ran (same session and payload); nothing was "
+                     "re-applied and no second helper was launched -- watch the original log, or "
+                     "write the NEXT handover block with different content to start a new operation")
     else:
         receipts = {
             "launch": {"at": launched_at, "pid": launched_pid, "log": str(log_path)},
@@ -2482,6 +2553,9 @@ def _compact_with_operation(args: argparse.Namespace, state_dir: Path) -> dict[s
         "launched_at": launched_at,
         "receipts": receipts,
         "completed_at": launched_at,
+        # Whether this call REPLAYED a prior operation id instead of applying anything; a caller
+        # can tell a fresh operation from a replay without inferring it from native.kind.
+        "replayed": replayed,
         "pane": facts,
         "guidance_mode": receipt["guidance_mode"],
         "elements": result.get("elements", {}),
