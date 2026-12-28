@@ -976,4 +976,12 @@ for wait_mutant in composer-probe-skipped receipt-not-published failed-final-ok;
       bash "$SCRIPT_DIR/test-pi-ctl-wait.sh"
 done
 
+# CTL-239 (S3): the pane-died exit hook and harness-exited predicate in lib.sh, judged through
+# the real-tmux scratch-socket witness with the mutated lib beside ctl-pane.sh.
+for pane_exit_mutant in pane-exit-hook-respawn-dropped pane-exit-hook-marker-dropped pane-exit-harness-exited-marker-ignored; do
+  expect_killed "pane-exit-shell-$pane_exit_mutant" \
+    env CTL_PANE_SCRIPT="$ROOT/mutants/scripts/controller/pane-exit-shell-$pane_exit_mutant/ctl-pane.sh" \
+      bash "$SCRIPT_DIR/test-pane-exit-shell.sh"
+done
+
 mutation_runner_finish || exit $?
