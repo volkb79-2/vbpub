@@ -244,6 +244,74 @@ from pathlib import Path
 # refuses the hook instead of silently choosing a number.
 _AGCTL_SRC = Path(__file__).resolve().parents[3] / "agctl/src"
 _SNAPSHOT_CACHE: dict[str, object] = {}
+_MODULES_CACHE: dict[str, object] = {}
+
+
+def _agctl_modules():
+    """(context_policy, orientation) of the agctl package, or (None, None).
+
+    The thin adapter feed is GUARDED: a deployed `bin/hooks/ctx-hooks.py` has no
+    `agctl/src` beside it (the host's installed wheel may be absent too), so an
+    ImportError must leave the legacy wording below intact and never stop the hook
+    loading (`--help`, a staged mutant, the deployed tree)."""
+    cached = _MODULES_CACHE.get("mods")
+    if cached is None:
+        try:
+            source = Path(os.environ["AGCTL_SRC"]) if os.environ.get("AGCTL_SRC") else _AGCTL_SRC
+            if (source / "agctl/controller/orientation.py").is_file() and str(source) not in sys.path:
+                sys.path.insert(0, str(source))
+            from agctl.controller import context_policy, orientation
+            cached = (context_policy, orientation)
+        except Exception:  # noqa: BLE001 - absence of agctl is the legacy fallback
+            cached = (None, None)
+        _MODULES_CACHE["mods"] = cached
+    return cached
+
+
+def _policy_engine(limits: tuple[int, int, int, int]):
+    """A PolicyEngine whose controller block is `limits` (the CTX_* overrides
+    `controller_limits()` already applied), or None when agctl is not importable."""
+    context_policy, _orientation = _agctl_modules()
+    if context_policy is None:
+        return None
+    try:
+        policy = context_policy.legacy_policy(_controller_snapshot())
+        inform, urge, force, grace = limits
+        policy = {
+            **policy,
+            "controller": {
+                **policy["controller"],
+                "inform_tokens": inform,
+                "urge_tokens": urge,
+                "force_tokens": force,
+                "force_grace_calls": grace,
+            },
+        }
+        return context_policy.PolicyEngine(policy)
+    except Exception:  # noqa: BLE001 - a broken feed falls back to the legacy grammar
+        return None
+
+
+def controller_policy_decision(fill: int, limits: tuple[int, int, int, int]):
+    """The shared engine's decision for a controller observation at `fill` under
+    `limits`, or None when agctl is not importable (the deployed tree, a mutant
+    tree). The engine is stateless here: the caller keeps the on-disk grace count."""
+    engine = _policy_engine(limits)
+    if engine is None:
+        return None
+    try:
+        return engine.decision(
+            "claude-hook",
+            {
+                "session_id": "ctx-hooks",
+                "seq": 0,
+                "kind": "request_usage",
+                "fill": fill,
+                "ladder": "controller",
+            },
+        )
+    except Exception:  # noqa: BLE001 - an invalid feed keeps the legacy comparison
+        return None
 
 # context-policy.json's flattened names -> the schema keys of controller.toml.
 _CONTROLLER_TOML = {
@@ -1231,12 +1299,22 @@ def merges_since(repo: Path | None, minutes: int) -> list[str]:
 
 def growth_marker(fill: int, stored: dict, calls: int, target: int, label: str) -> str:
     """The free context marker: size, growth since the last marker and the
-    extrapolated number of tool calls left to `target` (named `label`)."""
-    k = fill // 1000
+    extrapolated number of tool calls left to `target` (named `label`).
+
+    Delegates to `agctl.controller.orientation.growth_note` (the one builder for
+    this wording) when agctl is importable, keeping the legacy wording below as
+    the deployed/mutant fallback."""
     try:
         prev = int(stored.get("at") or 0)
     except Exception:
         prev = 0
+    _context_policy, orientation = _agctl_modules()
+    if orientation is not None:
+        try:
+            return orientation.growth_note(fill, prev or None, calls, target, label)
+        except Exception:  # noqa: BLE001 - malformed legacy args keep the legacy wording
+            pass
+    k = fill // 1000
     if not prev:
         return f"[ctx {k}k]"
     per_call = (fill - prev) / calls if calls else 0
@@ -1274,6 +1352,9 @@ def controller_wording(
             f"stop for compaction at a good compaction point. {WEIGH}"
         )
     if fill < force:
+        # Slice 3 is advisory/mirrored only: the shared engine's decision is
+        # available through controller_policy_decision() for parity tests, while
+        # the live comparison below stays the one that picks the wording.
         urgent = fill >= urge
         return (
             f"{marker} [controller] Past {(urge if urgent else inform) // 1000}k"
