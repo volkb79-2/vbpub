@@ -40,6 +40,7 @@ case ${1-} in
     case $fmt in
       '#{session_name}') [[ ${CW_SESSION_RC:-0} == 0 ]] && printf 'vscode-1\n' && exit 0 ; exit 1 ;;
       '#{pane_dead}') [[ ${CW_DEAD:-0} == 1 ]] && printf '1\n' || printf '0\n' ; exit 0 ;;
+      '#{@vbpub_harness_exited}') printf '%s\n' "${CW_MARKER:-}" ; exit 0 ;;
       $'#{pane_id}\t#{pane_dead}\t#{pane_current_command}') printf '%%7\t%s\t%s\n' "${CW_DEAD:-0}" "${CW_PANE_CMD:-bash}" ; exit 0 ;;
       *) printf '%s\n' "${CW_PANE:-%7}"; exit 0 ;;
     esac ;;
@@ -137,7 +138,7 @@ run() { # rest = verb argv; CW_ACCOUNT overrides the default label for one call
     CW_SESSION_RC="${CW_SESSION_RC:-0}" CW_DEAD="${CW_DEAD:-0}" CW_READY="${CW_READY:-1}" \
     CW_NOT_LOGGED_IN="${CW_NOT_LOGGED_IN:-0}" CW_BUSY="${CW_BUSY:-0}" \
     CW_BOX_TEXT="${CW_BOX_TEXT:-0}" CW_DELAY_TICKS="${CW_DELAY_TICKS:-0}" \
-    CW_ASCII_SPACE="${CW_ASCII_SPACE:-0}" CW_PASTE_FAIL="${CW_PASTE_FAIL:-0}" \
+    CW_ASCII_SPACE="${CW_ASCII_SPACE:-0}" CW_PASTE_FAIL="${CW_PASTE_FAIL:-0}" CW_MARKER="${CW_MARKER:-}" \
     CTL_EXTRACT_BIN="$BIN/fake-extract" \
     "${role_env[@]}" \
     bash "$CW_SCRIPT" --cwd "$ROOT/cwd" --new-window \
@@ -358,4 +359,36 @@ contains paste-buffer "${pa[@]}"
 contains load-buffer "${pa[@]}"
 grep -aq "$POS_SEED" "$CW_ARGV" || fail 'the paste buffer did not name the prose artifact'
 
-echo "PASS claude-window: detached window + remain-on-exit, resume vs new, account route, role forwarded, name-derived role, death reported, busy/placeholder/no-box/logged-out timeout reasons, delayed box ready, NBSP and ASCII-space prompt rows"
+# 16. CTL-239: when the harness exits the pane RETURNS TO A LIVE SHELL through a pane-scoped
+#     one-shot pane-died hook registered before the harness is spawned, and the durable
+#     @vbpub_harness_exited=1 marker is what waiters read (pane_dead=1 is transient).
+CW_TOPIC="" CW_DEAD=0 CW_READY=1 CW_NOT_LOGGED_IN=0 CW_BUSY=0 CW_BOX_TEXT=0 CW_DELAY_TICKS=0 CW_TIMEOUT=2 \
+  out=$(run --name hookreg 2>"$ROOT/err20"); rc=$?
+[[ $rc -eq 0 ]] || fail "hook-registration launch exited $rc: $(cat "$ROOT/err20")"
+mapfile -d '' -t opt < "$CW_SETOPT"
+hook_at=''
+for ((i = 0; i < ${#opt[@]}; i++)); do
+  if [[ ${opt[i]} == set-hook ]]; then hook_at=$i; break; fi
+done
+[[ -n $hook_at ]] || fail 'claude-window did not register a set-hook (CTL-239 pane-died exit hook)'
+hook_argv="${opt[*]:$hook_at:7}"
+[[ $hook_argv == *'pane-died'* ]] || fail "the registered hook is not pane-died: $hook_argv"
+for want in '-p' '%7' '@vbpub_harness_exited 1' 'remain-on-exit off' 'respawn-pane' 'bash -l'; do
+  [[ $hook_argv == *"$want"* ]] || fail "set-hook argv lacks '$want': $hook_argv"
+done
+# The hook is registered AFTER remain-on-exit is set on the pane (both are recorded in order in
+# CW_SETOPT; the option is a window option, so it precedes the pane-scoped hook).
+roe_at=''
+for ((i = 0; i < ${#opt[@]}; i++)); do
+  [[ ${opt[i]} == remain-on-exit ]] && { roe_at=$i; break; }
+done
+[[ -n $roe_at && $roe_at -lt $hook_at ]] \
+  || fail "remain-on-exit (at ${roe_at:-none}) must be recorded before set-hook (at ${hook_at:-none})"
+# A pane whose harness exited (marker=1) while pane_dead is already back to 0 (respawned shell)
+# must still be reported as a DEATH (exit 3), not waited out as a slow start.
+CW_TOPIC="" CW_DEAD=0 CW_MARKER=1 CW_READY=1 CW_NOT_LOGGED_IN=0 CW_BUSY=0 CW_BOX_TEXT=0 CW_DELAY_TICKS=0 CW_TIMEOUT=2 \
+  out=$(run --name returned 2>"$ROOT/err21"); rc=$?
+[[ $rc -eq 3 ]] || fail "a pane with @vbpub_harness_exited=1 was not exit 3 (got $rc): $(cat "$ROOT/err21")"
+grep -Fq 'exited before showing its prompt box' "$ROOT/err21" || fail 'a returned shell (marker=1) was not reported as a harness exit'
+
+echo "PASS claude-window: detached window + remain-on-exit, resume vs new, account route, role forwarded, name-derived role, death reported, busy/placeholder/no-box/logged-out timeout reasons, delayed box ready, NBSP and ASCII-space prompt rows; CTL-239 pane-died exit hook registered and marker=1 reported as a death"

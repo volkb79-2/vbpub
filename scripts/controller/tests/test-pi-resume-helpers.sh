@@ -26,6 +26,7 @@ if [[ $1 == -S ]]; then echo "socket $2" >>"$s/socket.log"; shift 2; fi
 case $1 in
   display) printf '%s\n' "$4" ;;   # display -p -t <target> '#{pane_id}': the targets here are pane ids already
   has-session) echo "has-session $3" >>"$s/calls.log"; [[ ! -e $s/nosession ]]; exit $? ;;
+  display-message) [[ -e $s/markerexit ]] && printf '1\n' || printf '\n' ;;   # #{@vbpub_harness_exited} (CTL-239)
   capture-pane)
     phase=$(<"$s/phase"); k=$(( $(cat "$s/idx.$phase" 2>/dev/null || echo 0) + 1 )); echo "$k" >"$s/idx.$phase"
     f=$(printf '%s/frames/%s.%03d' "$s" "$phase" "$k")
@@ -77,7 +78,7 @@ frame() { # <phase> <n> <kind>: I idle 7.1%, L idle 1.9% (post-compaction), Z id
 
 reset() { # $1 = the phase the stub switches to on the FIRST Enter (compact|new)
   rm -rf "$ROOT/frames" "$ROOT/calls.log" "$ROOT/phase" "$ROOT/idx."* "$ROOT/nsent" "$ROOT/raw."* "$ROOT/out" \
-    "$ROOT/log" "$ROOT/guid" "$ROOT/prompt" "$ROOT/nosession" "$ROOT/sendfail"
+    "$ROOT/log" "$ROOT/guid" "$ROOT/prompt" "$ROOT/nosession" "$ROOT/sendfail" "$ROOT/markerexit"
   mkdir -p "$ROOT/frames"
   echo start >"$ROOT/phase"
   printf 'keep the handover' >"$ROOT/guid"    # reset() removes them too: a case must always start with them
@@ -184,6 +185,13 @@ contains "$ROOT/log" 'confirmed by idle-after-compaction only' 'unknown-pre: WAR
 reset compact
 touch "$ROOT/nosession"
 expect "$(run pi-compact-resume.sh %9 "$ROOT/guid" "$ROOT/prompt" "$ROOT/log")" 2 no-pane
+
+# CTL-239: a pane whose harness exited respawns a live shell; @vbpub_harness_exited=1 is the
+# durable exit evidence and check_pane must refuse at once (no 30-min wait on a bash prompt).
+reset compact
+touch "$ROOT/markerexit"
+expect "$(run pi-compact-resume.sh %9 "$ROOT/guid" "$ROOT/prompt" "$ROOT/log")" 2 returned-shell-pane
+contains "$ROOT/log" 'harness has exited' 'returned-shell pane logged'
 
 # the per-pane lock is held: exit 7, nothing sent
 reset compact
