@@ -12,7 +12,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import extensionNote from "../pi-ctx-note-extension.js";
 import { createContextSignals, loadPolicy } from "../pi-ctx-extension.js";
-import { PolicyEngine, canonicalFromClaudeHook, canonicalFromPiExtension, growthNote, legacyPolicy, spawnedAdvice, WEIGH, FORWARD_HANDOFF_PATH } from "../context-policy.mjs";
+// A mutation seam (MUTATION_RUNNER): the real module unless a staged mutant names itself.
+const { PolicyEngine, canonicalFromClaudeHook, canonicalFromPiExtension, growthNote, legacyPolicy, spawnedAdvice, WEIGH, FORWARD_HANDOFF_PATH } =
+	await import(process.env.CONTEXT_POLICY_MODULE ? new URL(`file://${process.env.CONTEXT_POLICY_MODULE}`).href : "../context-policy.mjs");
 
 const HERE = dirname(new URL(import.meta.url).pathname);
 const CONTROLLER_DIR = join(HERE, "..");
@@ -76,6 +78,20 @@ function mirrorDecisions(fills, limits) {
 		assert.equal(decision.action, mirror[i].action, `action at ${fills[i]}`);
 		assert.equal(decision.source.policy, "legacy");
 	});
+}
+
+// 1b. The mirror's controller grace band: 15 calls pass, the 16th is denied, a handover call
+// costs no grace, and a compaction resets the band (the same ladder the hook keeps on disk).
+{
+	const limits = [200000, 250000, 300000, 15];
+	const engine = new PolicyEngine({ policy: { ...legacyPolicy(), controller: { ...legacyPolicy().controller, ...{ inform_tokens: limits[0], urge_tokens: limits[1], force_tokens: limits[2], force_grace_calls: limits[3] } } } });
+	const step = (seq, kind, values = {}) => engine.decision("pi-extension", { sessionId: "g", seq, type: kind, tokens: 300000, ladder: "controller", ...values });
+	step(0, "startup", { role: "controller", model: "m" });
+	for (let i = 1; i <= 15; i += 1) assert.equal(step(i, "tool_call").action, "allow", `grace call ${i}`);
+	assert.equal(step(16, "tool_call").action, "deny", "the 16th call past the force line is denied");
+	assert.equal(step(17, "tool_call", { yield_call: undefined, handover: true }).action, "allow", "a handover call is allowed and not counted");
+	assert.equal(step(18, "compaction").urgency, "reset");
+	assert.equal(step(19, "tool_call").action, "allow", "the band resets after a compaction");
 }
 
 // 2. The REAL Pi note extension matches the mirror at every boundary, and never invents a note.

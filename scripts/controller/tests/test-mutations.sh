@@ -960,4 +960,9 @@ for wait_mutant in composer-probe-skipped receipt-not-published failed-final-ok;
       bash "$SCRIPT_DIR/test-pi-ctl-wait.sh"
 done
 
+# Step 6 slice 3b: the Node mirror of the shared context policy (scripts/controller/context-policy.mjs).
+expect_killed context-policy-grace-one-short \
+  env CONTEXT_POLICY_MODULE="$ROOT/mutants/scripts/controller/context-policy-grace-one-short.mjs" \
+    node --test --test-timeout=60000 --test-reporter=tap "$SCRIPT_DIR/test-context-adapter-parity.mjs"
+
 mutation_runner_finish || exit $?

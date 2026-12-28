@@ -331,6 +331,11 @@ def pi_ctl_mutant(name: str, before: str, after: str) -> Path:
     variant.mkdir(parents=True)
     target.write_text(original.replace(before, after, 1), encoding="utf-8")
     target.chmod(0o644)
+    # core.mjs imports ../context-policy.mjs and ../controller-config-projection.mjs: a staged
+    # variant several directories deep must carry both beside it or it fails to LOAD (a kill that
+    # proves nothing) rather than failing on the mutation.
+    for _sibling in ("context-policy.mjs", "controller-config-projection.mjs"):
+        shutil.copy2(repo / "scripts/controller" / _sibling, variant / _sibling)
     return target
 
 
