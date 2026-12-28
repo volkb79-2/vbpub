@@ -236,7 +236,7 @@ pi honours `/compact <text>`: the text becomes `customInstructions` on the summa
 
 A pi controller's `agent_end` compaction consumes ONLY a prepared publication receipt: `ctl compact --self --no-resume --session-id <sid> --operation-id <op>` writes `<write_base>/compact-prepared/<sid>.json` (schema `agctl-compact-prepared/1`: `session_id`, `operation_id`, `role`, `prepared_at`, `handover_number`, `handover_path`, `state_path`, `prompt_path`; echoed as `prepared_receipt` in the verb receipt) only after the HANDOVER block and STATE section landed. `pi-ctl/core.mjs` accepts it only when bound to `CTL_SESSION_ID`, with a non-empty `operation_id`, a positive `handover_number`, and a handover file still holding `## RESUME HERE #N`; without it the normal path refuses to compact on fill alone and injects `[Self-compaction withheld]` naming the exact `ctl compact --self --no-resume ...` call. `PI_CTL_EMERGENCY_COMPACT=1` is the explicit emergency outcome (no receipt; `[Resume after EMERGENCY compaction]`). Success is confirmed only by a measured post-reset fill `< compactAt` (else `[Compaction INEFFECTIVE]`, backoff; the receipt stays for a retry); `compactAt`/`forceAt`/the note share ONE derivation (`PI_CTL_COMPACT_AT` else `force_tokens`). The `ctl-start.py commit --operation-id` flag is an optional echo passed to the register writer.
 
-`ctl-keepalive.sh [--once]` is the prompt-cache keep-alive watcher: one detached process (`setsid nohup`, singleton lock, log `~/controller/logs/keepalive.log`) that types a short ping into the idle, empty prompt box of named controller panes, at most `KEEPALIVE_MAX` (3) in a row. Its eligible age comes from the newest assistant record's `requestedModel` and the measured `controller.keepalive.observed` policy in `context-policy.json`; a real record carries no `provider`, so a model arms only when exactly one provider claims it (an explicit provider is looked up exactly, and two claimants are refused). `promptCacheRequested` is a requested lower bound, not a lifetime. Unknown or ambiguous routes log `ttl unknown; keepalive not armed for this route` and send nothing. It takes the same per-pane lock as the two resume helpers. See the [cache-age design](docs/DESIGN-GUIDE.md#keepalive-age-uses-the-observed-route-policy) and [watcher specification](../../docs/design/agctl/CONTEXT-ECONOMY.md#2-keep-alive-watcher-d-specification-for-p-plat-22b).
+`ctl-keepalive.sh [--once]` is the prompt-cache keep-alive watcher: one detached process (`setsid nohup`, singleton lock, log `~/controller/logs/keepalive.log`) that types a short ping into the idle, empty prompt box of named controller panes, at most `KEEPALIVE_MAX` (3) in a row. Its eligible age comes from the newest assistant record's `requestedModel` and the measured `context.keepalive.observed` policy in the typed controller configuration (`controller.defaults.toml` < host `controller.toml` < caller env; the JSON file it used to live in is RETIRED, Step 7C C1); a real record carries no `provider`, so a model arms only when exactly one provider claims it (an explicit provider is looked up exactly, and two claimants are refused). `promptCacheRequested` is a requested lower bound, not a lifetime. Unknown or ambiguous routes log `ttl unknown; keepalive not armed for this route` and send nothing. It takes the same per-pane lock as the two resume helpers. See the [cache-age design](docs/DESIGN-GUIDE.md#keepalive-age-uses-the-observed-route-policy) and [watcher specification](../../docs/design/agctl/CONTEXT-ECONOMY.md#2-keep-alive-watcher-d-specification-for-p-plat-22b).
 
 ## Controller loop
 
@@ -308,13 +308,16 @@ Use this order for each implementation task.
    run. The block tells the agent to yield at a subtask boundary once the
    harness's own `[context]` note reaches `E021_SOFT`, at the latest at
    `E021_HARD`, and how to write the priming brief a successor reads. Neither
-   threshold is a literal in the wrapper: both default to `soft_tokens` and
-   `hard_tokens` in `context-policy.json`, the file the context extension reads,
-   and an `E021_SOFT`/`E021_HARD` exported for the launch wins over it.
+   threshold is a literal in the wrapper: both default to the typed
+   `context.worker.soft_tokens` and `context.worker.hard_tokens`
+   (`controller.defaults.toml` < host `controller.toml` < caller env; the JSON
+   file that used to hold them is RETIRED, Step 7C C1), the same snapshot the
+   context extension reads through the projection, and an
+   `E021_SOFT`/`E021_HARD` exported for the launch wins over it.
    It never hands the agent a gauge file to read: `gauge=` in the YIELD line is
    the last figure such a note gave it. Every value must be a positive integer
-   of at most 9 digits and soft must not exceed hard; a bad value, a policy file
-   that is missing, unparsable or states an unusable threshold, or a missing
+   of at most 9 digits and soft must not exceed hard; a bad value, an unusable
+   or missing typed configuration, or a missing
    block file, refuses the launch with exit 2
    before the run name is claimed. The block is not appended when the caller's
    prompt already renders this run's own block. The rule paragraph and the block
@@ -359,11 +362,12 @@ Use this order for each implementation task.
    and `wc -c` run, and a run that keeps calling blocked tools is ended
    (`CONTEXT-BLOCKED`). Once the yield instruction is out, threshold compaction
    is cancelled; overflow recovery never is. Thresholds, the
-   grace and every note text live in `context-policy.json`; `E021_SOFT` and
-   `E021_HARD` override the two thresholds. For a model with a small window both
+   grace and every note text live in the typed controller configuration
+   (`context.worker.*` / `context.texts.*` in `controller.defaults.toml`;
+   `E021_SOFT` and `E021_HARD` override the two thresholds). For a model with a small window both
    limits move below its end, never under half of it. The wrapper does not start the successor: the
    controller does, on the `YIELD` line. Review runs load no extension and get
-   no note. A missing extension or policy file refuses the launch (exit 2); the
+   no note. A missing extension or an unusable typed configuration refuses the launch (exit 2); the
    shell allow list is a work-loss guard, not a security boundary.
 
    Use `CODEX_ROUTE=deepseek` to select an Open Design account automatically,
@@ -1509,8 +1513,8 @@ messages are untrusted and never auto-replied to; send and receive limits defaul
 per peer per hour; inbox bodies default to 16 KiB and sends to 64 KiB; wake-ups
 are 10 seconds to 24 hours with 32 pending. Monitors use the private-PID-namespace
 wrapper, wait for its readiness marker, and end within one hour. Compaction
-starts only from `agent_end` at the controller force line (`force_tokens`, 300k
-in `context-policy.json`; DEC-015, native pi auto-compaction disabled —
+starts only from `agent_end` at the controller force line (`context.controller.force_tokens`,
+`300000` in `controller.defaults.toml`; DEC-015, native pi auto-compaction disabled —
 `PI_CTL_COMPACT_AT` overrides per run) and tells the session
 to run `scripts/controller/resume-read.sh <role>` afterward. At the same force line
 pi-ctl's `tool_call` guard lets `force_grace_calls` tool calls pass, then blocks every
@@ -1994,7 +1998,7 @@ settings file is operator-owned and may still match only `compact`.
 Configuration is flags or environment (`CTX_STATE_DIR`,
 `CTX_EXTRACT_CMD`,
 `CTX_READBACK_BUDGET_TOKENS` and `CTX_READBACK_TAIL_PROSE_TOKENS` (defaults
-30000/10000, from `context-policy.json`), `CTX_READBACK_GOAL_FILE`, `CTX_READBACK_GOAL_PROMPT`,
+30000/10000, from the typed `readback.budget_tokens`/`readback.tail_prose_tokens`), `CTX_READBACK_GOAL_FILE`, `CTX_READBACK_GOAL_PROMPT`,
 `CTX_READBACK_REDACT_PATTERNS`, `CTX_SESSION_KIND`, `CTX_HOOK_ROLE`,
 `CTX_REPO_ROOT`, `CTX_HANDOFF_FILE`, `CTX_READBACK_TIMEOUT`, `CTX_HOOK_LOG`); the
 state directory defaults to the nearest `.controller-state` at or above the hook

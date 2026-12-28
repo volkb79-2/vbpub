@@ -941,8 +941,10 @@ from which the note tells it to stop, not a target to reach.
 **Pi implementers are the exception: the wrapper states their yield rule.** A
 `deepseek-pi` implementer launched through `scripts/controller/pi-impl.sh` follows the
 E-021 yield block that wrapper appends to every implementer prompt (the shipped
-thresholds are in `scripts/controller/context-policy.json` — `soft_tokens` 220000 and
-`hard_tokens` 252000, overridden per launch with `E021_SOFT`/`E021_HARD`; a launcher's
+thresholds are the typed `context.worker.soft_tokens` 220000 and
+`context.worker.hard_tokens` 252000 in `agctl/src/agctl/controller.defaults.toml`,
+overridden per launch with `E021_SOFT`/`E021_HARD`; the `context-policy.json` that used to hold
+them is RETIRED, Step 7C C1; a launcher's
 own rendering wins, so read the block it appended rather than these numbers), not the
 200k sentence above: it yields at
 a subtask boundary from the soft threshold, and writes the priming brief the block
@@ -1257,9 +1259,9 @@ at most one hour each, cap lines at 2 KiB, and batch/rate-limit output. Monitor 
 are not persisted; a restart reports which ones ended and asks the controller to re-arm
 needed watchers. Stop affects only a child process started by that extension.
 
-Self-compaction starts only from `agent_end` at the controller force line (`force_tokens`,
-300,000 in `context-policy.json`; DEC-015; `PI_CTL_COMPACT_AT` overrides per run), not
-at `compact_at_tokens` (150k), which is the keepalive watcher's idle-compact gate
+Self-compaction starts only from `agent_end` at the controller force line (`context.controller.force_tokens`,
+300,000 in `controller.defaults.toml`; DEC-015; `PI_CTL_COMPACT_AT` overrides per run), not
+at `context.controller.compact_at_tokens` (150k), which is the keepalive watcher's idle-compact gate
 (`ctl-keepalive.sh`). At the same force line pi-ctl's `tool_call` guard lets
 `force_grace_calls` (15) tool calls pass, then blocks every call except the handover path
 (one bare `ctl compact ...` of this checkout, a read under the state dir or a

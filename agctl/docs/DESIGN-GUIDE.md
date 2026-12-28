@@ -236,8 +236,8 @@ Rejected alternatives:
   and a fixed poll re-reports the same FAIL every minute: noise, not signal.
 - **A `watch` verb the controller runs** is polling again, and a busy controller forgets — it
   fails exactly when it matters.
-- **Per-event delivery** taxes every turn for one fact. The bucket (`estate_batch_seconds`, a
-  `controller`-block integer in `scripts/controller/context-policy.json`, overridable per caller
+- **Per-event delivery** taxes every turn for one fact. The bucket (`context.controller.estate_batch_seconds`
+  in `agctl/src/agctl/controller.defaults.toml`, overridable per caller
   with `CTX_ESTATE_BATCH_SECONDS`) is what makes a gate finishing, a branch merging and a lease
   freeing in the same minute ONE digest.
 - **A second format** for the digest: it is the SAME `render_header` text plus its section, so

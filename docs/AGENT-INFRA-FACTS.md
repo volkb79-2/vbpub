@@ -12,8 +12,8 @@ Three separate numbers, and confusing them wastes a session:
 | what | where it is set | what it does |
 |---|---|---|
 | `autoCompactWindow` | `~/.claude/settings.json` (per-model and top-level) and `~/.config/claude-od/settings.json` (top-level) | the size at which the harness **auto-compacts**; a top-level value in the file passed with `--settings` (`claude-od`) outranks the per-model value |
-| the pressure ladder | `scripts/controller/hooks/ctx-hooks.py` named values: `CTX_INFORM_AT` 200k, `CTX_URGE_AT` 250k, `CTX_FORCE_AT` 300k, `CTX_FORCE_GRACE` 15 (from `scripts/controller/context-policy.json`) | the **notes and the forced-yield deny** you receive; the Stop hook's `decision:block` at >= 300k is the mechanical backstop at the end of a turn (auto-compact is disabled) |
-| the pi yield block | `scripts/controller/context-policy.json`: soft 120 000, hard 250 000 | when a pi implementer yields |
+| the pressure ladder | `scripts/controller/hooks/ctx-hooks.py` named values: `CTX_INFORM_AT` 200k, `CTX_URGE_AT` 250k, `CTX_FORCE_AT` 300k, `CTX_FORCE_GRACE` 15 (typed `context.controller.*` in `agctl/src/agctl/controller.defaults.toml`: `inform_tokens`/`urge_tokens`/`force_tokens`/`force_grace_calls`) | the **notes and the forced-yield deny** you receive; the Stop hook's `decision:block` at >= 300k is the mechanical backstop at the end of a turn (auto-compact is disabled) |
+| the pi yield block | typed `context.worker.*` in `agctl/src/agctl/controller.defaults.toml`: `soft_tokens` 220000, `hard_tokens` 252000 | when a pi implementer yields |
 
 **The ladder does not read `autoCompactWindow`** (operator 2026-11-24: no ceiling, no
 window value enters the thresholds). Raising the window therefore does **not** move the
@@ -428,8 +428,10 @@ worktree under a new run name (`<chain>-y<k>`), from the successor block + the o
 brief + the checked priming brief. See `scripts/controller/BRIEF-TEMPLATE.md` §9e for the
 exact composition and the `check-prime` gate.
 
-Thresholds come from `scripts/controller/context-policy.json` (soft 120 000, hard
-250 000) and reach the agent as `[context] … of 328k used` notes appended to tool results.
+Thresholds come from the typed `context.worker.soft_tokens`/`context.worker.hard_tokens`
+(shipped `220000`/`252000` in `agctl/src/agctl/controller.defaults.toml`; the
+`context-policy.json` that used to hold them is RETIRED, Step 7C C1) and reach the agent
+as `[context] … of 328k used` notes appended to tool results.
 
 ## 4. Brief hygiene (why runs stall or thrash)
 
