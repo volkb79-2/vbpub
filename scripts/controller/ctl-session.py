@@ -75,6 +75,28 @@ def shared_module():
     return module
 
 
+def persistence_module():
+    """`agctl.controller.persistence` loaded by PATH (AGC-84): the ONE shared implementation of the
+    marker, role-name normalisation and RESERVED set. Stdlib only; does not import the agctl
+    package's `__init__` (which imports handles/lifecycle and their dependencies)."""
+    name = "agctl.controller.persistence"
+    registered = sys.modules.get(name)
+    if registered is not None:
+        return registered
+    path = SCRIPT_DIR.parents[1] / "agctl/src/agctl/controller/persistence.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise Refusal(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return module
+
+
 def state_root(raw: str | None, base: Path) -> Path:
     if raw is not None:
         if not raw.strip():
@@ -107,13 +129,11 @@ def plan_path(root: Path, role: str) -> Path:
 
 
 def recorded_role(root: Path, session: str) -> str:
+    """The `<sessions>/<id>/topic` marker, via the shared `persistence.read_topic_marker` (same
+    plain-name predicate and the same absent/unreadable -> '' rule)."""
     if not session or not ROLE_NAME_RE.fullmatch(session):
         return ""
-    try:
-        value = (root / "sessions" / session / "topic").read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
-        return ""
-    return value if value and ROLE_NAME_RE.fullmatch(value) else ""
+    return persistence_module().read_topic_marker(root / "sessions" / session)
 
 
 def project_roles(root: Path) -> list[str]:
@@ -141,11 +161,15 @@ def project_roles(root: Path) -> list[str]:
 
 
 def normalise(name: str, source: str) -> str:
-    """The role a carrier NAMES, or "" -- the same mapping `ctx-hooks.resolve_plan_role` applies."""
+    """The role a carrier NAMES, or "" -- the same mapping `ctx-hooks.resolve_plan_role` applies.
+    Main-name mapping and the `vbpub-` PI alias are the shared persistence implementation."""
     name = (name or "").strip()
     if not name:
         return ""
     if name in MAIN_NAMES:
+        return "main"
+    persistence = persistence_module()
+    if persistence.main_name(name) != name:
         return "main"
     if source == "PI_CTL_NAME env" and name.startswith("vbpub-"):
         name = name[len("vbpub-"):]
@@ -190,26 +214,7 @@ def handoff_base_for(root: Path, role: str, base: Path) -> Path:
     are the reader's own rather than this simplified mirror of just the index-row half. Kept for callers
     that import it by name; anything new should call `shared_module().handoff_base(root, role, honour_exports=True)`.
     """
-    explicit = (os.environ.get("RESUME_HANDOFF_DIR") or "").strip()
-    if explicit:
-        candidate = Path(explicit).expanduser().absolute()
-        if (candidate / "HANDOFF.md").is_file():
-            return candidate
-    try:
-        rows = (root / "sessions" / "index.tsv").read_text(encoding="utf-8").splitlines()
-    except OSError:
-        rows = []
-    for line in rows:
-        reg_role, sep, directory = line.partition("\t")
-        if not sep or reg_role.strip() != role or not directory.strip():
-            continue
-        candidate = Path(directory.strip())
-        if not candidate.is_absolute():
-            candidate = root / "sessions" / directory.strip()
-        if (candidate / "HANDOFF.md").is_file():
-            return candidate
-    # the reader's unconditioned last resort is the role's own directory (resume-read.sh:233)
-    return root / role
+    return persistence_module().handoff_base(root, role, honour_exports=True)[0]
 
 
 def geometry(root: Path, role: str, session: str) -> dict[str, object]:
@@ -308,7 +313,7 @@ def validate(root: Path, role: str, session: str, replace: bool) -> None:
     """EVERY refusal, before ANY write. A half-created role dir is worse than a refused one."""
     if not ROLE_NAME_RE.fullmatch(role):
         raise Refusal(f"role {role!r} is not a plain role name")
-    if role in RESERVED or role.startswith("PROGRAM-"):
+    if role in persistence_module().RESERVED or role.startswith("PROGRAM-"):
         raise Refusal(
             f"{role!r} is an ESTATE directory under the state root, not a controller role; "
             "writing a role there would create one the candidate list refuses to show"
@@ -356,9 +361,7 @@ def apply_role(root: Path, role: str, session: str, owns: list[str]) -> list[str
     if session:
         record = root / "sessions" / session / "topic"
         record.parent.mkdir(parents=True, exist_ok=True)
-        temporary = record.with_name(f".topic.{os.getpid()}")
-        temporary.write_text(role + "\n", encoding="utf-8")
-        temporary.replace(record)
+        persistence_module().write_topic_marker(root / "sessions" / session, role, create=True)
         done.append(f"role recorded: {record} -> {role}")
         # CTL-227: the session owns the role's files only when `sessions/index.tsv` REGISTERS it
         # (ownership by registration, CTL-206). Without the row a fresh `--apply` left the session

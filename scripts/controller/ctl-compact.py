@@ -202,6 +202,8 @@ registered_rows = _persist.registered_rows
 handover_block_at = _persist.handover_block_at
 newest_handoff_block = _persist.newest_handoff_block
 already_applied_message = _persist.already_applied_message
+enumerated_numbers = _persist.enumerated_numbers
+contiguity_gaps = _persist.contiguity_gaps
 
 
 def tmux_socket_argv() -> list[str]:

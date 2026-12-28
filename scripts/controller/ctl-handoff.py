@@ -77,35 +77,10 @@ RESUME_BLOCK_RE = ctl_compact.RESUME_BLOCK_RE
 write_atomic = ctl_compact.write_atomic
 
 
-def enumerated_numbers(text: str) -> list[int]:
-    """Every `## RESUME HERE #N` number in the file, in FILE order — the enumeration, not a count."""
-    return [int(match.group(1)) for match in RESUME_BLOCK_RE.finditer(text)]
-
-
-def contiguity_gaps(numbers: list[int]) -> dict[str, object]:
-    """What the enumerated numbers say about a file whose blocks should run 1..N with no hole.
-
-    A COUNT CANNOT SEE THIS: `#58 #56 #55` is three headings and a hole. `duplicates` names a number
-    held twice (a successor cannot tell which is current); `missing` names every absent number below
-    the highest. Both are refusals for `--check`, because a controller about to prepend #N over a holed
-    file would be numbering onto a broken sequence.
-    """
-    seen: dict[int, int] = {}
-    for number in numbers:
-        seen[number] = seen.get(number, 0) + 1
-    highest = max(seen) if seen else 0
-    # A HOLE IS ONLY A HOLE *BETWEEN* BLOCKS THE FILE STILL HOLDS. Handoffs are ROTATED -- old blocks
-    # are archived to `.controller-state/archive/<role>-<date>/` (ctl-hygiene's H1 reports exactly
-    # that), so a live file legitimately starts at #19 with nothing below it. Counting 1..highest
-    # called that damage and refused a perfectly healthy handoff (measured on this role's own
-    # HANDOFF: missing [1..18, 28, 41, 42, 44, 46, 62] -- of which only 28/41/42/44/46/62 are actual
-    # gaps; 1-18 were archived years of history). The window is therefore the LOWEST present number
-    # to the highest, which is what "a successor reading downward can follow" actually means.
-    lowest = min(seen) if seen else 1
-    missing = [n for n in range(lowest, highest + 1) if n not in seen]
-    duplicates = sorted(n for n, count in seen.items() if count > 1)
-    return {"highest": highest, "lowest": lowest, "missing": missing, "duplicates": duplicates,
-            "numbers": numbers}
+# AGC-84: the enumeration and its gap report are the shared persistence module's (reached through
+# the ctl-compact authority already loaded above, which aliases them to `agctl.controller.persistence`).
+enumerated_numbers = ctl_compact.enumerated_numbers
+contiguity_gaps = ctl_compact.contiguity_gaps
 
 
 def build_parser() -> argparse.ArgumentParser:
