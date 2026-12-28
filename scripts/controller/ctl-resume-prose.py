@@ -31,12 +31,51 @@ prose block would read as "the last session had nothing to say".
 from __future__ import annotations
 
 import argparse
+import json
 import os
-import re
 import shutil
 import subprocess
 import sys
+import types
 from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+
+
+def _load_transcripts():
+    """`agctl.controller.transcripts` loaded by PATH (AGC-84): the ONE transcript-store resolver.
+
+    Registered before exec like `ctl-compact.py:_load_persistence`: the `agctl` and
+    `agctl.controller` package objects are empty shells carrying `__path__`, so the load pulls
+    NO package `__init__` (and no cli-extended); `transcripts.py`'s `from .. import accounts,
+    config` then resolves the real sibling modules from `agctl/src/agctl/`.
+    """
+    source = SCRIPT_DIR.parents[1] / "agctl/src"
+    path = source / "agctl/controller/transcripts.py"
+    if "agctl" not in sys.modules:
+        package = types.ModuleType("agctl")
+        package.__path__ = [str(source / "agctl")]
+        sys.modules["agctl"] = package
+    controller = sys.modules.setdefault("agctl.controller", types.ModuleType("agctl.controller"))
+    controller.__path__ = [str(path.parent)]
+    name = "agctl.controller.transcripts"
+    if name in sys.modules:
+        return sys.modules[name]
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"ctl resume-prose: cannot load {path} (the shared transcripts module)")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return module
+
+
+_transcripts = _load_transcripts()
 
 STATE_ROOT = Path(os.environ.get("CTL_STATE_ROOT") or (Path.cwd() / ".controller-state"))
 INDEX = STATE_ROOT / "sessions" / "index.tsv"
@@ -148,60 +187,53 @@ def role_dir(role: str) -> Path:
     return candidate
 
 
-UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+def _stores() -> tuple:
+    """The stores `resolve_id` searches: the module's own seam attributes, plus the account
+    registry's alternate credential homes when those attributes are the unmodified HOME defaults.
 
-
-def _newest(hits: list[Path]) -> Path | None:
-    """The NEWEST match, by mtime. Never `sorted(...)[0]`: a store filename starts with an
-    ISO-UTC stamp, so lexicographic order is CHRONOLOGICAL OLDEST-FIRST, and a role whose
-    work spans two sessions was served the stale one (measured on assay: the 2026-12-09
-    transcript, 801 B of monitor chatter, instead of the 2026-12-12 one with the substance)."""
-    return max(hits, key=lambda path: path.stat().st_mtime) if hits else None
-
-
-def claude_transcript(session_id: str) -> Path | None:
-    return _newest(sorted(CLAUDE_STORE.glob(f"*/*{session_id}*.jsonl")))
-
-
-def pi_transcript(session_id: str) -> Path | None:
-    """A pi session id is namespaced; the store's filename carries the bare uuid.
-
-    THREE shapes are recorded in `sessions/index.tsv` and all three must resolve: a real uuid
-    (the CTL-193 production shape), a trailing `-<digits>` pi suffix, and a plain namespaced
-    name such as `vbpub-assay-20261209T204625Z-573920`, whose tail matched NEITHER old pattern
-    (no uuid, and `([0-9a-f]{17,})$` cannot match a suffix containing `T` and `-`) -- so the
-    verb refused while two matching transcripts sat in the store. The name itself is the
-    filename's suffix on every recorded shape, so it is the LAST fallback, not an error."""
-    uuid_match = UUID_RE.search(session_id) or re.search(r"([0-9a-f]{17,})$", session_id)
-    uuid = uuid_match.group(0).lower() if uuid_match else session_id.strip()
-    if not uuid:
-        return None
-    return _newest(
-        sorted(PI_STORE.glob(f"*/*{uuid}*.jsonl")) + sorted(PI_STORE.glob(f"*{uuid}*.jsonl"))
+    The seams (`CLAUDE_STORE`, `PI_STORE`, `CODEX_STORE`, `PI_CTL_SESSION_DIR`) are how a test
+    points the resolver at a fixture store; when any is set the registry scan is skipped so a
+    fixture run never reads a real home (its alternate homes would only add noise or a refusal).
+    """
+    stores = [
+        _transcripts.Store(_transcripts.CLAUDE_KIND, CLAUDE_STORE),
+        _transcripts.Store(_transcripts.PI_KIND, PI_STORE),
+        _transcripts.Store(_transcripts.CODEX_KIND, CODEX_STORE),
+    ]
+    home = Path.home()
+    defaults = (
+        CLAUDE_STORE == home / ".claude/projects"
+        and PI_STORE == home / ".pi/agent/sessions"
+        and CODEX_STORE == home / ".codex/sessions"
+        and not (os.environ.get("PI_CTL_SESSION_DIR") or "").strip()
     )
+    if defaults:
+        stores.extend(_transcripts.alternate_stores(home=home, env=os.environ))
+    return tuple(stores)
 
 
-def codex_transcript(session_id: str) -> Path | None:
-    """A codex transcript: ~/.codex/sessions/**/rollout-*-<session-id>.jsonl."""
-    if not session_id:
-        return None
-    return _newest(sorted(CODEX_STORE.glob(f"**/rollout-*-{session_id}.jsonl")))
+def binding_harness(session_id: str) -> str:
+    """The harness `sessions/<id>/binding.json` names, or "" (absent/unreadable/unbound).
+
+    A binding is the per-session statement of WHICH harness owns the conversation; it is the
+    only thing allowed to settle two stores that both hold a transcript for one id.
+    """
+    path = STATE_ROOT / "sessions" / session_id / "binding.json"
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if isinstance(record, dict) and isinstance(record.get("harness"), str):
+        return record["harness"]
+    return ""
 
 
 def resolve_id(session_id: str) -> tuple[str, Path]:
     """Resolve an EXPLICIT session id across the harness transcript stores."""
-    transcript = claude_transcript(session_id)
-    if transcript:
-        return "claude-code", transcript
-    transcript = pi_transcript(session_id)
-    if transcript:
-        return "pi", transcript
-    transcript = codex_transcript(session_id)
-    if transcript:
-        return "codex", transcript
-    raise Refusal(
-        f"session {session_id!r} has no transcript under {CLAUDE_STORE}, {PI_STORE} or {CODEX_STORE}"
-    )
+    try:
+        return _transcripts.find(session_id, _stores(), harness=binding_harness(session_id))
+    except _transcripts.Refusal as error:
+        raise Refusal(str(error)) from None
 
 
 def resolve(role: str) -> tuple[str, Path]:
@@ -210,8 +242,7 @@ def resolve(role: str) -> tuple[str, Path]:
         return resolve_id(session_id)
     except Refusal as error:
         raise Refusal(
-            f"session {session_id!r} from {INDEX} has no transcript under {CLAUDE_STORE}, "
-            f"{PI_STORE} or {CODEX_STORE}"
+            f"session {session_id!r} from {INDEX} has no transcript: {error}"
         ) from error
 
 
