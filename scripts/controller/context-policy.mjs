@@ -379,6 +379,9 @@ export function createPolicyEngine(options = {}) {
 // (orientation.growth_note).
 export function growthNote(fill, previous, calls, target, label) {
 	if (!isInt(fill) || fill < 0) throw new Error("fill must be a non-negative integer");
+	if (previous !== null && previous !== undefined && (!isInt(previous) || previous < 0)) {
+		throw new Error("previous must be a non-negative integer or None");
+	}
 	if (!isInt(calls) || calls < 0) throw new Error("calls must be a non-negative integer");
 	if (!isInt(target) || target <= 0) throw new Error("target must be a positive integer");
 	if (typeof label !== "string" || !label) throw new Error("label must be a non-empty string");

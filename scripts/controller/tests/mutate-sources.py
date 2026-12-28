@@ -3364,7 +3364,7 @@ topic_shell_mutant("scripts/controller/pi-ctl-wait.sh", "pi-ctl-wait-failed-fina
 
 
 # context-policy.mjs (Step 6 slice 3b): the Node mirror of agctl.controller.context_policy.
-# One mutant row for the new production module; the differential test (agctl pytest) kills it.
+# One mutant row for the new production module; test-context-adapter-parity.mjs kills it.
 mutant("scripts/controller/context-policy.mjs", "context-policy-grace-one-short.mjs",
        "const allowed = used <= grace;",
        "const allowed = used < grace;")
