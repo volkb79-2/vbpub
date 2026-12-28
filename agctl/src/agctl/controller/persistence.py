@@ -735,12 +735,22 @@ def main_name(name: str) -> str:
     return name
 
 
-def read_topic_marker(session_dir: Path) -> str:
-    """The `<session_dir>/topic` marker, or '' when absent/unreadable/not a plain name."""
+def _read_raw_topic_marker(session_dir: Path) -> str:
+    """The raw `<session_dir>/topic` text (stripped), or '' when absent/unreadable.
+
+    The WRITE side's comparison reads the RAW value, as ctl-start.py's original read_marker did:
+    a non-plain existing marker must block a `create=False` rewrite with a refusal, not be treated
+    as absent and silently replaced. Resolution (`read_topic_marker`) keeps the plain-only filter.
+    """
     try:
-        value = (session_dir / "topic").read_text(encoding="utf-8").strip()
+        return (session_dir / "topic").read_text(encoding="utf-8").strip()
     except (OSError, UnicodeDecodeError):
         return ""
+
+
+def read_topic_marker(session_dir: Path) -> str:
+    """The `<session_dir>/topic` marker, or '' when absent/unreadable/not a plain name."""
+    value = _read_raw_topic_marker(session_dir)
     return value if plain_topic(value) else ""
 
 
@@ -754,7 +764,7 @@ def write_topic_marker(session_dir: Path, topic: str, *, create: bool,
     """
     error_type = refusal if refusal is not None else Refusal
     marker = session_dir / "topic"
-    current = read_topic_marker(session_dir)
+    current = _read_raw_topic_marker(session_dir)
     if create:
         if current == topic and marker.exists():
             return
