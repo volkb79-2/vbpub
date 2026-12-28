@@ -268,3 +268,119 @@ def test_R9_front_matter_stays_first_bytes_after_first_and_drop_preamble(tmp_pat
     with __import__("pytest").raises(module.Refusal, match="MIXED"):
         module.plan_state_rotate(state, ["heading-ts:2026-12-14T09:12Z", "heading-ts:2026-12-23T21:00Z"],
                                  ["heading-ts:2026-12-23T21:00Z"], 14000)
+
+
+# ── Step 7F: the rotation pointer is REPLACEABLE, never carried as preamble ──
+# CTL-225 F1 fixed this only on `ctl compact`'s own append path; `ctl state rotate`
+# (the verb `ctl compact --self` folds through) had NO strip, so its preamble slice
+# carried every previous pointer forever and every rotation stacked one more line
+# (56 lines / 10,056 B on the captured harness-audit session STATE, which could then
+# never fit its 13,424 B effective cap). These witnesses drive the REAL plan/apply
+# pair and assert the COUNT (one pointer), not the substring.
+ROTATE_POINTER_WORDING = (
+    "# Sections above this line were rotated to STATE-archive.md by ctl state rotate at "
+    "{stamp} (exact text, in order; the live file keeps the sections the controller named).\n\n"
+)
+COMPACT_POINTER_WORDING = (
+    "# Sections above this line were rotated to STATE-archive.md by ctl compact at "
+    "{stamp} (exact text, in order; the live file is capped at 13424 B).\n\n"
+)
+
+
+def _two_rotation_state(tmp_path):
+    role = tmp_path / "role"
+    role.mkdir()
+    state = role / "STATE.md"
+    state.write_text(PREAMBLE + "## 2026-12-14T09:12Z one\n\nfirst body\n\n"
+                                "## 2026-12-16T04:20Z two\n\nsecond body\n", encoding="utf-8")
+    return state
+
+
+def test_a_second_rotation_does_not_STACK_a_second_pointer(tmp_path):
+    """Two successive rotations, a new `##` section added between them as a real compaction does,
+    leave EXACTLY ONE pointer line; the previous one is REPLACEABLE, not preamble. Before the fix
+    the second rotation carried the first pointer into the new file and emitted a second one."""
+    module = load_module("stack-1")
+    state = _two_rotation_state(tmp_path)
+    first = module.plan_state_rotate(state, ["marker-prefix:## 2026-12-14T09:12Z"], [], 14000)
+    assert first["after_text"].count("# Sections above this line") == 1
+    module.rotate_state(state, ["marker-prefix:## 2026-12-14T09:12Z"], [], 14000, first["plan_id"])
+    state.write_text(state.read_text(encoding="utf-8")
+                     + "\n## 2026-12-20T10:00Z three\n\nthird body\n", encoding="utf-8")
+    second = module.plan_state_rotate(
+        state, ["marker-prefix:## 2026-12-14T09:12Z"], [], 14000)
+    assert second["no_op"] is False, "the second rotation must actually rotate (it drops the new section)"
+    module.rotate_state(state, ["marker-prefix:## 2026-12-14T09:12Z"], [], 14000, second["plan_id"])
+    live = state.read_text(encoding="utf-8")
+    pointers = live.count("# Sections above this line were rotated to")
+    assert pointers == 1, f"two rotations stacked {pointers} pointer lines; exactly ONE belongs"
+    assert live.count("by ctl state rotate at") == 1
+    assert "the X controller, owning everything" in live, "the authority paragraph was lost"
+    assert "no controller is above me" in live
+    assert live.index("the X controller") < live.index("## 2026-12-14T09:12Z")
+
+
+def test_interleaved_rotate_and_compact_pointers_and_title_survive(tmp_path):
+    """The B1 cross-line trap: a file already damaged by the stacking bug carries interleaved
+    rotate and compact pointers ABOVE the title/authority text (the captured harness-audit session
+    STATE had 55 rotate pointers plus one compact pointer). ONE rotation must strip ALL of them,
+    keeping the title and `Role:` paragraph verbatim, and leaving exactly one new pointer. A
+    DOTALL regex would eat the text between the outer pointers."""
+    module = load_module("stack-2")
+    role = tmp_path / "role"
+    role.mkdir()
+    state = role / "STATE.md"
+    title = "# vbpub-X STATE (fixture)\n\nRole: the X controller, owning everything.\n\n"
+    damaged = (
+        ROTATE_POINTER_WORDING.format(stamp="2026-12-28T17:00Z")
+        + COMPACT_POINTER_WORDING.format(stamp="2026-12-25T16:13Z")
+        + title
+        + ROTATE_POINTER_WORDING.format(stamp="2026-12-28T16:34Z")
+        + ROTATE_POINTER_WORDING.format(stamp="2026-12-28T14:22Z")
+        + "## 2026-12-28T16:34Z old\n\nold body\n\n"
+        + "## 2026-12-28T20:20Z newest\n\nnew body\n"
+    )
+    state.write_text(damaged, encoding="utf-8")
+    plan = module.plan_state_rotate(
+        state, ["marker-prefix:## 2026-12-28T20:20Z"], [], 14000)
+    live = plan["after_text"]
+    assert live.count("# Sections above this line were rotated to") == 1, (
+        "the stacked pointers were not collapsed to ONE: "
+        f"{live.count('# Sections above this line were rotated to')}")
+    assert "# vbpub-X STATE (fixture)" in live, "the title was eaten by the pointer strip"
+    assert "Role: the X controller, owning everything." in live, (
+        "the `Role:` authority paragraph was eaten by the pointer strip (the B1 DOTALL trap)")
+    assert "by ctl compact at" not in live, "the compact verb's pointer survived the strip"
+    # the real recovery: one rotation writes the collapsed file to disk
+    module.rotate_state(state, ["marker-prefix:## 2026-12-28T20:20Z"], [], 14000, plan["plan_id"])
+    written = state.read_text(encoding="utf-8")
+    assert written.count("# Sections above this line were rotated to") == 1
+    assert "# vbpub-X STATE (fixture)" in written
+    assert "Role: the X controller, owning everything." in written
+    assert "## 2026-12-28T20:20Z newest" in written
+    assert "old body" not in written
+
+
+def test_the_archive_never_carries_rotation_pointer_lines(tmp_path):
+    """Pointer lines are bookkeeping, not state: a rotation replaces them, so they belong in
+    NEITHER the archive NOR as an extra entry. Only the dropped SECTIONS move to the archive."""
+    module = load_module("stack-3")
+    role = tmp_path / "role"
+    role.mkdir()
+    state = role / "STATE.md"
+    state.write_text(
+        ROTATE_POINTER_WORDING.format(stamp="2026-12-28T14:22Z")
+        + COMPACT_POINTER_WORDING.format(stamp="2026-12-25T16:13Z")
+        + PREAMBLE
+        + "## 2026-12-14T09:12Z old\n\nold body\n\n"
+        + "## 2026-12-23T21:00Z keep\n\nkeep body\n", encoding="utf-8")
+    plan = module.plan_state_rotate(state, ["marker-prefix:## 2026-12-23T21:00Z"], [], 14000)
+    assert "# Sections above this line were rotated to" not in plan["archive_text"], (
+        "a rotation pointer was archived; only SECTIONS move to the archive")
+    assert "old body" in plan["archive_text"], "the dropped section was not archived"
+    module.rotate_state(state, ["marker-prefix:## 2026-12-23T21:00Z"], [], 14000, plan["plan_id"])
+    archive = (role / "STATE-archive.md").read_text(encoding="utf-8")
+    assert "# Sections above this line were rotated to" not in archive
+    assert "by ctl compact at" not in archive
+    assert archive.count("by ctl state rotate at") == 1, (
+        "only the archive's own rotator header names the verb, never a carried pointer")

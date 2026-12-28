@@ -3329,6 +3329,11 @@ topic_python_mutant("scripts/controller/ctl-state-rotate.py", "ctl-state-rotate-
 topic_python_mutant("scripts/controller/ctl-state-rotate.py", "ctl-state-rotate-no-preamble.py",
     '        live_preamble = "" if drop_preamble else preamble',
     '        live_preamble = ""')
+# Step 7F: the previous rotation pointer is replaceable, not preamble; neutering the strip makes
+# the two-rotation witness (and the interleaved-pointer recovery witness) red.
+topic_python_mutant("scripts/controller/ctl-state-rotate.py", "ctl-state-rotate-pointer-stack.py",
+    '        preamble, pointer_hits = PREAMBLE_POINTER_RE.subn("", preamble)',
+    '        preamble, pointer_hits = preamble, 0')
 topic_shell_mutant("scripts/controller/ctl-session-dir.sh", "ctl-session-dir-containment-dropped.sh",
     'case $resolved in "$root_resolved"/?*) ;; *)',
     'case $resolved in *) ;; *)')

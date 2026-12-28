@@ -915,7 +915,7 @@ for state_edit_mutant in stale-plan-applied removes-newest archive-skipped ambig
     env CTL_STATE_EDIT_SCRIPT="$ROOT/mutants/scripts/controller/ctl-state-edit-$state_edit_mutant.py" \
       "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-state-edit.py"
 done
-for state_rotate_mutant in resorts-order empty-allowed no-preamble; do
+for state_rotate_mutant in resorts-order empty-allowed no-preamble pointer-stack; do
   expect_killed "ctl-state-rotate-$state_rotate_mutant" \
     env CTL_STATE_ROTATE_SCRIPT="$ROOT/mutants/scripts/controller/ctl-state-rotate-$state_rotate_mutant.py" \
       "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-state-rotate.py"
