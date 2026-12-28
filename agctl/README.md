@@ -242,6 +242,40 @@ A value in `~/.config/agctl/` is therefore never silently ignored, and a shipped
 silently believed either. Adoption steps and pasteable examples:
 [`docs/CONSUMERS.md`](docs/CONSUMERS.md); why it works this way: [`docs/DESIGN-GUIDE.md`](docs/DESIGN-GUIDE.md).
 
+### Selection policy defaults and the limit-aware picker (CTL-238)
+
+`agctl/src/agctl/selection.defaults.toml` is the shipped `[[selection]]` policy set a fresh
+install runs on when `agctl.toml` declares no `[[selection]]` (`schema_version = 1`; read
+through the same resolver as every other file, so `~/.config/agctl/selection.toml` overrides it
+and a legacy `$CONTROLLER_HOME/selection.toml` or the shipped file names itself in a `[WARN]`
+line). The shipped roles are the placement roles and their shipped routes:
+
+| policy role | shipped routes |
+|---|---|
+| `controller` | `od-eco`, `od-eco-github2` |
+| `implementer` | `impl-github2-luna`, `impl-volker-luna` |
+| `reviewer` | `review-sol` |
+| `series-reviewer` | `review-sol` |
+
+A user `agctl.toml` with any `[[selection]]` replaces these defaults entirely. `routes.defaults.toml`
+gained `od-eco-github2` and `impl-volker-luna` in the same change so the default policies have
+routes to rank.
+
+**The picker (`ctl pick`, `scripts/controller/ctl-pick.py`)** is the ONE deterministic,
+probe-free route picker: for a placement role it collects allowance observations (the live
+read-only Codex RPC and/or the document produced by `scripts/controller/ctl-limits.sh --json`,
+joined by `agctl limits --from-shell <file>` into an `agctl-limits/1` document), asks
+`selection.select` to rank the role's policy routes, and prints the chosen
+`(role, route, harness, provider, account, model, effort, source, reason)` tuple as JSON
+(`--json`) or as one `receipt: pick role=… route=… account=… model=… effort=… source=… reason=…`
+line. It never generates a token (`--probe` is never called), writes nothing and launches
+nothing. `--account/--model/--effort/--harness/--route/--hint` are explicit overrides honoured
+and explained (`source=override` or `hint`); `AGCTL_LIMITS_JSON` is the test seam that replaces
+all live collection. Exit 0 means a choice was made, exit 2 a refusal or an unusable limits
+document — the launchers treat exit 2 as "keep the configured static default". The full contract
+is DESIGN §16; adoption steps are in [`docs/CONSUMERS.md`](docs/CONSUMERS.md); the rationale is
+in [`docs/DESIGN-GUIDE.md`](docs/DESIGN-GUIDE.md).
+
 ### Placement handles (`agctl handle`)
 
 `agctl handle` gives a controller a durable handle to a placed, steerable agent (AGC-84, DESIGN §14):

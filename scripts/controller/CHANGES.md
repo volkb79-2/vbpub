@@ -6,6 +6,25 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### CTL-238: the limit-aware, probe-free route picker (2026-12-28)
+- Slices 1–4 merged (`57d0de69c`, `c7fa0a75f`, `049f5d545`, `2e88f8035`, `460d61046`); slice 5 is
+  docs only (this entry, `docs/design/agctl/DESIGN.md` §16, `scripts/controller/README.md`,
+  `scripts/controller/docs/CONFIGURATION.md`, `agctl/README.md` + `agctl/docs/{DESIGN-GUIDE,CONSUMERS}.md`,
+  backlog CTL-238).
+- `agctl/src/agctl/selection.defaults.toml` (shipped `[[selection]]` policies for
+  `controller`/`implementer`/`reviewer`/`series-reviewer`); `agctl limits --from-shell <file>` joins
+  `ctl-limits.sh --json` into `agctl-limits/1` observations/hints (`limits_shell.py`, pure, never
+  probes); `scripts/controller/ctl-pick.py` (`ctl pick`, exit 0/2, `AGCTL_LIMITS_JSON` seam,
+  `receipt: pick …`); `lib.sh` `controller_pick_query`/`controller_pick_field`/
+  `controller_pick_receipt` seam; picker wired into `pi-ctl-launch.sh`/`claude-window.sh` (fresh
+  controller starts) and `h-pi-job.sh`/`h-codex-job.sh`/`h-claude-job.sh` (fresh job/review
+  launches): `CTL_PICK=on` (`.env.controller`, shipped `on`), `mode=new` only, caller-origin keys
+  via `agent_role_origin` skip (so review wrappers' exported values skip and resume never
+  re-picks), a refusal keeps the static default with one explanation line. Documented limits:
+  `review-sol` model/effort divergence (`gpt-6.2-sol`/`medium` in `routes.defaults.toml` vs
+  `gpt-6-sol`/`xhigh` in `.env.controller`) is a stated fact, not resolved; selector hints
+  (`blocked_until`) not used in ranking.
+
 ### CTL-239: a controller pane returns to a live shell when its harness exits (2026-12-28)
 - Operator, 2026-12-28: "the current pane is used (ok), but on exiting the harness, the pane/shell is
   dead, instead of just returning to the previous shell".
