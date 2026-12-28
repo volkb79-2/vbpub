@@ -91,6 +91,7 @@ SCHEMA: dict[str, Any] = {
         "idle_seconds": INT,
         "poll_seconds": INT,
         "claude_ready_seconds": INT,
+        "codex_ready_seconds": INT,
         "startup_timeout_seconds": INT,
     },
     "transport": {

@@ -112,6 +112,7 @@ files=(
   # list, so the lane linted neither it nor any future edit to it (CTL-173).
   "$SCRIPT_DIR/../migration-inventory.sh"
   "$SCRIPT_DIR/../claude-window.sh"
+  "$SCRIPT_DIR/../codex-window.sh"
   "$SCRIPT_DIR/../build-deploy-tree.sh"
   "$SCRIPT_DIR/test-config-centralized.sh"
   "$SCRIPT_DIR/test-build-deploy-tree.sh"
@@ -231,6 +232,8 @@ bash "$SCRIPT_DIR/test-ctl-session-dir.sh" || exit $?
 # lines came from running it by hand), and CTL-127's pane-forwarding witness lives there. A
 # witness the lane never runs is a witness that can regress silently.
 bash "$SCRIPT_DIR/test-claude-window.sh" || exit $?
+# CTL-236: codex-window.sh is the codex CONTROLLER launcher; `ctl -H codex start` reaches it.
+bash "$SCRIPT_DIR/test-codex-window.sh" || exit $?
 # AGC-76: the SAME class, one file over. `test-codex-steer.sh` measured four real pane frames
 # (codex 0.169.1, 2026-12-14) against a FAKE tmux -- no server, no codex, no network -- and has
 # been on disk ever since, run by NOTHING. Its PASS line was therefore a line nobody executed.

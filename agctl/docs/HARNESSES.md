@@ -41,13 +41,13 @@ validation and does not change those launchers or the shipped default route.
 
 | capability | Claude Code | pi | evidence |
 |---|---|---|---|
-| launch a new session | yes, `claude-window.sh` / `h-claude-new.sh` | yes, `pi-ctl-launch.sh` / `h-pi-new.sh` | both in `scripts/controller/` |
+| launch a new session | yes, `claude-window.sh` / `h-claude-new.sh` | yes, `pi-ctl-launch.sh` / `h-pi-new.sh` | both in `scripts/controller/`; codex controller start: `codex-window.sh` (`ctl -H codex start`, CTL-236; brief-pasting worker: `codex-tmux.sh`) |
 | send a prompt into a running session | yes, tmux `send-keys` | yes, `pi-ctl-send.sh` (RPC) | `h-pi-send.sh` |
 | resume a prior session | yes, `--resume` / `/clear`+prime | yes, `resume <thread>` | `h-claude-new.sh`, `pi-rpc-driver.py` |
 | headless one-shot | yes, `claude -p` | yes, `pi -p` | `docs/design/ctlstat/HARNESS-COMPACTION-CHECKLIST.md:39-40` |
 | provider dialect pairs loadable by agctl | `claude/anthropic`, `claude/openai-compatible` (INFERRED) | `pi/openai-codex`, `pi/openai-compatible` (INFERRED) | `agctl/src/agctl/capability.py:36-49`; `agctl/src/agctl/providers.py:50,60` |
 | a WRAPPER records the run | yes, `h-claude-job.sh`, `h-claude-review.sh` | yes, `h-pi-job.sh`, `h-pi-review.sh` | — |
-| shared placement adapter (`agctl.harnesses`, AGC-84) | **capability-only declared**: no operation claimed, `supported=false` (`claude-window.sh` remains the launch owner); a placement request refuses naming the obstacle | **supported**: launch, steer, state, abort, resume, readiness, compact over `scripts/controller/pi-rpc-driver.py` | `agctl/src/agctl/harnesses/{__init__,pi,claude,codex}.py`; DESIGN §14.3; `codex` is also capability-only and `opencode` is unsupported for controller placement |
+| shared placement adapter (`agctl.harnesses`, AGC-84) | **capability-only declared**: no operation claimed, `supported=false` (`claude-window.sh` remains the launch owner); a placement request refuses naming the obstacle | **supported**: launch, steer, state, abort, resume, readiness, compact over `scripts/controller/pi-rpc-driver.py` | `agctl/src/agctl/harnesses/{__init__,pi,claude,codex}.py`; DESIGN §14.3; `codex` is also capability-only (`codex-window.sh`/`codex-tmux.sh` are shell-owned, CTL-236) and `opencode` is unsupported for controller placement |
 
 ## 2. Context pressure, the yield, and compaction — the cells that differ most
 

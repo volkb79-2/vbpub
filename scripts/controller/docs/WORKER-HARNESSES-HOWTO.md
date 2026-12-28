@@ -81,6 +81,16 @@ them for a finished task, a pane when you want to steer.
 `scripts/controller/codex-tmux.sh` starts the Codex TUI in a tmux window and pastes the brief;
 `codex-tmux.sh --steer <pane> <file>` delivers into a running pane with a receipt.
 
+`scripts/controller/codex-window.sh` (CTL-236) starts a Codex CONTROLLER session bound to a topic
+(no brief paste): `ctl -H codex start --new-window --topic <topic> [--prose-from <old-id>]
+[--account codex:<acct>] [--model M] [--effort E] [--pane %N|NAME]`. It prepares the topic
+(STATE/PRIME/session dir), waits for the Codex composer (`›` row), commits the registration in
+`sessions/index.tsv`, then pastes any seed prose UNSENT. Codex has no `resume` launcher (no
+launch-time session id): a successor is `ctl -H codex start --topic <topic> --prose-from <old-id>`;
+for self-compaction use the save path `ctl compact --self --no-resume` and a fresh session.
+A Codex controller pane shows no context-pressure notes (the `ctx-hooks.py` hooks are Claude Code
+hooks); the controller tracks its own context and the model window applies.
+
 ## 6. Accounts (today)
 
 - Controller: `opendesign:github2`. Children: `opendesign:volker` (DEC-021).

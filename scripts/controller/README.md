@@ -2182,9 +2182,15 @@ The per-harness capability comparison (what each harness can and cannot give a c
 existing-shell start/resume, context figure, compaction receipt, live steering, account selection)
 lives in `mdt-cockpit/docs/AI-HARNESSES.md`, section "Controller lifecycle across harnesses".
 The account registry there is the authority for which home/env var selects which account.
-`codex-tmux.sh` is an INTERIM probe-quality launcher. **`ctl start` exists** (it is `ctl`'s first
-verb, `ctl:73-79`, and `ctl start -H codex` calls this script); the supersession is `ctl` over
-DIRECT script calls, not a missing verb. Check a harness's real capabilities with `ctl harness`,
+`codex-tmux.sh` is an INTERIM probe-quality launcher for a brief-pasted interactive implementer
+worker. **`ctl start` exists** and, since CTL-236, the harness is decoupled from the role: `ctl -H
+codex start --new-window --topic X` (or `--prose-from OLD` + a positional topic) launches a
+topic-bound CODEX CONTROLLER session through `codex-window.sh` (topic prep via `ctl-start.py`,
+controller env, registration after readiness, prose pasted UNSENT) and never pastes a brief;
+`ctl -H codex job|review` stay the implementer/reviewer paths. `ctl -H codex resume` is refused
+naming `--prose-from` (the codex CLI accepts no launch-time session id): a codex controller
+successor is a fresh topic session seeded from the old prose; self-compaction uses
+`ctl compact --self --no-resume`. Check a harness's real capabilities with `ctl harness`,
 which `tests/test-ctl.sh` derives from the dispatcher's own arms — a hand-copied row here already
 disagreed with the dispatcher once (claude's job and review both dispatch while the table printed
 `-`).
