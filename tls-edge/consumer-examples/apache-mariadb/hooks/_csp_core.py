@@ -178,9 +178,10 @@ _SRC_ASSIGN_RE = re.compile(
     re.I,
 )
 _CONNECT_CONTEXT_RE = re.compile(
-    r"(?:fetch|xmlhttprequest|\.open\s*\(|websocket|eventsource|sendbeacon|axios|\.ajax|createclient)\s*[\(\.]?",
+    r"(?:fetch|xmlhttprequest|\.open\s*\(|websocket|eventsource|sendbeacon|axios|\.ajax)\s*[\(\.]?",
     re.I,
 )
+_CREATE_CLIENT_CONTEXT_RE = re.compile(r"createclient\s*\(\s*['\"`]?\s*$", re.I)
 _IMPORT_CONTEXT_RE = re.compile(
     r"(?:importscripts?\s*\(|(?<![\w$])import\s*\()\s*['\"`]?\s*$", re.I
 )
@@ -837,6 +838,9 @@ def _scan_code_context(
         before = text[max(0, match.start() - 140):match.start()]
         if _IMPORT_CONTEXT_RE.search(before):
             add_origin(findings, "script-src", url, rel, own_hosts)
+            continue
+        if _CREATE_CLIENT_CONTEXT_RE.search(before):
+            # createClient(...) is already recorded as connect-src by the API sweep.
             continue
         if _CONNECT_CONTEXT_RE.search(before[-80:]):
             continue
