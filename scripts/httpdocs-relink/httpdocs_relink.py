@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 TOOL_NAME = "httpdocs-relink"
-VERSION = "0.1.3"
+VERSION = "0.1.4"
 
 REPORT_MD = "relink-changes.md"
 PLAN_MD = "relink-changes.plan.md"
@@ -64,9 +64,13 @@ URL_RE = re.compile(
 
 SCRIPT_END_RE = re.compile(r"</script\s*>", re.IGNORECASE)
 RAW_TEXT_END_RE = {
-    "script": re.compile(r"</script(?=[\s>])", re.IGNORECASE),
-    "style": re.compile(r"</style(?=[\s>])", re.IGNORECASE),
+    "script": re.compile(r"</script(?=[\s/>])", re.IGNORECASE),
+    "style": re.compile(r"</style(?=[\s/>])", re.IGNORECASE),
 }
+RAW_TEXT_DOMAIN_BOUND_HINT = (
+    "markup-shaped domain-bound reference inside a raw-text <script>/<style> body "
+    "(runtime-emitted markup); left untouched — review manually"
+)
 MAX_TAG_BYTES = 4096
 JSON_LOOKBACK = 1024
 BASE_RE = re.compile(r"<\s*base\b[^>]*\bhref\s*=", re.IGNORECASE)
@@ -208,7 +212,12 @@ def _tag_name(tag: str) -> str:
 
 
 def _tag_attrs(tag: str) -> dict[str, str]:
-    """Parse tag attributes quote-aware; '>' inside a quoted value stays in the value."""
+    """Parse tag attributes quote-aware; '>' inside a quoted value stays in the value.
+
+    An unquoted value drops a trailing '/' before '>'. The consumer-example CSP
+    hooks' _parse_start_tag keeps '/' in unquoted values per HTML5; this
+    declared divergence is intentional and pinned by the relink tests.
+    """
     attrs: dict[str, str] = {}
     match = re.match(r"<\s*[A-Za-z][A-Za-z0-9:_-]*", tag)
     i = match.end() if match else 1
@@ -279,8 +288,8 @@ def _tag_spans(text: str) -> list[tuple[int, int, bool]]:
       (closed=False); the over-long scan breaks at the cap.
     * raw text: after a closed ``<script ...>`` or ``<style ...>`` start tag,
       the body runs raw to the matching ``</script``/``</style`` (followed by
-      whitespace or ``>``, through its ``>``) or to EOF. Nothing in the body is
-      a tag, so a URL there has no enclosing tag.
+      whitespace, ``>`` or ``/``, through its ``>``) or to EOF. Nothing in the
+      body is a tag, so a URL there has no enclosing tag.
 
     Spans never overlap.
     """
@@ -352,6 +361,36 @@ def _tag_spans(text: str) -> list[tuple[int, int, bool]]:
                 continue
         i = end
     return spans
+
+
+def _raw_text_body_spans(
+    text: str, tag_spans: list[tuple[int, int, bool]]
+) -> list[tuple[int, int]]:
+    """Return raw-text body spans for closed ``<script>``/``<style>`` start tags."""
+    spans: list[tuple[int, int]] = []
+    for idx, (start, end, closed) in enumerate(tag_spans):
+        if not closed:
+            continue
+        name = _tag_name(text[start:end])
+        end_re = RAW_TEXT_END_RE.get(name)
+        if end_re is None:
+            continue
+        body_end = len(text)
+        if idx + 1 < len(tag_spans):
+            nstart, _nend, _nclosed = tag_spans[idx + 1]
+            if end_re.match(text, nstart):
+                body_end = nstart
+        spans.append((end, body_end))
+    return spans
+
+
+def _raw_text_body_at(
+    raw_spans: list[tuple[int, int]], pos: int
+) -> tuple[int, int] | None:
+    for start, end in raw_spans:
+        if start <= pos < end:
+            return start, end
+    return None
 
 
 def _tag_span_at(spans: list[tuple[int, int, bool]], pos: int) -> tuple[int, int, bool] | None:
@@ -588,6 +627,53 @@ def _tag_domain_bound(tag: str) -> bool:
             return True
     elif name == "xhtml:link":
         return True
+    return False
+
+
+def _embedded_tag_span(text: str, lt: int, limit: int) -> tuple[int, str] | None:
+    """Parse a tag-shaped construct at text[lt] with the same quote rules."""
+    j = lt + 1
+    quote = ""
+    closed = False
+    ambiguous = False
+    too_long = False
+    while j < limit:
+        ch = text[j]
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch == ">":
+            j += 1
+            closed = True
+            break
+        elif ch == "<":
+            if j + 1 < limit and text[j + 1] in _TAG_START_NEXT:
+                break
+            ambiguous = True
+        j += 1
+        if j - lt > MAX_TAG_BYTES:
+            too_long = True
+            break
+    if not closed or ambiguous or too_long:
+        return None
+    return j, text[lt:j]
+
+
+def _raw_text_domain_bound_tag(
+    text: str, pos: int, body_start: int, body_end: int
+) -> bool:
+    """True when pos sits inside a tag-shaped domain-bound construct in raw text."""
+    lt = text.rfind("<", body_start, pos)
+    while lt != -1:
+        if lt + 1 < pos and text[lt + 1] in _TAG_START_NEXT:
+            parsed = _embedded_tag_span(text, lt, body_end)
+            if parsed is not None:
+                end, tag = parsed
+                if end > pos:
+                    return _tag_domain_bound(tag)
+        lt = text.rfind("<", body_start, lt)
     return False
 
 
@@ -1015,6 +1101,7 @@ class ScanContext:
     ) -> None:
         lines = text.splitlines(keepends=True)
         tag_spans = _tag_spans(text)
+        raw_text_spans = _raw_text_body_spans(text, tag_spans)
         ld_spans = _ld_json_spans(text, tag_spans)
         template_spans = _template_spans(text)
         fetch_spans = _fetch_concat_spans(text)
@@ -1125,6 +1212,19 @@ class ScanContext:
                         rel, lineno, "runtime-js", match.group(0),
                         "fetch()/axios call builds the URL with string concatenation; "
                         "review manually",
+                    )
+                    continue
+
+                raw_body = _raw_text_body_at(raw_text_spans, abs_pos)
+                if (
+                    raw_body is not None
+                    and _tag_span_at(tag_spans, abs_pos) is None
+                    and not _in_ld_json(ld_spans, abs_pos)
+                    and _raw_text_domain_bound_tag(text, abs_pos, raw_body[0], raw_body[1])
+                ):
+                    self.add_manual(
+                        rel, lineno, "domain-bound", match.group(0),
+                        RAW_TEXT_DOMAIN_BOUND_HINT,
                     )
                     continue
 
