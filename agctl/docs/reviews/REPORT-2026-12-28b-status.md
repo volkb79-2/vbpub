@@ -66,23 +66,27 @@ head with `git merge-base --is-ancestor <sha> origin/main` unless noted.
      `PI_CTL_EMERGENCY_COMPACT=1` explicit emergency outcome; confirmation = measured
      post-reset fill `< compactAt` else `[Compaction INEFFECTIVE]`; ONE threshold
      derivation `PI_CTL_COMPACT_AT` else `context.controller.force_tokens`.
-7. **Mutation inventory does not cover new start helper and waiter; extend ownership check for agctl/src/agctl** — PARTIAL.
+7. **Mutation inventory does not cover new start helper and waiter; extend ownership check for agctl/src/agctl** — FIXED.
    - DONE: `8a888f9b8` (40 mutants + witnesses + test seams for topic-contract
      production files); `8ff2f71ef` (18 more mutation rows); M4 `d3d9ee2ea`
      retargeted 4 moved persistence anchors + 4 new mutants. `ctl-start.py` and
      `pi-ctl-wait.sh` rows exist in `scripts/controller/tests/mutate-sources.py`
      (lines 3201–3208, 3345–3359, 3474–3481).
-   - OPEN: the scoped ownership guard in `scripts/controller/tests/test-suite-coverage.sh`
-     (changed-file case, lines 123–124) includes only
-     `scripts/controller/*|scripts/netcup/runner/*`; `agctl/src/agctl/**` changed
-     production files are excluded. `test-config-centralized.sh` mutation-ownership
-     checks only `scripts/controller`. In `mutate-sources.py` only
-     `agctl/src/agctl/controller/persistence.py` and `transcripts.py` have rows among
-     the new controller modules (lifecycle, handles, templates, compaction,
-     context_policy, orientation, controller_config.py are covered by agctl's own
-     100 % coverage lane, not the controller mutation manifest). The review's second
-     half ("Extend the ownership check as files move into `agctl/src/agctl`") is NOT
-     yet done.
+   - Step 7G `bf95fb899` (merge `15c01b286`): `test-suite-coverage.sh` auto-scope
+     filter now includes changed `agctl/src/agctl/**/*.py` production files and
+     honours documented exclusions; `test-config-centralized.sh` walks
+     `agctl/src/agctl/**/*.py` (`agctl_production_files()`, 147 production files,
+     81 documented exclusions) with 4 RED-first agctl cases; `mutate-sources.py`
+     gained `_agctl_tree`/`_mutate_agctl_file`/`agctl_env_mutant` and 6 agctl rows
+     (`templates.py`, `compaction.py` ×1, `context_policy.py` ×2, `orientation.py`,
+     `controller_config.py`; manifest 775 rows), the 51 unowned agctl modules listed
+     per-file in `mutation-ownership-exclusions.txt` (agctl pytest 100 % coverage);
+     `test-mutations.sh` wires the 6 mutants to their witnesses; `test-mutation-runner.sh`
+     fixtures copy `agctl/src` (fixes the RED `FAIL: auto scope staging failed`,
+     CTL-242) and add agctl guard witnesses (owned/excluded/unowned). Docs
+     CONFIGURATION.md + CHANGES.md. Verified on merged tree: test-mutation-runner
+     PASS, test-config-centralized PASS, test-suite-coverage PASS (scoped auto and
+     unscoped), mutate-sources all rc 0 (775 rows), doctrine manifest rc 0.
 
 ### MINOR
 
@@ -158,7 +162,7 @@ head with `git merge-base --is-ancestor <sha> origin/main` unless noted.
     `scripts/controller/context-policy.mjs`, pi adapters wired, parity replay
     tests, DESIGN §11a/§12).
 - **7. Retire shims and legacy sources by consumer cohort** — IN PROGRESS
-  (7A/7B/7C/7D/7E/7F merged; remaining legacy surface named below).
+  (7A/7B/7C/7D/7E/7F/7G merged; remaining legacy surface named below).
   - 7A `a7ba43d2e` templates wiring; 7B `df3df63f7` compaction wiring; 7C
     `19141fd99` — `context-policy.json` retired/deleted, config checks replaced by
     schema / live-consumer / mutation-ownership (`test-config-centralized.sh`,
@@ -168,7 +172,9 @@ head with `git merge-base --is-ancestor <sha> origin/main` unless noted.
     previous rotate/compact pointer line from the preamble (`PREAMBLE_POINTER_RE`,
     anchored single-line `re.MULTILINE`, looped `subn`), so a STATE damaged by the
     stacking bug (56 pointers / 10,056 B on this session) recovers to one pointer
-    in one fold; witness + mutant `ctl-state-rotate-pointer-stack`.
+    in one fold; witness + mutant `ctl-state-rotate-pointer-stack`. 7G `15c01b286`
+    — mutation-ownership guard extended to `agctl/src/agctl/**` (finding 7 above)
+    and red `test-mutation-runner.sh` fixtures fixed (CTL-242).
   - Still present at HEAD: `scripts/controller/.env.controller` (552 l; legacy
     loader default + derivation keys in TOML mode), `scripts/controller/context-policy.mjs`
     (Node mirror by design), `route-resolve.sh` and `account-home.py` still
@@ -185,4 +191,8 @@ head with `git merge-base --is-ancestor <sha> origin/main` unless noted.
   commit's own lane evidence is in its merge commit. Merged-tree checks at
   `f69c825d0`: `test-ctl-compact.py` + `test-ctl-state-rotate.py` 146 passed,
   agctl 1520 passed 100.00 %, config-centralized PASS, suite-coverage PASS,
-  doctrine rc 0, `mutate-sources.py` staging rc 0.
+  doctrine rc 0, `mutate-sources.py` staging rc 0. Merged-tree checks at Step 7G
+  `15c01b286` (2026-12-28 22:12Z): test-mutation-runner PASS,
+  test-config-centralized PASS (147 production files, 81 exclusions),
+  test-suite-coverage PASS (scoped auto and unscoped), mutate-sources all rc 0
+  (775 rows), doctrine manifest rc 0.
