@@ -254,6 +254,60 @@ the dispatch brief of every follower (when to yield, what the report must contai
 follower's context, as measured in the 2026-12-27 addendum to AGC-88 (a subagent reached 380k
 before a prose directive stopped it; the mechanical subagent guard is still missing).
 
+### 11a. Shared context policy and orientation modules (Step 6, review row 6)
+
+The live context surfaces share ONE evaluator and ONE wording builder in agctl:
+
+- **`agctl/src/agctl/controller/context_policy.py`** (mirrored by `scripts/controller/context-policy.mjs`
+  for the Node adapters, differential-tested against the Python engine):
+  - canonical event schema `agctl-context-event/1` — types `startup`, `request_usage`, `tool_call`,
+    `ready`, `boundary`, `compaction`, each with a measured `origin` (`claude-hook` /
+    `pi-extension`) and a non-negative `seq`; accepted user-text `AGCTL_STATE v1` marker lines map
+    through the shared marker vocabulary (`agctl.context.transcript.marker_tag`);
+  - decision schema `agctl-context-decision/1` naming its policy, ladder, origin and per-key
+    `source`; the ONLY active policy is the declared compatibility ladder **named `legacy`**
+    (`legacy_policy`), which reads `context.controller.*` and `context.worker.*`/`context.texts.*`
+    from the typed snapshot (`agctl.controller_config.snapshot`: wheel defaults < one host
+    `controller.toml` < caller env) and reports each threshold's layer;
+  - one engine, `PolicyEngine`, with the controller ladder (inform/urge/force + grace band:
+    handover calls never counted, below-force and startup/compaction reset), the marker-only
+    `agent` ladder (never a forced yield) and the preserved E-021 `worker` ladder (window clamp
+    `min(hard, max(window - reserve, window//2))`), normalising the Claude hook and Pi extension
+    observation shapes to the same canonical event;
+  - derived inputs computed and REPORTED but never enabled in `legacy`: `hard_ceiling` from the
+    resolved model window, a verified smaller harness limit and the reserve; `force_line` from
+    the measured cost of the grace; `voluntary_advice` / `boundary_fit` from the measured resume
+    floor, recent growth per request and `semantic_boundary` spacing with evidence and confidence
+    (unavailable when absent, never invented); `CanonicalFeed` replay through
+    `agctl.context.live.Observer` with duplicate, late and conflicting-seq accounting.
+- **`agctl/src/agctl/controller/orientation.py`** is the one builder for the words:
+  `growth_note` (the `ctx-hooks.py` marker wording), `next_action` (per-ladder imperative; None on
+  markers and the agent ladder), `PendingWork` / `Delivery` / `Orientation` (jobs, wake-ups and
+  monitors that survive a supported compaction; an orientation delivered exactly once per
+  `(session_id, event_id)`; `on_compaction` re-emits them as a NEW event with the compaction
+  header), `bound` / `build_orientation` (fixed order, tail-truncated), `orientation_cost`
+  (source-attributed ledger reusing `agctl.context.model.orientation_cost_for_steps`),
+  `spawned_advice` (marker-only, no forced yield ever, carrying `FORWARD_HANDOFF_PATH` and
+  `WEIGH`) and `WEIGH` (equal to the hook's sentence).
+- **Adapter wiring (thin feeds, mirrored advisory only).** `scripts/controller/hooks/ctx-hooks.py`
+  delegates `growth_marker` to `orientation.growth_note` and exposes the engine decision through
+  `controller_policy_decision` (guarded: a deployed tree without agctl keeps the legacy wording);
+  `scripts/controller/context-policy.mjs` is the Node mirror `pi-ctl/core.mjs`'s force guard and
+  `pi-ctx-note-extension.js`'s ladder text selection consume through the shared projection
+  (`controller-config-projection.mjs`); the E-021 worker contract stays in `pi-ctx-extension.js`
+  and `context-policy.json` remains the legacy worker projection (never deleted, no threshold
+  flip, no `PI_CTL_COMPACT_AT` behavior change). `scripts/controller/tests/test-context-adapter-parity.mjs`
+  and `agctl/tests/test_controller_policy_differential.py` hold the real adapters and the two
+  evaluators to the same decisions on the same canonical events.
+- **Advisory-first rollout, enable steps, rollback.** Until measured event parity, the verified
+  ceiling inputs and a verified native stop exist on a route, derived thresholds stay reported
+  and `legacy` stays active. Enable, per route: (1) verify the ceiling inputs in
+  `models.toml`/role profile (resolved window) and the verified harness limit; (2) verify the
+  native stop per harness (native auto-compaction disabled, mechanical stop owned by the hook /
+  pi-ctl guard); (3) flip the route's policy to derived; (4) re-run the differential and replay
+  witnesses. Rollback: switch the route back to `legacy` and keep the old adapter delivery with
+  the same persisted handover — the canonical event log and handover files are unchanged.
+
 ## 12. Dynamic compaction point (operator 2026-12-26)
 
 The compaction point is NOT a shared token constant and not a per-role habit; it is derived per
@@ -289,6 +343,20 @@ attribution of the resume package (bytes per source: HANDOFF block, STATE, DECIS
 delta, skills, AGENTS.md), so the analyzer can say which part of the floor is worth trimming
 and how many tokens remain to the next boundary. Only the user-text marker channel exists
 today; no writer verb emits live-session markers (AGC-90 item 7, AGC-91).
+
+**Shared implementation (Step 6, review row 6).** This section's per-session calculation is
+computed by `agctl/src/agctl/controller/context_policy.py` (the one evaluator described in §11a):
+`hard_ceiling(model_window, reserve, harness_limit)` turns the resolved model window, a verified
+smaller harness limit and the reserve into the ceiling (unavailable with a reason when the window
+is unknown); `force_line(ceiling, grace_calls, growth_per_call)` places FORCE so the measured cost
+of the grace still fits below the ceiling; `boundary_fit` / `voluntary_advice` compute the
+voluntary stop point from the measured resume floor (`ready` marker), recent growth per request
+and `semantic_boundary` spacing, reporting `fits`, `voluntary_from`, `recommendation`
+(`continue`/`wrap_up`) and confidence with its evidence — and `unavailable` with the absent input
+named rather than an invented figure. Under the active compatibility policy named `legacy` these
+figures are reported only; enabling them on a route follows the advisory-first enable steps and
+rollback in §11a. The free growth marker is `orientation.growth_note`, delivered in a session's
+note exactly as §11a describes.
 
 ## 13. Starting controllers: topic, start vs resume, prose seed, pane targeting (operator 2026-12-27)
 

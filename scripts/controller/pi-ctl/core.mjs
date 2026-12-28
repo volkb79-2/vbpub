@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { spawn as spawnProcess, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { controllerConfigProjection, projectionFieldValue } from "../controller-config-projection.mjs";
+import { PolicyEngine } from "../context-policy.mjs";
 
 export const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
@@ -2591,11 +2592,19 @@ export function createController(pi, injected = {}, overrides = {}) {
 	// session_start, session_compact and whenever the fill drops below the force line.
 	let forceBandCalls = 0;
 	let forceBandLogged = false;
+	// The shared evaluator (`context-policy.mjs`, mirror of agctl.controller.context_policy)
+	// decides the controller grace band: one engine per fill band, created lazily on the first
+	// call at/above the force line with this band's derived controller block (this band's force
+	// line and grace from the projection / PI_CTL_COMPACT_AT override). The closure counter
+	// `forceBandCalls` stays the band's count so the handover path (isForceAllowed) costs no
+	// call, matching Python's "handover calls never counted".
+	let forceEngine = null;
 
 	function resetForceBand() {
 		forceBandCalls = 0;
 		forceBandLogged = false;
 		compactionRefusedLogged = false;
+		forceEngine = null;
 	}
 
 	function forceStateRoot() {
@@ -2694,8 +2703,31 @@ export function createController(pi, injected = {}, overrides = {}) {
 				forceBandLogged = true;
 				log("force_band_enter", { tokens, force: config.forceAt, grace: config.forceGraceCalls });
 			}
+			if (forceEngine === null) {
+				forceEngine = new PolicyEngine({
+					policy: {
+						policy: "legacy",
+						schema_version: 1,
+						controller: {
+							inform_tokens: config.forceAt,
+							urge_tokens: config.forceAt,
+							force_tokens: config.forceAt,
+							force_grace_calls: config.forceGraceCalls,
+							agent_soft_tokens: config.forceAt,
+						},
+						source: {},
+					},
+				});
+			}
+			const decision = forceEngine.decision("pi-extension", {
+				sessionId: "pi-ctl",
+				seq: forceBandCalls,
+				type: "tool_call",
+				tokens,
+				ladder: "controller",
+			});
 			forceBandCalls += 1;
-			if (forceBandCalls <= config.forceGraceCalls) return undefined;
+			if (decision.action === "allow") return undefined;
 			log("force_block", { tool: event?.toolName ?? null, tokens, used: forceBandCalls, grace: config.forceGraceCalls });
 			return forceBlockReason(tokens, forceBandCalls);
 		} catch (error) {

@@ -290,3 +290,18 @@ def test_spawned_advice_is_marker_only_with_the_forward_handoff_path():
         o.spawned_advice(-1, 200000)
     with pytest.raises(ValueError, match="fill must be"):
         o.spawned_advice(True, 200000)
+
+
+# --- WEIGH equality with ctx-hooks.py (step 6 slice 4) ------------------------------------
+
+
+def test_weigh_equals_the_ctx_hooks_module_weigh():
+    """The hook's WEIGH sentence and orientation.WEIGH are one text (a test holds them equal)."""
+    import importlib.util
+    from pathlib import Path
+
+    hook = Path(__file__).resolve().parents[2] / "scripts" / "controller" / "hooks" / "ctx-hooks.py"
+    spec = importlib.util.spec_from_file_location("ctx_hooks_weigh_probe", hook)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.WEIGH == o.WEIGH
