@@ -167,7 +167,7 @@ importers into one shared import helper with one validation/symlink policy, and
 extract a table-driven shared fixture module used by both test suites, removing
 the duplicate-contract drift class. The bundles remain standalone until then.
 
-Source: DEC-033 round-3 review `DEC033-034-r2-review`, design critique §1/§3.
+Source: independent review round `DEC033-034-r2-review` (design critique §1/§3).
 
 ### TE-16 — a volume-store instance still creates an unused `vol-traefik-acme` (planned)
 
