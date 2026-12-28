@@ -192,6 +192,28 @@ def test_one_call_moves_a_named_plan_block_and_state_section_whole(tmp_path, cap
     assert "s" * (effective_state_cap() + 500) not in after_state
 
 
+def test_move_of_a_declared_state_keeps_its_front_matter(tmp_path, capsys):
+    """DEC-018: a STATE that declares an order front-matter keeps that block FIRST after a move.
+
+    The block is the file's first bytes and is re-emitted from the declared order with the
+    state-seq preserved (a move adds no section and removes none); a writer that drops it would
+    hand the successor a file whose declared order vanished on the first persistence move."""
+    module = load_module()
+    role = make_role(tmp_path)
+    state = role / "STATE.md"
+    compact = load_compact()
+    declared = (compact.render_state_front_matter("ascending", 1)
+                + state.read_text(encoding="utf-8"))
+    state.write_text(declared, encoding="utf-8")
+    code, body, err = run(module, capsys, role, "--state-dir", str(role),
+                          "--topic", "agctl", "--move", f"state:{STATE_HEADING}")
+    assert code == 0, (code, err)
+    live = state.read_text(encoding="utf-8")
+    assert live.startswith(compact.render_state_front_matter("ascending", 1) + "\n"), live[:400]
+    parsed = compact.parse_front_matter(live)
+    assert parsed["present"] and parsed["raw"]["state-order"] == "ascending", parsed
+
+
 def test_plan_only_previews_every_disposition_and_writes_nothing(tmp_path, capsys):
     """A preview is a PREVIEW: same named moves resolved, zero bytes changed anywhere."""
     module = load_module()

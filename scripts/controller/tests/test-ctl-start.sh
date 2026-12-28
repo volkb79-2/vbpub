@@ -15,9 +15,13 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
 BIN=$ROOT/bin; HOME=$ROOT/home; STATE=$ROOT/state; WORK=$ROOT/work
 mkdir -p "$BIN" "$HOME" "$STATE" "$WORK" "$ROOT/repo/scripts/controller"
-cp -- "$CTL_START_SCRIPT" "$CONTROLLER_DIR/ctl-compact.py" "$CONTROLLER_DIR/ctl-prime.py" \
-  "$CONTROLLER_DIR/ctl-resume-prose.py" "$CONTROLLER_DIR/account-home.py" "$CTL_SCRIPT" \
-  "$CLAUDE_WINDOW_SCRIPT" "$CONTROLLER_DIR/lib.sh" "$ROOT/repo/scripts/controller/"
+# Explicit destinations: a seam may name a staged copy under any basename.
+cp -- "$CTL_START_SCRIPT" "$ROOT/repo/scripts/controller/ctl-start.py"
+cp -- "$CLAUDE_WINDOW_SCRIPT" "$ROOT/repo/scripts/controller/claude-window.sh"
+cp -- "$CTL_SCRIPT" "$ROOT/repo/scripts/controller/ctl"
+cp -- "$CONTROLLER_DIR/ctl-compact.py" "$CONTROLLER_DIR/ctl-prime.py" \
+  "$CONTROLLER_DIR/ctl-resume-prose.py" "$CONTROLLER_DIR/account-home.py" \
+  "$CONTROLLER_DIR/lib.sh" "$ROOT/repo/scripts/controller/"
 chmod +x "$ROOT/repo/scripts/controller/"*.sh "$ROOT/repo/scripts/controller/"*.py "$ROOT/repo/scripts/controller/ctl"
 cp -r -- "$CONTROLLER_DIR/pi-ctl" "$ROOT/repo/scripts/controller/" 2>/dev/null || true
 cp -- "$CONTROLLER_DIR/.env.controller" "$CONTROLLER_DIR/model-defaults.json" "$CONTROLLER_DIR/context-policy.json" "$ROOT/repo/scripts/controller/" 2>/dev/null || true
@@ -91,6 +95,11 @@ out=$(python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" prepare --topic wp
 if ! grep -qF 'topic_created' <<<"$out" || ! grep -qF 'session_created' <<<"$out"; then fail 'prepare TSV lacks topic_created/session_created fields'; fi
 python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" commit --topic wp-aio --session-id 11111111-1111-1111-1111-111111111111 --state-dir "$STATE" --repo-root "$ROOT/repo" >/dev/null 2>"$ROOT/commit.err" || fail "commit failed: $(cat "$ROOT/commit.err")"
 grep -qxF $'wp-aio\t11111111-1111-1111-1111-111111111111' "$STATE/sessions/index.tsv" || fail 'commit did not register the session row'
+# A SECOND commit for the same topic REPLACES the row (ONE row per topic, newest registration wins).
+mkdir -p "$STATE/sessions/44444444-4444-4444-4444-444444444444"
+python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" commit --topic wp-aio --session-id 44444444-4444-4444-4444-444444444444 --state-dir "$STATE" --repo-root "$ROOT/repo" >/dev/null 2>"$ROOT/commit2.err" || fail "second commit failed: $(cat "$ROOT/commit2.err")"
+[[ $(grep -c $'^wp-aio\t' "$STATE/sessions/index.tsv") == 1 ]] || fail 'second commit left two rows for one topic'
+grep -qxF $'wp-aio\t44444444-4444-4444-4444-444444444444' "$STATE/sessions/index.tsv" || fail 'second commit did not replace the topic row'
 # existing topic files are never overwritten
 printf 'CUSTOM-STATE\n' >> "$STATE/wp-aio/STATE.md"
 cp "$STATE/wp-aio/STATE.md" "$ROOT/state.before"

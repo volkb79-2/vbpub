@@ -433,6 +433,29 @@ def test_declare_layout_only_redeclares_an_existing_block_and_keeps_the_body(tmp
         module.plan_state_edit(bad, ops2, read_cap())
 
 
+def test_appended_section_is_stamped_with_the_next_monotonic_seq(tmp_path):
+    """A section appended to a DECLARED file gets the next seq the front-matter must report.
+
+    DEC-018 R2: the block's `state-seq` EQUALS the highest heading seq in the SAME file, and a
+    newly inserted heading carries the next strictly higher number than the file's existing max
+    (here the block declares 5; the appended heading must be stamped ` seq 6` and the re-emitted
+    block must declare `state-seq: 6`). A writer that bumps the counter by zero stamps a DUPLICATE."""
+    module = load_module("t17")
+    declared = (module.prune.ctl_compact.render_state_front_matter("ascending", 5)
+                + "# state\n\n## 2026-12-14T09:12Z existing seq 5\n\nexisting body\n\n"
+                "## 2026-12-16T04:20Z later seq 6\n\nlater body\n")
+    state = write_state(tmp_path, declared)
+    added = content_file(tmp_path, "new.md", "## 2026-12-26T01:00Z added\n\nnew body\n")
+    ops = {key: [] for key in module.OPS_KEYS}
+    ops["append"] = [("eof", str(added))]
+    plan = module.plan_state_edit(state, ops, read_cap())
+    live = plan["after_text"]
+    heading = next(ln for ln in live.splitlines() if ln.startswith("## 2026-12-26T01:00Z added"))
+    assert heading.endswith(" seq 7"), f"the appended heading was not stamped with the next seq: {heading!r}"
+    parsed = module.fm_helpers.parse_front_matter(live)
+    assert parsed["raw"]["state-seq"] == "7", parsed["raw"]
+
+
 def test_declare_layout_cli_accepts_only_the_three_values(tmp_path):
     """CLI: `--declare-layout` choices are log|flat|standing+log (argparse refuses anything else)."""
     import io
