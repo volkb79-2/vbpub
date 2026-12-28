@@ -1,0 +1,709 @@
+# controller-key-map.toml — the VERSIONED migration map for controller configuration.
+#
+# One [[key]] element per environment key. It is data, checked in, and validated against
+# the `controller.toml` schema at load (a toml key must be a schema leaf). It answers, per
+# key: is it a TOML SETTING, an owned DERIVATION, or an EXTERNAL reference; what does an
+# explicitly empty caller value mean (inherit = fall through, clear = override to empty);
+# whether it shipped in `.env.controller` (`origin = "shipped"`) or is a documented host
+# key; how a list value is separated; and the historical `@source` note (migration
+# traceability — runtime provenance is reported separately by the reader).
+schema_version = 1
+
+# --- Pi controller ---------------------------------------------------------------------------
+[[key]]
+env = "PI_CTL_PROVIDER"
+class = "derivation"
+owner = "routes.toml / providers.toml / accounts.toml (named route launch.controller_route)"
+note = "provider/account facts live in the registries; the choice names a route id"
+source = "pi-ctl-launch.sh"
+
+[[key]]
+env = "PI_CTL_MODEL"
+class = "derivation"
+owner = "routes.toml (the named route states its model)"
+source = "pi-ctl-launch.sh"
+
+[[key]]
+env = "PI_ROUTE"
+class = "derivation"
+owner = "routes.toml (the named route)"
+source = "pi-impl.sh"
+
+[[key]]
+env = "PI_MODEL"
+class = "derivation"
+owner = "routes.toml (the named route states its model)"
+source = "pi-impl.sh"
+
+[[key]]
+env = "PI_CTL_BIN"
+toml = "launch.pi_bin"
+class = "setting"
+source = "pi-ctl-launch.sh:113, :116"
+
+[[key]]
+env = "PI_CTL_STARTUP_TIMEOUT_SECONDS"
+toml = "pane.startup_timeout_seconds"
+class = "setting"
+source = "pi-ctl-launch.sh:113, :116"
+
+[[key]]
+env = "PI_CTL_SEND_FROM"
+toml = "messaging.send_from"
+class = "setting"
+source = "pi-ctl-send.sh:33, :93"
+
+[[key]]
+env = "PI_CTL_MAX_SEND_BYTES"
+toml = "messaging.max_send_bytes"
+class = "setting"
+source = "pi-ctl-send.sh:33, :93"
+
+[[key]]
+env = "PI_CTL_THINKING"
+class = "derivation"
+owner = "routes.toml (the named route states its effort); launch.controller_thinking"
+source = "pi-ctl-launch.sh:78 and pi-impl.sh:1278"
+
+[[key]]
+env = "PI_THINKING"
+class = "derivation"
+owner = "routes.toml (the named route states its effort); pi-impl.sh restores a non-empty caller value"
+empty = "inherit"
+source = "pi-ctl-launch.sh:78 and pi-impl.sh:1278"
+
+[[key]]
+env = "PI_CTL_PIDNS"
+toml = "transport.pi_pidns"
+class = "setting"
+source = "pi-ctl-launch.sh:78"
+
+[[key]]
+env = "PI_TRANSPORT"
+toml = "transport.pi_transport"
+class = "setting"
+source = "pi-ctl-launch.sh:78"
+
+[[key]]
+env = "PI_EMPTY_RETRY_LIMIT"
+toml = "dispatch.empty_retry_limit"
+class = "setting"
+source = "pi-impl.sh:832, :958, :1413, :1757"
+
+[[key]]
+env = "PI_LIVE_INTERVAL_SECONDS"
+toml = "dispatch.live_interval_seconds"
+class = "setting"
+source = "pi-impl.sh:832, :958, :1413, :1757"
+
+[[key]]
+env = "PI_LIVE"
+toml = "dispatch.live"
+class = "setting"
+source = "pi-impl.sh:832, :958, :1413, :1757"
+
+[[key]]
+env = "PI_COROUTE_THINKING"
+class = "derivation"
+owner = "routes.toml (the OpenAI-subscription coroute route's effort)"
+source = "pi-impl.sh:832, :958, :1413, :1757"
+
+[[key]]
+env = "PI_SUB_MODEL"
+class = "derivation"
+owner = "routes.toml (the OpenAI-subscription coroute's route model)"
+source = "h-pi-job.sh"
+
+[[key]]
+env = "PI_REVIEW_MAX_SECONDS"
+toml = "dispatch.review_max_seconds"
+class = "setting"
+source = "pi-review.sh"
+
+[[key]]
+env = "PI_REVIEW_MAX_STREAM_BYTES"
+toml = "dispatch.review_max_stream_bytes"
+class = "setting"
+source = "pi-review.sh"
+
+[[key]]
+env = "PI_REVIEW_POLL_SECONDS"
+toml = "dispatch.review_poll_seconds"
+class = "setting"
+source = "pi-review.sh:363, :364"
+
+[[key]]
+env = "PI_REVIEW_KILL_WAIT_SECONDS"
+toml = "dispatch.review_kill_wait_seconds"
+class = "setting"
+source = "pi-review.sh:363, :364"
+
+[[key]]
+env = "CTL_RELAUNCH_IDLE_TRIES"
+toml = "relaunch.idle_tries"
+class = "setting"
+source = "ctl-relaunch-run.py"
+
+[[key]]
+env = "CTL_RELAUNCH_POLL_SECONDS"
+toml = "relaunch.poll_seconds"
+class = "setting"
+source = "ctl-relaunch-run.py"
+
+[[key]]
+env = "CTL_RELAUNCH_DEAD_TRIES"
+toml = "relaunch.dead_tries"
+class = "setting"
+source = "ctl-relaunch-run.py"
+
+[[key]]
+env = "CTL_RELAUNCH_EXIT_TRIES"
+toml = "relaunch.exit_tries"
+class = "setting"
+source = "ctl-relaunch-run.py"
+
+[[key]]
+env = "PI_RUN_CTL_FROM"
+toml = "messaging.run_ctl_from"
+class = "setting"
+source = "pi-run-ctl.sh:51"
+
+# --- Run guards and launch ------------------------------------------------------------------
+[[key]]
+env = "CONTROLLER_RUN_FORCE"
+toml = "dispatch.run_force"
+class = "setting"
+source = "codex-impl.sh:228, pi-impl.sh:1230"
+
+[[key]]
+env = "CTL_SOURCE_FILES"
+toml = "paths.source_files"
+class = "setting"
+sep = "space"
+source = "codex-impl.sh:228, pi-impl.sh:1230"
+
+[[key]]
+env = "CTL_ACCOUNT_WINDOW_OPENAI"
+class = "derivation"
+owner = "accounts.toml / routes.toml (account is a route fact)"
+source = "codex-impl.sh, pi-impl.sh"
+
+[[key]]
+env = "CTL_ACCOUNT_WINDOW_CLAUDE"
+class = "derivation"
+owner = "accounts.toml (account label; e.g. anthropic:subscription)"
+source = "claude-window.sh"
+
+[[key]]
+env = "CTL_CLAUDE_WINDOW_READY_SECONDS"
+toml = "pane.claude_ready_seconds"
+class = "setting"
+source = "claude-window.sh"
+
+[[key]]
+env = "CTL_MODEL_WINDOW_OPENAI"
+class = "derivation"
+owner = "routes.toml (model id lives in the route registry)"
+source = "claude-window.sh"
+
+[[key]]
+env = "CTL_PANE_SHELL_COMMANDS"
+toml = "pane.shell_commands"
+class = "setting"
+sep = "space"
+source = "claude-window.sh, pi-ctl-launch.sh"
+
+# --- Codex ----------------------------------------------------------------------------------
+[[key]]
+env = "CODEX_ROUTE"
+class = "derivation"
+owner = "routes.toml (named route)"
+source = "codex-impl.sh / codex-review.sh inline defaults"
+
+[[key]]
+env = "CODEX_REVIEW_MODEL"
+class = "derivation"
+owner = "routes.toml (review route model)"
+source = "codex-impl.sh / codex-review.sh inline defaults"
+
+[[key]]
+env = "CODEX_REVIEW_EFFORT"
+class = "derivation"
+owner = "routes.toml (review route effort)"
+source = "codex-impl.sh / codex-review.sh inline defaults"
+
+[[key]]
+env = "CODEX_OPENDESIGN_MODEL"
+class = "derivation"
+owner = "routes.toml (Open Design route model)"
+source = "codex-impl.sh / codex-review.sh inline defaults"
+
+[[key]]
+env = "CODEX_MODEL_LUNA"
+class = "derivation"
+owner = "routes.toml (luna route model)"
+source = "codex-impl.sh / codex-review.sh inline defaults"
+
+[[key]]
+env = "CODEX_MODEL_SOL"
+class = "derivation"
+owner = "routes.toml (sol route model)"
+source = "codex-impl.sh / codex-review.sh inline defaults"
+
+# --- Role and aliases -----------------------------------------------------------------------
+[[key]]
+env = "AGENT_ROLE"
+toml = "dispatch.role"
+class = "setting"
+source = "lib.sh agent_role()"
+
+[[key]]
+env = "CODEX_RUN_MODE"
+class = "derivation"
+owner = "one-release alias of AGENT_ROLE (dispatch.role)"
+source = "codex-impl.sh:97"
+
+[[key]]
+env = "CLAUDE_JOB_ROUTE"
+toml = "launch.claude_job_label"
+class = "setting"
+source = "h-claude-job.sh:102, :111"
+
+[[key]]
+env = "CLAUDE_JOB_EFFORT"
+toml = "dispatch.claude_job_effort"
+class = "setting"
+source = "h-claude-job.sh:102, :111"
+
+[[key]]
+env = "CLAUDE_REVIEW_EFFORT"
+toml = "dispatch.claude_review_effort"
+class = "setting"
+source = "h-claude-job.sh:102, :111"
+
+[[key]]
+env = "CLAUDE_OD_ACCOUNT"
+class = "derivation"
+owner = "accounts.toml (provider-qualified account label)"
+source = "h-claude-job.sh:111"
+
+[[key]]
+env = "CLAUDE_JOB_ROLE"
+class = "derivation"
+owner = "one-release alias of AGENT_ROLE (dispatch.role)"
+source = "h-claude-job.sh:106"
+
+[[key]]
+env = "CTL_CODEX_SENT_SECONDS"
+toml = "transport.codex_sent_seconds"
+class = "setting"
+source = "codex-tmux.sh:87, :196 (CTL-124)"
+
+[[key]]
+env = "PI_EXTRA_ARGS"
+toml = "dispatch.extra_args"
+class = "setting"
+empty = "clear"
+sep = "newline"
+note = "an explicitly EMPTY caller PI_EXTRA_ARGS clears extra args; unset inherits the host value (pi-impl.sh capture/restore)"
+source = "pi-impl.sh"
+
+[[key]]
+env = "PI_RUN_MODE"
+class = "derivation"
+empty = "clear"
+owner = "one-release alias of AGENT_ROLE (dispatch.role)"
+note = "pi-impl.sh restores a caller-set PI_RUN_MODE, including an explicitly EMPTY one (refused), unlike the loader's inherit default"
+source = "pi-impl.sh"
+
+# --- OpenCode -------------------------------------------------------------------------------
+[[key]]
+env = "OPENCODE_COMMAND"
+toml = "launch.opencode_command"
+class = "setting"
+source = "h-opencode-job.sh:19, :23-24"
+
+[[key]]
+env = "OPENCODE_PROVIDER"
+class = "derivation"
+owner = "providers.toml / accounts.toml (route provider)"
+source = "h-opencode-job.sh:19, :23-24"
+
+[[key]]
+env = "OPENCODE_MODEL_ID"
+class = "derivation"
+owner = "routes.toml (route model id)"
+source = "h-opencode-job.sh:19, :23-24"
+
+# --- Status, health -------------------------------------------------------------------------
+[[key]]
+env = "CONTROLLER_BASE_REF"
+toml = "status.base_ref"
+class = "setting"
+source = "job-check.sh:426, job-status.sh:64"
+
+[[key]]
+env = "JOB_STATUS_STALL_SECONDS"
+toml = "status.stall_seconds"
+class = "setting"
+source = "job-status.sh:56, :57"
+
+[[key]]
+env = "JOB_STATUS_HUNG_TOOL_SECONDS"
+toml = "status.hung_tool_seconds"
+class = "setting"
+source = "job-status.sh:56, :57"
+
+[[key]]
+env = "RESUME_MAX_AGE_MINUTES"
+toml = "status.resume_max_age_minutes"
+class = "setting"
+source = "resume-usage-limited.sh:31"
+
+# --- Gates and hosts ------------------------------------------------------------------------
+[[key]]
+env = "CONTROLLER_GATE_PSI_WAIT_S"
+toml = "gate.psi_wait_seconds"
+class = "setting"
+source = "gate-run.sh:73"
+
+[[key]]
+env = "CONTROLLER_REMOTE_PYTHON"
+toml = "gate.remote.python"
+class = "setting"
+source = "remote-gate.sh:357, :359, :364, :339, :341, :343"
+
+[[key]]
+env = "CONTROLLER_REMOTE_SLOTS"
+toml = "gate.remote.slots"
+class = "setting"
+source = "remote-gate.sh:357, :359, :364, :339, :341, :343"
+
+[[key]]
+env = "CONTROLLER_REMOTE_BUDGET_MB"
+toml = "gate.remote.budget_mb"
+class = "setting"
+source = "remote-gate.sh:357, :359, :364, :339, :341, :343"
+
+[[key]]
+env = "CONTROLLER_REMOTE_CPUS"
+toml = "gate.remote.cpus"
+class = "setting"
+source = "remote-gate.sh:357, :359, :364, :339, :341, :343"
+
+[[key]]
+env = "CONTROLLER_REMOTE_HEARTBEAT_S"
+toml = "gate.remote.heartbeat_seconds"
+class = "setting"
+source = "remote-gate.sh:357, :359, :364, :339, :341, :343"
+
+[[key]]
+env = "CONTROLLER_REMOTE_HEARTBEAT_STALL_READS"
+toml = "gate.remote.heartbeat_stall_reads"
+class = "setting"
+source = "remote-gate.sh:357, :359, :364, :339, :341, :343"
+
+[[key]]
+env = "CONTROLLER_REMOTE_HEARTBEAT_MAX_READS"
+toml = "gate.remote.heartbeat_max_reads"
+class = "setting"
+source = "remote-gate.sh:357, :359, :364, :339, :341, :343"
+
+[[key]]
+env = "CONTROLLER_REMOTE_SLOT_WAIT_S"
+toml = "gate.remote.slot_wait_seconds"
+class = "setting"
+source = "remote-gate.sh:357, :359, :364, :339, :341, :343"
+
+[[key]]
+env = "CONTROLLER_REMOTE_DRY_HOLD"
+toml = "gate.remote.dry_hold"
+class = "setting"
+source = "remote-gate.sh:357, :359, :364, :339, :341, :343"
+
+[[key]]
+env = "CONTROLLER_REMOTE_GATE_PY_REF"
+toml = "gate.remote.gate_py_ref"
+class = "setting"
+source = "remote-gate.sh:357, :359, :364, :339, :341, :343"
+
+[[key]]
+env = "CONTROLLER_REMOTE_REPO_NAME"
+toml = "gate.remote.repo_name"
+class = "setting"
+source = "remote-gate.sh:357, :359, :364, :339, :341, :343"
+
+[[key]]
+env = "CONTROLLER_REMOTE_WAIT_PSI"
+toml = "gate.remote.wait_psi"
+class = "setting"
+source = "remote-gate.sh:357, :359, :364, :339, :341, :343"
+
+[[key]]
+env = "CONTROLLER_HOST_API_CHECK_REQUIRED"
+toml = "gate.remote.api_check_required"
+class = "setting"
+source = "remote-gate.sh:339, :341, :343"
+
+[[key]]
+env = "CONTROLLER_GATE_SLOTS"
+toml = "gate.slots"
+class = "setting"
+origin = "documented"
+note = "host-owned fact: no shipped value; the lib.sh accessor controller_gate_slots_default (= 2) applies only when unset"
+source = "lib.sh controller_gate_slots_default"
+
+[[key]]
+env = "CONTROLLER_GATE_LOCK"
+toml = "gate.lock"
+class = "setting"
+origin = "documented"
+note = "host policy path (required by gate-run.sh)"
+source = "gate-run.sh"
+
+[[key]]
+env = "CONTROLLER_GATE2_LOCK"
+toml = "gate.lock2"
+class = "setting"
+origin = "documented"
+note = "host policy path (required from two slots on)"
+source = "gate-run.sh"
+
+[[key]]
+env = "CONTROLLER_GATE_LOCK_DIR"
+toml = "gate.lock_dir"
+class = "setting"
+origin = "documented"
+source = "gate-run.sh"
+
+[[key]]
+env = "CONTROLLER_REMOTE_GATE_HOSTS"
+class = "external"
+owner = "the host table (hosts.local.json); validated against it by ctl-doctor.sh"
+origin = "documented"
+
+[[key]]
+env = "CONTROLLER_REMOTE_HOSTS_FILE"
+class = "external"
+owner = "bootstrap path selector for the host table"
+origin = "documented"
+
+[[key]]
+env = "CONTROLLER_HOSTS_FILE"
+class = "external"
+owner = "bootstrap path selector for the host table"
+origin = "documented"
+
+[[key]]
+env = "CONTROLLER_REMOTE_API_CHECK"
+class = "external"
+owner = "host table api_check executable override"
+origin = "documented"
+
+[[key]]
+env = "CONTROLLER_REMOTE_WEIGHTS_FILE"
+class = "external"
+owner = "path selector (measured-peak table)"
+origin = "documented"
+
+[[key]]
+env = "CONTROLLER_REMOTE_GATE_WORKROOT"
+class = "external"
+owner = "path selector (throwaway worktree root)"
+origin = "documented"
+
+[[key]]
+env = "CONTROLLER_HOME"
+class = "external"
+owner = "bootstrap path selector; controller homes are host-owned and never in controller.toml"
+origin = "documented"
+
+[[key]]
+env = "CONTROLLER_REPO"
+class = "external"
+owner = "bootstrap path selector (checkout root)"
+origin = "documented"
+
+[[key]]
+env = "CONTROLLER_RUNS_DIR"
+class = "external"
+owner = "bootstrap path selector (run records)"
+origin = "documented"
+
+[[key]]
+env = "CONTROLLER_LOGS_DIR"
+class = "external"
+owner = "bootstrap path selector (gate logs)"
+origin = "documented"
+
+[[key]]
+env = "CONTROLLER_PROGRAM_DIR"
+class = "external"
+owner = "bootstrap path selector (legacy controller program dir)"
+origin = "documented"
+
+[[key]]
+env = "CONTROLLER_QUEUE"
+class = "external"
+owner = "bootstrap path selector (installed queue)"
+origin = "documented"
+
+[[key]]
+env = "CONTROLLER_BACKUP_DIR"
+class = "external"
+owner = "bootstrap path selector (state archives)"
+origin = "documented"
+
+[[key]]
+env = "CONTROLLER_OD_STATE"
+class = "external"
+owner = "path selector (key-free account state)"
+origin = "documented"
+
+[[key]]
+env = "CODEX_HOME_LUNA"
+class = "external"
+owner = "provider account home (accounts.toml auth_home)"
+origin = "documented"
+
+[[key]]
+env = "CODEX_HOME_DEEPSEEK_VOLKER"
+class = "external"
+owner = "provider account home (accounts.toml auth_home)"
+origin = "documented"
+
+[[key]]
+env = "CODEX_HOME_DEEPSEEK_GITHUB2"
+class = "external"
+owner = "provider account home (accounts.toml auth_home)"
+origin = "documented"
+
+[[key]]
+env = "CODEX_HOME_REVIEW"
+class = "external"
+owner = "provider account home (accounts.toml auth_home)"
+origin = "documented"
+
+# --- Release and image build ----------------------------------------------------------------
+[[key]]
+env = "RELEASE_PSI_LIMIT"
+toml = "release.psi_limit"
+class = "setting"
+source = "release-from-wt.sh:67, :68"
+
+[[key]]
+env = "RELEASE_PSI_POLL_SECONDS"
+toml = "release.psi_poll_seconds"
+class = "setting"
+source = "release-from-wt.sh:67, :68"
+
+[[key]]
+env = "BUILDX_BUILDER"
+toml = "release.buildx_builder"
+class = "setting"
+source = "release-from-wt.sh:84"
+
+# --- Pane contract --------------------------------------------------------------------------
+[[key]]
+env = "CTL_PANE_IDLE_SECONDS"
+toml = "pane.idle_seconds"
+class = "setting"
+source = "ctl-pane.sh:135, :144"
+
+[[key]]
+env = "CTL_PANE_POLL_SECONDS"
+toml = "pane.poll_seconds"
+class = "setting"
+source = "ctl-pane.sh:135, :144"
+
+# --- One-call resume read -------------------------------------------------------------------
+[[key]]
+env = "RESUME_READ_TOTAL"
+toml = "readback.resume.total"
+class = "setting"
+source = "resume-read.sh:41, :70-:84"
+
+[[key]]
+env = "RESUME_READ_CAP_PRIME"
+toml = "readback.resume.caps.prime"
+class = "setting"
+source = "resume-read.sh:41, :70-:84"
+
+[[key]]
+env = "RESUME_READ_CAP_PLAN"
+toml = "readback.resume.caps.plan"
+class = "setting"
+source = "resume-read.sh:41, :70-:84"
+
+[[key]]
+env = "RESUME_READ_CAP_BLOCK"
+toml = "readback.resume.caps.block"
+class = "setting"
+source = "resume-read.sh:41, :70-:84"
+
+[[key]]
+env = "RESUME_READ_CAP_BLOCK_EXTRA"
+toml = "readback.resume.caps.block_extra"
+class = "setting"
+source = "resume-read.sh:41, :70-:84"
+
+[[key]]
+env = "RESUME_READ_CAP_UPDATES"
+toml = "readback.resume.caps.updates"
+class = "setting"
+source = "resume-read.sh:41, :70-:84"
+
+[[key]]
+env = "RESUME_READ_CAP_DECISIONS"
+toml = "readback.resume.caps.decisions"
+class = "setting"
+source = "resume-read.sh:41, :70-:84"
+
+[[key]]
+env = "RESUME_READ_CAP_GIT"
+toml = "readback.resume.caps.git"
+class = "setting"
+source = "resume-read.sh:41, :70-:84"
+
+[[key]]
+env = "RESUME_READ_CAP_STATE"
+toml = "readback.resume.caps.state"
+class = "setting"
+source = "resume-read.sh:41, :70-:84"
+
+[[key]]
+env = "RESUME_READ_CAP_SUCCESSOR"
+toml = "readback.resume.caps.successor"
+class = "setting"
+source = "resume-read.sh:41, :70-:84"
+
+[[key]]
+env = "RESUME_READ_CAP_DECISION_FILE"
+toml = "readback.resume.caps.decision_file"
+class = "setting"
+source = "resume-read.sh:41, :70-:84"
+
+# --- dev / Open Design / extract ------------------------------------------------------------
+[[key]]
+env = "AGENT_DEV_HOST"
+toml = "dev.host"
+class = "setting"
+source = "dev:82, :119"
+
+[[key]]
+env = "AGENT_DEV_WAIT_S"
+toml = "dev.wait_seconds"
+class = "setting"
+source = "dev:82, :119"
+
+[[key]]
+env = "CONTROLLER_OD_PREFER_EXPIRING"
+toml = "opendesign.prefer_expiring"
+class = "setting"
+source = "opendesign-accounts.py:157"
+
+[[key]]
+env = "CTL_EXTRACT_BIN"
+toml = "launch.extract_bin"
+class = "setting"
+source = "ctl-resume-prose.py"

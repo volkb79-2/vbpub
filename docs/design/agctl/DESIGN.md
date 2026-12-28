@@ -77,6 +77,24 @@ The launch identity is the operator's tuple `(harness, provider/account, model, 
 - A provider or account credential table may name a `key_var` already present in the inherited environment and may additionally name an `env_file` from which that variable can be read. An inherited value wins; otherwise the optional configured file is consulted. Without `env_file`, resolution uses the process environment only. For a service with distinct account credentials (such as OpenDesign), the account credential table supplies its account-specific variable and may inherit or override the provider's `env_file`; it does not create another service/provider identity. The configured file is trusted, sourceable shell-style configuration. Only the selected key is passed to the harness; values are never printed or placed in run records.
 - Configuration is strict and additive: the local registries add or override named entries but do not replace a provider or route by accident. Unknown keys, missing references, duplicate identities and invalid values fail at load with the file, table and field named. An alias never silently fails over to another account during a launch.
 
+### 5.1a Controller configuration (`controller.toml`, shadow mode)
+
+Controller operational policy (pane, transport, relaunch, launch, dispatch, messaging,
+monitors, wakeups, paths, status, gate, release, dev, opendesign, context, readback) has a
+typed schema owned by `agctl`: `controller.defaults.toml` ships with the wheel and one host
+file `~/.config/agctl/controller.toml` (explicit: `AGCTL_CONTROLLER_TOML`) overlays it by
+typed key — no legacy `$CONTROLLER_HOME` layer. Precedence: selected CLI overrides > caller
+environment (documented key names) > host file > wheel default. `agctl.toml` stays strict
+and unchanged; route/provider/account/model facts stay in their registries and a choice
+names a route id. `controller-key-map.toml` maps each env key to its TOML key and class
+(setting / owned derivation / external), records whether an empty caller value inherits or
+clears, and keeps `@source` as migration traceability. A snapshot reports each key's value,
+layer, source path or env name and controlling derivation (`agctl config show`; `ctl config`
+appends it); projections are NUL-delimited Bash scalars or schema-versioned JSON. The
+legacy `.env.controller.local` gets a read-only import preview that never evaluates shell
+text and redacts secret-shaped values. **Step 1 is shadow only**: launchers still read the
+shell files through `lib.sh`, and rollback is ignoring the new reader.
+
 ### 5.2 Harness capability table
 
 `harnesses` is a closed capability list, not part of route identity. `agctl run --harness H` selects one listed harness; when omitted, the first declared harness is the default. At config load, `capability.py` checks every `(harness, api_dialect)` pair against a code-owned table. An impossible pair is refused before launch and the error names the accepted pairs for that dialect.

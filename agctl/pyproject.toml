@@ -48,7 +48,7 @@ where = ["src"]
 # missing and every registry read refuses. `test_cli_entry` asserts the DECLARATION and holds
 # it to the files the package really carries, and CONSUMERS.md's documented paths must all
 # exist in the built wheel (AGC-7's failure shape, kept).
-agctl = ["skills/*/*", "skills/*/**/*", "templates/*", "*.defaults.toml"]
+agctl = ["skills/*/*", "skills/*/**/*", "templates/*", "*.defaults.toml", "controller-key-map.toml"]
 
 # Version from the git tag `agctl-vX.Y.Z` minted by the release contract in cmru.toml; no
 # fallback_version, so a build without git metadata fails instead of inventing a number

@@ -1,0 +1,231 @@
+# controller.defaults.toml — SHIPPED DEFAULTS for the controller's operational policy.
+#
+# This file ships WITH the agctl wheel and is replaced on every release, so an edit here is
+# lost. agctl (and `ctl config`) reads it as the LAST layer of the ONE controller-config
+# precedence:
+#
+#   1. selected CLI overrides (`agctl config show --set KEY=VALUE`)
+#   2. the caller's environment (its documented key names, e.g. PI_TRANSPORT)
+#   3. ~/.config/agctl/controller.toml          (the ONE host override)
+#   4. this file                                  (the wheel default)
+#
+# `agctl.toml` stays strict and unchanged for agctl's own settings; controller settings
+# never live there. Provider, account, route and model FACTS live in their registries
+# (providers.toml, accounts.toml, routes.toml, models.toml); an operational choice here
+# names a route (`[launch].controller_route = "od-eco"`), never a model id.
+#
+# SHADOW MODE (step 1): the shell launchers still read scripts/controller/.env.controller
+# and `$CONTROLLER_HOME/.env.controller.local` through lib.sh. Nothing reads this file at
+# launch time yet; `agctl config show` / `agctl config import-preview` compare and report.
+# The legacy env-key -> TOML-key mapping is agctl's controller-key-map.toml.
+#
+# Multiline `*_TEXT` values are TOML literal multiline strings: byte-exact, trailing
+# newlines included when the closing delimiter is on its own line.
+schema_version = 1
+
+# --- Pane and relaunch policy -----------------------------------------------------------------
+[pane]
+# Pane commands a controller launcher may replace when explicitly targeting a pane.
+shell_commands = ["bash", "zsh", "sh", "fish"]
+idle_seconds = 120
+poll_seconds = 5
+claude_ready_seconds = 30
+startup_timeout_seconds = 30
+
+[transport]
+# `rpc` is the estate default; `print` is deprecated for dispatches and must be named.
+pi_transport = "rpc"
+# Anything other than `on`/`off` refuses the launch.
+pi_pidns = "off"
+codex_sent_seconds = 30
+
+[relaunch]
+idle_tries = 600
+poll_seconds = 2
+dead_tries = 120
+exit_tries = 30
+
+[launch]
+# A NAMED route id from routes.toml (provider + account + model + effort + harnesses).
+controller_route = "od-eco"
+pi_bin = "pi"
+opencode_command = "opencode"
+extract_bin = "nyxloom-harness"
+claude_job_label = "claude"
+
+[dispatch]
+role = "implementer"
+# One argv element per entry; [] means no extra arguments (an explicitly EMPTY caller
+# PI_EXTRA_ARGS CLEARS this list, while an unset one inherits the host value).
+extra_args = []
+claude_job_effort = "default"
+claude_review_effort = "default"
+run_force = 0
+empty_retry_limit = 2
+live = true
+live_interval_seconds = 30
+review_max_seconds = 7200
+review_max_stream_bytes = 268435456
+review_poll_seconds = 15
+review_kill_wait_seconds = 10
+job_start_timeout_ms = 30000
+
+[messaging]
+send_from = "main"
+max_send_bytes = 65536
+max_message_bytes = 16384
+send_limit = 10
+inbound_limit = 10
+loop_window_seconds = 3600
+poll_ms = 1000
+run_ctl_from = "controller"
+
+[monitors]
+max_count = 4
+max_seconds = 3600
+max_command_chars = 4096
+max_line_bytes = 2048
+batch_lines = 10
+rate_per_minute = 10
+max_queued_lines = 1000
+flush_ms = 1000
+ready_timeout_ms = 10000
+
+[wakeups]
+min_seconds = 10
+max_seconds = 86400
+max_count = 32
+
+[paths]
+# Space-separated in the legacy env; a TOML array here. `~` expands against HOME.
+source_files = ["~/.env.ai"]
+
+[status]
+base_ref = "origin/main"
+stall_seconds = 600
+hung_tool_seconds = 1800
+resume_max_age_minutes = 180
+
+# --- Gate orchestration -----------------------------------------------------------------------
+[gate]
+psi_wait_seconds = 1800
+# `slots`, `lock`, `lock2`, `lock_dir` are HOST-owned facts: no shipped value here.
+# slots defaults through lib.sh controller_gate_slots_default (= 2) only when unset.
+# RUN_GATE_PROFILE stays owned by gate-run.sh and is never a key here.
+
+[gate.remote]
+python = "python3"
+slots = 4
+budget_mb = 5120
+cpus = 8
+heartbeat_seconds = 60
+heartbeat_stall_reads = 3
+heartbeat_max_reads = 360
+slot_wait_seconds = 7200
+dry_hold = 0
+gate_py_ref = "origin/main"
+repo_name = "vbpub"
+wait_psi = 120
+api_check_required = false
+# `hosts` (CONTROLLER_REMOTE_GATE_HOSTS) is host-owned and validated against the host
+# table by ctl-doctor.sh; no shipped value here.
+
+[release]
+psi_limit = 25
+psi_poll_seconds = 20
+buildx_builder = "default"
+
+[dev]
+host = "v1001"
+wait_seconds = 900
+
+[opendesign]
+prefer_expiring = false
+
+# --- Controller and worker context policy -----------------------------------------------------
+[context.worker]
+soft_tokens = 220000
+hard_tokens = 252000
+step_tokens = 20000
+window_reserve_tokens = 40000
+hard_grace_calls = 8
+hard_max_blocked = 8
+
+[context.controller]
+inform_tokens = 200000
+urge_tokens = 250000
+force_tokens = 300000
+force_grace_calls = 15
+compact_at_tokens = 150000
+note_every_calls = 15
+compact_hint_percent = 60
+arm_tokens = 100000
+agent_soft_tokens = 200000
+estate_batch_seconds = 180
+pressure_step_tokens = 50000
+note_step_tokens = 10000
+compaction_readback_requirement = '''keep (a) the session's ORIGINAL goal -- what the work is for, in the words it began with -- and (b) the IN-FLIGHT list: every running job, worktree, host campaign and pending decision, plus running dispatched work, pending wake-ups and active monitors, each with the identifier a later reader needs. Do not summarise them away in favour of narrative, and do not invent identifiers; if an item is uncertain, say so explicitly.'''
+
+[context.texts]
+status = '''[context] {used}k of {window}k used (yield at a subtask boundary from {soft}k, forced at {hard}k).'''
+soft = '''[context] {used}k of {window}k used, past the soft threshold of {soft}k. When your current subtask is finished and checkable and work remains, do not start the next one: yield. {how} If the whole task is about to be finished, finish it.'''
+soft_repeat = '''[context] {used}k of {window}k used, past {soft}k: yield at the next subtask boundary (priming brief {prime}). Forced at {hard}k.'''
+hard = '''[context] {used}k of {window}k used: forced yield. Finish only the edit in progress ({left} tool calls left before everything but the yield is blocked), then yield. {how}'''
+compacted = '''[context] This session was compacted, so earlier detail is gone: forced yield. {left} tool calls left before everything but the yield is blocked. {how}'''
+blocked = '''[context] Blocked: this run must yield now. Only these work: write, edit or read of {prime}; git status, git log, git diff, git rev-parse; wc -c. {how}'''
+blocked_repeat = '''[context] Blocked: this run must yield now; write the priming brief to {prime}, then stop with the YIELD line.'''
+how = '''To yield: write a priming brief to {prime} with the headings '## 1 Position', '## 2 Worktree', '## 3 Key facts', '## 4 Tool results', '## 5 Decisions', '## 6 Failing tests', '## 7 Next 3 actions', '## 8 Open questions' (under 24000 bytes, no secrets), run wc -c on it, then stop and make the last line of your reply: YIELD run={run} gauge={used}k boundary="<where you are>" brief={prime} next="<next step>". On a yield: no report, no DONE line, no commit. If your brief has its own yield section, its rules apply too.'''
+
+# Observed safe ping ages are empirical policy keyed by exact provider + requested model.
+# A host override may add provider/model entries or override individual leaves.
+[context.keepalive.observed.opendesign."deepseek-v4.1-flash-eco-1214"]
+observed_safe_ping_age_seconds = 6900
+response_anchor_margin_seconds = 300
+window_seconds = 600
+
+[context.keepalive.observed.anthropic."claude-sonnet-5-5"]
+observed_safe_ping_age_seconds = 3600
+response_anchor_margin_seconds = 60
+window_seconds = 240
+
+[context.keepalive.observed.anthropic."claude-opus-5-5"]
+observed_safe_ping_age_seconds = 3600
+response_anchor_margin_seconds = 60
+window_seconds = 240
+
+[context.keepalive.observed.anthropic."claude-fable-5-2"]
+observed_safe_ping_age_seconds = 3600
+response_anchor_margin_seconds = 60
+window_seconds = 240
+
+[context.keepalive.observed.anthropic."claude-opus-4-5"]
+observed_safe_ping_age_seconds = 3600
+response_anchor_margin_seconds = 60
+window_seconds = 240
+
+[context.keepalive.observed.anthropic."claude-haiku-5-5"]
+observed_safe_ping_age_seconds = 3600
+response_anchor_margin_seconds = 60
+window_seconds = 240
+
+# --- Readback and the resume-read budget ------------------------------------------------------
+[readback]
+budget_tokens = 30000
+tail_prose_tokens = 10000
+timeout_seconds = 15
+max_timeout_seconds = 20
+
+[readback.resume]
+total = 28000
+
+[readback.resume.caps]
+prime = 3000
+plan = 1500
+block = 4000
+block_extra = 1100
+updates = 1200
+decisions = 4000
+git = 1500
+state = 14000
+successor = 1500
+decision_file = 4000

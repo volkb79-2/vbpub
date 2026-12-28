@@ -1,4 +1,21 @@
 # agctl — adopting context economics and the provider/route registries
+## Controller configuration (shadow): `agctl config show`
+
+The controller's operational settings resolve from `controller.defaults.toml` (wheel),
+`~/.config/agctl/controller.toml` (one host override, or `AGCTL_CONTROLLER_TOML`), the
+caller environment (documented env names such as `PI_TRANSPORT`) and `--set KEY=VALUE`,
+in that order of precedence. Nothing launches from this yet (shadow mode); it reports.
+
+```bash
+agctl config show                         # every key: value, layer, source, derivation
+agctl config show --json                  # agctl-controller-config/1 payload
+agctl config import-preview               # classify ~/.config/agctl/.env.controller.local (or $CONTROLLER_HOME) read-only
+agctl config projection --format nul      # NUL-delimited ENV=value scalars for a Bash consumer
+agctl config projection --format json     # schema-versioned JSON for Node
+```
+
+The env-key mapping lives in `src/agctl/controller-key-map.toml` (shipped package data).
+
 
 Paste these examples; they are the shapes the shipped loader accepts. The reasoning behind
 each rule is in [`DESIGN-GUIDE.md`](DESIGN-GUIDE.md); the context formulas are in
