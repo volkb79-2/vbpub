@@ -17,7 +17,10 @@
 #                                  into the composer UNSENT (Enter is NOT sent). Pane targeting:
 #                                  default current tmux pane, --pane %N|NAME (dead or shell pane
 #                                  only), --new-window, --ignore-tmux (WARN, runs in this shell;
-#                                  refused with --prose-from). codex remains the codex-tmux
+#                                  refused with --prose-from). A lone positional <topic> on start is
+#                                  the topic (like --topic NAME), never a harness prompt, and
+#                                  --prose-from without a topic refuses loudly (exit 2; CTL-237).
+#                                  codex remains the codex-tmux
 #                                  implementer path, not a controller harness.
 #   resume   (with -H pi|claude) continue the SAME old conversation: claude `--resume <id>`;
 #                                  pi resumes the recorded session. --topic NAME resolves the

@@ -197,6 +197,9 @@ renders bounded prose with `ctl resume-prose`'s extractor, saves it as
 (Enter is NOT sent). Pane targeting: the current tmux pane by default,
 `--pane %N|name` to an existing dead or shell pane only, `--new-window`, or
 `--ignore-tmux` (WARN, runs in this shell; refused with `--prose-from`).
+A lone positional `<topic>` on `start` is accepted as the topic (like `--topic <topic>`) and is
+never forwarded to the harness prompt; `--prose-from` requires a topic (from `--topic`, the
+positional, `CTX_TOPIC`, or `--name vbpub-<topic>`) and refuses loudly (exit 2) without one (CTL-237).
 `ctl resume --topic <topic>` or `<session-id>` continues the SAME conversation
 with `claude --resume <id>`. Anthropic labels are checked with `claude auth status --json` in the
 registered config home. Open Design gateway labels report `login: unknown` and

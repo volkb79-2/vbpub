@@ -3,6 +3,7 @@
 # claude-window.sh — launch a Claude Code session in a tmux pane (controller start/resume or worker).
 # Usage:
 #   claude-window.sh --topic NAME [--account LABEL] [--pane %N|NAME|--new-window] [--prose-from OLD-ID] [options]
+#   claude-window.sh NAME [options]   (a lone positional <topic> on a fresh start is the topic, same as --topic NAME)
 #   claude-window.sh --resume [SESSION-ID] [--topic NAME] [same pane options]
 #
 # Semantics:
@@ -20,7 +21,12 @@
 #   * --prose-from OLD-SESSION-ID renders bounded prose with ctl-resume-prose.py (same extractor),
 #     saves it as <new-session-dir>/seed-prose.md, and after the harness is idle/ready PASTES it
 #     into the composer UNSENT (tmux load-buffer + paste-buffer -p; NO Enter). It is refused with
-#     --ignore-tmux because prose seeding needs the pane composer.
+#     --ignore-tmux because prose seeding needs the pane composer. It REQUIRES a topic, known from
+#     --topic NAME, a lone positional NAME, CTX_TOPIC, or --name vbpub-<topic>; with none of those
+#     it REFUSES loudly (exit 2) naming the missing --topic and the correct invocation -- prose is
+#     never silently dropped and the topic word is never forwarded to the harness as a prompt (CTL-237).
+#   * A lone positional NAME on a fresh start is accepted AS the topic (like --topic NAME), not
+#     forwarded into the harness's arguments.
 #
 # Pane targeting:
 #   default target: the current tmux pane ($TMUX_PANE); --pane %N|NAME targets an existing pane;
@@ -31,7 +37,7 @@
 #   --ignore-tmux is given, which prints a WARN and execs the harness in this shell.
 #
 # Options:
-#   --topic NAME                 controller topic
+#   --topic NAME                 controller topic (or give NAME as the single positional word on start)
 #   --account LABEL              account-home.py label, default $CTL_ACCOUNT_WINDOW_CLAUDE
 #   --resume [ID]                resume mode; ID optional when --topic names the session
 #   --pane %N|NAME               replace this existing tmux pane (dead or shell only)
@@ -44,7 +50,8 @@
 #                                or $CTX_STATE_DIR or <repo>/.controller-state)
 #   --repo-root DIR              checkout used to locate state/templates (default: this script's repo)
 #   --new                        accepted as an explicit fresh-start spelling (default)
-#   ARGS...                      remaining arguments passed to the harness unchanged
+#   ARGS...                      remaining arguments passed to the harness unchanged (except a
+#                                lone positional plain topic word on start, which is the topic)
 #
 # Exit codes: 0 launched (pane id printed); 2 usage refusal/unknown account/not in tmux/target
 # pane not replaceable/prose refused/prep or registration commit failed (nothing started, or the
@@ -94,6 +101,7 @@ commit_repo=''
 state_dir_opt=''
 repo_root_opt=''
 harness_args=()
+positionals=()
 while (($#)); do
   case $1 in
     --account) (($# >= 2)) || { echo 'ERROR: --account needs a label' >&2; exit 2; }; account=$2; shift ;;
@@ -132,10 +140,23 @@ while (($#)); do
     --_commit-repo) (($# >= 2)) || { echo 'ERROR: --_commit-repo needs a directory' >&2; exit 2; }; commit_repo=$2; shift ;;
     -h|--help) usage; exit 0 ;;
     --) shift; harness_args+=("$@"); break ;;
-    *) harness_args+=("$1") ;;
+    *) positionals+=("$1") ;;
   esac
   shift
 done
+# CTL-237: a LONE positional plain topic word on a fresh start is the TOPIC (like --topic NAME).
+# It is never forwarded into the harness as the first prompt: `ctl -H claude start --prose-from
+# ID harness-audit` used to drop the prose AND type the bare topic name into the composer.
+# A --topic caller, a resume, or any non-topic-word/multiple positional keeps forwarding unchanged.
+if [[ $mode == start && $explicit_topic == 0 && ${#positionals[@]} -eq 1 && \
+      ${positionals[0]} =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && ${positionals[0]} != . && ${positionals[0]} != .. ]]; then
+  topic=${positionals[0]}
+  explicit_topic=1
+  positionals=()
+fi
+if (( ${#positionals[@]} )); then
+  harness_args+=("${positionals[@]}")
+fi
 
 # --- Receipts (review #2 finding 4) -----------------------------------------------------------
 # Ordered launch receipts printed identically by claude-window.sh, pi-ctl-launch.sh and the
@@ -316,6 +337,14 @@ elif [[ $name == vbpub-[A-Za-z0-9]* ]]; then
   [[ ! $_n =~ [^A-Za-z0-9._-] ]] && carrier_topic=$_n
 fi
 [[ -n $topic ]] || topic=$carrier_topic
+# CTL-237: --prose-from needs a topic (to prepare the session and render the prose block for that
+# role). With none from --topic, the positional, CTX_TOPIC or --name vbpub-<topic>, refuse loudly
+# with the correct invocation -- never silently drop the prose and never forward the word as a prompt.
+if [[ -n $prose_from && -z $topic ]]; then
+  echo 'ERROR: --prose-from requires a topic: pass --topic <topic> (or one positional <topic>), set CTX_TOPIC, or name the window --name vbpub-<topic>' >&2
+  printf 'ERROR: correct invocation: ctl -H claude start --topic <topic> --prose-from %s\n' "$prose_from" >&2
+  exit 2
+fi
 
 # The account is a PROVIDER account label (record §12.1: the label is cross-harness), so the
 # harness is derived from its provider half, never guessed.
@@ -421,7 +450,9 @@ if [[ $mode == resume ]]; then
   mode_label=resume
   [[ -n $topic_use && -n $session_id_use && -n $state_root_out ]] && need_commit=1
 else
-  if [[ $explicit_topic == 1 ]]; then
+  # --prose-from with a CARRIER topic (CTX_TOPIC / --name vbpub-<topic>) also prepares and commits
+  # the topic's session: prose is never silently dropped just because --topic was not spelled.
+  if [[ $explicit_topic == 1 || -n $prose_from ]]; then
     if [[ -z $session_id_opt ]]; then
       session_id_opt=$(python3 -I -c 'import uuid; print(uuid.uuid4())')
     fi

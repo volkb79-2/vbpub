@@ -695,5 +695,11 @@ sr_line=$(grep -n '^receipt: session-ready' <<<"$out" | cut -d: -f1)
 rc_line=$(grep -n '^receipt: registration-committed' <<<"$out" | cut -d: -f1)
 (( ps_line < sr_line && sr_line < rc_line )) || fail "direct launch receipts out of order: process=$ps_line ready=$sr_line commit=$rc_line"
 grep -q '^receipt: seed-' <<<"$out" && fail 'direct launch claimed a seed receipt without a composer probe (--prose-from is refused with --ignore-tmux)'
+
+# CTL-237 parity: --prose-from with NO topic refuses loudly naming --topic, before any prep.
+rc=0; out=$(run_launcher --fresh --print-command --prose-from old-session-id 2>&1) || rc=$?
+[[ $rc -eq 2 ]] || fail "--prose-from without a topic exited $rc (want 2): $out"
+grep -q -- '--prose-from requires a topic' <<<"$out" || fail "pi no-topic prose refusal did not name what is missing: $out"
+grep -q -- '--prose-from old-session-id' <<<"$out" || fail "pi no-topic prose refusal did not name the correct invocation: $out"
 node --test --test-timeout=180000 --test-force-exit --test-reporter=tap "$CONTROLLER_DIR/pi-ctl/test-core.mjs"
 echo 'PASS pi controller harness tests'
