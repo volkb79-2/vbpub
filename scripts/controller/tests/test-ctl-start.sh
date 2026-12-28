@@ -280,6 +280,18 @@ row=$(grep $'^success-new\t' "$STATE/sessions/index.tsv") || fail 'successful st
 row_session=${row#*$'\t'}
 [[ $(cat "$STATE/sessions/$row_session/topic") == success-new ]] || fail 'successful start did not write the topic marker'
 
+# (h) BLOCKING 1: a DIRECT (--ignore-tmux) launch must NOT publish ownership before the harness starts.
+#     The prepared session is kept, the commit command is printed, and the index row is unchanged.
+: > "$START_TMUX_ARGV"; : > "$START_CLAUDE_ARGV"
+snapshot_index
+rc=$(run_cw bash "$ROOT/repo/scripts/controller/claude-window.sh" \
+  --topic direct-topic --account anthropic:subscription --ignore-tmux --state-dir "$STATE" --repo-root "$ROOT/repo")
+[[ $rc -eq 0 ]] || fail "direct ignore-tmux start rc was $rc"
+assert_index_same 'direct ignore-tmux start'
+grep -q 'registration NOT committed' "$ROOT/cw-all.err" || fail 'direct ignore-tmux launch did not say registration was withheld'
+grep -q 'ctl-start.py commit --topic direct-topic' "$ROOT/cw-all.err" || fail 'direct ignore-tmux launch did not print the commit command'
+[[ -d $STATE/sessions ]] || fail 'direct ignore-tmux launch did not keep the prepared session'
+grep -q $'^direct-topic\t' "$STATE/sessions/index.tsv" && fail 'direct ignore-tmux launch registered the topic without harness readiness'
 # 5. `ctl new` is gone (operator verb removed), `ctl start` help uses topic and pane flags.
 out=$(bash "$CTL_SCRIPT" --help 2>&1)
 ! grep -qE '^  new( |$)' <<<"$out" || fail 'ctl --help still advertises the removed new verb'
