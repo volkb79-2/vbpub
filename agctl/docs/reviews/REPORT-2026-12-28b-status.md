@@ -1,0 +1,188 @@
+# Status report — REVIEW-2026-12-28b-holistic-architecture
+
+Reviewed `main` at `0f6c16ab4`. Evidence below verified against `origin/main` =
+`f69c825d0` (2026-12-28 20:55Z). Fixing commits were checked as ancestors of that
+head with `git merge-base --is-ancestor <sha> origin/main` unless noted.
+
+## Findings
+
+### BLOCKING
+
+1. **Direct launch publishes ownership before the harness starts** — FIXED.
+   - `e96e9a2b2` (claude direct `--ignore-tmux` withholds registration, prints the
+     commit command); `72d38147b` (pi direct commits after the extension
+     `session_start` ack via the pane process setup); merged `8270efed2`.
+   - Witnesses: `scripts/controller/tests/test-ctl-start.sh` §4b(h) (direct
+     ignore-tmux: index unchanged, prepared session kept, `registration NOT committed`
+     + rerun command); `scripts/controller/tests/test-pi-ctl.sh` BLOCKING 1
+     (never-ready child: index + `.session` pointer byte-identical, rc 2; ready
+     child: registers + pointer updated after ack).
+2. **Pi topic resume can choose and re-register the wrong conversation** — FIXED.
+   - `5334a83da` (public verb owns start/resume mode; topic resume resolves through
+     the shared `sessions/index.tsv`, harness/account check, explicit-id conflict
+     refusal unless `--adopt`, cross-harness refusal with the `--prose-from`
+     remedy; private `.session` pointer adopted only for unindexed topics); merged
+     `8270efed2`.
+   - Witnesses: `test-ctl-start.sh` §7 a–d (resolve returns the index row +
+     harness/account; conflict refused, `--adopt` loud; pi dry-run picks
+     `vbpub-demo-index` over `vbpub-demo-pointer`; cross-harness refused).
+
+### IMPORTANT
+
+3. **Registration can lose the current source or report success after a failed copy** — FIXED (writer); NOTE caller guard.
+   - `8f305dfa2` (merge `0e4ae82c2`): prior STATE/HANDOFF bases from index rows read
+     AFTER `flock`; absent vs unreadable distinguished (unreadable ⇒ `ok=False`,
+     index untouched); index published only after every required seed landed;
+     `expected_prior` / `operation_id` stale-retry guard. Moved to
+     `agctl/src/agctl/controller/persistence.py` `register_session` (merge
+     `4e2137e5d`); mutants retargeted + four new in M4 `bf7557486`.
+   - Witnesses: `scripts/controller/tests/test-ctl-compact.py` barrier at the lock
+     (`test_...` around line 3060), failed copy, unreadable seed/index,
+     `expected_prior` stale/fresh; `agctl/tests/test_persistence.py` (100 % cov).
+   - NOTE: `register_session(..., expected_prior=...)` is implemented and tested,
+     but the launch path calls `ctl-start.py commit` with `--operation-id` only
+     (the row comparison remains the retry guard per DESIGN-GUIDE); no launcher
+     passes `--expected-prior` yet. Residual caller-side wiring gap, not a writer
+     defect.
+4. **Readiness, registration, seed delivery different meanings across launchers** — FIXED.
+   - `232f1d8bb` (ordered receipts `process-started` → `session-ready`
+     generation-bound → `registration-committed` → `seed-pasted-unsent` /
+     `seed-not-pasted`; ONE order readiness→commit→paste; empty-composer probe;
+     current-pane waiter receipt file atomic); witnesses `c32222c80`, docs
+     `dc1356843`; merged `03e3e8d34`.
+   - Witnesses: `test-pi-ctl-wait.sh`, `test-claude-window.sh` case 13,
+     `test-pi-ctl.sh` direct receipts.
+5. **Claude startup orientation depends on hook wiring enabled only for compaction** — FIXED.
+   - `7814d0fb4` (SessionStart honors `CTL_REGISTER_DEFERRED=1`; claude-od
+     settings template wires `startup|resume|compact`); `28633af78` (claude-window
+     exports `CTL_REGISTER_DEFERRED=1` for managed launches); merged `0e4ae82c2`.
+   - HEAD check: `.claude/settings.local.json:90-93` and
+     `mdt-cockpit/customization/claude-od.d/settings.json` both carry matcher
+     `startup|resume|compact`.
+6. **Pi can compact without shared publication; announce success after ineffective reset** — FIXED.
+   - `d76f4f8c2` (merge `0e4ae82c2`): `ctl compact --no-resume --operation-id`
+     writes `compact-prepared/<sid>.json`; `core.mjs` consumes only a prepared
+     receipt (session bind, operation id, handover block);
+     `PI_CTL_EMERGENCY_COMPACT=1` explicit emergency outcome; confirmation = measured
+     post-reset fill `< compactAt` else `[Compaction INEFFECTIVE]`; ONE threshold
+     derivation `PI_CTL_COMPACT_AT` else `context.controller.force_tokens`.
+7. **Mutation inventory does not cover new start helper and waiter; extend ownership check for agctl/src/agctl** — PARTIAL.
+   - DONE: `8a888f9b8` (40 mutants + witnesses + test seams for topic-contract
+     production files); `8ff2f71ef` (18 more mutation rows); M4 `d3d9ee2ea`
+     retargeted 4 moved persistence anchors + 4 new mutants. `ctl-start.py` and
+     `pi-ctl-wait.sh` rows exist in `scripts/controller/tests/mutate-sources.py`
+     (lines 3201–3208, 3345–3359, 3474–3481).
+   - OPEN: the scoped ownership guard in `scripts/controller/tests/test-suite-coverage.sh`
+     (changed-file case, lines 123–124) includes only
+     `scripts/controller/*|scripts/netcup/runner/*`; `agctl/src/agctl/**` changed
+     production files are excluded. `test-config-centralized.sh` mutation-ownership
+     checks only `scripts/controller`. In `mutate-sources.py` only
+     `agctl/src/agctl/controller/persistence.py` and `transcripts.py` have rows among
+     the new controller modules (lifecycle, handles, templates, compaction,
+     context_policy, orientation, controller_config.py are covered by agctl's own
+     100 % coverage lane, not the controller mutation manifest). The review's second
+     half ("Extend the ownership check as files move into `agctl/src/agctl`") is NOT
+     yet done.
+
+### MINOR
+
+8. **A forwarded selector can reverse the public verb; help examples flag order** — FIXED.
+   - `5334a83da` (`ctl start` refuses `--resume/--resume=*`; `ctl resume` refuses
+     `--fresh/--new`; help uses `ctl -H <harness> <verb>`). Witness:
+     `test-ctl.sh` lines 97–109 + opencode refusal names `ctl -H pi`.
+
+## Migration rows (0–7)
+
+- **0. Stabilize start and resume** — DONE. Merges `8270efed2` (Step 0 part 1),
+  `0e4ae82c2` (part 2), `03e3e8d34` (part 1b), `8a888f9b8` (mutants), `8ff2f71ef`
+  (follow-ups).
+- **1. Authoritative config reader in shadow** — DONE (shadow). Merge `505865ee4`
+  (`70467d49e`): `agctl/src/agctl/controller.defaults.toml`,
+  `controller-key-map.toml`, `agctl/src/agctl/controller_config.py`,
+  `agctl config show|import-preview|projection`, `ctl config` snapshot leg.
+- **2. Deploy ownership + first placement handle** — DONE in repo; LIVE ROLLOUT
+  PENDING OPERATOR GO.
+  - Handle/lifecycle: `417f7d83d` (`agctl.controller.lifecycle`, `handles`,
+    `agctl.harnesses.pi`, `agctl handle` CLI); docs `d9dad64fd`.
+  - Deploy ownership: `0e1607bbb` (CTL-158: PEP 440 dev installer,
+    `[project.auto_install]`, ctl-doctor agctl wheel/deploy checks). N3 REMAINING
+    items 2–8 (live `cmru build agctl`, build+flip `/opt/mdt/controller/current`,
+    wheels.list after first `agctl-v*` release, remote_rollout hook, first
+    cmru/cli-extended releases, full gate, container rebuild) are operator-gated
+    and NOT done. Verified 20:29Z: `/opt/mdt/controller` absent; `/opt/mdt/venv`
+    has `agctl-0.1.dev19336+g713ef40af` (older than HEAD); `~/.config/agctl/controller.toml`
+    absent; `~/controller/.env.controller.local` exists (legacy host file).
+- **3. Convert consumers and flip host source** — CONVERTED; FLIP PENDING OPERATOR GO.
+  - Merges `527488c22` (estate/ctl-compact/ctl-resume-prose/ctx-hooks read typed
+    snapshot), `197a595f5` (policy helpers, ctl-decisions cap, ctl-doctor, pi
+    wrapper), `21a9cb7d8` (Node readers on typed JSON projection +
+    build-deploy-tree `bin/controller-config.json`), `a98332849` (differential
+    Node/Python projection tests + docs).
+  - `scripts/controller/lib.sh` `controller_config_source()` still defaults
+    `legacy`; TOML mode is selectable (`AGCTL_CONTROLLER_CONFIG_SOURCE=toml`).
+    Host flip = CONFIGURATION.md canary steps 1–6, operator go required.
+  - Documented divergence (DESIGN §16.1): `routes.defaults.toml` `review-sol` =
+    `gpt-6.2-sol`/`medium` vs `.env.controller` `CODEX_MODEL_SOL=gpt-6-sol` /
+    `CODEX_REVIEW_EFFORT=xhigh` — documented fact; picker applies the policy pair
+    and `h-codex-job.sh` prints a divergence line; operator decision needed before
+    cutover.
+- **4. Move session ownership and recovery behind shared APIs** — DONE.
+  - `4e2137e5d` (persistence.py, ctl-compact/handoff/session delegate),
+    `bf7557486` (tail: binding.json at commit, ctl-session normalise),
+    `3f6ebd15b` (transcripts.py resolver + ctl-resume-prose delegate),
+    `1140dd60d` (read side slices 3–5: state_base, ctl-read-geometry helper,
+    sessions --accounts). R3 REMAINING: none (AGC-87 ordinary-topic `main`
+    semantics is separate by design).
+  - Residual noted by M4: `CTX_MAIN_CONTROLLER` still read by `ctx-hooks.py:2005`
+    and `resume-read.sh:1062`; `binding.json` is written and read by
+    `persistence.resolve_session` (`read_binding`), not yet by `resume-read.sh`.
+- **5. Move prompts and compaction execution** — DONE (7E fixed the 7B regression).
+  - `7919375bc` (packaged prompt blocks + `controller.templates`), `c28b0282b`
+    (compaction execution module + adapter compact operations; `4ff65ea4b`),
+    `9361e7c59` (docs P3), Step 7A `a7ba43d2e` (wrappers compose via
+    `ctl-templates.py`), Step 7B `df3df63f7` (`ctl compact` executes through
+    `agctl.controller.compaction` with detached launch seam).
+  - **7E `d89ce96c5` + `7a1ccab55` (merge `7ffe1ef31`)**: the Step 7B default
+    operation id was per-session (`random-hex-<session>`), so a second
+    `ctl compact --self` in one session replayed and wrote nothing. Now
+    `random-hex-<session>-<sha256(canonical payload)[:12]>`, derived after the
+    payload read by both executors (`_canonical_payload_text` /
+    `_canonical_payload_from_text`); same payload still replays, a changed
+    payload gets a fresh id; replay reports `replayed: true` and the original
+    receipt's clock. Witnesses in `test-ctl-compact.py` (131 passed, both
+    executors); mutant anchor updated.
+- **6. Unify context events, notes and pressure backstop** — DONE (optional follow-ups listed in Q yield only).
+  - `578213640` (shared context policy + dual-adapter engine), `9760abbd0`
+    (orientation one builder), `64cfbcbe7` (ctx-hooks growth marker + policy
+    decision wired, guarded legacy fallback), `5fdc62f84` (Node mirror
+    `scripts/controller/context-policy.mjs`, pi adapters wired, parity replay
+    tests, DESIGN §11a/§12).
+- **7. Retire shims and legacy sources by consumer cohort** — IN PROGRESS
+  (7A/7B/7C/7D/7E/7F merged; remaining legacy surface named below).
+  - 7A `a7ba43d2e` templates wiring; 7B `df3df63f7` compaction wiring; 7C
+    `19141fd99` — `context-policy.json` retired/deleted, config checks replaced by
+    schema / live-consumer / mutation-ownership (`test-config-centralized.sh`,
+    `scripts/controller/tests/mutation-ownership-exclusions.txt`); 7D `3cb29f5fb`
+    docs retire wording, DESIGN §15 7B executor notes, CHANGES; 7E `7ffe1ef31`
+    per-boundary operation id; 7F `f69c825d0` — `ctl state rotate` strips every
+    previous rotate/compact pointer line from the preamble (`PREAMBLE_POINTER_RE`,
+    anchored single-line `re.MULTILINE`, looped `subn`), so a STATE damaged by the
+    stacking bug (56 pointers / 10,056 B on this session) recovers to one pointer
+    in one fold; witness + mutant `ctl-state-rotate-pointer-stack`.
+  - Still present at HEAD: `scripts/controller/.env.controller` (552 l; legacy
+    loader default + derivation keys in TOML mode), `scripts/controller/context-policy.mjs`
+    (Node mirror by design), `route-resolve.sh` and `account-home.py` still
+    referenced by `h-pi-controller.sh`, `pi-ctl-launch.sh`, `codex-*.sh` etc. —
+    residual legacy lookups the row names; host config flip not done.
+
+## Cross-cutting
+
+- SSoT recommendation "one evaluator with named schemas": shadow evaluator exists
+  (`agctl config show`, `ctl config` reports the snapshot alongside shell layers);
+  the host flip awaits operator go.
+- Verification state of THIS report: read-only checks at `origin/main f69c825d0`;
+  no full gate/mutation run performed at HEAD by the controller; each fixing
+  commit's own lane evidence is in its merge commit. Merged-tree checks at
+  `f69c825d0`: `test-ctl-compact.py` + `test-ctl-state-rotate.py` 146 passed,
+  agctl 1520 passed 100.00 %, config-centralized PASS, suite-coverage PASS,
+  doctrine rc 0, `mutate-sources.py` staging rc 0.
