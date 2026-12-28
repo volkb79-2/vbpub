@@ -1001,6 +1001,60 @@ read_geometry_cache: dict[str, Any] = {}
 CAP_LINE_RE = re.compile(r"^([A-Z0-9_]+)=(\d+)$")
 
 
+CAP_TOML = {
+    "RESUME_READ_TOTAL": "readback.resume.total",
+    "RESUME_READ_CAP_PRIME": "readback.resume.caps.prime",
+    "RESUME_READ_CAP_PLAN": "readback.resume.caps.plan",
+    "RESUME_READ_CAP_BLOCK": "readback.resume.caps.block",
+    "RESUME_READ_CAP_UPDATES": "readback.resume.caps.updates",
+    "RESUME_READ_CAP_DECISIONS": "readback.resume.caps.decisions",
+    "RESUME_READ_CAP_GIT": "readback.resume.caps.git",
+    "RESUME_READ_CAP_STATE": "readback.resume.caps.state",
+    "RESUME_READ_CAP_SUCCESSOR": "readback.resume.caps.successor",
+    "RESUME_READ_CAP_DECISION_FILE": "readback.resume.caps.decision_file",
+    "CTL_RELAUNCH_IDLE_TRIES": "relaunch.idle_tries",
+    "CTL_RELAUNCH_POLL_SECONDS": "relaunch.poll_seconds",
+    "CTL_RELAUNCH_DEAD_TRIES": "relaunch.dead_tries",
+    "CTL_RELAUNCH_EXIT_TRIES": "relaunch.exit_tries",
+}
+
+
+def _uses_snapshot(config: Path) -> bool:
+    """The committed defaults and any controller.toml host read agctl's typed snapshot; a
+    differently-named text file is a legacy-shaped fixture the tests write and keep the legacy
+    line parse (it is never the configuration any launcher reads)."""
+    if config.suffix == ".toml":
+        return True
+    try:
+        return config.resolve() == (SCRIPT_DIR / ".env.controller").resolve()
+    except OSError:
+        return False
+
+
+def _snapshot(config: Path) -> Any:
+    """The agctl controller-config snapshot (stdlib-only evaluator in this checkout's agctl/src;
+    caller env > host controller.toml > wheel controller.defaults.toml)."""
+    source = SCRIPT_DIR.parents[1] / "agctl/src"
+    if (source / "agctl/controller_config.py").is_file() and str(source) not in sys.path:
+        sys.path.insert(0, str(source))
+    try:
+        from agctl import controller_config
+    except Exception as error:  # noqa: BLE001 - any import failure is the same refusal
+        raise Refusal(f"cannot import agctl.controller_config: {error}") from None
+    try:
+        host = config if config.suffix == ".toml" else None
+        return controller_config.snapshot(host_path=host, warn=lambda _message: None)
+    except Exception as error:  # noqa: BLE001 - ConfigError is the refusal
+        raise Refusal(f"cannot read the controller configuration: {error}") from None
+
+
+def _snapshot_value(snap: Any, dotted: str) -> Any:
+    try:
+        return snap.value(dotted)
+    except KeyError:
+        return None
+
+
 def read_geometry_config(config: Path) -> dict[str, Any]:
     """The reader's cap keys, with None for any this file does not carry. NEVER refuses a key.
 
@@ -1010,6 +1064,16 @@ def read_geometry_config(config: Path) -> dict[str, Any]:
     would be a cap the reader does not apply.
     """
     found: dict[str, int] = {}
+    if _uses_snapshot(config):
+        snap = _snapshot(config)
+        found["total"] = _snapshot_value(snap, CAP_TOML[READ_TOTAL_KEY])
+        for name, env_key in READ_SLICE_KEYS.items():
+            found[name] = _snapshot_value(snap, CAP_TOML[env_key])
+        caps = {name: found.get(name) for name in READ_SLICE_KEYS}
+        missing = [READ_SLICE_KEYS[name] for name in READ_SLICE_KEYS if caps[name] is None]
+        if found.get("total") is None:
+            missing.insert(0, READ_TOTAL_KEY)
+        return {"path": str(config), "total": found.get("total"), "caps": caps, "missing": missing}
     try:
         lines = config.read_text(encoding="utf-8").splitlines()
     except OSError as error:
@@ -1190,6 +1254,16 @@ def read_caps(config: Path) -> dict[str, int]:
     forbade. Geometry is read through `read_geometry_config`, which never refuses a key."""
     wanted = set(CAP_KEYS) | set(CADENCE_KEYS)
     found: dict[str, int] = {}
+    if _uses_snapshot(config):
+        snap = _snapshot(config)
+        for key in sorted(wanted):
+            value = _snapshot_value(snap, CAP_TOML[key])
+            if value is not None:
+                found[key] = value
+        missing = sorted(wanted - set(found))
+        if missing:
+            raise Refusal(f"{config} does not define {', '.join(missing)}; the caps cannot be guessed")
+        return {KEY_SUFFIXES[key]: value for key, value in found.items()}
     try:
         lines = config.read_text(encoding="utf-8").splitlines()
     except OSError as error:

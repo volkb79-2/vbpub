@@ -1489,76 +1489,82 @@ def test_the_hook_log_path_prefers_the_environment_then_the_controller_home_then
     )
 
 
-def test_a_setting_has_no_literal_default_and_its_precedence_is_env_then_host_then_shipped(tmp_path, monkeypatch):
-    config = _config(tmp_path)
+def test_a_setting_reads_the_typed_snapshot_env_then_host_toml_then_wheel_default(tmp_path, monkeypatch):
+    live = tmp_path / "live"
+    live.mkdir()
+    config = _config(tmp_path, live_config_dir=live)
     repo = tmp_path / "repo"
-    (repo / "scripts" / "controller").mkdir(parents=True)
 
     monkeypatch.setenv(agg.STALL_SETTING, "30")
     assert agg._setting(agg.STALL_SETTING, config, str(repo)) == (30, "")
 
+    # A malformed caller value ("thirty") is refused by the snapshot naming the variable; a
+    # non-positive value parses as an integer and is refused by the digest's own pos check.
     monkeypatch.setenv(agg.STALL_SETTING, "thirty")
     value, detail = agg._setting(agg.STALL_SETTING, config, str(repo))
-    assert value is None and "is not integer seconds" in detail
-
+    assert value is None and "controller configuration refused" in detail
+    assert agg.STALL_SETTING in detail
     monkeypatch.setenv(agg.STALL_SETTING, "0")
     value, detail = agg._setting(agg.STALL_SETTING, config, str(repo))
     assert value is None and "is not a positive integer" in detail
+    assert agg.STALL_SETTING in detail
 
     monkeypatch.delenv(agg.STALL_SETTING)
-    value, detail = agg._setting(agg.STALL_SETTING, config, str(repo))
-    assert value is None and "is not set" in detail and ".env.controller.local" in detail
+    # No host controller.toml: the wheel default supplies the value (never a literal here),
+    # and the legacy host file is NOT a layer of the snapshot.
+    legacy = config.home / ".env.controller.local"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text(agg.STALL_SETTING + "=45\n", encoding="utf-8")
+    assert agg._setting(agg.STALL_SETTING, config, str(repo)) == (600, "")
 
-    shipped = repo / "scripts" / "controller" / ".env.controller"
-    shipped.write_text("# comment\n\nSOMETHING=1\n" + agg.STALL_SETTING + "=120\n", encoding="utf-8")
-    assert agg._setting(agg.STALL_SETTING, config, str(repo)) == (120, "")
-
-    host = config.home / ".env.controller.local"
-    host.parent.mkdir(parents=True, exist_ok=True)
-    host.write_text(agg.STALL_SETTING + "=90\n", encoding="utf-8")
+    host = live / "controller.toml"
+    host.write_text("schema_version = 1\n[status]\nstall_seconds = 90\n", encoding="utf-8")
     assert agg._setting(agg.STALL_SETTING, config, str(repo)) == (90, "")
 
-    host.write_text(agg.STALL_SETTING + "=ninety\n", encoding="utf-8")
+    host.write_text("schema_version = 1\n[status]\nstall_seconds = 0\n", encoding="utf-8")
     value, detail = agg._setting(agg.STALL_SETTING, config, str(repo))
-    assert value is None and "is not integer seconds" in detail
+    assert value is None and "controller configuration refused" in detail and "positive integer" in detail
 
-    host.write_text(agg.STALL_SETTING + "=-1\n", encoding="utf-8")
+    host.write_text("schema_version = 1\n[status]\nstall_seconds = \"ninety\"\n", encoding="utf-8")
     value, detail = agg._setting(agg.STALL_SETTING, config, str(repo))
-    assert value is None and "is not a positive integer" in detail
+    assert value is None and "controller configuration refused" in detail and "must be an integer" in detail
 
 
 def test_the_digest_says_when_a_stall_threshold_could_not_be_resolved(tmp_path, monkeypatch):
-    monkeypatch.delenv(agg.STALL_SETTING, raising=False)
-    monkeypatch.delenv(agg.HUNG_SETTING, raising=False)
+    live = tmp_path / "live"
+    live.mkdir()
+    monkeypatch.setenv(agg.STALL_SETTING, "thirty")
+    monkeypatch.setenv(agg.HUNG_SETTING, "thirty")
     monkeypatch.setenv("CTX_STATE_DIR", str(tmp_path / "hook-state"))
     view = _view(_git(tmp_path, ()), _run_set(tmp_path, ()), now=4000.0)
 
-    rows = _rows(_config(tmp_path), view, now=4000.0)
+    rows = _rows(_config(tmp_path, live_config_dir=live), view, now=4000.0)
 
     assert [row[0] for row in rows] == ["STALL-CONFIG"]
     assert agg.STALL_SETTING in rows[0][1] and agg.HUNG_SETTING in rows[0][1]
-    assert rows[0][2] == str(tmp_path / "home" / ".env.controller.local")
+    assert rows[0][2] == str(live / "controller.toml")
 
 
-def test_only_the_resolved_thresholds_are_applied(tmp_path, monkeypatch):
-    # A stall threshold with no hung threshold still decides STALLED, and vice versa: an
-    # unresolved setting costs only its own check.
-    monkeypatch.setenv(agg.STALL_SETTING, "600")
-    monkeypatch.delenv(agg.HUNG_SETTING, raising=False)
+def test_a_refused_snapshot_costs_both_threshold_checks_and_a_valid_one_applies_them(tmp_path, monkeypatch):
+    live = tmp_path / "live"
+    live.mkdir()
     monkeypatch.setenv("CTX_STATE_DIR", str(tmp_path / "hook-state"))
+    # A malformed stall value refuses the whole snapshot: the digest reports STALL-CONFIG and
+    # does NOT apply the stall threshold from anywhere else.
+    monkeypatch.setenv(agg.STALL_SETTING, "thirty")
     stalled, lock = _active_with_live(tmp_path, "r-stall-only", '{"tool_in_flight": "Bash", "tool_in_flight_started_epoch": 1000, "last_event_epoch": 1000}')
     view = _view(_git(tmp_path, ()), _run_set(tmp_path, (stalled,)), locks=_held((lock,)), now=4000.0)
-    rows = _rows(_config(tmp_path), view, now=4000.0)
-    assert [row[0] for row in rows] == ["STALL-CONFIG", "RUN-STALLED"]
-    assert rows[1][1] == "r-stall-only <1h"
+    rows = _rows(_config(tmp_path, live_config_dir=live), view, now=4000.0)
+    assert [row[0] for row in rows] == ["STALL-CONFIG"]
 
+    # A valid caller hung threshold over the wheel defaults still decides HUNG-TOOL.
     monkeypatch.delenv(agg.STALL_SETTING)
     monkeypatch.setenv(agg.HUNG_SETTING, "1800")
     hung, hung_lock = _active_with_live(tmp_path, "r-hung-only", '{"last_event_epoch": 3999, "tool_in_flight": "Bash", "progress_measured": false, "tool_in_flight_started_epoch": 1000}')
     view = _view(_git(tmp_path, ()), _run_set(tmp_path, (hung,)), locks=_held((hung_lock,)), now=4000.0)
-    rows = _rows(_config(tmp_path), view, now=4000.0)
-    assert [row[0] for row in rows] == ["STALL-CONFIG", "RUN-HUNG-TOOL"]
-    assert rows[1][1] == "r-hung-only <1h"
+    rows = _rows(_config(tmp_path, live_config_dir=live), view, now=4000.0)
+    assert [row[0] for row in rows] == ["RUN-HUNG-TOOL"]
+    assert rows[0][1] == "r-hung-only <1h"
 
 
 def test_the_digest_row_body_is_bounded_where_it_is_composed():
@@ -1638,25 +1644,25 @@ def test_read_view_reads_the_watch_registry_from_the_resolved_home(tmp_path, mon
     assert "bad at" in view.monitors_detail
 
 
-def test_a_setting_with_no_repo_root_reads_only_the_host_file_and_says_what_it_tried(tmp_path, monkeypatch):
-    monkeypatch.delenv(agg.STALL_SETTING, raising=False)
-    config = _config(tmp_path)
+def test_a_setting_with_no_repo_root_reads_the_snapshot_host_source_from_the_environment(tmp_path, monkeypatch):
+    live = tmp_path / "live"
+    live.mkdir()
+    monkeypatch.setenv(agg.STALL_SETTING, "thirty")
+    # No repo root: the snapshot refuses naming the variable, and the value is never invented.
+    value, detail = agg._setting(agg.STALL_SETTING, _config(tmp_path, live_config_dir=live), "")
+    assert value is None and "controller configuration refused" in detail
 
-    value, detail = agg._setting(agg.STALL_SETTING, config, "")
+    monkeypatch.delenv(agg.STALL_SETTING)
+    # No host controller.toml: the wheel default supplies the value, with an empty detail.
+    assert agg._setting(agg.STALL_SETTING, _config(tmp_path, live_config_dir=live), "") == (600, "")
 
-    assert value is None
-    assert detail == f"{agg.STALL_SETTING} is not set (tried {config.home / '.env.controller.local'})"
-
-    # A shipped file whose lines are all comments or not this key is exhaustion, not a value.
-    repo = tmp_path / "repo"
-    (repo / "scripts" / "controller").mkdir(parents=True)
-    (repo / "scripts" / "controller" / ".env.controller").write_text(
-        "# only comments\n\nOTHER=1\n", encoding="utf-8"
+    # A Config built without live_config_dir derives it from $HOME (~/.config/agctl).
+    home = pathlib.Path(os.environ["HOME"])
+    (home / ".config" / "agctl").mkdir(parents=True, exist_ok=True)
+    (home / ".config" / "agctl" / "controller.toml").write_text(
+        "schema_version = 1\n[status]\nstall_seconds = 77\n", encoding="utf-8"
     )
-    value, detail = agg._setting(agg.STALL_SETTING, config, str(repo))
-
-    assert value is None
-    assert "is not set" in detail
+    assert agg._setting(agg.STALL_SETTING, _config(tmp_path), "") == (77, "")
 
 
 def test_a_hung_tool_with_fresh_progress_is_long_not_hung_and_a_young_tool_is_no_trigger():

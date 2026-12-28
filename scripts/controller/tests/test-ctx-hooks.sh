@@ -1504,36 +1504,39 @@ CTX_HOOK_ROLE=agent run "$ROOT/pc-roleenv2.out" pre-compact "$(pc_json sess-R)" 
 SOLO=$ROOT/solo
 mkdir -p "$SOLO/scripts/controller/hooks" "$ROOT/elsewhere"
 cp -- "$HOOKS" "$SOLO/scripts/controller/hooks/ctx-hooks.py"
-# the hook DERIVES its ladder from the policy file beside it (one owner); a copied
-# tree needs that file too, exactly as a real checkout has it.
-cp -- "${HOOKS%/*}/../context-policy.json" "$SOLO/scripts/controller/context-policy.json"
+# the hook DERIVES its ladder from the typed controller configuration (agctl's
+# controller_config + shipped defaults; one owner); a copied tree needs that package
+# where the hook looks for it (parents[3]/agctl/src), exactly as a real checkout has it.
+mkdir -p "$SOLO/agctl/src"
+cp -a -- "$SCRIPT_DIR/../../../agctl/src/agctl" "$SOLO/agctl/src/agctl"
+mkdir -p "$SOLO/home"
+# isolate the copied tree from the caller's host config and environment overrides
+SOLO_ENV=(env -u AGCTL_CONTROLLER_TOML HOME="$SOLO/home" XDG_CONFIG_HOME="$SOLO/xdg")
 python3 "$ROOT/mk.py" "$ROOT/solo.jsonl" 151000
 SOLO_JSON='{"session_id":"solo","transcript_path":"'"$ROOT/solo.jsonl"'","cwd":"'"$ROOT/elsewhere"'"}'
-printf '%s' "$SOLO_JSON" | CTX_STATE_DIR='' python3 "$SOLO/scripts/controller/hooks/ctx-hooks.py" post-tool-use > "$ROOT/solo1.out" 2>&1 \
+printf '%s' "$SOLO_JSON" | "${SOLO_ENV[@]}" CTX_STATE_DIR='' python3 "$SOLO/scripts/controller/hooks/ctx-hooks.py" post-tool-use > "$ROOT/solo1.out" 2>&1 \
   || fail 'a hook with no state directory failed'
 contains "$ROOT/solo1.out" 'Context pressure is rising' 'the note is still delivered without a state directory'
 [[ ! -e $ROOT/elsewhere/.controller-state && ! -e $SOLO/.controller-state ]] || fail 'the hook created a state directory'
 mkdir -p "$SOLO/.controller-state"
-printf '%s' "$SOLO_JSON" | CTX_STATE_DIR='' python3 "$SOLO/scripts/controller/hooks/ctx-hooks.py" post-tool-use > "$ROOT/solo2.out" 2>&1 \
+printf '%s' "$SOLO_JSON" | "${SOLO_ENV[@]}" CTX_STATE_DIR='' python3 "$SOLO/scripts/controller/hooks/ctx-hooks.py" post-tool-use > "$ROOT/solo2.out" 2>&1 \
   || fail 'the script-repo fallback failed'
 [[ -f $SOLO/.controller-state/hooks/hook-log.jsonl ]] || fail 'the script repo state directory was not used'
 
-# 17b. The readback budgets are DERIVATIONS of the policy beside the hook, not
-# literals in it: an edit to the policy must move what the extract is asked for.
-# The solo tree is a real copy with its own policy file, so editing THAT one
+# 17b. The readback budgets are DERIVATIONS of the typed controller configuration
+# (agctl's controller.defaults.toml + one host controller.toml), not literals in the
+# hook: an edit to the host TOML must move what the extract is asked for. The solo
+# tree copies its own agctl package, so editing that copy's host controller.toml
 # cannot affect the real checkout this test runs from.
-python3 - "$SOLO/scripts/controller/context-policy.json" <<'PY'
-import json, sys
-path = sys.argv[1]
-with open(path, encoding="utf-8") as source:
-    document = json.load(source)
-document["controller"]["readback_budget_tokens"] = 41000
-document["controller"]["readback_tail_prose_tokens"] = 7000
-with open(path, "w", encoding="utf-8") as target:
-    json.dump(document, target, indent=2)
-PY
+mkdir -p "$ROOT/solo-host"
+cat > "$ROOT/solo-host/controller.toml" <<'TOML'
+schema_version = 1
+[readback]
+budget_tokens = 41000
+tail_prose_tokens = 7000
+TOML
 : > "$FAKE_EXTRACT_LOG"
-printf '%s' "$SOLO_JSON" | CTX_STATE_DIR='' python3 "$SOLO/scripts/controller/hooks/ctx-hooks.py" pre-compact \
+printf '%s' "$SOLO_JSON" | "${SOLO_ENV[@]}" AGCTL_CONTROLLER_TOML="$ROOT/solo-host/controller.toml" CTX_STATE_DIR='' python3 "$SOLO/scripts/controller/hooks/ctx-hooks.py" pre-compact \
   --state-dir "$ROOT/state-solo3" --extract "$BIN/fake-extract" > "$ROOT/solo3.out" 2>&1 \
   || fail 'a pre-compact build from the solo tree failed'
 contains "$FAKE_EXTRACT_LOG" '--budget-tokens 41000' \
