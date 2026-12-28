@@ -24,6 +24,7 @@
 // here: this file is reached through a SYMLINK, and the shared projection module resolves the
 // checkout's agctl/src from its own REAL path (or the deployed bin/controller-config.json).
 import { controllerConfigProjection, projectionFieldValue } from "./controller-config-projection.mjs";
+import { PolicyEngine } from "./context-policy.mjs";
 
 function controllerPolicy() {
   const { doc, origin } = controllerConfigProjection();
@@ -69,6 +70,30 @@ export default function (pi) {
   const run = process.env.PI_CTX_RUN || null;
   let calls = 0;
   let lastStep = -1;
+  // The shared evaluator (`context-policy.mjs`, mirror of agctl.controller.context_policy)
+  // decides the controller ladder; this extension renders the DEC-015 texts from that decision.
+  const ladder = new PolicyEngine({
+    policy: {
+      policy: "legacy",
+      schema_version: 1,
+      controller: {
+        inform_tokens: policy.inform_tokens,
+        urge_tokens: policy.urge_tokens,
+        force_tokens: forceAt,
+        force_grace_calls: policy.force_grace_calls,
+        agent_soft_tokens: policy.inform_tokens,
+      },
+      source: {},
+    },
+  });
+  const urgencyAt = (tokens) =>
+    ladder.decision("claude-hook", {
+      session_id: "pi-ctx-note",
+      seq: calls,
+      kind: "request_usage",
+      fill: tokens,
+      ladder: "controller",
+    }).urgency;
 
   pi.on("tool_result", (event, ctx) => {
     // Without a content list the patch would REPLACE the tool's output instead of appending.
@@ -99,21 +124,26 @@ export default function (pi) {
     // advisory here (the mechanical stop is pi-ctl's tool_call guard and its agent_end compaction).
     // Below inform_tokens the note keeps its percent hint; from inform_tokens on it carries the
     // ladder text derived from context-policy.json's controller block.
-    if (tokens !== null && tokens >= forceAt) {
-      parts.push(
-        `FORCE at ${forceAt / 1000}k: self-compact now: write the handover and end the turn; ` +
-        `the compaction runs at agent_end (native auto-compaction is disabled; ${policy.force_grace_calls} grace tool calls, then pi-ctl blocks every call except the handover and the ctl compact call)`,
-      );
-    } else if (tokens !== null && tokens >= policy.urge_tokens) {
-      parts.push(
-        `urgent (${policy.urge_tokens / 1000}k): at the next semantic boundary STOP voluntarily and compact: ` +
-        `write the handover (controller-handover skill) and finish-up; force at ${forceAt / 1000}k`,
-      );
-    } else if (tokens !== null && tokens >= policy.inform_tokens) {
-      parts.push(
-        `advisory (${policy.inform_tokens / 1000}k): plan a voluntary stop for compaction at the next semantic boundary and ` +
-        `write the handover (controller-handover skill); urge at ${policy.urge_tokens / 1000}k, force at ${forceAt / 1000}k`,
-      );
+    if (tokens !== null) {
+      const urgency = urgencyAt(tokens);
+      if (urgency === "forced") {
+        parts.push(
+          `FORCE at ${forceAt / 1000}k: self-compact now: write the handover and end the turn; ` +
+          `the compaction runs at agent_end (native auto-compaction is disabled; ${policy.force_grace_calls} grace tool calls, then pi-ctl blocks every call except the handover and the ctl compact call)`,
+        );
+      } else if (urgency === "urge") {
+        parts.push(
+          `urgent (${policy.urge_tokens / 1000}k): at the next semantic boundary STOP voluntarily and compact: ` +
+          `write the handover (controller-handover skill) and finish-up; force at ${forceAt / 1000}k`,
+        );
+      } else if (urgency === "inform") {
+        parts.push(
+          `advisory (${policy.inform_tokens / 1000}k): plan a voluntary stop for compaction at the next semantic boundary and ` +
+          `write the handover (controller-handover skill); urge at ${policy.urge_tokens / 1000}k, force at ${forceAt / 1000}k`,
+        );
+      } else if (pct !== "?" && Number(pct) >= hintAt) {
+        parts.push("consider /compact");
+      }
     } else if (pct !== "?" && Number(pct) >= hintAt) {
       parts.push("consider /compact");
     }

@@ -197,7 +197,8 @@ copy_config(controller)
 # staged-mutant lesson from the AGC-20 wiring mutants. They are copied once, beside every
 # mutant that lives in this directory. ctl-decisions.py joined them for the same reason: ctl-compact.py
 # loads it by path for the decision disposition report (AGC-60).
-for _sibling in ("ctl-relaunch.py", "ctl-compact.py", "ctl-decisions.py", "pi-resume-lib.sh", "resume-lib.sh", "lib.sh"):
+for _sibling in ("ctl-relaunch.py", "ctl-compact.py", "ctl-decisions.py", "pi-resume-lib.sh", "resume-lib.sh", "lib.sh",
+                     "controller-config-projection.mjs", "context-policy.mjs"):
     shutil.copy2(repo / "scripts/controller" / _sibling, controller / _sibling)
 
 # Brief C2 (2026-12-28): the topic-contract verbs load their siblings by SCRIPT_DIR; a lone mutant
@@ -3356,5 +3357,11 @@ topic_shell_mutant("scripts/controller/pi-ctl-wait.sh", "pi-ctl-wait-failed-fina
     '  if (( $1 != 0 )); then final_status=failed final_rc=$1 final_reason=$2; fi',
     '  :')
 
+
+# context-policy.mjs (Step 6 slice 3b): the Node mirror of agctl.controller.context_policy.
+# One mutant row for the new production module; the differential test (agctl pytest) kills it.
+mutant("scripts/controller/context-policy.mjs", "context-policy-grace-one-short.mjs",
+       "const allowed = used <= grace;",
+       "const allowed = used < grace;")
 
 write_manifest()
