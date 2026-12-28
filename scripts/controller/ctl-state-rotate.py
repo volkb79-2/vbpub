@@ -35,6 +35,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -90,6 +91,32 @@ def _pointer_line(archive_name: str, stamp: str, nl: str) -> str:
     return (f"# Sections above this line were rotated to {archive_name} by ctl state rotate at "
             f"{stamp} (exact text, in order; the live file keeps the sections the controller "
             f"named).{nl}{nl}")
+
+
+# CTL-225 F1 / Step 7F: THE ROTATION POINTER IS REPLACEABLE, NOT PREAMBLE.
+#
+# `preamble = body[:sections[0]["start"]]` begins BELOW any previous pointer line, so every
+# rotation re-emitted a NEW pointer while CARRYING every previous one forever: harness-audit's
+# captured session STATE carried 56 stacked pointer lines (10,056 B against a 13,424 B effective
+# cap), so the file could never get under cap however many sections the controller archived.
+# `_pointer_line` above writes the rotate wording; `ctl compact`'s `append_state_section` writes
+# its OWN wording and strips only that one with its own `ROTATION_POINTER_RE` (CTL-225 F1). This
+# verb IS the fold `ctl compact --self` runs, so it must strip EVERY pointer wording that can sit
+# above the first section -- rotate's and compact's -- before the preamble is carried.
+#
+# ONE anchored line, `re.MULTILINE`, NO `re.DOTALL`: `[^\n]*?` cannot cross a newline, so the
+# strip can never eat the title or the `Role:` authority paragraph that sits BETWEEN two pointers
+# (the B1 defect ctl-compact.py:119-134 records from its own first DOTALL pattern). The trailing
+# blank line is ACCEPTED, not demanded (`\n\n`, `\r\n\r\n`, or a single newline), so a revision of
+# the writer's wording cannot silently make the strip inert. The stamp field is `[^\n]*?`, which
+# also matches the frozen PLAN_STAMP placeholder form. Applied in a `while subn` loop because a
+# file already damaged by the stacking bug carries many: ONE rotation recovers it to one pointer.
+PREAMBLE_POINTER_RE = re.compile(
+    r"^# Sections above this line were rotated to [^\n]*? by ctl (?:state rotate|compact) at "
+    r"[^\n]*? \(exact text, in order; the live file (?:keeps the sections the controller named"
+    r"|is capped at \d+ B)\)\.(?:\r?\n\r?\n|\r?\n)?",
+    re.MULTILINE,
+)
 
 
 def _archive_header(state_name: str, stamp: str) -> str:
@@ -238,7 +265,20 @@ def plan_state_rotate(state_file: Path, keep: list[str], first: list[str], cap: 
     # deliberate act (`--drop-preamble`), and then it is ARCHIVED, never merely discarded. There is
     # no third option: a rotation writes what it keeps or archives what it does not.
     preamble = body[:sections[0]["start"]]
-    if preamble and not preamble.endswith("\n"):
+    # THE PREVIOUS POINTER LINES ARE NOT PREAMBLE (CTL-225 F1, Step 7F): they sit ABOVE the first
+    # `## ` heading, so the slice above carries them, and re-emitting a NEW pointer below them
+    # stacked one more per rotation (56 lines, 10,056 B on the captured harness-audit session
+    # STATE). Strip EVERY pointer wording -- rotate's, compact's, and any frozen PLAN_STAMP form
+    # -- in a `while subn` loop, so a file already damaged by the stacking bug recovers in ONE
+    # rotation instead of one per pass. Only lines matching the anchored single-line pattern are
+    # consumed; the title and authority paragraph between pointers survive verbatim.
+    while True:
+        preamble, pointer_hits = PREAMBLE_POINTER_RE.subn("", preamble)
+        if not pointer_hits:
+            break
+    if not preamble.strip():
+        preamble = ""                                   # nothing but replaced pointers / blank lines
+    elif not preamble.endswith("\n"):
         preamble += nl
     kept_text = "".join(part["text"] for part in ordered)
     if kept_text and not kept_text.endswith(("\n", "\r\n")):
