@@ -251,14 +251,123 @@ def register_session_for_topic(root: Path, topic: str, session_id: str) -> dict:
 
 
 def resolve_recorded_id(root: Path, topic: str) -> str:
+    """The session id `sessions/index.tsv` records for `topic`.
+
+    NEWEST ROW WINS: `ctl-compact.py:session_dirs` reads the table last-row-wins, and a legacy
+    table can hold more than one row for a topic (the ONE writer `register_session` replaces
+    them, but older state predates it). Returning the FIRST row let topic resume pick an older
+    conversation than every other reader. The id is returned as the directory leaf under
+    `<root>/sessions/` (the shape `commit` writes)."""
     index = root / "sessions" / "index.tsv"
     if not index.is_file():
         raise Refusal(f"no session index at {index}")
+    found = ""
     for line in index.read_text(encoding="utf-8").splitlines():
         fields = line.split("\t")
         if len(fields) >= 2 and fields[0].strip() == topic and fields[1].strip():
-            return fields[1].strip()
+            found = fields[1].strip()
+    if found:
+        directory = Path(found)
+        return directory.name if directory.is_absolute() else found
     raise Refusal(f"no session id recorded for topic {topic!r} in {index}")
+
+
+HARNESS_NAMES = ("pi", "claude", "codex")
+UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+
+
+def read_marker_file(session_dir: Path, name: str) -> str:
+    try:
+        return (session_dir / name).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def write_marker_file(session_dir: Path, name: str, value: str, *, create: bool) -> None:
+    if not value:
+        return
+    if not SESSION_ID_RE.fullmatch(Path(session_dir).name):
+        return
+    marker = session_dir / name
+    current = read_marker_file(session_dir, name)
+    if current == value and marker.exists():
+        return
+    if not create and current and current != value:
+        raise Refusal(
+            f"session {session_dir.name!r} is already recorded with {name} {current!r} "
+            f"at {marker}; refusing to rewrite it to {value!r}"
+        )
+    if not create and current:
+        return
+    temporary = session_dir / f".{name}.{os.getpid()}"
+    temporary.write_text(value + "\n", encoding="utf-8")
+    temporary.replace(marker)
+
+
+def session_harness(root: Path, session_id: str) -> str:
+    """The HARNESS a recorded conversation belongs to, from evidence on disk.
+
+    1. the `<session_dir>/harness` marker written at prepare (new sessions);
+    2. else the transcript store that holds the id under the HOME's pi/claude dirs;
+    3. else the pi namespace shape (`vbpub-...`, pi's launcher naming) -> pi, a UUID -> claude.
+    Empty when nothing identifies it."""
+    session_dir = root / "sessions" / session_id
+    recorded = read_marker_file(session_dir, "harness")
+    if recorded in HARNESS_NAMES:
+        return recorded
+    home = Path.home()
+    pi_store = Path(os.environ.get("PI_CTL_SESSION_DIR") or (home / ".pi/agent/sessions"))
+    uuid_match = UUID_RE.search(session_id)
+    token = uuid_match.group(0) if uuid_match else session_id
+    try:
+        if token and (list(pi_store.glob(f"*/*{token}*.jsonl")) or list(pi_store.glob(f"*{token}*.jsonl"))):
+            return "pi"
+    except OSError:
+        pass
+    try:
+        if token and list((home / ".claude/projects").glob(f"*/*{token}*.jsonl")):
+            return "claude"
+    except OSError:
+        pass
+    if session_id.startswith("vbpub-"):
+        return "pi"
+    if UUID_RE.fullmatch(session_id):
+        return "claude"
+    return ""
+
+
+def session_account(root: Path, session_dir: Path) -> str:
+    return read_marker_file(session_dir, "account")
+
+
+def account_warning(expected: str, recorded: str, session_id: str, topic: str) -> str:
+    """A conversation recorded on another ACCOUNT may legitimately be resumed on a new route
+    (AGC-26 relaunch moves a session onto another account), so a mismatch is ANNOUNCED, never a
+    refusal. The harness is the hard boundary; the account is a visible change."""
+    if not expected or not recorded or expected == recorded:
+        return ""
+    print(
+        f"WARN: conversation {session_id!r} for topic {topic or '<none>'!r} was recorded on account "
+        f"{recorded!r}; this resume uses account {expected!r}",
+        file=sys.stderr,
+    )
+    return "1"
+
+
+def expected_harness_check(expected: str, actual: str, session_id: str, topic: str, resuming: str) -> None:
+    if not expected or not actual or expected == actual:
+        return
+    remedy = f"ctl -H {resuming} start --topic {topic} --prose-from {session_id}" if topic else \
+        f"ctl -H {resuming} start --prose-from {session_id}"
+    raise Refusal(
+        f"conversation {session_id!r} for topic {topic or '<none>'!r} belongs to harness {actual!r}, "
+        f"not {expected!r}: a conversation on another harness cannot be resumed here; "
+        f"start a fresh one with the old prose seeded ({remedy}), or resume it on {actual!r}"
+    )
+
+
+def infer_recorded_id_is_pi(root: Path, session_id: str) -> bool:
+    return session_harness(root, session_id) == "pi"
 
 
 def derive_topic_for_session(root: Path, session_id: str) -> str:
@@ -373,14 +482,31 @@ def run(argv: list[str] | None = None) -> int:
     prepare.add_argument("--topic", dest="topic", required=True)
     prepare.add_argument("--session-id", required=True)
     prepare.add_argument("--prose-from", default="")
+    prepare.add_argument("--harness", default="", choices=("", *HARNESS_NAMES))
+    prepare.add_argument("--account", default="")
     prepare.add_argument("--state-dir")
     prepare.add_argument("--repo-root")
 
     resume = sub.add_parser("resume", help="resolve/ensure a recorded session for resume (no registration)")
     resume.add_argument("--topic", dest="topic", default="")
     resume.add_argument("--session-id", default="")
+    resume.add_argument("--harness", default="", choices=("", *HARNESS_NAMES),
+                        help="the harness this resume runs on; a conversation recorded for another "
+                             "harness is refused (fresh start with --prose-from instead)")
+    resume.add_argument("--adopt", action="store_true",
+                        help="explicitly adopt an explicit --session-id that differs from the topic's "
+                             "index row (or has no row); announced loudly")
+    resume.add_argument("--account", default="")
     resume.add_argument("--state-dir")
     resume.add_argument("--repo-root")
+
+    resolve = sub.add_parser("resolve", help="READ-ONLY resolution of a topic's recorded session "
+                             "(index row + harness + account; creates nothing)")
+    resolve.add_argument("--topic", dest="topic", required=True)
+    resolve.add_argument("--harness", default="", choices=("", *HARNESS_NAMES))
+    resolve.add_argument("--account", default="")
+    resolve.add_argument("--state-dir")
+    resolve.add_argument("--repo-root")
 
     commit = sub.add_parser("commit", help="register a prepared session in sessions/index.tsv")
     commit.add_argument("--topic", dest="topic", required=True)
@@ -418,6 +544,10 @@ def run(argv: list[str] | None = None) -> int:
             session_existed = (root / "sessions" / args.session_id).exists()
             notes = ensure_topic(root, repository, args.topic)
             session_dir = ensure_session_dir(root, args.session_id, args.topic, create_marker=True)
+            if args.harness:
+                write_marker_file(session_dir, "harness", args.harness, create=True)
+            if args.account:
+                write_marker_file(session_dir, "account", args.account, create=True)
             notes.append(
                 f"session prepared: {session_dir} (registration deferred until the launch is confirmed; "
                 "commit with `ctl start commit`)"
@@ -430,9 +560,26 @@ def run(argv: list[str] | None = None) -> int:
                 print(note, file=sys.stderr)
             emit(state_root=root, topic=args.topic, topic_dir=root / args.topic,
                  session_id=args.session_id, session_dir=session_dir,
+                 harness=args.harness or session_harness(root, args.session_id),
+                 account=args.account or session_account(root, session_dir),
                  prose_path=prose_path or "",
                  topic_created=0 if topic_existed else 1,
                  session_created=0 if session_existed else 1)
+            return 0
+        if args.command == "resolve":
+            topic = args.topic or ""
+            if not PROJECT_RE.fullmatch(topic) or topic in {".", ".."}:
+                raise Refusal(f"invalid controller topic {topic!r}")
+            session_id = resolve_recorded_id(root, topic)
+            if not SESSION_ID_RE.fullmatch(session_id) or session_id in {".", ".."}:
+                raise Refusal(f"invalid session id {session_id!r} recorded for topic {topic!r}")
+            harness = session_harness(root, session_id)
+            expected_harness_check(args.harness, harness, session_id, topic, args.harness)
+            session_dir = root / "sessions" / session_id
+            account = session_account(root, session_dir)
+            account_warning(args.account, account, session_id, topic)
+            emit(state_root=root, topic=topic, topic_dir=root / topic, session_id=session_id,
+                 session_dir=session_dir, harness=harness, account=account)
             return 0
         if args.command == "resume":
             topic = args.topic or ""
@@ -451,14 +598,43 @@ def run(argv: list[str] | None = None) -> int:
                         f"controller topic {topic!r} does not exist under {root}; use `ctl start --topic {topic}` "
                         "to create it, or resume by session id"
                     )
+                # The INDEX is authoritative for a topic. An explicit id that differs from the
+                # topic's recorded row used to be silently taken (the launcher passed its private
+                # pointer), which could re-register an older conversation as the newest row.
+                if args.session_id:
+                    indexed = ""
+                    try:
+                        indexed = resolve_recorded_id(root, topic)
+                    except Refusal:
+                        indexed = ""
+                    if indexed and indexed != session_id and not args.adopt:
+                        raise Refusal(
+                            f"explicit session id {session_id!r} conflicts with topic {topic!r}'s index row "
+                            f"{indexed!r}; the topic index is authoritative -- resume without --session-id "
+                            "to use the recorded conversation, or pass --adopt to adopt the explicit id"
+                        )
+                    if args.adopt and indexed != session_id:
+                        print(
+                            f"WARN: adopting explicit session id {session_id!r} for topic {topic!r} over "
+                            f"the index row {indexed or '<none>'}; registration is committed only after the "
+                            "launch is confirmed",
+                            file=sys.stderr,
+                        )
             elif session_id:
                 topic = derive_topic_for_session(root, session_id)
+            recorded_harness = session_harness(root, session_id)
+            expected_harness_check(args.harness, recorded_harness, session_id, topic, args.harness)
             session_existed = (root / "sessions" / session_id).exists()
             session_dir = ensure_session_dir(root, session_id, topic or None, create_marker=False)
+            account_warning(args.account, session_account(root, session_dir), session_id, topic)
+            if args.harness:
+                write_marker_file(session_dir, "harness", args.harness, create=False)
             for note in (f"session ensured: {session_dir} (registration deferred until the launch is confirmed)",):
                 print(note, file=sys.stderr)
             emit(state_root=root, topic=topic, topic_dir=(root / topic) if topic else "",
-                 session_id=session_id, session_dir=session_dir, prose_path="",
+                 session_id=session_id, session_dir=session_dir,
+                 harness=recorded_harness or args.harness,
+                 account=session_account(root, session_dir), prose_path="",
                  topic_created=0, session_created=0 if session_existed else 1)
             return 0
         raise Refusal(f"unknown ctl start operation: {args.command}")

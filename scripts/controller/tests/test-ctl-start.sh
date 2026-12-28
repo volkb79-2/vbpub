@@ -11,9 +11,11 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
 BIN=$ROOT/bin; HOME=$ROOT/home; STATE=$ROOT/state; WORK=$ROOT/work
 mkdir -p "$BIN" "$HOME" "$STATE" "$WORK" "$ROOT/repo/scripts/controller"
+git init -q "$ROOT/repo" 2>/dev/null || true
 cp -- "$CONTROLLER_DIR/ctl-start.py" "$CONTROLLER_DIR/ctl-compact.py" "$CONTROLLER_DIR/ctl-prime.py" \
   "$CONTROLLER_DIR/ctl-resume-prose.py" "$CONTROLLER_DIR/account-home.py" "$CONTROLLER_DIR/ctl" \
-  "$CONTROLLER_DIR/claude-window.sh" "$CONTROLLER_DIR/lib.sh" "$ROOT/repo/scripts/controller/"
+  "$CONTROLLER_DIR/claude-window.sh" "$CONTROLLER_DIR/lib.sh" "$CONTROLLER_DIR/pi-ctl-launch.sh" \
+  "$ROOT/repo/scripts/controller/"
 chmod +x "$ROOT/repo/scripts/controller/"*.sh "$ROOT/repo/scripts/controller/"*.py "$ROOT/repo/scripts/controller/ctl"
 cp -r -- "$CONTROLLER_DIR/pi-ctl" "$ROOT/repo/scripts/controller/" 2>/dev/null || true
 cp -- "$CONTROLLER_DIR/.env.controller" "$CONTROLLER_DIR/model-defaults.json" "$CONTROLLER_DIR/context-policy.json" "$ROOT/repo/scripts/controller/" 2>/dev/null || true
@@ -303,3 +305,62 @@ if [[ ! -f $SROOT/sessions/99999999-9999-9999-9999-999999999999/topic \
 fi
 
 echo 'PASS ctl-start: auto-create STATE/PRIME/registration, fresh --session-id vs resume --resume, prose artifact+fence+paste unsent no Enter, live pane refused, dead/shell allowed, ignore-tmux WARN/refuses prose, ctl new removed'
+
+# 7. FINDING 2: topic resume resolves through the SHARED INDEX, not the private pointer.
+#    a) ctl-start.py resolve returns the index row's id and its recorded harness/account.
+#    b) ctl-start.py resume with an explicit id that CONFLICTS with the topic's index row refuses,
+#       and --adopt accepts it loudly. (An older pointer must not silently re-register as newest.)
+#    c) pi-ctl-launch.sh --print-command --resume --topic demo picks the INDEX id, never the
+#       private vbpub-demo-pointer file, when the two differ (the review's dry-run discrepancy).
+#    d) a topic row whose session records harness=claude is REFUSED by `ctl-start.py resolve --harness pi`
+#       and by `ctl-start.py resume --harness pi`, naming the harness and the fresh-start remedy.
+IROOT=$ROOT/state-index
+mkdir -p "$IROOT/sessions/vbpub-demo-index" "$IROOT/sessions/vbpub-demo-pointer" "$IROOT/demo" "$ROOT/ctlroot/sessions"
+printf 'state\n' > "$IROOT/demo/STATE.md"
+printf 'topic\n' > "$IROOT/sessions/vbpub-demo-index/topic"
+printf 'pi\n' > "$IROOT/sessions/vbpub-demo-index/harness"
+printf 'opendesign_volker\n' > "$IROOT/sessions/vbpub-demo-index/account"
+printf 'pi\n' > "$IROOT/sessions/vbpub-demo-pointer/harness"
+printf 'demo\tvbpub-demo-index\n' > "$IROOT/sessions/index.tsv"
+printf 'vbpub-demo-pointer\n' > "$ROOT/ctlroot/sessions/demo.session"
+# (a)
+out=$(python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" resolve --topic demo --harness pi --state-dir "$IROOT" --repo-root "$ROOT/repo" 2>"$ROOT/resolve.err") || fail "resolve failed: $(cat "$ROOT/resolve.err")"
+grep -qxF $'session_id\tvbpub-demo-index' <<<"$out" || fail "resolve did not return the index row (got: $out)"
+grep -qxF $'harness\tpi' <<<"$out" || fail "resolve did not report the recorded harness: $out"
+grep -qxF $'account\topendesign_volker' <<<"$out" || fail "resolve did not report the recorded account: $out"
+# (b) explicit id conflicting with the index row -> refusal; --adopt -> accepted with WARN
+rc=0; out=$(python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" resume --topic demo --session-id vbpub-demo-pointer --state-dir "$IROOT" --repo-root "$ROOT/repo" 2>&1) || rc=$?
+[[ $rc -eq 2 ]] || fail "conflicting explicit id was not refused (rc=$rc): $out"
+grep -q 'conflicts with topic' <<<"$out" || fail "conflict refusal did not name the conflict: $out"
+grep -q 'vbpub-demo-index' <<<"$out" || fail "conflict refusal did not name the index row: $out"
+out=$(python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" resume --topic demo --session-id vbpub-demo-pointer --adopt --harness pi --state-dir "$IROOT" --repo-root "$ROOT/repo" 2>"$ROOT/adopt.err") || fail 'adopt resume failed'
+grep -q "WARN: adopting explicit session id 'vbpub-demo-pointer'" "$ROOT/adopt.err" || fail "adopt did not announce loudly: $(cat "$ROOT/adopt.err")"
+grep -qxF $'session_id\tvbpub-demo-pointer' <<<"$out" || fail "adopt did not use the explicit id: $out"
+# (c) pi launcher dry-run: index (vbpub-demo-index) beats the private pointer (vbpub-demo-pointer)
+printed=$(env HOME="$HOME" PATH="$BIN:/usr/bin:/bin" \
+  PI_CTL_BIN=/bin/true PI_CTL_PROVIDER=opendesign_volker PI_CTL_MODEL=m PI_CTL_THINKING=high \
+  PI_CTL_STATE_ROOT="$IROOT" PI_CTL_ROOT="$ROOT/ctlroot" PI_CTL_PRIME="$IROOT/demo/PRIME.md" \
+  bash "$ROOT/repo/scripts/controller/pi-ctl-launch.sh" --print-command --resume --topic demo 2>&1) || fail "pi print-command resume failed: $printed"
+grep -q 'active pi session id: vbpub-demo-index' <<<"$printed" || fail "pi resume dry-run did not choose the index row: $printed"
+grep -q 'vbpub-demo-pointer' <<<"$printed" && fail "pi resume dry-run chose the private pointer over the index: $printed"
+# (d) another harness recorded for the topic row -> resolved batch refuses on pi
+CROOT=$ROOT/state-cross
+mkdir -p "$CROOT/sessions/claude-conv" "$CROOT/cross"
+printf 'state\n' > "$CROOT/cross/STATE.md"
+printf 'claude\n' > "$CROOT/sessions/claude-conv/harness"
+printf 'topic\n' > "$CROOT/sessions/claude-conv/topic"
+printf 'cross\tclaude-conv\n' > "$CROOT/sessions/index.tsv"
+rc=0; out=$(python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" resolve --topic cross --harness pi --state-dir "$CROOT" --repo-root "$ROOT/repo" 2>&1) || rc=$?
+[[ $rc -eq 2 ]] || fail "parallel-harness topic was not refused (rc=$rc): $out"
+grep -q "belongs to harness 'claude', not 'pi'" <<<"$out" || fail "harness refusal did not name the harnesses: $out"
+grep -q -- '--prose-from claude-conv' <<<"$out" || fail "harness refusal did not offer the fresh-start prose remedy: $out"
+rc=0; out=$(python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" resume --topic cross --harness pi --state-dir "$CROOT" --repo-root "$ROOT/repo" 2>&1) || rc=$?
+[[ $rc -eq 2 ]] || fail "resume on the other harness was not refused (rc=$rc): $out"
+# pi launcher real-resume path refuses the same topic BEFORE any launch
+rc=0; out=$(env HOME="$HOME" PATH="$BIN:/usr/bin:/bin" \
+  PI_CTL_BIN=/bin/true PI_CTL_PROVIDER=opendesign_volker PI_CTL_MODEL=m PI_CTL_THINKING=high \
+  PI_CTL_STATE_ROOT="$CROOT" PI_CTL_ROOT="$ROOT/ctlroot-pi" PI_CTL_PRIME="$CROOT/cross/PRIME.md" \
+  bash "$ROOT/repo/scripts/controller/pi-ctl-launch.sh" --resume --ignore-tmux --topic cross 2>&1) || rc=$?
+[[ $rc -eq 2 ]] || fail "pi launcher resumed a topic recorded on another harness (rc=$rc): $out"
+grep -q "belongs to harness 'claude', not 'pi'" <<<"$out" || fail "pi launcher harness refusal wording missing: $out"
+echo 'PASS ctl-start finding2: resolve via index, explicit-id conflict refused, --adopt loud, pi dry-run index beats pointer, cross-harness refused'
