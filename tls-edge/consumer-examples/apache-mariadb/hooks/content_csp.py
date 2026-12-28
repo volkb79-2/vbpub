@@ -43,13 +43,17 @@ Scanning rules
   ``img-src``, font -> ``font-src``, media -> ``media-src``); a
   protocol-relative ``//host/...`` literal follows the same rule with an
   ``https`` origin. A ``javascript:`` link on ``<a>``/``<area>`` counts as
-  inline script.
+  inline script, and every non-empty ``on*=`` attribute value or
+  ``javascript:`` link body is scanned as JS code with the same classification
+  rules as an inline script body.
 * Plain text is never swept for URL literals: ``.json`` produces no origins,
   and ``.txt``/``.xml`` only when they contain an actual asset tag
   (``<script>``, ``<link>`` or ``<img>``), so license text and sitemap ``<loc>``
   URLs never enter the policy. ``.svg`` is scanned as markup, and ``.php``
-  files are scanned for raw markup tags too, so a tag emitted from PHP code
-  still contributes its origin.
+  files are scanned by the same ``_tokenize_markup(..., php=True)`` tokenizer
+  after normalising PHP string escapes ``\\"``/``\\'`` to ``"``/``'`` (a
+  documented approximation), so a tag, inline handler or API call emitted from
+  PHP code contributes as it would in markup.
 * Protocol-relative ``//host`` URLs in HTML attributes are treated as
   ``https://host``. Only concrete origins (``scheme://host[:port]``) are
   emitted, one per directive, deduplicated and sorted. A leading ``*.`` is
@@ -63,8 +67,10 @@ Scanning rules
   ``on*=`` attribute exists,
   and to ``style-src`` only when a non-empty ``<style>`` block or a non-empty
   ``style=`` attribute exists. ``data:`` is added to ``img-src`` only when a
-  ``data:image/...`` occurrence exists in scanned markup/script/style content,
-  and to ``font-src`` only when a data font occurrence exists.
+  ``data:image/...`` occurrence exists in active scanned content (outside
+  comments, CDATA, declarations and non-JS ``<script type>`` blocks; ``.css``,
+  ``.js`` and ``.mjs`` are scanned whole), and to ``font-src`` only when a data
+  font occurrence exists there.
 * Directive order: ``default-src 'self'`` first, then (only when they carry
   sources beyond ``'self'``) ``script-src``, ``style-src``, ``img-src``,
   ``font-src``, ``frame-src``, ``connect-src``, ``media-src``, and always the
@@ -114,15 +120,15 @@ _ORIGIN_RE = re.compile(r"^(?:(?P<scheme>https?|wss?)://|//)(?P<authority>[^/?#\
 _HOST_RE = re.compile(
     r"(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*"
 )
-_EXT_URL_RE = re.compile(r"(?:(?:https?|wss?):)?//[^\s\"'`<>\\]+", re.I)
+_URL_RE = re.compile(r"(?:(?:https?|wss?):)?//[^\s\"'`<>\\]+", re.I)
 _WS_RE = re.compile(r"\bwss?://[^\s\"'`<>()\\]+", re.I)
 _DATA_IMG_RE = re.compile(r"data:image/[a-z0-9.+-]+", re.I)
 _DATA_FONT_RE = re.compile(
     r"data:(?:font/|application/(?:x-)?font|application/vnd\.ms-fontobject)", re.I
 )
 _RAW_TEXT_CLOSE = {
-    "script": re.compile(r"</script(?=[\s>])", re.I),
-    "style": re.compile(r"</style(?=[\s>])", re.I),
+    "script": re.compile(r"</script(?=[\s/>])", re.I),
+    "style": re.compile(r"</style(?=[\s/>])", re.I),
 }
 _CSS_IMPORT_RE = re.compile(
     r"@import\s+(?:url\s*\(\s*)?"
@@ -176,33 +182,46 @@ _IMPORT_CONTEXT_RE = re.compile(
 )
 
 
-def origin_of(url: str) -> str | None:
+def _origin_from_url(url: str, *, scheme_hint: str = "https") -> str | None:
     """Return the concrete origin (``scheme://host[:port]``) of an external URL.
 
-    Protocol-relative ``//host/...`` is treated as ``https://host/...``. The
-    returned origin may carry a leading ``*.`` when the URL itself did. Returns
-    ``None`` for relative URLs, ``data:`` URIs and malformed authorities.
+    Protocol-relative ``//host/...`` is treated as ``https://host/...``
+    (``scheme_hint``). Only ``http``/``https``/``ws``/``wss`` are accepted,
+    IPv6 literal authorities are refused, the host is lower-cased with a
+    trailing dot stripped, a wildcard is allowed only as a leading ``*.`` and
+    the default port (80 for http/ws, 443 for https/wss) is omitted.
     """
     if not isinstance(url, str):
         return None
-    match = _ORIGIN_RE.match(url.strip())
+    value = url.strip().strip("\"'")
+    if not value:
+        return None
+    if value.startswith("//"):
+        value = f"{scheme_hint}:{value}"
+    match = _ORIGIN_RE.match(value)
     if match is None:
         return None
-    scheme = (match.group("scheme") or "https").lower()
+    scheme = (match.group("scheme") or scheme_hint).lower()
+    if scheme not in ("http", "https", "ws", "wss"):
+        return None
     authority = match.group("authority").rsplit("@", 1)[-1]
     if authority.startswith("["):
         return None
     host, sep, port = authority.partition(":")
-    host = host.lower().rstrip(".")
-    if sep and port and not port.isdigit():
+    if sep and (not port or not port.isdigit()):
         return None
+    host = host.lower().rstrip(".")
     if not host or _HOST_RE.fullmatch(host) is None:
         return None
-    if port and not (
-        (scheme == "http" and port == "80") or (scheme in ("https", "wss") and port == "443")
-    ):
-        return f"{scheme}://{host}:{port}"
+    default_port = 443 if scheme in ("https", "wss") else 80
+    if port and int(port) != default_port:
+        return f"{scheme}://{host}:{int(port)}"
     return f"{scheme}://{host}"
+
+
+def origin_of(url: str) -> str | None:
+    """Return the concrete origin (``scheme://host[:port]``) of an external URL."""
+    return _origin_from_url(url)
 
 
 def host_of(origin: str) -> str:
@@ -220,11 +239,16 @@ def is_own_origin(origin: str, own_hosts: set[str]) -> bool:
     return host in own_hosts
 
 
-def _clean_url(value: str) -> str:
-    token = value.strip()
-    if not token:
-        return ""
-    return token.rstrip("),;")
+def _trim_url_token(url: str, *, code: bool = False) -> str:
+    """Trim trailing punctuation from an extracted URL token.
+
+    Attribute-context tokens drop ``.,;:``; code-context tokens also drop
+    trailing ``)``/``}`` before extension classification.
+    """
+    trimmed = url.strip().rstrip(".,;:")
+    if code:
+        trimmed = trimmed.rstrip(")}")
+    return trimmed
 
 
 def _urls_in_value(value: str, *, srcset: bool = False) -> list[str]:
@@ -235,15 +259,27 @@ def _urls_in_value(value: str, *, srcset: bool = False) -> list[str]:
         candidate = chunk.strip()
         if srcset and candidate:
             candidate = candidate.split()[0]
+        candidate = candidate.strip().strip("\"'")
         if not candidate:
             continue
         if candidate.lower().startswith("data:"):
             urls.append(candidate)
             continue
-        match = _EXT_URL_RE.search(candidate)
+        match = _URL_RE.search(candidate)
         if match:
-            urls.append(_clean_url(match.group(0)))
+            urls.append(_trim_url_token(match.group(0)))
     return urls
+
+
+def _php_unescape(text: str) -> str:
+    """Normalise PHP double-quoted string escapes before scanning a .php file.
+
+    Replaces ``\\"`` with ``"`` and ``\\'`` with ``'`` so tags and attributes
+    emitted by PHP string literals are tokenised. A literal backslash-quote in
+    PHP single-quoted text is normalised the same way (documented
+    approximation).
+    """
+    return re.sub(r'\\(["\'])', r'\1', text)
 
 
 def _css_match_value(match: re.Match[str]) -> str:
@@ -571,12 +607,12 @@ def _scan_css(text: str, rel: str, findings: Findings, own_hosts: set[str]) -> N
     import_spans = []
     for match in _CSS_IMPORT_RE.finditer(text):
         import_spans.append((match.start(), match.end()))
-        url = _clean_url(_css_match_value(match))
+        url = _trim_url_token(_css_match_value(match))
         findings.add("style-src", origin_of(url), rel, own_hosts)
 
     def _font_face_urls(block_text: str) -> None:
         for url_match in _CSS_URL_RE.finditer(block_text):
-            raw = _css_match_value(url_match)
+            raw = _trim_url_token(_css_match_value(url_match))
             findings.add("font-src", origin_of(raw), rel, own_hosts)
 
     font_spans = [(m.start(), m.end()) for m in _FONT_FACE_RE.finditer(text)]
@@ -587,7 +623,7 @@ def _scan_css(text: str, rel: str, findings: Findings, own_hosts: set[str]) -> N
         if _in_spans(match.start(), import_spans):
             continue
         raw = _css_match_value(match)
-        url = _clean_url(raw)
+        url = _trim_url_token(raw)
         directive = "font-src" if _is_font_url(url) else "img-src"
         findings.add(directive, origin_of(url), rel, own_hosts)
 
@@ -595,11 +631,10 @@ def _scan_css(text: str, rel: str, findings: Findings, own_hosts: set[str]) -> N
 def _handle_markup_attrs(
     tag: str, attrs: dict[str, str], rel: str, findings: Findings, own_hosts: set[str]
 ) -> None:
-    if any(
-        key.startswith("on") and len(key) > 2 and value.strip()
-        for key, value in attrs.items()
-    ):
-        findings.inline_script = True
+    for key, value in attrs.items():
+        if key.startswith("on") and len(key) > 2 and value.strip():
+            findings.inline_script = True
+            _scan_code_context(value, rel, findings, own_hosts, js_literals=True)
     if attrs.get("style", "").strip():
         findings.inline_style = True
         _scan_css(attrs["style"], rel, findings, own_hosts)
@@ -645,8 +680,13 @@ def _handle_markup_attrs(
     elif tag == "input" and attrs.get("type", "").lower() == "image":
         for url in _urls_in_value(attrs.get("src", "")):
             findings.add("img-src", origin_of(url), rel, own_hosts)
-    elif tag in ("a", "area") and attrs.get("href", "").strip().lower().startswith("javascript:"):
-        findings.inline_script = True
+    elif tag in ("a", "area"):
+        href = attrs.get("href", "").strip()
+        if href.lower().startswith("javascript:"):
+            findings.inline_script = True
+            _scan_code_context(
+                href[len("javascript:"):], rel, findings, own_hosts, js_literals=True
+            )
     elif tag == "image":
         href = attrs.get("href") or attrs.get("xlink:href")
         if href:
@@ -719,13 +759,13 @@ def _scan_code_context(
 ) -> None:
     for entry in _API_PATTERNS:
         for match in entry.finditer(text):
-            url = _clean_url(match.group(1))
+            url = _trim_url_token(match.group(1), code=True)
             findings.add("connect-src", origin_of(url), rel, own_hosts)
     for match in _WS_RE.finditer(text):
-        url = _clean_url(match.group(0))
+        url = _trim_url_token(match.group(0), code=True)
         findings.add("connect-src", origin_of(url), rel, own_hosts)
-    for match in _EXT_URL_RE.finditer(text):
-        url = _clean_url(match.group(0))
+    for match in _URL_RE.finditer(text):
+        url = _trim_url_token(match.group(0), code=True)
         directive = _runtime_url_directive(text, match.start()) if runtime else None
         if directive is not None:
             findings.add(directive, origin_of(url), rel, own_hosts)
@@ -749,13 +789,17 @@ def _scan_code_context(
 def _scan_file(text: str, suffix: str, rel: str, findings: Findings, own_hosts: set[str]) -> None:
     if suffix == ".json":
         return
+    if suffix == ".php":
+        text = _php_unescape(text)
     text_only = suffix in (".txt", ".xml")
     if text_only and ASSET_TAG_RE.search(text) is None:
         return
-    if _DATA_IMG_RE.search(text):
-        findings.data_img = True
-    if _DATA_FONT_RE.search(text):
-        findings.data_font = True
+    if suffix in (".css", ".js", ".mjs"):
+        # These suffixes have no markup tokens; data: tokens are scanned whole.
+        if _DATA_IMG_RE.search(text):
+            findings.data_img = True
+        if _DATA_FONT_RE.search(text):
+            findings.data_font = True
     if suffix == ".css":
         _scan_css(text, rel, findings, own_hosts)
         _scan_code_context(text, rel, findings, own_hosts)
@@ -763,13 +807,21 @@ def _scan_file(text: str, suffix: str, rel: str, findings: Findings, own_hosts: 
         _scan_code_context(text, rel, findings, own_hosts, js_literals=True)
     elif suffix == ".php":
         inactive = _scan_markup(text, rel, findings, own_hosts, php=True)
-        _scan_code_context(
-            _mask_spans(text, inactive), rel, findings, own_hosts, runtime=False
-        )
+        masked = _mask_spans(text, inactive)
+        if _DATA_IMG_RE.search(masked):
+            findings.data_img = True
+        if _DATA_FONT_RE.search(masked):
+            findings.data_font = True
+        _scan_code_context(masked, rel, findings, own_hosts, runtime=False)
     elif suffix in MARKUP_SUFFIXES or text_only:
         # Markup suffixes (and XML/TXT only after the asset-tag gate): scan
         # real tags/blocks only, never sweep visible prose for URL literals.
-        _scan_markup(text, rel, findings, own_hosts)
+        inactive = _scan_markup(text, rel, findings, own_hosts)
+        masked = _mask_spans(text, inactive)
+        if _DATA_IMG_RE.search(masked):
+            findings.data_img = True
+        if _DATA_FONT_RE.search(masked):
+            findings.data_font = True
         return
     else:
         return
