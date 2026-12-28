@@ -93,8 +93,11 @@ def test_an_appended_entry_names_the_wrappers_that_really_append_it():
 def test_the_implementer_and_review_rule_files_are_the_wrapper_chain():
     """The (mode, role) -> file join the manifest documents, checked against the wrapper text.
 
-    This is the assertion that would break if someone re-pointed the selection chain without
-    updating the manifest: the three names are literally in h-pi-job.sh's chain.
+    Step 7A: the wrapper composes the paragraph through the packaged blocks
+    (`ctl-templates.py` via `lib.sh`'s `controller_rules_text`), and the flat `.md` files
+    named here are the no-agctl fallback/rollback that the helper reads when the packaged
+    composer is unavailable. Both halves must stay: the fallback names in h-pi-job.sh's
+    chain (so a deployed flat tree still resolves its rule file), and the composer call.
     """
     text = (CONTROLLER / "h-pi-job.sh").read_text(encoding="utf-8")
     for expected in ("implementer-prompt-rules.md", "review-prompt-rules.md", "series-review-prompt-rules.md"):
@@ -108,3 +111,17 @@ def test_the_implementer_and_review_rule_files_are_the_wrapper_chain():
     assert i_impl < i_rev < i_series, (
         "the selection chain order changed: implementer, then review, then series-reviewer (last wins)"
     )
+    # Step 7A: the paragraph is composed through the packaged blocks (lib.sh helper).
+    assert 'controller_rules_text "$rules_file" rules_text' in text, (
+        "h-pi-job.sh no longer composes its rule paragraph through controller_rules_text; "
+        "the packaged-template wiring is gone and only the flat fallback remains"
+    )
+    lib_text = (CONTROLLER / "lib.sh").read_text(encoding="utf-8")
+    assert "ctl-templates.py" in lib_text and "controller_template_helper" in lib_text, (
+        "lib.sh no longer routes the rule paragraph through ctl-templates.py"
+    )
+    for wrapper in ("h-codex-job.sh", "h-claude-job.sh"):
+        wrapper_text = (CONTROLLER / wrapper).read_text(encoding="utf-8")
+        assert 'controller_rules_text "$rule_file" rules_text' in wrapper_text, (
+            f"{wrapper} no longer composes its rule paragraph through controller_rules_text"
+        )

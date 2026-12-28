@@ -623,9 +623,10 @@ read geometry; the shell readers keep their bodies as fallbacks.
 The shared lifecycle gains two modules from review step 5: `agctl.controller.templates` (prompt
 blocks packaged with provenance and composed by role/workflow) and `agctl.controller.compaction`
 (one compaction operation id across validated spec, receipt, native request, completion and
-delivery). Both are module API only in this change: no `agctl` CLI verb exposes them yet, the
-`h-*-job.sh` wrappers and `ctl-compact.py`'s main flow are untouched, and the originals in
-`scripts/controller/` remain the launchers' inputs until the Step 7 wiring.
+delivery). No `agctl` CLI verb exposes them yet. The Step 7A wiring moved the `h-*-job.sh`
+wrappers' rule paragraphs and yield block onto `templates` through `scripts/controller/ctl-templates.py`
+(§15.5); `ctl-compact.py`'s main flow is still untouched and the flat originals stay as the
+fallback.
 
 ### 15.1 Packaged prompt blocks (`agctl.controller.templates`)
 
@@ -775,11 +776,18 @@ Every refusal is a `CompactionError` (exit 2) with a `kind`; the matrix, each cl
 
 - **Not exposed yet:** no `agctl` CLI verb calls `templates` or `compaction`, and
   `controller/__init__.py` does not export them.
-- **Wiring (Step 7):** `h-claude-job.sh`, `h-codex-job.sh` and `h-pi-job.sh` still select their
-  rule files by `$SCRIPT_DIR/<role>.md`; they move to `templates.compose_prompt(role, workflow,
-  brief, include_yield=..., values=...)`. The native helpers `compact-resume.sh` (a symlink to
-  `h-claude-compact.sh`) and `pi-compact-resume.sh` are the two `compaction.py` wraps; rollback
-  keeps `ctl-compact.py`'s main flow as the former executor.
+- **Wiring (Step 7A, done 2026-12-28):** `h-claude-job.sh`, `h-codex-job.sh` and `h-pi-job.sh`
+  compose the role rule paragraph and the implemented E-021 yield block through
+  `scripts/controller/ctl-templates.py`, which calls `templates.compose(role, workflow).text()`
+  and `templates.render_block(YIELD_BLOCK, values)` and prints the delivered text. The shell side
+  is `lib.sh`'s `controller_rules_text` / `controller_yield_block_text`: they use the helper when
+  it and `agctl/src` are beside the kit (`AGCTL_SRC` overrides a copied kit), and fall back
+  unchanged to the flat `scripts/controller/*.md` files otherwise. **The flat files are kept on
+  disk as the no-agctl fallback and rollback** (a deployed flat `bin/` tree has no `agctl/src`
+  beside it); they are not yet retired. `h-claude-job.sh` still renders the Codex trailer example
+  to the Claude trailer AFTER composition, exactly as before. The native helpers
+  `compact-resume.sh` (a symlink to `h-claude-compact.sh`) and `pi-compact-resume.sh` are the
+  two `compaction.py` wraps; rollback keeps `ctl-compact.py`'s main flow as the former executor.
 - **Docs:** `docs/design/agctl/DESIGN.md` §15 (this section) and `agctl/README.md` "Prompt
   templates and compaction execution (DESIGN §15)" are the user-facing surface for this step;
   `agctl/docs/CONSUMERS.md` was not changed.

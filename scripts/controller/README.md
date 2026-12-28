@@ -330,7 +330,14 @@ Use this order for each implementation task.
    session-mode records are written.
    It is **sticky per run name and session**: a review resumed under a fresh name
    is still a review, and asking for implementer mode on it is refused. A
-   missing rule file refuses the launch (exit 2). An old `<run>.prime.md` is a
+   missing rule file refuses the launch (exit 2). The role paragraph (and the
+   implementer yield block) is composed through the packaged blocks by
+   `ctl-templates.py` (`lib.sh` `controller_rules_text`/`controller_yield_block_text`)
+   when `agctl/src` is beside this kit; the flat `implementer-prompt-rules.md`,
+   `review-prompt-rules.md`, `series-review-prompt-rules.md` and
+   `implementer-yield-block.md` beside the scripts are the no-agctl fallback and
+   rollback (a deployed flat tree has no agctl source beside it, so the flat files
+   are what it reads). An old `<run>.prime.md` is a
    run record like the others: a new-mode launch of that name refuses it (exit 2)
    and `CONTROLLER_RUN_FORCE=1` retires it into `retired/` instead of overwriting
    it. How a controller briefs a pi implementer, sets the two thresholds, and
