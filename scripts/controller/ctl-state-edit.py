@@ -513,10 +513,10 @@ def build_parser() -> argparse.ArgumentParser:
     # never has to know, or guess, whether its STATE lives in its role directory or a session
     # directory -- and a peer editing another role's STATE has to say so explicitly instead of
     # defaulting into it.
-    parser.add_argument("--role", metavar="ROLE",
-                        help=("resolve the state directory from the reader's rule for this role "
-                              "(session dir when registered, else the role directory); preferred "
-                              "over --state-dir when the role is running its own edit"))
+    parser.add_argument("--topic", "--role", dest="role", metavar="TOPIC",
+                        help=("resolve the state directory from the reader's rule for this topic "
+                              "(session dir when registered, else the topic directory); preferred "
+                              "over --state-dir when the topic is running its own edit"))
     parser.add_argument("--defaults", default=str(SCRIPT_DIR / ".env.controller"), metavar="PATH",
                         help="committed controller defaults that supply the advisory STATE cap")
     mode = parser.add_mutually_exclusive_group(required=True)

@@ -147,7 +147,7 @@ naming them: the real state lives in the main checkout. What is state and what i
 
 ## Restart read (`resume-read.sh`)
 
-`resume-read.sh <role>`: ONE read-only call that prints exactly the state-file slices a restarted session needs (each under `== <path> [<slice>] (<bytes> B, cap <cap> B) ==`, cut at its cap with a visible marker, `MISSING` for an absent file, exit 2 for an unknown role). `main` selects the distinguished coordinator slices; a project role is derived from a readable regular `<state-root>/<role>/STATE.md` (symlinks are refused). The output has a budget (`RESUME_READ_TOTAL`, default 28000 B) that the per-slice caps (`RESUME_READ_CAP_<SLICE>`) are scaled to fit, because the Bash tool turns anything above about 30,000 characters into a persisted file; a STATE.md over its share prints one `WARN STATE.md is N B, cap C: shorten it` line. The SessionStart hook names it as the first command; slices and settings: the script header and AGENTS.md "Long-running controllers"; test: `tests/test-resume-read.sh`.
+`resume-read.sh [<topic>]`: ONE read-only call that prints exactly the state-file slices a restarted session needs (each under `== <path> [<slice>] (<bytes> B, cap <cap> B) ==`, cut at its cap with a visible marker, `MISSING` for an absent file, exit 2 for an unknown role). With NO argument the topic is derived, first match: env carriers `CTX_TOPIC` → legacy `CTX_ROLE` → `PI_CTL_NAME`, then the session's recorded `<state-root>/sessions/<session-id>/topic` (legacy `role`) keyed by `CTL_SESSION_ID`/`CLAUDE_CODE_SESSION_ID`, then a working directory inside `<state-root>/<topic>`. An explicit argument always wins and never falls back (`main` selects the distinguished coordinator slices; a project role is derived from a readable regular `<state-root>/<role>/STATE.md`, symlinks refused). The output has a budget (`RESUME_READ_TOTAL`, default 28000 B) that the per-slice caps (`RESUME_READ_CAP_<SLICE>`) are scaled to fit, because the Bash tool turns anything above about 30,000 characters into a persisted file; a STATE.md over its share prints one `WARN STATE.md is N B, cap C: shorten it` line. The SessionStart hook names it as the first command; slices and settings: the script header and AGENTS.md "Long-running controllers"; test: `tests/test-resume-read.sh`.
 
 ## Prune selected STATE sections
 
@@ -176,12 +176,20 @@ copying it into the shared programme directory. A directory without a valid
 `main` remains a distinguished coordinator function with its own slices, not a
 project role.
 
-`ctl new <project> --account <registered-label>` creates the shipped STATE
-skeleton and prints a copy-pasteable Claude launch only when live login is
-confirmed. The launch line exports the state root for the reader and the hook
-AND `CTX_ROLE=<project>`: `claude-window.sh` forwards the role into the pane, so
-the SessionStart/forced-yield hook permits that role's OWN
-`<state>/<role>/plan.yaml` rather than main's. Anthropic labels are checked with `claude auth status --json` in the
+`ctl start --topic <topic> --account <registered-label>` starts a FRESH Claude
+conversation bound to a controller topic: it auto-creates the topic persistence
+(STATE from the packaged skeleton, PRIME from the generic template when absent),
+registers a new session id and launches `claude --session-id <uuid>`. The pane
+carries `CTX_TOPIC=<topic>` (and the legacy `CTX_ROLE` alias), its state root and
+session id, so the SessionStart/forced-yield hook permits that topic's own
+`<state>/<topic>/plan.yaml` rather than main's. `--prose-from <old-session-id>`
+renders bounded prose with `ctl resume-prose`'s extractor, saves it as
+`seed-prose.md` under the new session dir and pastes it into the composer UNSENT
+(Enter is NOT sent). Pane targeting: the current tmux pane by default,
+`--pane %N|name` to an existing dead or shell pane only, `--new-window`, or
+`--ignore-tmux` (WARN, runs in this shell; refused with `--prose-from`).
+`ctl resume --topic <topic>` or `<session-id>` continues the SAME conversation
+with `claude --resume <id>`. Anthropic labels are checked with `claude auth status --json` in the
 registered config home. Open Design gateway labels report `login: unknown` and
 are refused because no live identity probe exists; registration and local key
 readiness are not authentication. See the

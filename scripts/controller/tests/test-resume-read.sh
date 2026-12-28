@@ -10,7 +10,7 @@ while IFS= read -r name; do unset "$name"; done < <(compgen -v | grep -E '^RESUM
 # ambient value answers for the fixture -- measured 2026-12-25: CTX_ROLE=harness-audit in the
 # pane turned `rr vbpub-agctl PI_CTL_NAME=vbpub-agctl` into a refusal (exit 2) in the running
 # suite, and the same file passes with `env -u CTX_ROLE`.
-unset CTX_ROLE PI_CTL_NAME
+unset CTX_TOPIC CTX_ROLE PI_CTL_NAME CTL_SESSION_ID CLAUDE_CODE_SESSION_ID CTX_MAIN_CONTROLLER
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 CONTROLLER_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
 SCRIPT=${RESUME_READ_SCRIPT:-$SCRIPT_DIR/../resume-read.sh}
@@ -107,6 +107,12 @@ rr() { # rr <role> [caps as VAR=val ...]: output in $ROOT/out, stderr in $ROOT/e
   local role=$1
   shift
   env RESUME_READ_STATE="$STATE" RESUME_READ_REPO="$ROOT/repo" "$@" bash "$SCRIPT" "$role" > "$ROOT/out" 2> "$ROOT/err"
+  RC=$?
+}
+rr_none() { # rr_none <cwd> [VAR=val ...]: NO-ARGUMENT invocation, run from <cwd>
+  local dir=$1
+  shift
+  env -C "$dir" RESUME_READ_STATE="$STATE" RESUME_READ_REPO="$ROOT/repo" "$@" bash "$SCRIPT" > "$ROOT/out" 2> "$ROOT/err"
   RC=$?
 }
 
@@ -538,7 +544,7 @@ printf 'XCHECK-PLAN\n' > "$STATE/xcheck/plan.yaml"
 # learns the fact instead of receiving another role's path.
 nopath=$(planpath 2>&1) && fail "a session with no role carrier still produced a plan path: $nopath"
 case $nopath in
-  *"no role carrier"*) : ;;
+  *"no role carrier"*|*"no topic carrier"*) : ;;
   *) fail "the refusal does not name the missing role carrier: $nopath" ;;
 esac
 case $nopath in
@@ -1517,4 +1523,79 @@ contains "$ROOT/out" 'SECTION-07 MARCHING-07' 'R6 parity: un-marked chronologica
 grep -qF 'the file is CHRONOLOGICAL (newest at the END)' "$ROOT/out" \
   || fail 'R6 parity: un-marked chronological keeps today sentence'
 
-echo 'PASS resume-read: slices per role, caps, MISSING, successor-newer rule, exit 2, read-only, --prime, CTL-223 declared seq order'
+# --- NO-ARGUMENT topic derivation (2026-12-27 operator request) --------------------------------
+# `resume-read.sh` with NO argument must work in a harness terminal: the topic comes from the env
+# carriers the hook reads, else the session's RECORDED `<state>/sessions/<session-id>/topic`
+# (legacy `role`) marker keyed by CTRL_SESSION_ID/CLAUDE_CODE_SESSION_ID, else a working directory
+# inside a topic directory. An explicit argument never falls back; an unknown derived name refuses
+# like an unknown argument. Own fixtures, distinct from every earlier arm's.
+mkdir -p "$STATE/noarg-a" "$STATE/noarg-b"
+printf 'STATE-NOARG-A-MARKER\n' > "$STATE/noarg-a/STATE.md"
+printf 'PRIME-NOARG-A\n' > "$STATE/noarg-a/PRIME.md"
+printf 'STATE-NOARG-B-MARKER\n' > "$STATE/noarg-b/STATE.md"
+printf 'PRIME-NOARG-B\n' > "$STATE/noarg-b/PRIME.md"
+mkdir -p "$STATE/sessions/sid-noarg-topic" "$STATE/sessions/sid-noarg-legacy" \
+  "$STATE/sessions/sid-noarg-both" "$STATE/sessions/sid-noarg-main" "$STATE/sessions/sid-noarg-bad"
+printf 'noarg-a\n' > "$STATE/sessions/sid-noarg-topic/topic"
+printf 'noarg-b\n' > "$STATE/sessions/sid-noarg-legacy/role"
+printf 'noarg-a\n' > "$STATE/sessions/sid-noarg-both/topic"
+printf 'noarg-b\n' > "$STATE/sessions/sid-noarg-both/role"
+printf 'main\n' > "$STATE/sessions/sid-noarg-main/topic"
+printf '../escape\n' > "$STATE/sessions/sid-noarg-bad/topic"
+noarg_before=$(tree_sum)
+
+# (1) no argument + a `topic` marker for CLAUDE_CODE_SESSION_ID resolves and reads the topic.
+rr_none "$ROOT/repo" CLAUDE_CODE_SESSION_ID=sid-noarg-topic
+[[ $RC == 0 ]] || fail "no-arg with a topic marker exited $RC (expected 0): $(cat "$ROOT/err")"
+contains "$O" 'STATE-NOARG-A-MARKER' 'no-arg: the recorded topic marker selects the topic'
+contains "$O" 'PRIME-NOARG-A' 'no-arg: the topic PRIME slice is printed too'
+# (2) the legacy `role` marker still resolves when no `topic` marker exists.
+rr_none "$ROOT/repo" CLAUDE_CODE_SESSION_ID=sid-noarg-legacy
+[[ $RC == 0 ]] || fail "no-arg with a legacy role marker exited $RC (expected 0): $(cat "$ROOT/err")"
+contains "$O" 'STATE-NOARG-B-MARKER' 'no-arg: the legacy role marker still selects the topic'
+# (3) `topic` WINS over the legacy `role` marker when both exist.
+rr_none "$ROOT/repo" CLAUDE_CODE_SESSION_ID=sid-noarg-both
+[[ $RC == 0 ]] || fail "no-arg with both markers exited $RC (expected 0)"
+contains "$O" 'STATE-NOARG-A-MARKER' 'no-arg: the topic marker wins over the legacy role marker'
+not_contains "$O" 'STATE-NOARG-B-MARKER' 'no-arg: the legacy role marker is not consulted when topic exists'
+# (4) CTL_SESSION_ID is consulted when CLAUDE_CODE_SESSION_ID is absent.
+rr_none "$ROOT/repo" CTL_SESSION_ID=sid-noarg-legacy
+[[ $RC == 0 ]] || fail "no-arg with CTL_SESSION_ID exited $RC (expected 0): $(cat "$ROOT/err")"
+contains "$O" 'STATE-NOARG-B-MARKER' 'no-arg: CTL_SESSION_ID keys the session record too'
+# (5) a recorded `main` resolves the main read.
+rr_none "$ROOT/repo" CLAUDE_CODE_SESSION_ID=sid-noarg-main
+[[ $RC == 0 ]] || fail "no-arg with a main marker exited $RC (expected 0): $(cat "$ROOT/err")"
+contains "$O" 'commit-subject-10' 'no-arg: a recorded main marker serves the main read'
+# (6) no session id and no marker -> usage, exit 2 (never a guess).
+rr_none "$ROOT/repo" CLAUDE_CODE_SESSION_ID=sid-noarg-missing
+[[ $RC == 2 ]] || fail "no-arg with no marker exited $RC (expected 2)"
+contains "$ROOT/err" 'usage:' 'no-arg with no marker prints the usage'
+[[ ! -s $O ]] || fail 'no-arg with no marker wrote output'
+# (7) a malformed marker is skipped, not repaired -> usage, exit 2.
+rr_none "$ROOT/repo" CLAUDE_CODE_SESSION_ID=sid-noarg-bad
+[[ $RC == 2 ]] || fail "no-arg with a malformed marker exited $RC (expected 2)"
+[[ ! -s $O ]] || fail 'a malformed marker produced output'
+# (8) an env carrier BEATS the recorded marker (CTX_TOPIC first, then legacy CTX_ROLE).
+rr_none "$ROOT/repo" CLAUDE_CODE_SESSION_ID=sid-noarg-topic CTX_ROLE=noarg-b
+[[ $RC == 0 ]] || fail "no-arg with a CTX_ROLE carrier exited $RC (expected 0)"
+contains "$O" 'STATE-NOARG-B-MARKER' 'no-arg: a CTX_ROLE carrier beats the recorded marker'
+not_contains "$O" 'STATE-NOARG-A-MARKER' 'no-arg: the recorded topic marker loses to CTX_ROLE'
+rr_none "$ROOT/repo" CLAUDE_CODE_SESSION_ID=sid-noarg-topic CTX_TOPIC=noarg-b CTX_ROLE=noarg-a
+[[ $RC == 0 ]] || fail "no-arg with CTX_TOPIC+CTX_ROLE exited $RC (expected 0)"
+contains "$O" 'STATE-NOARG-B-MARKER' 'no-arg: CTX_TOPIC beats legacy CTX_ROLE'
+# (9) a working directory INSIDE a topic directory names the topic with no env at all.
+rr_none "$STATE/noarg-b"
+[[ $RC == 0 ]] || fail "no-arg from inside a topic directory exited $RC (expected 0): $(cat "$ROOT/err")"
+contains "$O" 'STATE-NOARG-B-MARKER' 'no-arg from inside a topic directory derives that topic'
+# (10) an EXPLICIT argument always wins, and an unknown explicit argument never falls back.
+rr noarg-b CLAUDE_CODE_SESSION_ID=sid-noarg-topic
+[[ $RC == 0 ]] || fail "explicit arg with a conflicting marker exited $RC (expected 0)"
+contains "$O" 'STATE-NOARG-B-MARKER' 'explicit arg: the positional topic wins over the recorded marker'
+not_contains "$O" 'STATE-NOARG-A-MARKER' 'explicit arg: the recorded marker is not used'
+rr bogus-name CLAUDE_CODE_SESSION_ID=sid-noarg-topic
+[[ $RC == 2 ]] || fail "unknown explicit arg with a valid marker exited $RC (expected 2)"
+contains "$ROOT/err" 'usage:' 'unknown explicit arg still refuses (no fallback to the marker)'
+# (11) read-only: the no-arg paths wrote nothing to the fixture tree.
+[[ $(tree_sum) == "$noarg_before" ]] || fail 'no-arg derivation changed a file of the state or the repository'
+
+echo 'PASS resume-read: slices per role, caps, MISSING, successor-newer rule, exit 2, read-only, --prime, CTL-223 declared seq order, no-arg topic derivation'

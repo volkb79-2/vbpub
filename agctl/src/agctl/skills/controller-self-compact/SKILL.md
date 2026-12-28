@@ -12,7 +12,7 @@ Auto-compaction is off on controllers. You compact yourself at a boundary; the h
 
 ```
 scripts/controller/ctl compact --self --pane "$TMUX_PANE" --state-dir .controller-state/<role> \
-  --role <role> --keep 'marker-prefix:## <heading>' --guidance compact-guidance.txt --prompt compact-prompt.txt \
+  --topic <role> --keep 'marker-prefix:## <heading>' --guidance compact-guidance.txt --prompt compact-prompt.txt \
   --spec - <<'SPEC'
 === HANDOVER ===
 ## RESUME HERE #<next> (<UTC stamp>, <role>) SUPERSEDES #<prev>

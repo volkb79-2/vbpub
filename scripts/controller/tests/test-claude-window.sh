@@ -21,7 +21,7 @@ trap cleanup EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
 BIN=$ROOT/bin
-mkdir -p "$BIN" "$ROOT/home" "$ROOT/cwd"
+mkdir -p "$BIN" "$ROOT/home" "$ROOT/cwd" "$ROOT/state" "$ROOT/repo"
 cat > "$ROOT/home/.env.ai" <<'ENV'
 OPENDESIGN_API_KEY_VOLKER='secret-volker-marker'
 ENV
@@ -38,6 +38,7 @@ case ${1-} in
     case $fmt in
       '#{session_name}') [[ ${CW_SESSION_RC:-0} == 0 ]] && printf 'vscode-1\n' && exit 0 ; exit 1 ;;
       '#{pane_dead}') [[ ${CW_DEAD:-0} == 1 ]] && printf '1\n' || printf '0\n' ; exit 0 ;;
+      $'#{pane_id}\t#{pane_dead}\t#{pane_current_command}') printf '%%7\t%s\t%s\n' "${CW_DEAD:-0}" "${CW_PANE_CMD:-bash}" ; exit 0 ;;
       *) printf '%s\n' "${CW_PANE:-%7}"; exit 0 ;;
     esac ;;
   new-window)
@@ -45,6 +46,10 @@ case ${1-} in
     printf '%s\n' "${CW_PANE:-%7}"
     exit 0 ;;
   set-option) printf '%s\0' "$@" >> "$CW_SETOPT"; exit 0 ;;
+  respawn-pane) printf '%s\0' "$@" >> "$CW_ARGV"; exit 0 ;;
+  load-buffer) printf '%s\0' "$@" >> "$CW_ARGV"; exit 0 ;;
+  paste-buffer) printf '%s\0' "$@" >> "$CW_ARGV"; exit 0 ;;
+  send-keys) printf '%s\0' "$@" >> "$CW_ARGV"; exit 0 ;;
   capture-pane)
     [[ ${CW_DEAD:-0} == 1 ]] && exit 1
     if [[ ${CW_NOT_LOGGED_IN:-0} == 1 ]]; then
@@ -112,7 +117,8 @@ run() { # rest = verb argv; CW_ACCOUNT overrides the default label for one call
     CW_BOX_TEXT="${CW_BOX_TEXT:-0}" CW_DELAY_TICKS="${CW_DELAY_TICKS:-0}" \
     CW_ASCII_SPACE="${CW_ASCII_SPACE:-0}" \
     "${role_env[@]}" \
-    bash "$CONTROLLER_DIR/claude-window.sh" --cwd "$ROOT/cwd" "$@"
+    bash "$CONTROLLER_DIR/claude-window.sh" --cwd "$ROOT/cwd" --new-window \
+      --state-dir "$ROOT/state" --repo-root "$ROOT/repo" "$@"
 }
 has() { local w=$1; shift; local a; for a in "$@"; do [[ $a == "$w" ]] && return 0; done; return 1; }
 contains() { has "$1" "${@:2}" || fail "expected argv element: $1"; }

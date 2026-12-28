@@ -9,13 +9,15 @@ later.
 ## 1. Launch a claude worker in its own window
 
 ```
-scripts/controller/claude-window.sh --account opendesign:volker --new \
+scripts/controller/claude-window.sh --account opendesign:volker --new-window \
   --name agent-<label> --cwd <worktree-or-repo>
 ```
 
-It prints the pane id (`%NN`) on stdout; progress on stderr. Options (`--help`): `--resume <id>`,
-`--new` (default), `--account`. `remain-on-exit` is on: an exited session leaves a readable,
-respawnable pane.
+It prints the pane id (`%NN`) on stdout; progress on stderr. Options (`--help`): `--topic NAME`
+(with auto-create/registration), `--resume <id>`, `--pane %N|name` (existing dead or shell pane
+only), `--new-window`, `--ignore-tmux`, `--prose-from <old-id>` (pasted unsent), `--account`.
+The default target is the current tmux pane (`$TMUX_PANE`). `remain-on-exit` is on: an exited
+session leaves a readable, respawnable pane.
 
 **Volker startup can outlast the readiness timeout (CTL-232, minor issue):** the launcher waits for
 an IDLE prompt box and exits 3 after 30 s, leaving the pane open. Its timeout message names what the
@@ -48,11 +50,14 @@ scripts/controller/ctl-pane.sh exists <pane>            # 0 if pane exists and i
 ## 3. A pi controller
 
 ```
-scripts/controller/pi-ctl-launch.sh --fresh <role>      # start/resume a pi sub-controller in tmux
+scripts/controller/pi-ctl-launch.sh --fresh <topic>      # NEW pi controller conversation (default)
+scripts/controller/pi-ctl-launch.sh --resume <topic>     # continue the recorded conversation
 ```
 
-Options (`--help`): `--print-command`, `--pane %N` (an existing DEAD pane), `--provider P
---model M --thinking T` (route override), `--agent-dir PATH` (subscription account selector).
+Options (`--help`): `--topic NAME` (alias of the positional topic), `--print-command`, `--pane
+%N|NAME` (existing dead or shell pane only), `--new-window`, `--ignore-tmux`, `--prose-from
+<old-id>` (pasted unsent), `--provider P --model M --thinking T` (route override), `--agent-dir
+PATH` (subscription account selector).
 For a pi worker driven by a launcher that supports RPC (`PI_TRANSPORT=rpc`, `pi-impl.sh`), steer with
 
 ```
@@ -81,8 +86,8 @@ them for a finished task, a pane when you want to steer.
 - Controller: `opendesign:github2`. Children: `opendesign:volker` (DEC-021).
 - `claude-window.sh --account <label>` / `pi-ctl-launch.sh --agent-dir <path>` pick the account;
   the harness HOME encodes the (provider, account) pair (memory `harness-home-encodes-provider-account`).
-- A worker launched from a controller pane inherits that pane's exported `CTX_ROLE` (today
-  `claude-window.sh` only derives a role from a `--name vbpub-<role>` name, and an explicit
-  `CTX_ROLE` always wins over it: `claude-window.sh:146-154`). Put the child in its own `--name`
+- A worker launched from a controller pane inherits that pane's exported `CTX_TOPIC` / legacy
+  `CTX_ROLE` (an explicit carrier always wins over a `--name vbpub-<topic>` derived name). Put
+  the child in its own `--name`
   (`agent-<label>`) so its window is recognisable, and note that its hook notes/state paths will
   follow the inherited `CTX_ROLE` unless the launch env unsets or overrides it.

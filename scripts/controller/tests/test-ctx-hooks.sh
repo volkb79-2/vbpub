@@ -2361,7 +2361,7 @@ CTL_NOROLE=$ROOT/ctl-norole.out
 run "$CTL_NOROLE" pre-compact \
   '{"session_id":"sess-1","transcript_path":"'"$TRANSCRIPT"'","cwd":"'"$ROOT"'","trigger":"auto"}' \
   --state-dir "$ROOT/state-pc" --extract "$BIN/fake-extract" --repo-root "$GREPO"
-grep -qE '(role|role_source).*default|unconfigured|no CARRIER|no role carrier' "$CTL_NOROLE" \
+grep -qE '(role|role_source).*default|unconfigured|no CARRIER|no (role|topic) carrier' "$CTL_NOROLE" \
   || fail 'CTL-161(c): a pane with NO role carrier is not marked as UNCONFIGURED (it reads as a real main)'
 # THE POSITIVE CONTROL: a pane that DOES carry a role must not be marked unconfigured, or the mark
 # would be printed for every session and mean nothing.
@@ -2369,7 +2369,7 @@ CTL_WITHROLE=$ROOT/ctl-withrole.out
 CTX_ROLE='agctl' PI_CTL_NAME='' run "$CTL_WITHROLE" pre-compact \
   '{"session_id":"sess-1","transcript_path":"'"$TRANSCRIPT"'","cwd":"'"$ROOT"'","trigger":"auto"}' \
   --state-dir "$ROOT/state-pc" --extract "$BIN/fake-extract" --repo-root "$GREPO"
-! grep -qE 'unconfigured|no CARRIER|no role carrier' "$CTL_WITHROLE" \
+! grep -qE 'unconfigured|no CARRIER|no (role|topic) carrier' "$CTL_WITHROLE" \
   || fail 'CTL-161(c) negative control: a pane WITH a carrier must not be called unconfigured'
 
 # ── CTL-163 item 1: the RECORDED-ROLE carrier, and "absent" must stop meaning `main` ──────────────
@@ -2396,7 +2396,7 @@ printf '## RESUME HERE #1\n' > "$CTL163_STATE/proj/HANDOFF.md"
 NOCARRIER=$(CTX_ROLE='' PI_CTL_NAME='' python3 "$HOOKS" plan-path --state-dir "$CTL163_STATE" </dev/null 2>&1)
 [[ $NOCARRIER != *"/main/"* ]] || fail "CTL-163(1): a pane with NO carrier still resolves to main's plan ($NOCARRIER)"
 case $NOCARRIER in
-  *"no role carrier"*"UNCONFIGURED"*|*"no role carrier"*) : ;;
+  *"no role carrier"*"UNCONFIGURED"*|*"no role carrier"*|*"no topic carrier"*"UNCONFIGURED"*|*"no topic carrier"*) : ;;
   *) fail "CTL-163(1): a carrier-less pane must say NO ROLE CARRIER was found, got: $NOCARRIER" ;;
 esac
 

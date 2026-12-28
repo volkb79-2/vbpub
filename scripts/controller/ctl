@@ -8,10 +8,20 @@
 # `-H` is a ctl-level flag and MUST precede the verb, e.g. `ctl -H claude start ...`.
 #
 # verbs:
-#   new      <project> --account LABEL
-#                                  create STATE.md from the shipped skeleton and print the exact launch line
-#   start    (with -H pi|codex|claude) start (or resume) a controller/window (opencode is REFUSED; see `ctl harness`)
-#   resume   (with -H pi|claude) resume the role's recorded session (claude takes the id)
+#   start    (with -H pi|codex|claude) start a NEW controller conversation bound to a TOPIC
+#                                  (opencode is REFUSED; see `ctl harness`). With --topic it
+#                                  auto-creates the topic persistence (STATE from the skeleton,
+#                                  PRIME rendered from the generic template when absent),
+#                                  registers a fresh session id (claude --session-id) and, with
+#                                  --prose-from OLD-ID, pastes the old session's bounded prose
+#                                  into the composer UNSENT (Enter is NOT sent). Pane targeting:
+#                                  default current tmux pane, --pane %N|NAME (dead or shell pane
+#                                  only), --new-window, --ignore-tmux (WARN, runs in this shell;
+#                                  refused with --prose-from). codex remains the codex-tmux
+#                                  implementer path, not a controller harness.
+#   resume   (with -H pi|claude) continue the SAME old conversation: claude `--resume <id>`;
+#                                  pi resumes the recorded session. --topic NAME resolves the
+#                                  recorded id from sessions/index.tsv; no prose seeding.
 #   restart  (with -H pi|claude) --compact|--new
 #                                  replace a pane's context (compact retains jobs,
 #                                  new is a clean slate)
@@ -23,14 +33,14 @@
 # launchers resolve it through `agent_role`, so `-r reviewer` means the same
 # thing on pi, codex and claude. `review` defaults to reviewer and `job` to
 # implementer, so the flag is only needed for `series-reviewer`.
-#   prime                          render a role's PRIME.md from the GENERIC template (CTL-167).
-#                                  A fresh role gets the shared invariants -- no controller above
+#   prime                          render a topic's PRIME.md from the GENERIC template (CTL-167).
+#                                  A fresh topic gets the shared invariants -- no controller above
 #                                  you, the persistence contract, how work is done -- and supplies
 #                                  only its OWN paths via --owns. It NEVER carries an old prime
 #                                  forward: stale programme-era prose is the starting misdirection
 #                                  CTL-163 exists to end. Refuses to overwrite an existing prime
 #                                  without --force.
-#   session                        Derive WHICH role this session is, from the estate, in one call
+#   session                        Derive WHICH topic this session is, from the estate, in one call
 #                                  (CTL-168). An existing role RESUMES from its files (a session
 #                                  directory registered in sessions/index.tsv owns STATE/HANDOFF/
 #                                  DECISIONS; the role directory supplies plan + PRIME). A role with
@@ -80,15 +90,16 @@
 #                                  with its evidence, and the receipt echoes the ENUMERATED
 #                                  sequence. `--check` reports the enumeration and refuses a hole.
 #                                  Never hand-assemble a handoff with `tail -n +2`.
-#   resume-prose <role>            the LAST SESSION'S PROSE in ONE call: operator turns, the
+#   resume-prose <topic>           the LAST SESSION'S PROSE in ONE call: operator turns, the
 #                                  interview answers and the harness's own compaction summaries,
 #                                  bounded (~1000 words measured at 3,242 B). The persisted state
 #                                  carries the DECISIONS; this carries what the previous session
-#                                  concluded and why (operator, 2026-12-24). It resolves the role's
-#                                  session id from sessions/index.tsv, so a controller never needs
-#                                  to know how to reach a transcript. A role with no recorded id,
-#                                  or a transcript that extracts empty, REFUSES and says which --
-#                                  never a silent empty block.
+#                                  concluded and why (operator, 2026-12-24). It resolves the topic's
+#                                  session id from sessions/index.tsv (or --session-id ID
+#                                  explicitly across claude/pi/codex stores), so a controller never
+#                                  needs to know how to reach a transcript. A topic with no
+#                                  recorded id, or a transcript that extracts empty, REFUSES and
+#                                  says which -- never a silent empty block.
 #   relaunch                       record a request for THIS session to be replaced on a
 #                                  new route (AGC-26): a marker, never an exit or a launch
 #   relaunch-run <marker>          the DETACHED helper that CARRIES the request out (idle
@@ -184,8 +195,7 @@ run() { # $1 = script name in this directory; remaining = its argv
 }
 
 case $verb in
-  new) run ctl-new.py "$@" ;;
-  # CTL-167: a fresh role gets a GENERIC prime rendered from the shipped template, never an
+  # CTL-167: a fresh topic gets a GENERIC prime rendered from the shipped template, never an
   # inherited programme-era PRIME that names a dead main controller.
   prime) run ctl-prime.py "$@" ;;
   # CTL-168: the derive-and-ask entry point a startup skill drives. Resolves WHICH role this
@@ -196,21 +206,20 @@ case $verb in
   session) run ctl-session.py "$@" ;;
   start)
     case $harness in
-      pi) run pi-ctl-launch.sh "$@" ;;
+      pi) run pi-ctl-launch.sh --fresh "$@" ;;
       codex) run codex-tmux.sh "$@" ;;
-      # A claude "start" is a NEW (or resumed) session in its OWN detached tmux window in the
-      # caller's session - never an exec into the caller's shell, which left no pane to resume,
-      # read or restart (operator, 2026-12-14: "it automatically opens in a new window. this is
-      # valuable, should be default").
+      # A claude "start" is a FRESH conversation (with --topic it auto-creates the topic and
+      # registers a new session id); pane targeting is the current pane by default, --pane %N|NAME,
+      # --new-window, or --ignore-tmux (see `claude-window.sh --help`).
       claude) run claude-window.sh "$@" ;;
       opencode) refuse 'there is no pane starter for opencode' 'use: ctl job -H opencode …' ;;
       *) refuse "unknown harness: $harness" 'use pi, codex, claude or opencode' ;;
     esac ;;
   resume)
     case $harness in
-      pi) run pi-ctl-launch.sh "$@" ;;
+      pi) run pi-ctl-launch.sh --resume "$@" ;;
       claude) run claude-window.sh --resume "$@" ;;
-      *) refuse "resume is implemented for pi (a recorded role) and claude (--resume <session id>)" 'use: ctl start -H codex …' ;;
+      *) refuse "resume is implemented for pi (a recorded topic) and claude (--resume <session id>)" 'use: ctl start -H codex …' ;;
     esac ;;
   restart)
     mode='' args=()

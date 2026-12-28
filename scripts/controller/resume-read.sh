@@ -7,7 +7,15 @@
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
 case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 set -u
-# resume-read.sh <role>
+# resume-read.sh [<topic>]
+# NO ARGUMENT is enough in a harness terminal (a tmux pane or any terminal that exports the
+# session id): the topic is derived, first match, from the env carriers the hook reads (`CTX_TOPIC`,
+# then legacy `CTX_ROLE`, then `PI_CTL_NAME`), then the session's RECORDED marker
+# `<state>/sessions/<session-id>/topic` (legacy `role`) read with `CLAUDE_CODE_SESSION_ID` (the id
+# the hook receives in its JSON) or `CTL_SESSION_ID` (exported by the launchers), then a working
+# directory inside a topic directory (`<state>/<topic>` holding a readable STATE.md). An explicit
+# argument always wins and never falls back; an unknown derived name is refused like an unknown
+# argument.
 # ONE call after a restart or compaction: prints exactly the slices of the state files a restarted
 # controller session needs (not whole files), each under a header
 #   == <path> [<slice>] (<bytes> B, cap <cap> B) ==
@@ -976,7 +984,7 @@ state_file_is_readable() {
 # pi spelling, so a Claude pane carrying CTX_ROLE (claude-window.sh) could not derive
 # its role and was told to write a .controller-state/vbpub-<project>/ directory that
 # will never exist. One concept, one unprefixed name, one legacy alias.
-ctl_role_name() { printf '%s\n' "${CTX_ROLE:-${PI_CTL_NAME:-}}"; }
+ctl_role_name() { printf '%s\n' "${CTX_TOPIC:-${CTX_ROLE:-${PI_CTL_NAME:-}}}"; }
 
 # project_role <role> <state>: one predicate for both selection and the usage list.
 # Every role is derived from a readable regular STATE.md on disk. A pane may name itself
@@ -1023,6 +1031,65 @@ role_names() {
     roles+=("$name")
   fi
   printf '%s\n' "${roles[@]}" | awk '!seen[$0]++'
+}
+
+# session_recorded_topic <state>: the topic THIS harness session was recorded under, when no
+# argument or env carrier names one. `ctl-session-dir.sh`, `ctl-session.py --apply` and
+# `ctl-start.py` write `<state>/sessions/<session-id>/topic` (legacy: `role`); readers read
+# `topic` first, then the legacy `role` marker. The session id is the harness's own:
+# CLAUDE_CODE_SESSION_ID (the id the hook JSON carries) or CTL_SESSION_ID (exported by the
+# pi/claude launchers; CTL_SESSION_ID wins, as in ctl-session-dir.sh). The FIRST non-empty
+# marker decides (hook parity); a malformed id or marker is refused, never repaired.
+session_recorded_topic() {
+  local state=$1 id marker value main_name
+  id=${CTL_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-}}
+  case $id in ''|.|..|*/*) return 0 ;; esac
+  [[ $id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 0
+  main_name=${CTX_MAIN_CONTROLLER:-}
+  [[ -n $main_name ]] || main_name=vbpub-main-controller
+  for marker in topic role; do
+    value=
+    [[ -f $state/sessions/$id/$marker && -r $state/sessions/$id/$marker ]] || continue
+    value=$(cat -- "$state/sessions/$id/$marker" 2>/dev/null) || continue
+    value=${value//[[:space:]]/}
+    [[ -n $value ]] || continue
+    [[ $value == main || $value == "$main_name" ]] && value=main
+    if [[ $value =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then printf '%s\n' "$value"; fi
+    return 0
+  done
+}
+
+# cwd_topic_name <state>: when the caller's working directory is inside a topic directory, that
+# directory names the topic (no argument, no carrier, no session record). Only a direct child of
+# the state root holding a readable regular STATE.md qualifies -- the same predicate
+# `project_role` uses -- so a random directory named like a topic is never guessed.
+cwd_topic_name() {
+  local state=$1 state_real dir name
+  state_real=$(realpath -m -- "$state" 2>/dev/null) || return 0
+  dir=$(realpath -m -- "$PWD" 2>/dev/null) || return 0
+  while [[ -n $dir && $dir != / && $dir != "$state_real" ]]; do
+    if [[ $(dirname -- "$dir") == "$state_real" ]]; then
+      name=${dir##*/}
+      if [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && ! -L $dir ]] && state_file_is_readable "$dir/STATE.md"; then
+        printf '%s\n' "$name"
+      fi
+      return 0
+    fi
+    dir=$(dirname -- "$dir")
+  done
+}
+
+# derived_role_name <state>: the topic a NO-ARGUMENT read is for. Order: the env carriers the
+# hook reads (`CTX_TOPIC`, then legacy `CTX_ROLE`, then `PI_CTL_NAME`), then the session's
+# recorded marker, then a cwd inside a topic directory. Carriers win over the record so a
+# launcher-stated fact beats a stale record (`ctx-hooks.py:resolve_plan_role`'s rule).
+derived_role_name() {
+  local state=$1 name
+  name=$(ctl_role_name)
+  if [[ -n $name ]]; then printf '%s\n' "$name"; return 0; fi
+  name=$(session_recorded_topic "$state")
+  if [[ -n $name ]]; then printf '%s\n' "$name"; return 0; fi
+  cwd_topic_name "$state"
 }
 
 # read_prime <state> <role>: what a controller needs BEFORE it has ever been handed over (AGC-41).
@@ -1094,6 +1161,16 @@ if [[ $# -eq 1 ]] && derived=$(project_role "$role" "$state"); then
   # The existing topic slice already handles project roles: it reads local PRIME.md only
   # when PRIME-<role>.md is absent. PROJECT_ROLE_TOPIC was not read by read_topic.
   read_topic "$state" "$derived"; exit 0
+fi
+# NO ARGUMENT: derive the topic from the session itself (carrier -> recorded topic/role marker
+# for this session id -> a cwd inside a topic directory). An explicit argument stays the
+# authority and never falls back; an unknown derived name refuses like an unknown argument.
+if [[ $# -eq 0 ]]; then
+  role=$(derived_role_name "$state")
+  if [[ -n $role ]]; then
+    if [[ $role == main ]]; then read_main "$state"; exit 0; fi
+    if derived=$(project_role "$role" "$state"); then read_topic "$state" "$derived"; exit 0; fi
+  fi
 fi
 usage "$state" "$role"
 exit 2

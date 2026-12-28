@@ -392,3 +392,11 @@ The `pending` rows are a MIGRATION package, not half-renamed now: each consumer 
 run records and in another project's code (`nyxloom`), so the old key must read as a derived alias
 (`OLD=$NEW`) for one release. The rule for anything new: if a name contains a harness, a launcher or
 a transport, it is naming the wrong axis.
+
+## Pane targeting helpers
+
+`CTL_PANE_SHELL_COMMANDS` (`.env.controller`, default `bash zsh sh fish`) is the
+space-separated list of `pane_current_command` values that a controller launcher
+(`ctl start` / `ctl resume` with `--pane %N|name`) may replace in an existing
+pane; a dead pane (`pane_dead=1`) is always replaceable and any other live
+process is refused (exit 2).

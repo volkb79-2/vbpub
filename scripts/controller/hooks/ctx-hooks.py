@@ -677,9 +677,9 @@ def register_session_dir(state: Path, role: str, session_dir: Path) -> None:
 
 def resolve_plan_role(hook: dict | None = None, state: Path | None = None) -> tuple[str, str]:
     """(<role>, <source>) for the plan derivation. Carriers, in the order they may decide:
-    `CTX_ROLE`, a managed pane's `PI_CTL_NAME` (`vbpub-<role>` alias), then the RECORDED ROLE
-    (`<state>/sessions/<session_id>/role`). If none is present the answer is `("", "default")` --
-    NO ROLE -- and never `main`.
+    `CTX_TOPIC`, then legacy `CTX_ROLE`, a managed pane's `PI_CTL_NAME` (`vbpub-<role>` alias),
+    then the RECORDED TOPIC (`<state>/sessions/<session_id>/topic`, legacy `role`). If none is
+    present the answer is `("", "default")` -- NO ROLE -- and never `main`.
 
     WHY ABSENT IS NOT MAIN (CTL-163, item 1; the half CTL-161 could only DETECT). It used to end
     with `return "main", "default"`, so every carrier-less pane silently BECAME the main
@@ -692,9 +692,9 @@ def resolve_plan_role(hook: dict | None = None, state: Path | None = None) -> tu
     THE RECORDED ROLE is the durable carrier, and it is what actually covers this estate: measured
     2026-12-23, **6 of 6 live panes carry only `TMUX_PANE`** -- no `CTX_ROLE`, no `PI_CTL_NAME` --
     because they were all started by hand, so CTL-127's "export CTX_ROLE on every launch path" has
-    no launch path to export on. `<session_id>/role` is the directory `ctl-session-dir.sh` already
+    no launch path to export on. `<session_id>/topic` (legacy `role`) is the record `ctl-session-dir.sh` already
     creates per session, and the hook JSON DOES carry `session_id` -- unlike the session NAME, which
-    a hook cannot read. `ctl-session-dir.sh <role>` therefore writes the record for a hand-started
+    a hook cannot read. `ctl-session-dir.sh <topic>` therefore writes the record for a hand-started
     pane, and it survives the compactions that are exactly when the wrong file gets quoted.
 
     A CARRIER THAT DECIDED WINS OVER THE RECORD: an explicit `CTX_ROLE` is a launcher stating a
@@ -702,7 +702,9 @@ def resolve_plan_role(hook: dict | None = None, state: Path | None = None) -> tu
     `..`) is SKIPPED, not repaired, for the same reason in every source: a malformed record must
     not name a plan outside the state tree.
     """
-    for source in ("CTX_ROLE", "PI_CTL_NAME"):
+    # CTX_TOPIC is the preferred controller-namespace carrier; CTX_ROLE is the legacy alias
+    # (same value when both are set). PI_CTL_NAME is the managed-pane alias.
+    for source in ("CTX_TOPIC", "CTX_ROLE", "PI_CTL_NAME"):
         name = (os.environ.get(source) or "").strip()
         if not name:
             continue
@@ -714,10 +716,14 @@ def resolve_plan_role(hook: dict | None = None, state: Path | None = None) -> tu
             return name, source
     session = str((hook or {}).get("session_id") or "")
     if state is not None and session and ROLE_NAME_RE.fullmatch(session):
-        try:
-            recorded = (state / "sessions" / session / "role").read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeDecodeError):
-            recorded = ""
+        recorded = ""
+        for marker in ("topic", "role"):
+            try:
+                recorded = (state / "sessions" / session / marker).read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeDecodeError):
+                recorded = ""
+            if recorded:
+                break
         if recorded in PLAN_MAIN_NAMES:
             return "main", "session-record"
         if recorded and ROLE_NAME_RE.fullmatch(recorded):
@@ -1765,11 +1771,11 @@ def handoff_note(handoff: Path | None, repo: Path | None, role: str = "main",
         if role_source != "default":
             return ""
         return (
-            " ROLE NOT CONFIGURED: no role carrier (CTX_ROLE/PI_CTL_NAME, or the recorded "
-            "<state>/sessions/<session>/role) was set, so THIS SESSION HAS NO ROLE and NO handover "
+            " ROLE NOT CONFIGURED: no topic carrier (CTX_TOPIC/CTX_ROLE/PI_CTL_NAME, or the recorded "
+            "<state>/sessions/<session>/topic, legacy role) was set, so THIS SESSION HAS NO ROLE and NO handover "
             "was read on its behalf -- nothing from another role's material was substituted. The "
-            "summary must carry this fact explicitly: set the role before relying on any handover "
-            "(`CTX_ROLE` on the launch line, or `ctl-session-dir.sh <role>`, which RECORDS it for "
+            "summary must carry this fact explicitly: set the topic before relying on any handover "
+            "(`CTX_TOPIC` on the launch line, or `ctl-session-dir.sh <topic>`, which RECORDS it for "
             "this session and survives every later compaction)."
         )
     merged = merges_since(repo, age[1])
@@ -1781,10 +1787,10 @@ def handoff_note(handoff: Path | None, repo: Path | None, role: str = "main",
     # ASSUMPTION ("`main` was ASSUMED"); the derivation no longer assumes anything, so the mark now
     # reports that NO role was resolved at all and there is no handover it can honestly name.
     assumed = (
-        " ROLE NOT CONFIGURED: no role carrier (CTX_ROLE/PI_CTL_NAME, or the recorded "
-        "<state>/sessions/<session>/role) was set, so THIS SESSION HAS NO ROLE and no handover was "
-        "read on its behalf. Nothing below is another role's material: set the role before relying "
-        "on any handover -- `CTX_ROLE` on the launch line, or `ctl-session-dir.sh <role>`, which "
+        " ROLE NOT CONFIGURED: no topic carrier (CTX_TOPIC/CTX_ROLE/PI_CTL_NAME, or the recorded "
+        "<state>/sessions/<session>/topic, legacy role) was set, so THIS SESSION HAS NO ROLE and no handover was "
+        "read on its behalf. Nothing below is another role's material: set the topic before relying "
+        "on any handover -- `CTX_TOPIC` on the launch line, or `ctl-session-dir.sh <topic>`, which "
         "RECORDS it for this session and survives every later compaction."
         if role_source == "default" else ""
     )
@@ -1908,8 +1914,8 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None,
     # takes the same branch a project role does -- which is the point: an unconfigured session must
     # not be shown main's list, and it has no handover of its own to substitute.
     #
-    # `session` is threaded through because the RECORDED-ROLE carrier lives at
-    # `<state>/sessions/<session>/role`: resolving this line WITHOUT the hook JSON while the caller
+    # `session` is threaded through because the RECORDED-TOPIC carrier lives at
+    # `<state>/sessions/<session>/topic` (legacy `role`): resolving this line WITHOUT the hook JSON while the caller
     # resolved WITH it would let the two disagree, and a disagreement here is exactly how an
     # unconfigured pane ends up reading main's list after the other half of the code stopped
     # guessing. One derivation, one answer.
@@ -1924,10 +1930,10 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None,
         elif not role:
             out.append(
                 "NO ROLE CARRIER, so this session has NO handover to read and none may be substituted. "
-                "Set one before relying on anything here: `CTX_ROLE` on the launch line, or run "
-                f"`{(repo or state.parent) / 'scripts' / 'controller' / 'ctl-session-dir.sh'} <role>`, "
-                f"which RECORDS the role for this session at {state}/sessions/<session>/role so it "
-                "survives every later compaction. Find the role in your STATE.md or your plan; do NOT "
+                "Set one before relying on anything here: `CTX_TOPIC` on the launch line, or run "
+                f"`{(repo or state.parent) / 'scripts' / 'controller' / 'ctl-session-dir.sh'} <topic>`, "
+                f"which RECORDS the topic for this session at {state}/sessions/<session>/topic (legacy role) so it "
+                "survives every later compaction. Find the topic in your STATE.md or your plan; do NOT "
                 "read the main controller's list."
             )
         else:
@@ -2592,8 +2598,8 @@ def run(mode: str, args: argparse.Namespace) -> int:
         # and no `--role`, and used to be resolved to `main` by `derive_role`'s old identity rule.
         role = name or resolve_plan_role(hook, state)[0]
         if not role:
-            print("plan-path: no role carrier (CTX_ROLE/PI_CTL_NAME/<session>/role) was set and no "
-                  "role was named, so a role's plan path cannot be derived; pass --role", file=sys.stderr)
+            print("plan-path: no role carrier (CTX_TOPIC/CTX_ROLE/PI_CTL_NAME/<session>/topic|role) was set and no "
+                  "topic was named, so a topic's plan path cannot be derived; pass --role", file=sys.stderr)
             return 2
         print(plan_path(state, role))
         return 0

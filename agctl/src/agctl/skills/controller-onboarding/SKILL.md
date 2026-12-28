@@ -28,10 +28,11 @@ It answers, from the estate, one of three things:
   the "which role am I" area came from a guess that sent a session to another role's files.
 - **A candidate list alone is never an answer.** An unknown session name is not a role.
 
-Carriers, strongest first (the verb already applies this order): an explicit `--role`, `CTX_ROLE`,
-a managed pane's `PI_CTL_NAME`, the session's own name when you know it (`--session-name
-vbpub-<role>`), then the role RECORDED for this session id at
-`.controller-state/sessions/<id>/role`. A launcher's statement always beats a stale record.
+Carriers, strongest first (the verb already applies this order): an explicit `--topic` (legacy
+`--role` alias), `CTX_TOPIC` (legacy `CTX_ROLE` alias), a managed pane's `PI_CTL_NAME`, the
+session's own name when you know it (`--session-name vbpub-<topic>`), then the topic RECORDED for
+this session id at `.controller-state/sessions/<id>/topic` (legacy `role`). A launcher's statement
+always beats a stale record.
 
 ## 2. Decide which of the two situations you are in, and act
 
@@ -40,7 +41,7 @@ successor. Do not restate the role's history from your own memory and do not car
 forward. Read the state that is already there:
 
 ```
-scripts/controller/resume-read.sh <role>
+scripts/controller/resume-read.sh <topic>
 ```
 
 ONE call, and it prints every slice you need (STATE, plan, DECISIONS, the newest handover block,
@@ -52,7 +53,7 @@ state. Only then decide the next unit of work.
 do not re-derive what the previous session already concluded:**
 
 ```
-scripts/controller/ctl resume-prose <role>
+scripts/controller/ctl resume-prose <topic>
 ```
 
 It serves roughly 3 KB of the previous session's OWN words — operator turns, the interview
@@ -96,7 +97,7 @@ FINDING — report it rather than silently preferring one.
 call, stating only what you know:
 
 ```
-ctl session --role <name> --session "$CLAUDE_CODE_SESSION_ID" --apply --owns '<path>' [--owns '<path>' ...]
+ctl session --topic <name> --session "$CLAUDE_CODE_SESSION_ID" --apply --owns '<path>' [--owns '<path>' ...]
 ```
 
 `--apply` creates the STATE from the shipped skeleton, renders the role's `PRIME.md` from the
@@ -194,7 +195,7 @@ not two opinions to arbitrate.
   no automatic or bulk "get under the cap" pass is acceptable.
 - **Fixing a stale FACT in place: `ctl state edit` (SHIPPED).** A single wrong line — an authority
   naming a dead controller, a path that no longer exists — is corrected with
-  `ctl state edit --role <yours> --plan` then `--apply <id>`. Operations: `--remove <sel>`,
+  `ctl state edit --topic <yours> --plan` then `--apply <id>`. Operations: `--remove <sel>`,
   `--pointer <sel> <text>`, `--replace <sel> <file>`, `--update <sel> <match> <file>`,
   **`--update-preamble <match> <file>`** (the role/authority line lives BEFORE the first `## `,
   where no section selector reaches), `--append <after|eof> <file>`, `--insert-before <sel> <file>`.
@@ -207,7 +208,7 @@ not two opinions to arbitrate.
   - **A plan id does not expire**: it binds the file bytes and your operations, never the clock
     (CTL-178), so `--plan` at 09:00:59 and `--apply` at 09:01:00 agree. It refuses only when the
     file or the archive genuinely moved.
-  - Use `--role` rather than `--state-dir`: it resolves the base through the reader's own rule, so
+  - Use `--topic` rather than `--state-dir`: it resolves the base through the reader's own rule, so
     you edit the file your successor will read.
 - **`ctl state rotate` (SHIPPED) is the OTHER, rare verb**, not a default: it writes a FRESH STATE
   holding only the sections you NAME (`--keep`, `--first` to hoist), archives the rest and writes a
@@ -219,7 +220,7 @@ not two opinions to arbitrate.
   **With no pane it REFUSES (exit 3) AFTER the fold**, and the message is the point: it names what is
   ON DISK (the rotated STATE, the archive, the backup) and what was NOT written (the new block, the
   section, the guidance, the resume prompt), then the successor path that needs no pane
-  (`resume-read.sh <role>` plus `ctl resume-prose <role>`, the same bounded-prose verb step 2 uses,
+  (`resume-read.sh <topic>` plus `ctl resume-prose <topic>`, the same bounded-prose verb step 2 uses,
   so there is ONE recipe and not a second raw `extract` invocation to keep in sync). **The ONE
   place raw `nyxloom-harness extract` is still the answer** is a role with NO recorded session id
   (CTL-194): the verb cannot resolve it, so if you can NAME a transcript yourself, serve it

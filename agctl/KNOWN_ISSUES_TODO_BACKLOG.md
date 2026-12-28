@@ -5702,6 +5702,9 @@ inventory (report Appendix C) shows the special `main` is taught in DOCS and SKI
 4. A "prose checkpoint" convention for subagents (measurement/probe prose every ~N tool calls so a prose extract picks it up); document it.
 5. The forward-handoff contract (what the successor will NOT otherwise have; written at the end) carried in AGENTS.md/AUTHORING.md + controller-handover skill; DESIGN §11 "Non-controller sessions" in `docs/design/agctl/DESIGN.md` and the DESIGN-GUIDE carry the combination.
 
+
+**Addendum 2026-12-27 (operator, verbatim):** *"the self-compact/or self-yield (and have controller restart a follower) should not only work for the role controller, why did you self-compact and the impleneter did not yet?"* — measured in the `harness-audit` ctl-start rework: the controller self-compacted through `ctl compact --self` (HANDOFF #69) while its dispatched implementer subagent ran its context to **380,498 input tokens** (transcript `subagents/agent-a4428c2c943765667.jsonl`, last request 21:55:15Z) before the controller stopped it with a SendMessage self-yield directive. The lesson for AGC-88: the mechanism must cover EVERY session kind, not just the controller role — an Agent-tool subagent has no tmux pane and no `/compact`, so its path is self-yield + a forward report that the controller uses to restart a FRESH follower (SendMessage resume only when the context is still small). A mechanical Stop/PreToolUse guard for subagents (item 1) is the missing piece; a prose directive alone did not stop it again.
+
 ## AGC-89 — choosing the run environment must be a conscious routing decision: an Agent-tool subagent is pinned to the parent's worktree and cannot edit a different worktree (measured twice, 2026-12-26)
 
 **State:** open (filed 2026-12-26, operator turn) · **Severity:** medium (work lost + token cost) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/h-claude-job.sh`, `scripts/controller/pi-impl.sh`, `scripts/controller/BRIEF-TEMPLATE.md` section 9, `docs/AGENT-INFRA-FACTS.md`, `agctl/docs/DESIGN-GUIDE.md` "Non-controller sessions", AGC-88, AGC-17
@@ -5756,3 +5759,54 @@ inventory (report Appendix C) shows the special `main` is taught in DOCS and SKI
 4. **Context note shape (any role).** The injected note carries measured dynamic figures: average growth per call (not totals), extrapolated optimal compaction point, next-boundary estimate, the overshoot comparison (`continue` vs `compact_now`), and the model limit. Advisory only; the harness hard limit stays authoritative.
 5. **Finer-grained state markers** (with context size at the marker and per-source attribution of the resume package: HANDOFF block lines/B, STATE bytes served, DECISIONS, readback delta, skills/AGENTS base) so the analyzer can tell what needs more aggressive trimming. This depends on the missing marker producer (AGC-90 item 7; `DECISION-marker-sidecar-or-transcript.md`): today no live-session writer emits `AGCTL_STATE v1` markers.
 6. **Calculator tool.** Extend `agctl context analyze` (or a new `advise` input) with boundary spacing and the overshoot window so the controller's compaction-point re-evaluation is mechanical, not a one-off scenario file.
+
+## AGC-92 — the ctl start/resume contract (topic namespace, fresh-vs-same, prose seed pasted unsent, current-pane default; `ctl new` removed) must carry into the agctl handle path
+
+**State:** open (filed 2026-12-27; operator interview recorded in
+`docs/design/agctl/DECISION-2026-12-27-ctl-start-resume-topic.md`) · **Severity:** medium (contract;
+two surfaces must not drift: ctl now, the agctl handle path AGC-84 later) · **Owner:** vbpub-agctl ·
+**Links:** `docs/design/agctl/DESIGN.md` §13, `docs/design/agctl/DECISION-2026-12-27-ctl-start-resume-topic.md`,
+`DECISION-2026-12-22-agctl-owns-the-session.md` §3 (the "reuse-versus-create of a pane" item it left
+open — now settled), `scripts/controller/ctl`, `scripts/controller/ctl-start.py`,
+`scripts/controller/claude-window.sh`, `scripts/controller/pi-ctl-launch.sh`,
+`scripts/controller/ctl-resume-prose.py`, AGC-84
+
+**Operator direction (2026-12-27, verbatim excerpts):** *"i think we need to clarify the meaning of
+the verbs. my use case is: a operator is already in tmux pane that shall be used and wants to resume
+there work on a existing controller role - so to resume work from existing state files, just a new
+session in the chosen harness should be started. optionally a ols session id could be given so that a
+prose readback could be generated/appended/included in the new session to carry over some prose
+context."* — *"Current pane by default, optional `--pane %N|<paneName>` ... optional `--new-window`
+... `Current pane by default` does require to be already running in a pane, if not, stop with error
+unless `--ignore-tmux` is given, print WARN with list of unavailable functionlality due to
+environemnt limitation ,then start harness directly ion this shell."* — *"`role` is reserved for the
+high level operational mode controller/implementer/reviewer/series-reviewer, usually `ctl start`
+would start a controller to work on a topic: lets use `topic` instead of the old `role` name ...
+e.g. `--topic agctl-unify` would work in `.controller-state/<topicName>/`."* — *"1+2 but do not
+migrate live state / other controller/session data yet. keep this for later. we also have older
+migration pending for state file syntax change (introducing frontmatter i think), lets migrate
+everything later together."*
+
+**What the ctl layer now implements (the contract the handle path inherits):**
+1. `start` = a NEW harness conversation bound to a controller TOPIC (auto-creates STATE/PRIME/
+   session registration when the topic is absent); `resume` = the SAME old conversation. Never
+   conjoin the two meanings in the handle path (the pre-2026-12-27 `ctl start` meant "new OR
+   resumed window").
+2. Topic = persistence namespace (`.controller-state/<topic>/`), distinct from the operational
+   `-r|--role`; env `CTX_TOPIC` preferred over
+   `CTX_ROLE`; marker `topic` written, `topic` then legacy `role` read; index.tsv unchanged; no
+   live-data migration yet.
+3. Prose seed from an old session: same `nyxloom-harness extract --prose-only` bound as `ctl
+   resume-prose`, artifact `seed-prose.md`, composed as a fenced block with the operator's wording,
+   pasted into the composer UNSENT (no Enter), only after the harness is ready; refused where no
+   pane composer exists.
+4. Pane targeting: current pane default; `--pane` replaceable only when dead or a configured shell
+   (`CTL_PANE_SHELL_COMMANDS`); live agent pane refused; `--new-window`; outside tmux error unless
+   `--ignore-tmux` (WARN + direct exec); `remain-on-exit` on for every path.
+5. `ctl new` is REMOVED; auto-create on start replaces it.
+
+**Fix direction:** when AGC-84's `agctl` placement/handle path lands, it must offer the same
+five points (a test asserting the handle's start-vs-resume meaning, topic namespace, paste-unsent
+seed and dead-or-shell-only pane rule equals the ctl contract — the same structural guard §1a of
+`DECISION-2026-12-22-agctl-owns-the-session.md` requires for the tuple). Until the cutover the
+bash launchers are the one implementation; do not start a second, diverging placement rule.

@@ -4,15 +4,24 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-usage: pi-ctl-launch.sh [--print-command] [--fresh] [--pane %N]
-                        [--provider P --model M --thinking T] <role>
+usage: pi-ctl-launch.sh [--print-command] [--fresh|--resume]
+                        [--pane %N|NAME|--new-window] [--ignore-tmux]
+                        [--prose-from OLD-SESSION-ID]
+                        [--provider P --model M --thinking T] <topic>
+                        (--topic NAME is accepted as an alias of the positional topic)
 
-Start or resume a pi sub-controller in tmux. PI_CTL_PROVIDER accepts
-opendesign_volker (default) or opendesign_github2.
+Start a NEW pi controller conversation for a TOPIC (`--fresh`, the default) or
+continue the recorded one (`--resume`). PI_CTL_PROVIDER accepts opendesign_volker
+(default) or opendesign_github2. With --fresh a topic without persistence is
+auto-created (STATE + generic PRIME + registered session) through ctl-start.py.
 
---pane %N  start the harness in an EXISTING pane instead of making one. The pane
-           must be DEAD (its child already exited); a live pane is refused, never
-           replaced. The pane id is preserved across the respawn.
+Pane targeting (controller pane contract): the default target is the CURRENT
+tmux pane ($TMUX_PANE); --pane %N|NAME targets an existing pane that must be DEAD
+or running one of the configured shells (CTL_PANE_SHELL_COMMANDS); --new-window
+creates a new detached window in the caller's tmux session; outside tmux all three
+refuse (exit 2) unless --ignore-tmux prints a WARN and runs pi directly in this
+shell. --prose-from pastes the old session's bounded prose into pi's composer
+UNSENT (no Enter) after readiness; it is refused with --ignore-tmux.
 
 --provider/--model/--thinking
            name the ROUTE this launch runs, overriding PI_CTL_PROVIDER /
@@ -40,7 +49,12 @@ EOF
 
 print_command=0
 fresh=0
+resume_mode=0
 target_pane=
+want_new_window=0
+ignore_tmux=0
+prose_from=
+topic_flag=
 role=
 # AGC-20: the route a SELF-RESTART names. Empty means "use the configured value",
 # which is the ordinary launch; a value here is a caller-named override, so it must
@@ -54,7 +68,29 @@ route_agent_dir=''
 while (($#)); do
   case $1 in
     --print-command) print_command=1 ;;
-    --fresh) fresh=1 ;;
+    --fresh) fresh=1; resume_mode=0 ;;
+    --resume) resume_mode=1; fresh=0 ;;
+    --pane)
+      (($# >= 2)) || { echo 'ERROR: --pane needs a target (%N or name)' >&2; exit 2; }
+      target_pane=$2
+      shift
+      ;;
+    --pane=*)
+      target_pane=${1#--pane=}
+      ;;
+    --new-window) want_new_window=1 ;;
+    --ignore-tmux) ignore_tmux=1 ;;
+    --prose-from)
+      (($# >= 2)) || { echo 'ERROR: --prose-from needs an old session id' >&2; exit 2; }
+      prose_from=$2
+      shift
+      ;;
+    --prose-from=*) prose_from=${1#--prose-from=} ;;
+    --topic|--role)
+      (($# >= 2)) || { echo "ERROR: $1 needs a topic name" >&2; exit 2; }
+      topic_flag=$2
+      shift
+      ;;
     --agent-dir)
       (($# >= 2)) || { echo 'ERROR: --agent-dir needs a path' >&2; exit 2; }
       # An EMPTY value is not "no selector": it would read as absent and launch the API-key
@@ -85,14 +121,6 @@ while (($#)); do
       [[ -n ${1#--agent-dir=} ]] || { echo 'ERROR: --agent-dir needs a non-empty path' >&2; exit 2; }
       route_agent_dir=${1#--agent-dir=}
       ;;
-    --pane)
-      (($# >= 2)) || { echo 'ERROR: --pane needs a pane id (%N)' >&2; exit 2; }
-      target_pane=$2
-      shift
-      ;;
-    --pane=*)
-      target_pane=${1#--pane=}
-      ;;
     --help|-h) usage; exit 0 ;;
     --*) usage; exit 2 ;;
     *)
@@ -102,10 +130,17 @@ while (($#)); do
   esac
   shift
 done
-[[ -z $target_pane || $target_pane =~ ^%[0-9]+$ ]] || {
-  printf 'ERROR: --pane takes a tmux pane id of the form %%N, not %q\n' "$target_pane" >&2
+if [[ -n $topic_flag ]]; then
+  [[ -z $role || $role == "$topic_flag" ]] || { printf 'ERROR: topic given twice (%s and %s)\n' "$role" "$topic_flag" >&2; exit 2; }
+  role=$topic_flag
+fi
+if [[ -n $target_pane && $want_new_window -eq 1 ]]; then
+  echo 'ERROR: --pane and --new-window are mutually exclusive' >&2; exit 2
+fi
+if (( ignore_tmux )) && [[ -n $prose_from ]]; then
+  echo 'REFUSED: --prose-from cannot be combined with --ignore-tmux: prose seeding needs the tmux pane composer (it is never silently dropped or re-routed into a system prompt)' >&2
   exit 2
-}
+fi
 # AGC-32: the agent directory becomes a LAUNCH path, so it is validated the way pi-impl.sh
 # validates its own (absolute, or `~/` for the run user's home): a relative path would resolve
 # against whatever cwd the pane happened to inherit, and the wrong directory is a different
@@ -337,9 +372,64 @@ for env_name in PI_CTL_POLL_MS PI_CTL_MAX_MESSAGE_BYTES PI_CTL_MAX_SEND_BYTES \
 done
 # Zero-overlap: every launched pi session gets its own storage directory and the
 # pane environment names it, so prompts/compact files/briefs never share a path.
-ctl_session_dir=$REPO_ROOT/.controller-state/sessions/$session_id
-mkdir -p -- "$ctl_session_dir"/{compact,briefs,reviews,runs}
-controller_env+=("CTL_SESSION_DIR=$ctl_session_dir" "CTL_SESSION_ID=$session_id")
+# A fresh start with an existing topic auto-creates its persistence (STATE, PRIME,
+# registration) through ctl-start.py before the session dir is used; a plain
+# --fresh worker keeps the old lightweight directory. Resume never seeds prose.
+ctl_state_root=${PI_CTL_STATE_ROOT:-$REPO_ROOT/.controller-state}
+ctl_session_dir=$ctl_state_root/sessions/$session_id
+prose_path=''
+# Validate the rules file BEFORE any topic/session creation: a launch that refuses for a
+# missing PRIME must leave no STATE/session dir behind (and never write a live checkout's
+# `.controller-state/` just to fail on the next check).
+if (( ! print_command )); then
+  [[ -r $prime && -f $prime && ! -L $prime ]] || {
+    printf 'ERROR: role rules file is missing or not a regular file: %s\n' "$prime" >&2
+    case $role in
+      vbpub-*) printf "ERROR: '%s' is the tmux session name; the launcher prefixes it, so the ROLE is '%s'\n" "$role" "${role#vbpub-}" >&2 ;;
+    esac
+    prime_dir=${prime%/*}
+    roles=()
+    for f in "$prime_dir"/PRIME-*.md; do
+      [[ -f $f ]] || continue
+      name=${f##*/}
+      roles+=("${name#PRIME-}")
+    done
+    if (( ${#roles[@]} )); then
+      printf 'ERROR: roles with a default rules file in %s: %s\n' "$prime_dir" "${roles[*]}" >&2
+    fi
+    printf 'ERROR: to start a new role, name its rules file explicitly: PI_CTL_PRIME=/abs/path/PRIME-<role>.md %s --fresh <role>\n' "${0##*/}" >&2
+    exit 2
+  }
+fi
+if (( ! print_command )) && (( fresh )) && [[ -z $prose_from ]]; then
+  [[ -f $ctl_state_root/$role/STATE.md ]] || {
+    python3 -I "$SCRIPT_DIR/ctl-start.py" prepare --topic "$role" --session-id "$session_id"       --state-dir "$ctl_state_root" --repo-root "$REPO_ROOT" >/dev/null 2>&1 || true
+  }
+fi
+if (( ! print_command )) && (( fresh )) && [[ -n $prose_from ]]; then
+  prep_out=$(python3 -I "$SCRIPT_DIR/ctl-start.py" prepare --topic "$role" --session-id "$session_id"     --prose-from "$prose_from" --state-dir "$ctl_state_root" --repo-root "$REPO_ROOT") || {
+    printf 'ERROR: topic preparation/prose extraction failed for %s; nothing started\n' "$role" >&2
+    exit 2
+  }
+  while IFS=$'\t' read -r _k _v; do
+    case $_k in
+      session_dir) ctl_session_dir=$_v ;;
+      prose_path) prose_path=$_v ;;
+    esac
+  done <<<"$prep_out"
+fi
+if (( ! print_command )) && (( resume_mode )) && [[ -f $ctl_state_root/$role/STATE.md ]]; then
+  python3 -I "$SCRIPT_DIR/ctl-start.py" resume --topic "$role" --session-id "$session_id"     --state-dir "$ctl_state_root" --repo-root "$REPO_ROOT" >/dev/null 2>&1 || true
+fi
+# --print-command is a read-only seam: it prints the argv the launch WOULD use and must create
+# NOTHING (no session dir, no prep), so a caller or a test running it from a checkout never
+# writes into that checkout's live `.controller-state/`.
+if (( ! print_command )); then
+  mkdir -p -- "$ctl_session_dir"/{compact,briefs,reviews,runs}
+fi
+# CTX_TOPIC is the preferred controller-namespace carrier; legacy CTX_ROLE is exported with
+# the SAME value for transitional readers.
+controller_env+=("CTL_SESSION_DIR=$ctl_session_dir" "CTL_SESSION_ID=$session_id" "CTX_TOPIC=$role" "CTX_ROLE=$role" "CTL_STATE_ROOT=$ctl_state_root")
 ready_token=$session_id-$$
 ready_file=$root/sessions/.ready-$role-$ready_token
 pane_args=(env "${controller_env[@]}" "PI_CTL_READY_FILE=$ready_file" "PI_CTL_READY_TOKEN=$ready_token" "$pane_script" "$role" "$provider" "$model" "$thinking" \
@@ -359,27 +449,10 @@ if (( print_command )); then
   exit 0
 fi
 
+
 # A caller that sourced credentials earlier must not pass them into the tmux client.
 unset OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2
 
-[[ -r $prime && -f $prime && ! -L $prime ]] || {
-  printf 'ERROR: role rules file is missing or not a regular file: %s\n' "$prime" >&2
-  case $role in
-    vbpub-*) printf "ERROR: '%s' is the tmux session name; the launcher prefixes it, so the ROLE is '%s'\n" "$role" "${role#vbpub-}" >&2 ;;
-  esac
-  prime_dir=${prime%/*}
-  roles=()
-  for f in "$prime_dir"/PRIME-*.md; do
-    [[ -f $f ]] || continue
-    name=${f##*/}
-    roles+=("${name#PRIME-}")
-  done
-  if (( ${#roles[@]} )); then
-    printf 'ERROR: roles with a default rules file in %s: %s\n' "$prime_dir" "${roles[*]}" >&2
-  fi
-  printf 'ERROR: to start a new role, name its rules file explicitly: PI_CTL_PRIME=/abs/path/PRIME-<role>.md %s --fresh <role>\n' "${0##*/}" >&2
-  exit 2
-}
 command -v tmux >/dev/null 2>&1 || { echo 'ERROR: tmux is not available on PATH' >&2; exit 2; }
 umask 077
 mkdir -p -- "$root/locks" "$root/sessions"
@@ -410,73 +483,81 @@ rm -f -- "$ready_file"
 # no harness is someone's shell, so it is left alone and a new window is added.
 # Reuse is therefore gated on `#{pane_dead}`, which tmux sets only for a pane
 # whose child exited (nothing else can mark a running pane this way).
-if [[ -n $target_pane ]]; then
-  # An EXPLICIT pane (`--pane %N`): the operator's own window, whatever it is
-  # called. Only a DEAD pane can be respawned - a live pane holds someone's
-  # running process, and replacing it would kill work this launcher does not own.
-  dead=$(tmux display-message -p -t "$target_pane" '#{pane_dead}' 2>/dev/null) || dead=
-  [[ -n $dead ]] || { printf 'ERROR: no such tmux pane: %s\n' "$target_pane" >&2; exit 2; }
-  [[ $dead == 1 ]] || {
-    printf 'ERROR: pane %s is still running a process (pane_dead=0); refusing to replace it\n' "$target_pane" >&2
-    printf 'ERROR: close its process first, or start the controller in a new window\n' >&2
+shell_commands=${CTL_PANE_SHELL_COMMANDS:?CTL_PANE_SHELL_COMMANDS is not configured (see .env.controller)}
+pane_replaceable() { # $1 target; prints resolved pane id or fails
+  local target=$1 resolved _pid dead cmd allow ok
+  resolved=$(tmux display-message -p -t "$target" $'#{pane_id}\t#{pane_dead}\t#{pane_current_command}' 2>/dev/null) || resolved=
+  [[ -n $resolved ]] || { printf 'ERROR: no such tmux pane: %s\n' "$target" >&2; return 1; }
+  IFS=$'\t' read -r _pid dead cmd <<<"$resolved"
+  [[ $_pid =~ ^%[0-9]+$ ]] || { printf 'ERROR: could not resolve pane %s\n' "$target" >&2; return 1; }
+  ok=0
+  if [[ $dead == 1 ]]; then ok=1; fi
+  if (( ! ok )); then
+    for allow in $shell_commands; do [[ $cmd == "$allow" ]] && { ok=1; break; }; done
+  fi
+  if (( ! ok )); then
+    printf 'ERROR: pane %s (%s) is still running a process (%s); refusing to replace a live pane\n' "$target" "$_pid" "${cmd:-unknown}" >&2
+    printf 'ERROR: close its process first, or start the controller in a new window (--new-window)\n' >&2
+    return 1
+  fi
+  printf '%s\n' "$_pid"
+}
+if (( ignore_tmux )); then
+  printf 'WARN: --ignore-tmux: running pi directly in this shell; unavailable without a tmux pane: prose seeding into the composer, remain-on-exit/pane survival, pane read/steer/restart/compact --self\n' >&2
+  for assignment in "${controller_env[@]}"; do export "${assignment?}"; done
+  exec "$pi_bin" "${pi_args[@]}"
+fi
+command -v tmux >/dev/null 2>&1 || { echo 'ERROR: tmux is not available on PATH (use --ignore-tmux to run without tmux)' >&2; exit 2; }
+if (( want_new_window == 0 )) && [[ -z $target_pane ]]; then
+  [[ -n ${TMUX_PANE:-} ]] || { echo 'ERROR: not inside a tmux pane (TMUX_PANE is empty); pass --pane %N|NAME, --new-window or --ignore-tmux' >&2; exit 2; }
+  target_pane=${TMUX_PANE}
+  target_pane_mode=current
+elif (( want_new_window == 1 )); then
+  target_pane_mode=new-window
+else
+  target_pane_mode=pane
+fi
+if [[ $target_pane_mode == new-window ]]; then
+  current_session=$(tmux display-message -p '#{session_name}' 2>/dev/null) || { echo 'ERROR: could not read the current tmux session name' >&2; exit 2; }
+  if ! pane_window=$(tmux new-window -d -P -F '#{pane_id}' -t "$current_session" -n "$session_name" -c "$cwd" "$pane_command"); then
+    printf 'ERROR: tmux could not create the new window in %s\n' "$current_session" >&2
+    exit 2
+  fi
+  tmux set-option -w -t "$pane_window" remain-on-exit on 2>/dev/null || {
+    tmux kill-pane -t "$pane_window" 2>/dev/null || true
+    printf 'ERROR: tmux could not set remain-on-exit on %s; the pane would die with its harness\n' "$pane_window" >&2
     exit 2
   }
-  existing=$(tmux display-message -p -t "$target_pane" '#{pane_id}') || existing=
-  [[ -n $existing ]] || { printf 'ERROR: could not resolve pane %s\n' "$target_pane" >&2; exit 2; }
+  launch_mode="new-window"
+else
+  existing=$(pane_replaceable "$target_pane") || exit 2
+  tmux set-option -w -t "$existing" remain-on-exit on 2>/dev/null || {
+    printf 'ERROR: tmux could not set remain-on-exit on %s; refusing to respawn the pane\n' "$existing" >&2
+    exit 2
+  }
+  if [[ $target_pane_mode == current ]]; then
+    # respawn-pane kills this launcher (it shares the pane): detach the readiness waiter.
+    log_file=${TMPDIR:-/tmp}/vbpub-pi-wait-${existing#%}-$$.log
+    waiter=(env bash "$SCRIPT_DIR/pi-ctl-wait.sh" "$existing" "$ready_file" "$ready_token" "$ready_timeout" "$session_file" "$session_id" "$role" "$session_name" "$prose_path")
+    if command -v setsid >/dev/null 2>&1; then
+      setsid nohup "${waiter[@]}" >"$log_file" 2>&1 &
+    else
+      nohup "${waiter[@]}" >"$log_file" 2>&1 &
+    fi
+    if ! tmux respawn-pane -k -t "$existing" -c "$cwd" "$pane_command"; then
+      printf 'ERROR: tmux could not respawn pane %s\n' "$existing" >&2
+      exit 2
+    fi
+    printf 'launched: mode=respawned-current-pane topic=%s pane=%s readiness-waiter-log=%s\n' "$role" "$existing" "$log_file" >&2
+    printf '%s\n' "$existing"
+    exit 0
+  fi
   if ! tmux respawn-pane -k -t "$existing" -c "$cwd" "$pane_command"; then
-    printf 'ERROR: tmux could not respawn the dead pane %s\n' "$existing" >&2
+    printf 'ERROR: tmux could not respawn pane %s\n' "$existing" >&2
     exit 2
   fi
   pane_window=$existing
   launch_mode="respawned-explicit-pane"
-elif tmux has-session -t "$session_name" 2>/dev/null; then
-  # No explicit target: find a DEAD window this role already owns, named
-  # "pi-<role>" exactly and holding exactly one pane, so an operator's own window
-  # with a similar name is never respawned by accident. A tab separates the fields
-  # because a window name may contain spaces.
-  # `break` is needed so a role with two dead windows respawns the first found;
-  # `|| :` keeps `set -e` from aborting the pipe on a short read.
-  existing=$(tmux list-panes -t "$session_name" -F '#{window_name}	#{pane_id}	#{pane_dead}	#{window_panes}' 2>/dev/null |
-    while IFS=$'\t' read -r wname id dead panes; do
-      if [[ $wname == "pi-$role" && $dead == 1 && $panes == 1 ]]; then printf '%s\n' "$id"; break; fi
-    done) || :
-  if [[ -n $existing ]]; then
-    # respawn-pane replaces the dead pane's child in place: the pane id stays the
-    # same, which is exactly the identity a recorded controller handle depends on.
-    if ! tmux respawn-pane -k -t "$existing" -c "$cwd" "$pane_command"; then
-      printf 'ERROR: tmux could not respawn the dead pi pane %s for role %s\n' "$existing" "$role" >&2
-      exit 2
-    fi
-    pane_window=$(tmux display-message -p -t "$existing" '#{pane_id}') || pane_window=
-      launch_mode="respawned-dead-pane"
-  fi
-fi
-if [[ -z ${pane_window:-} ]]; then
-  if tmux has-session -t "$session_name" 2>/dev/null; then
-    # A session that exists is NOT a live pi: it can be the operator's own
-    # windows, a window whose pane ran and exited, or a stale client. The role's
-    # liveness fact is the kernel flock proven free above, so attach a NEW window
-    # (detached, so the operator's current window and their own windows stay
-    # exactly as they were). Refusing on the session made a restart impossible
-    # from a multi-window session (operator, 2026-12-09).
-    if ! pane_window=$(tmux new-window -d -P -F '#{pane_id}' -t "$session_name" -n "pi-$role" -c "$cwd" "$pane_command"); then
-      printf 'ERROR: tmux could not add a pi window to the existing session %s\n' "$session_name" >&2
-      exit 2
-    fi
-    launch_mode="added-window-to-existing-session"
-  else
-    if ! pane_window=$(tmux new-session -d -P -F '#{pane_id}' -s "$session_name" -c "$cwd" "$pane_command"); then
-      printf 'ERROR: tmux could not create controller session %s\n' "$session_name" >&2
-      exit 2
-    fi
-    launch_mode=created-session
-  fi
-  # Marked AFTER creation so the option is in force before the harness exits; a
-  # window that never signals readiness is killed by the caller anyway.
-  tmux set-option -w -t "$pane_window" remain-on-exit on 2>/dev/null || {
-    printf 'ERROR: tmux could not set remain-on-exit on %s; the pane would die with its harness\n' "$pane_window" >&2
-    exit 2
-  }
 fi
 # The readiness handle is the PANE id. Since AGC-22 every window is marked
 # remain-on-exit, so a pane whose harness exited still RESOLVES: the liveness
@@ -530,4 +611,11 @@ printf '%s\n' "$session_id" > "$session_tmp"
 chmod 0600 -- "$session_tmp"
 mv -f -- "$session_tmp" "$session_file"
 rm -f -- "$ready_file"
+if [[ -n $prose_path ]]; then
+  printf 'seed prose pasted UNSENT into %s (Enter NOT sent; saved artifact: %s)\n' "$pane_window" "$prose_path" >&2
+  if ! tmux load-buffer -b "vbpub-seed-$$" "$prose_path" || ! tmux paste-buffer -p -d -b "vbpub-seed-$$" -t "$pane_window"; then
+    printf 'ERROR: tmux could not paste the seed prose into %s\n' "$pane_window" >&2
+    exit 2
+  fi
+fi
 printf 'Started pi controller %s in tmux session %s (session id %s).\n' "$role" "$session_name" "$session_id"

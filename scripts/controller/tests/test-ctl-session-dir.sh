@@ -210,9 +210,9 @@ if [[ $out == "$REC/.controller-state/sessions/9dc103db-e2e-4b7f-8c1a-0000000000
 else
   bad "the default id is not the harness session id (got: $out)"
 fi
-recfile=$REC/.controller-state/sessions/9dc103db-e2e-4b7f-8c1a-000000000001/role
+recfile=$REC/.controller-state/sessions/9dc103db-e2e-4b7f-8c1a-000000000001/topic
 if [[ -f $recfile && $(cat -- "$recfile") == harness-audit ]]; then
-  ok 'the ROLE RECORD is written at <sessions>/<session_id>/role'
+  ok 'the topic record is written at <sessions>/<session_id>/topic (legacy role)'
 else
   bad "the role record was not written/reachable at the harness session id (expected $recfile = harness-audit)"
 fi
@@ -224,7 +224,7 @@ CTL_SESSION_ID='' CLAUDE_CODE_SESSION_ID='9dc103db-e2e-4b7f-8c1a-000000000001' \
 # A role the hook would SKIP (its ROLE_NAME_RE refuses a path) must not be written as though it
 # were recorded: a record the reader refuses is worse than none, because it looks like one.
 "$REC/scripts/controller/ctl-session-dir.sh" '..escape' --id pathrole >/dev/null 2>&1
-[[ ! -e $REC/.controller-state/sessions/pathrole/role ]] \
+[[ ! -e $REC/.controller-state/sessions/pathrole/topic ]] \
   || bad 'a role name the hook would refuse was recorded anyway'
 
 # --- CTL-227: a fresh session directory is REGISTERED in sessions/index.tsv at creation -----

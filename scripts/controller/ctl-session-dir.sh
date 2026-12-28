@@ -14,15 +14,17 @@
 # The directory is `.controller-state/sessions/<id>` in the checkout holding this
 # script. Standard subdirs (compact, briefs, reviews, runs) are created.
 #
-# THE ROLE IS RECORDED IN THE SESSION DIRECTORY (CTL-163 item 1). `hooks/ctx-hooks.py`
-# resolves a session's role from `CTX_ROLE`, then `PI_CTL_NAME`, then the RECORDED
-# `<state>/sessions/<session_id>/role` — and the hook's `session_id` is the harness's
-# Claude Code session id, not any id a human picks. So this verb MUST be the writer of
-# that record, and its default id MUST be the id the hook will ask for: otherwise the
-# advertised recovery ("run ctl-session-dir.sh <role> and it RECORDS it") writes the
-# record under a directory the hook never reads, and the next compaction resolves NO
-# role again. Measured 2026-12-23: the hook's docstring and the SessionStart note both
-# promised this write and the script did not do it, so the promise was false.
+# THE TOPIC IS RECORDED IN THE SESSION DIRECTORY (CTL-163 item 1). `hooks/ctx-hooks.py`
+# resolves a session's topic from `CTX_TOPIC`, then legacy `CTX_ROLE`, then `PI_CTL_NAME`,
+# then the RECORDED `<state>/sessions/<session_id>/topic` (legacy `role` marker) — and the
+# hook's `session_id` is the harness's Claude Code session id, not any id a human picks.
+# So this verb MUST be the writer of that record, and its default id MUST be the id the
+# hook will ask for: otherwise the advertised recovery ("run ctl-session-dir.sh <topic>
+# and it RECORDS it") writes the record under a directory the hook never reads, and the
+# next compaction resolves NO topic again. Measured 2026-12-23: the hook's docstring and
+# the SessionStart note both promised this write and the script did not do it, so the
+# promise was false. Writers write the `topic` marker; readers read `topic` first, then
+# the legacy `role` marker (live dirs still carry it until the combined migration).
 #
 # An explicitly generated `<role>-<stamp>-<pid>` id is still allowed (`--id`, or
 # `CTL_SESSION_ID` from a launcher that named its own session), and the record is
@@ -170,7 +172,7 @@ esac
 # would advertise a directory whose containment was never measured.
 dir=$resolved
 mkdir -p -- "$dir"/{compact,briefs,reviews,runs}
-# THE ROLE RECORD (CTL-163 item 1): `<state>/sessions/<session_id>/role`, the durable carrier
+# THE TOPIC RECORD (CTL-163 item 1): `<state>/sessions/<session_id>/topic` (legacy `role`), the durable carrier
 # `resolve_plan_role()` reads when neither env carrier is exported -- the case measured on 6 of
 # 6 live panes. Two conditions, both because the hook's lookup is narrow:
 #   * a DIRECT child of the sessions root, because the hook keys the record on the session id
@@ -181,11 +183,14 @@ mkdir -p -- "$dir"/{compact,briefs,reviews,runs}
 # also be the wrong channel for a fact that belongs in the file. Re-running with the same role
 # rewrites nothing, so a session that calls this repeatedly does not churn its own mtime.
 if [[ $(dirname -- "$dir") == "$root_resolved" && $role =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-  record=$dir/role
+  # Writers write the `topic` marker; readers read `topic` first, then the legacy `role` marker.
+  record=$dir/topic
+  legacy=$dir/role
   current=$(cat -- "$record" 2>/dev/null || :)
-  if [[ $role != $current ]]; then
-    printf '%s\n' "$role" > "$dir/.role.$$"
-    mv -f -- "$dir/.role.$$" "$record"
+  [[ -n $current ]] || current=$(cat -- "$legacy" 2>/dev/null || :)
+  if [[ $role != "$current" || ! -e $record ]]; then
+    printf '%s\n' "$role" > "$dir/.topic.$$"
+    mv -f -- "$dir/.topic.$$" "$record"
   fi
   # THE SESSION-INDEX ROW (CTL-227). The same two conditions: a DIRECT child of the sessions root
   # and a PLAIN role name. `sessions/index.tsv` is `role<TAB><leaf>`, no header, the shape every

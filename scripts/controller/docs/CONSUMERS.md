@@ -31,17 +31,19 @@ with its file and line rather than continuing on defaults. See
 
 ## Start a project controller
 
-From the repository root, create a project role from the packaged STATE
-skeleton, then read the slices the new role will receive after a restart:
+From the repository root, start a FRESH controller conversation bound to a topic;
+the topic persistence (STATE from the packaged skeleton, PRIME rendered from the
+generic template when absent) and session registration are created automatically,
+then read the slices the new topic will receive:
 
 ```bash
-scripts/controller/ctl new wp-aio --account anthropic:subscription
+scripts/controller/ctl start --topic wp-aio --account anthropic:subscription
 scripts/controller/resume-read.sh wp-aio
 ```
 
-`ctl new` refuses an existing role and the distinguished `main` name. It
-reports each Claude-compatible label's current login status and prints a launch
-line only when the selected account is confirmed logged in. Anthropic accounts
+`ctl resume --topic wp-aio` continues the SAME recorded conversation instead.
+The start verb reports each Claude-compatible label's current login status and
+launches only when the selected account is confirmed logged in. Anthropic accounts
 are checked with `claude auth status --json` against the registered config home;
 if that command reports `loggedIn: false` (or cannot answer), creation is
 refused. Open Design gateway labels show `login: unknown` and are refused: the

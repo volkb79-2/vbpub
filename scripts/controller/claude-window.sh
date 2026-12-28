@@ -1,37 +1,50 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC1091 # the shared config/help helper is sourced by path, not followed
-# claude-window.sh — START or RESUME a Claude Code session in its OWN tmux window.
-# Usage: claude-window.sh [--account anthropic:subscription|opendesign:<acct>] [--resume <session-id>] [--new] [options]
+# claude-window.sh — launch a Claude Code session in a tmux pane (controller start/resume or worker).
+# Usage:
+#   claude-window.sh --topic NAME [--account LABEL] [--pane %N|NAME|--new-window] [--prose-from OLD-ID] [options]
+#   claude-window.sh --resume [SESSION-ID] [--topic NAME] [same pane options]
 #
-# WHY THIS EXISTS. The operator's own restart recipe was:
-#     S=$(tmux display-message -p '#{session_name}')
-#     tmux new-window -d -t "$S" -n cmru -c /workspaces/vbpub \
-#       'CLAUDE_OD_ACCOUNT=volker claude-od --resume 1b51f133-...'
-# and asked for it to be the DEFAULT rather than typed by hand: "it automatically opens in a new
-# window. this is valuable, should be default. i do not want to type those manual commands."
+# Semantics:
+#   * start (default) is a FRESH conversation bound to a controller TOPIC. With --topic it
+#     auto-creates the topic persistence (STATE from the packaged skeleton, PRIME from the generic
+#     template when absent), creates/registers a new session id through ctl-start.py and launches
+#     `claude --session-id <uuid>`. Without --topic (a plain worker launch) it starts a bare claude.
+#   * --resume continues the SAME old conversation: `claude --resume <id>` (never --session-id).
+#     The id is positional/--resume=<id>, or resolved from --topic via sessions/index.tsv; the
+#     session dir is created/registered when missing.
+#   * --prose-from OLD-SESSION-ID renders bounded prose with ctl-resume-prose.py (same extractor),
+#     saves it as <new-session-dir>/seed-prose.md, and after the harness is idle/ready PASTES it
+#     into the composer UNSENT (tmux load-buffer + paste-buffer -p; NO Enter). It is refused with
+#     --ignore-tmux because prose seeding needs the pane composer.
 #
-# This verb is that recipe, with the decisions taken from ONE config source and never inline:
-#   * account  — a label from account-home.py (`anthropic:subscription` -> plain `claude`;
-#                `opendesign:<acct>` -> `claude-od` with that account's route);
-#   * window   — a NEW detached window in the caller's CURRENT tmux session, named after the role;
-#   * survival — `remain-on-exit` on, so the window outlives the harness (AGC-22): a session that
-#                exits or hits its limit leaves a readable, respawnable pane, not a vanished id;
-#   * handover — with --resume the SAME Claude session is continued (`claude --resume <id>`),
-#                which is what "resume a controller where it left off" means.
-#
-# Prints the new pane id on stdout. Progress goes to stderr.
+# Pane targeting:
+#   default target: the current tmux pane ($TMUX_PANE); --pane %N|NAME targets an existing pane;
+#   --new-window creates a new detached window in the caller's session (named vbpub-<topic>
+#   unless --name). An existing pane is replaced ONLY when dead (pane_dead=1) or running one of
+#   the configured shell commands (CTL_PANE_SHELL_COMMANDS); a live harness is REFUSED (exit 2).
+#   Outside tmux default/--pane/--new-window refuse (exit 2, nothing started) unless
+#   --ignore-tmux is given, which prints a WARN and execs the harness in this shell.
 #
 # Options:
-#   --account LABEL   account-home.py label, default $CTL_ACCOUNT_WINDOW_CLAUDE (anthropic:subscription)
-#   --resume ID       continue that Claude session id (CLI accepts an id, a name or a search term)
-#   --new             start a fresh session (default when --resume is absent)
-#   --name NAME       tmux window name (default: the role, or the basename of the work dir)
-#   --cwd DIR         working directory for the window (default: this shell's cwd)
-#   ARGS...           any remaining arguments are passed to the harness unchanged
+#   --topic NAME | --role NAME   controller topic (legacy --role alias)
+#   --account LABEL              account-home.py label, default $CTL_ACCOUNT_WINDOW_CLAUDE
+#   --resume [ID]                resume mode; ID optional when --topic names the session
+#   --pane %N|NAME               replace this existing tmux pane (dead or shell only)
+#   --new-window                 create a new detached tmux window in the caller's session
+#   --ignore-tmux                warn and run the harness directly in this shell (exec)
+#   --prose-from ID              seed prose from this old session id (paste unsent)
+#   --name NAME                  tmux window name
+#   --cwd DIR                    working directory (default: this shell's cwd)
+#   --state-dir DIR              controller state root for topic prep (default: $CTL_STATE_ROOT
+#                                or $CTX_STATE_DIR or <repo>/.controller-state)
+#   --repo-root DIR              checkout used to locate state/templates (default: this script's repo)
+#   --new                        accepted as an explicit fresh-start spelling (default)
+#   ARGS...                      remaining arguments passed to the harness unchanged
 #
-# Exit codes: 0 launched (pane id printed); 2 usage refusal, unknown account, not inside tmux, or
-# the harness account env is unreadable (nothing started); 3 the window never reached an idle
-# prompt box within the timeout (the pane is left open and readable, NOT killed).
+# Exit codes: 0 launched (pane id printed); 2 usage refusal/unknown account/not in tmux/target
+# pane not replaceable/prose refused (nothing started); 3 the window never reached an idle prompt
+# box within the timeout or exited (pane left open and readable, NOT killed).
 set -uo pipefail
 
 usage() { controller_help_page "${BASH_SOURCE[0]}"; }
@@ -43,24 +56,54 @@ case ${1-} in -h|--help) usage; exit 0 ;; esac
 controller_load_config || exit 2
 
 account=${CTL_ACCOUNT_WINDOW_CLAUDE:?CTL_ACCOUNT_WINDOW_CLAUDE is not configured (see .env.controller)}
+shell_commands=${CTL_PANE_SHELL_COMMANDS:?CTL_PANE_SHELL_COMMANDS is not configured (see .env.controller)}
 resume_id=
-mode=new
+mode=start
+explicit_topic=0
+topic=
 name=
 cwd=$PWD
+target_pane=
+want_new_window=0
+ignore_tmux=0
+prose_from=
+session_id_opt=
+wait_only=0
+wait_prose_file=''
+wait_timeout=''
+state_dir_opt=''
+repo_root_opt=''
 harness_args=()
 while (($#)); do
   case $1 in
     --account) (($# >= 2)) || { echo 'ERROR: --account needs a label' >&2; exit 2; }; account=$2; shift ;;
     --account=*) account=${1#--account=} ;;
-    --resume) (($# >= 2)) || { echo 'ERROR: --resume needs a session id or 1' >&2; exit 2; }
-              case $2 in -*) echo 'ERROR: --resume needs a session id, not an option' >&2; exit 2 ;; esac
-              resume_id=$2; mode=resume; shift ;;
+    --topic|--role) (($# >= 2)) || { echo "ERROR: $1 needs a topic name" >&2; exit 2; }; topic=$2; explicit_topic=1; shift ;;
+    --topic=*|--role=*) topic=${1#*=}; explicit_topic=1 ;;
+    --resume)
+      mode=resume
+      if (($# >= 2)) && [[ $2 != -* ]]; then resume_id=$2; shift; fi ;;
     --resume=*) resume_id=${1#--resume=}; mode=resume ;;
-    --new) mode=new; resume_id= ;;
+    --session-id) (($# >= 2)) || { echo 'ERROR: --session-id needs an id' >&2; exit 2; }; session_id_opt=$2; shift ;;
+    --session-id=*) session_id_opt=${1#--session-id=} ;;
+    --new) mode=start; resume_id= ;;
+    --pane) (($# >= 2)) || { echo 'ERROR: --pane needs a target' >&2; exit 2; }; target_pane=$2; shift ;;
+    --pane=*) target_pane=${1#--pane=} ;;
+    --new-window) want_new_window=1 ;;
+    --ignore-tmux) ignore_tmux=1 ;;
+    --prose-from) (($# >= 2)) || { echo 'ERROR: --prose-from needs an old session id' >&2; exit 2; }; prose_from=$2; shift ;;
+    --prose-from=*) prose_from=${1#--prose-from=} ;;
     --name) (($# >= 2)) || { echo 'ERROR: --name needs a value' >&2; exit 2; }; name=$2; shift ;;
     --name=*) name=${1#--name=} ;;
     --cwd) (($# >= 2)) || { echo 'ERROR: --cwd needs a directory' >&2; exit 2; }; cwd=$2; shift ;;
     --cwd=*) cwd=${1#--cwd=} ;;
+    --state-dir) (($# >= 2)) || { echo 'ERROR: --state-dir needs a directory' >&2; exit 2; }; state_dir_opt=$2; shift ;;
+    --state-dir=*) state_dir_opt=${1#--state-dir=} ;;
+    --repo-root) (($# >= 2)) || { echo 'ERROR: --repo-root needs a directory' >&2; exit 2; }; repo_root_opt=$2; shift ;;
+    --repo-root=*) repo_root_opt=${1#--repo-root=} ;;
+    --_wait-ready) wait_only=1 ;;
+    --_prose-file) (($# >= 2)) || { echo 'ERROR: --_prose-file needs a path' >&2; exit 2; }; wait_prose_file=$2; shift ;;
+    --_ready-timeout) (($# >= 2)) || { echo 'ERROR: --_ready-timeout needs a value' >&2; exit 2; }; wait_timeout=$2; shift ;;
     -h|--help) usage; exit 0 ;;
     --) shift; harness_args+=("$@"); break ;;
     *) harness_args+=("$1") ;;
@@ -68,34 +111,110 @@ while (($#)); do
   shift
 done
 
-[[ -d $cwd ]] || { printf 'ERROR: --cwd is not a directory: %s\n' "$cwd" >&2; exit 2; }
-command -v tmux >/dev/null 2>&1 || { echo 'ERROR: tmux is not available on PATH' >&2; exit 2; }
-current_session=$(tmux display-message -p '#{session_name}' 2>/dev/null) || {
-  echo 'ERROR: not inside a tmux session; run this from a pane (ctrl start makes a NEW window in it)' >&2
-  exit 2
+paste_unsent() { # $1 pane, $2 prose file
+  local pane=$1 file=$2 buffer=vbpub-seed-$$
+  command -v tmux >/dev/null 2>&1 || { echo 'ERROR: tmux is not available on PATH' >&2; return 2; }
+  [[ -f $file && -r $file ]] || { printf 'ERROR: seed prose file is unreadable: %s\n' "$file" >&2; return 2; }
+  tmux load-buffer -b "$buffer" "$file" || { printf 'ERROR: tmux load-buffer failed for %s\n' "$file" >&2; return 2; }
+  # NO send-keys Enter: the operator adds their own instructions after the quote block and presses Enter.
+  tmux paste-buffer -p -d -b "$buffer" -t "$pane" || { printf 'ERROR: tmux paste-buffer failed for %s\n' "$pane" >&2; return 2; }
+  printf 'seed prose pasted UNSENT into %s from %s (Enter NOT sent; saved artifact: %s)\n' "$pane" "$file" "$file" >&2
+  return 0
 }
-[[ -n $current_session ]] || { echo 'ERROR: could not read the current tmux session name' >&2; exit 2; }
-# The window name must distinguish panes: `claude` for every window made every launch
-# indistinguishable in `tmux list-windows` (the operator cannot tell which pane is which).
-# The managed-pane role (PI_CTL_NAME) wins when it is set; otherwise the work dir's name.
-if [[ -z $name ]]; then
-  name=claude-$(basename -- "$cwd")
-  [[ -n ${PI_CTL_NAME-} ]] && name=$PI_CTL_NAME
+
+claude_ready_and_paste() { # $1 pane, $2 account, $3 timeout, $4 prose file (optional)
+  local pane=$1 acct=$2 ready_timeout=$3 prose_file=${4:-} ready=0 dead=0 frame state tick
+  [[ $ready_timeout =~ ^[0-9]+$ ]] || { printf 'ERROR: CTL_CLAUDE_WINDOW_READY_SECONDS is not a number: %s\n' "$ready_timeout" >&2; exit 2; }
+  for ((tick = 0; tick < ready_timeout; tick++)); do
+    state=$(tmux display-message -p -t "$pane" '#{pane_dead}' 2>/dev/null) || { dead=1; break; }
+    if [[ $state == 1 ]]; then dead=1; break; fi
+    frame=$(tmux capture-pane -p -t "$pane" 2>/dev/null) || true
+    frame=${frame//$'\xc2\xa0'/ }
+    if grep -q 'esc to interrupt' <<<"$frame"; then :
+    elif grep -qE '^(❯|>|│)[[:space:]]*$' <<<"$frame" && grep -qE '^[─━]{10,}' <<<"$frame"; then ready=1; break
+    fi
+    sleep 1
+  done
+  if (( ! ready )); then
+    if (( dead )); then
+      printf 'ERROR: the claude pane %s exited before showing its prompt box; the pane is left open and readable (tmux attach, then inspect it)\n' "$pane" >&2
+      exit 3
+    fi
+    if grep -q 'Not logged in' <<<"$frame"; then
+      printf 'ERROR: the claude pane %s is NOT LOGGED IN for account %s (it shows "Not logged in · run /login"); the pane is left open and readable\n' "$pane" "$acct" >&2
+      printf 'ERROR: pass a logged-in account instead, e.g. --account opendesign:github2 (account-home.py --list names the labels)\n' >&2
+      exit 3
+    fi
+    local box_shape=0
+    if grep -qE '^(❯|>|│)' <<<"$frame" && grep -qE '^[─━]{10,}' <<<"$frame"; then box_shape=1; fi
+    if grep -q 'esc to interrupt' <<<"$frame"; then
+      if (( box_shape )); then
+        printf 'ERROR: the claude pane %s is still BUSY/STARTING after %s s: the capture shows the prompt box drawn with the esc to interrupt busy marker (a turn is running, not an idle prompt box); the pane is left open and readable (capture it: tmux capture-pane -p -t %s)\n' "$pane" "$ready_timeout" "$pane" >&2
+      else
+        printf 'ERROR: the claude pane %s is still BUSY/STARTING after %s s: the capture shows the esc to interrupt busy marker (a turn is running, not an idle prompt box); the pane is left open and readable (capture it: tmux capture-pane -p -t %s)\n' "$pane" "$ready_timeout" "$pane" >&2
+      fi
+      exit 3
+    fi
+    if (( box_shape )); then
+      printf 'ERROR: the claude pane %s shows its prompt box but NOT an idle one after %s s (the input row holds text or a placeholder/tip); the pane is left open and readable (capture it: tmux capture-pane -p -t %s)\n' "$pane" "$ready_timeout" "$pane" >&2
+      exit 3
+    fi
+    printf 'ERROR: the claude pane %s did not show its prompt box within %s s; the pane is left open and readable (capture it before closing: tmux capture-pane -p -t %s)\n' "$pane" "$ready_timeout" "$pane" >&2
+    exit 3
+  fi
+  if [[ -n $prose_file ]]; then
+    paste_unsent "$pane" "$prose_file" || exit 2
+  fi
+}
+
+# Internal detached waiter for the CURRENT pane path: tmux respawn-pane kills the launching
+# script, so this process (started with setsid) waits for readiness and pastes the seed prose.
+if (( wait_only )); then
+  [[ -n $target_pane ]] || { echo 'ERROR: internal waiter needs --pane' >&2; exit 2; }
+  ready_timeout=${wait_timeout:-${CTL_CLAUDE_WINDOW_READY_SECONDS:?CTL_CLAUDE_WINDOW_READY_SECONDS is not set (see .env.controller)}}
+  claude_ready_and_paste "$target_pane" "$account" "$ready_timeout" "$wait_prose_file"
+  exit 0
 fi
 
+[[ -d $cwd ]] || { printf 'ERROR: --cwd is not a directory: %s\n' "$cwd" >&2; exit 2; }
+if [[ -n $target_pane && $want_new_window -eq 1 ]]; then
+  echo 'ERROR: --pane and --new-window are mutually exclusive' >&2; exit 2
+fi
+if (( ignore_tmux )) && [[ -n $prose_from ]]; then
+  echo 'REFUSED: --prose-from cannot be combined with --ignore-tmux: prose seeding needs the tmux pane composer (it is never silently dropped or re-routed into a system prompt)' >&2
+  exit 2
+fi
+if [[ $mode == resume && -z $resume_id && -z $topic && -z ${CTX_TOPIC:-} && -z ${CTX_ROLE:-} ]]; then
+  echo 'ERROR: resume needs a session id or --topic NAME' >&2; exit 2
+fi
+if [[ $mode == start && $explicit_topic == 1 && -z $topic ]]; then
+  echo 'ERROR: --topic needs a non-empty topic name' >&2; exit 2
+fi
+
+# A topic named by an env carrier (or the documented --name vbpub-<topic> shape) is used for the
+# pane env, but ONLY an explicit --topic creates/registers persistence here. --role is the legacy
+# alias of --topic.
+carrier_topic=''
+if [[ $explicit_topic == 1 ]]; then
+  carrier_topic=$topic
+elif [[ -n ${CTX_TOPIC:-} ]]; then
+  carrier_topic=${CTX_TOPIC}
+elif [[ -n ${CTX_ROLE:-} ]]; then
+  carrier_topic=${CTX_ROLE}
+elif [[ $name == vbpub-[A-Za-z0-9]* ]]; then
+  _n=${name#vbpub-}
+  [[ ! $_n =~ [^A-Za-z0-9._-] ]] && carrier_topic=$_n
+fi
+[[ -n $topic ]] || topic=$carrier_topic
+
 # The account is a PROVIDER account label (record §12.1: the label is cross-harness), so the
-# harness is derived from its provider half, never guessed: `anthropic:<x>` is plain `claude`,
-# `opendesign:<x>` is `claude-od` on that account. A label the registry does not carry is refused
-# by name - guessing a route is how a turn lands on the wrong account (account-home.py's doctrine).
+# harness is derived from its provider half, never guessed.
 registry_labels=$(python3 "$SCRIPT_DIR/account-home.py" --list 2>/dev/null) || {
   echo 'ERROR: cannot read the account registry (model-defaults.json beside this script)' >&2; exit 2; }
 grep -qF -- "$account	" <<<"$registry_labels" || {
   printf 'ERROR: unknown account label: %s\n' "$account" >&2
   printf 'ERROR: known labels: %s\n' "$(cut -f1 <<<"$registry_labels" | tr '\n' ' ')" >&2
   exit 2; }
-
-# The route key must come from the file, never argv (ps would show it); the pane re-reads it, so
-# this preflight only proves it CAN be read before we create a window that would then fail.
 env_file=${OPENDESIGN_ENV_FILE:-$HOME/.env.ai}
 case $account in
   anthropic:*)
@@ -110,127 +229,174 @@ case $account in
   *) printf 'ERROR: account %s is not a Claude route (use anthropic:<x> or opendesign:<x>)\n' "$account" >&2; exit 2 ;;
 esac
 
-case $mode in
-  # A FRESH session is a bare `claude`: there is no `--new` flag (measured 2026-14-14 on
-  # 2.1.346: `claude --new` exits 1 with "unknown option '--new'", so every default start
-  # produced a dead pane and the success path was unreachable).
-  resume) launch+=(--resume "$resume_id") ;;
-  new) : ;;
-esac
+state_root_out=''
+session_dir_out=''
+prose_path_out=''
+session_id_use=''
+topic_use=$topic
+prep_repo=${repo_root_opt:-$SCRIPT_DIR/../..}
+prep_state=${state_dir_opt:-${CTX_STATE_DIR:-}}
+if [[ $mode == resume ]]; then
+  prep_args=(resume)
+  [[ -n $resume_id ]] && prep_args+=(--session-id "$resume_id")
+  [[ -n $topic ]] && prep_args+=(--topic "$topic")
+  prep_args+=(--repo-root "$prep_repo")
+  [[ -n $prep_state ]] && prep_args+=(--state-dir "$prep_state")
+  prep_out=$(python3 -I "$SCRIPT_DIR/ctl-start.py" "${prep_args[@]}") || {
+    echo 'ERROR: resume preparation failed; nothing started' >&2; exit 2; }
+  while IFS=$'\t' read -r _k _v; do
+    case $_k in
+      state_root) state_root_out=$_v ;;
+      topic) topic_use=$_v; [[ -n $_v ]] && topic=$_v ;;
+      session_id) session_id_use=$_v; [[ -n $resume_id ]] || resume_id=$_v ;;
+      session_dir) session_dir_out=$_v ;;
+      prose_path) prose_path_out=$_v ;;
+    esac
+  done <<<"$prep_out"
+  [[ -n $resume_id ]] || { echo 'ERROR: no session id resolved for resume' >&2; exit 2; }
+  launch+=(--resume "$resume_id")
+  mode_label=resume
+else
+  if [[ $explicit_topic == 1 ]]; then
+    if [[ -z $session_id_opt ]]; then
+      session_id_opt=$(python3 -I -c 'import uuid; print(uuid.uuid4())')
+    fi
+    prep_args=(prepare --topic "$topic" --session-id "$session_id_opt" --repo-root "$prep_repo")
+    [[ -n $prose_from ]] && prep_args+=(--prose-from "$prose_from")
+    [[ -n $prep_state ]] && prep_args+=(--state-dir "$prep_state")
+    prep_out=$(python3 -I "$SCRIPT_DIR/ctl-start.py" "${prep_args[@]}") || {
+      echo 'ERROR: topic preparation failed; nothing started' >&2; exit 2; }
+    while IFS=$'\t' read -r _k _v; do
+      case $_k in
+        state_root) state_root_out=$_v ;;
+        topic) topic_use=$_v; topic=$_v ;;
+        session_id) session_id_use=$_v ;;
+        session_dir) session_dir_out=$_v ;;
+        prose_path) prose_path_out=$_v ;;
+      esac
+    done <<<"$prep_out"
+    [[ -n $session_id_use ]] || { echo 'ERROR: prepare returned no session id' >&2; exit 2; }
+    session_id_opt=$session_id_use
+    launch+=(--session-id "$session_id_use")
+    mode_label=fresh-topic
+  else
+    mode_label=fresh
+  fi
+fi
 launch+=("${harness_args[@]}")
 
-# QUOTE FOR THE SHELL THE PANE RUNS, which is `sh -c`: printf %q is bash-quoting and is wrong here
-# for arbitrary args. One helper, so an argv element with a space or a quote cannot split.
 shell_quote() { printf '%s' "$1" | sed "s/'/'\\\\''/g; s/^/'/; s/\$/'/"; }
+pane_env=()
+[[ -n $state_root_out ]] && pane_env+=("RESUME_READ_STATE=$state_root_out" "CTX_STATE_DIR=$state_root_out")
+[[ -n $session_dir_out ]] && pane_env+=("CTL_SESSION_DIR=$session_dir_out" "CTL_SESSION_ID=${session_id_use:-${resume_id:-}}")
+if [[ -n $topic_use ]]; then
+  # CTX_TOPIC is the preferred carrier; legacy CTX_ROLE is exported with the SAME value.
+  pane_env+=("CTX_TOPIC=$topic_use" "CTX_ROLE=$topic_use")
+fi
+env_unset='-u CLAUDE_CODE_SESSION_ID -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SSE_PORT'
+
+if (( ignore_tmux )); then
+  printf 'WARN: --ignore-tmux: running the harness directly in this shell; unavailable without a tmux pane: prose seeding into the composer, remain-on-exit/pane survival, pane read/steer/restart/compact --self\n' >&2
+  for assignment in "${pane_env[@]}"; do export "${assignment?}"; done
+  # shellcheck disable=SC2086 # the unset words are literal env flags
+  unset CLAUDE_CODE_SESSION_ID CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SSE_PORT 2>/dev/null || true
+  exec "${launch[@]}"
+fi
+
+command -v tmux >/dev/null 2>&1 || { echo 'ERROR: tmux is not available on PATH (use --ignore-tmux to run without tmux)' >&2; exit 2; }
+current_pane=${TMUX_PANE:-}
+if [[ $want_new_window -eq 0 && -z $target_pane ]]; then
+  [[ -n $current_pane ]] || { echo 'ERROR: not inside a tmux pane (TMUX_PANE is empty); pass --pane %N, --new-window or --ignore-tmux' >&2; exit 2; }
+  target_pane=$current_pane
+  target_mode=current
+elif [[ $want_new_window -eq 1 ]]; then
+  target_mode=new-window
+else
+  target_mode=pane
+fi
+
+if [[ -z $name ]]; then
+  if [[ -n $topic_use ]]; then
+    name=vbpub-$topic_use
+  else
+    name=claude-$(basename -- "$cwd")
+    [[ -n ${PI_CTL_NAME-} ]] && name=$PI_CTL_NAME
+  fi
+fi
+
 pane_command=
 for arg in "${launch[@]}"; do
   [[ -n $pane_command ]] && pane_command+=' '
   pane_command+=$(shell_quote "$arg")
 done
-# CLAUDE_CODE_SESSION_ID/CLAUDECODE etc. from the CALLING pane must not leak into the new session:
-# env -u them, so the new window is a genuinely separate session (a leaked id is how a "new" window
-# resumes the old one). The account route (CLAUDE_OD_ACCOUNT) is set, never inherited.
-env_unset='-u CLAUDE_CODE_SESSION_ID -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SSE_PORT'
-launch_command=$pane_command
-pane_env=()
-[[ -v RESUME_READ_STATE ]] && pane_env+=("RESUME_READ_STATE=$RESUME_READ_STATE")
-[[ -v CTX_STATE_DIR ]] && pane_env+=("CTX_STATE_DIR=$CTX_STATE_DIR")
-# The ROLE is decided by the verb that launched the pane (`ctl new` prints CTX_ROLE), never
-# inferred: the hook derives the role's OWN plan path from it, and a pane that carries no role
-# resolves to main and may only write main's plan (CTL-127, AGC-43).
-# AGC-36 item 1: `--name vbpub-<role>` is how an operator states a role BY HAND (that is exactly
-# the spelling `ctl new` emits), so it must carry the role too. Without this the pane got a window
-# TITLE that said wp-aio and NO role at all, and resume-read.sh then refused it (measured: a
-# Claude pane launched this way could not derive its role while a pi pane could). The derivation
-# is deliberately NARROW: only the documented `vbpub-<plain-role>` shape names a role, and an
-# explicit CTX_ROLE always WINS over it -- so this can never override a launcher that decided.
-if [[ ! -v CTX_ROLE ]]; then
-  case $name in
-    vbpub-[A-Za-z0-9]*)
-      _role=${name#vbpub-}
-      [[ ! $_role =~ [^A-Za-z0-9._-] ]] && pane_env+=("CTX_ROLE=$_role") ;;
-  esac
-fi
-[[ -v CTX_ROLE ]] && pane_env+=("CTX_ROLE=$CTX_ROLE")
-pane_command="env $env_unset"
-for assignment in "${pane_env[@]}"; do pane_command+=" $(shell_quote "$assignment")"; done
-pane_command+=" $launch_command"
+full_command="env $env_unset"
+for assignment in "${pane_env[@]}"; do full_command+=" $(shell_quote "$assignment")"; done
+full_command+=" $pane_command"
 
-pane=$(tmux new-window -d -P -F '#{pane_id}' -t "$current_session" -n "$name" -c "$cwd" "$pane_command") || {
-  echo 'ERROR: tmux new-window failed' >&2; exit 2; }
-[[ $pane =~ ^%[0-9]+$ ]] || { echo "ERROR: tmux reported no pane id ($pane)" >&2; exit 2; }
-# AGC-22: the window outlives its harness. Set AFTER creation so it is in force before the harness
-# can exit; a window that never becomes ready is left OPEN and readable, not killed.
-tmux set-option -w -t "$pane" remain-on-exit on 2>/dev/null || {
-  tmux kill-pane -t "$pane" 2>/dev/null || true   # do not leave an unprotected orphan behind (codex-tmux.sh does the same)
-  echo "ERROR: tmux could not set remain-on-exit on $pane; the pane would die with its harness" >&2
-  exit 2; }
-
-# READINESS is a prompt box, not mere liveness: an empty capture or a login dialog is not ready.
-# Same marker resume-lib.sh uses so the two cannot disagree about "idle Claude". A pane that exits
-# (pane_dead=1) is reported as a DEATH with its own exit code, never as a slow start.
-ready_timeout=${CTL_CLAUDE_WINDOW_READY_SECONDS:?CTL_CLAUDE_WINDOW_READY_SECONDS is not set (see .env.controller)}
-[[ $ready_timeout =~ ^[0-9]+$ ]] || { printf "ERROR: CTL_CLAUDE_WINDOW_READY_SECONDS is not a number: %s\n" "$ready_timeout" >&2; exit 2; }
-ready=0 dead=0
-frame=
-for ((tick = 0; tick < ready_timeout; tick++)); do
-  state=$(tmux display-message -p -t "$pane" '#{pane_dead}' 2>/dev/null) || { dead=1; break; }
-  if [[ $state == 1 ]]; then dead=1; break; fi
-  # READY = an idle prompt box, read STRUCTURALLY: the input row (`❯`) with a horizontal rule
-  # directly below it, and NO busy marker in the window. The old marker (`? for shortcuts`) is
-  # one of a ROTATING tips (measured 2026-14-14: a settled idle pane shows
-  # `⏵⏵ bypass permissions on …` instead, so every healthy launch timed out and exited 3).
-  frame=$(tmux capture-pane -p -t "$pane" 2>/dev/null) || true
-  # The real idle input row is `❯` followed by a NON-BREAKING space (measured fixture bytes e2 9d
-  # af c2 a0): resume-lib.sh explicitly maps U+00A0 to a space, and glibc's [[:space:]] does NOT
-  # match it here under any locale. Normalise NBSP before the row grep, so the launcher and
-  # resume-lib.sh agree on what an empty input row is (CTL-232: this mismatch made every real
-  # idle NBSP row fail the strict probe, while the ASCII-space fixture row passed).
-  frame=${frame//$'\xc2\xa0'/ }
-  # Alternation, NOT a bracket: in a byte locale (C or POSIX, which is what a batch shell often
-  # inherits) `[│>❯]` is read as a byte set and never matches the multibyte marker.
-  if grep -q 'esc to interrupt' <<<"$frame"; then :            # its own turn is running
-  elif grep -qE '^(❯|>|│)[[:space:]]*$' <<<"$frame" && grep -qE '^[─━]{10,}' <<<"$frame"; then ready=1; break
+if [[ $target_mode == new-window ]]; then
+  current_session=$(tmux display-message -p '#{session_name}' 2>/dev/null) || {
+    echo 'ERROR: could not read the current tmux session name (use --ignore-tmux to run without tmux)' >&2; exit 2; }
+  [[ -n $current_session ]] || { echo 'ERROR: could not read the current tmux session name' >&2; exit 2; }
+  pane=$(tmux new-window -d -P -F '#{pane_id}' -t "$current_session" -n "$name" -c "$cwd" "$full_command") || {
+    echo 'ERROR: tmux new-window failed' >&2; exit 2; }
+  [[ $pane =~ ^%[0-9]+$ ]] || { echo "ERROR: tmux reported no pane id ($pane)" >&2; exit 2; }
+  tmux set-option -w -t "$pane" remain-on-exit on 2>/dev/null || {
+    tmux kill-pane -t "$pane" 2>/dev/null || true
+    echo "ERROR: tmux could not set remain-on-exit on $pane; the pane would die with its harness" >&2
+    exit 2; }
+else
+  resolved=$(tmux display-message -p -t "$target_pane" $'#{pane_id}\t#{pane_dead}\t#{pane_current_command}' 2>/dev/null) || resolved=''
+  if [[ -z $resolved ]]; then
+    printf 'ERROR: no such tmux pane: %s\n' "$target_pane" >&2; exit 2
   fi
-  sleep 1
-done
-if (( ! ready )); then
-  if (( dead )); then
-    printf 'ERROR: the claude pane %s exited before showing its prompt box; the pane is left open and readable (tmux attach, then inspect it)\n' "$pane" >&2
-    exit 3
+  IFS=$'\t' read -r pane dead cmd <<<"$resolved"
+  [[ $pane =~ ^%[0-9]+$ ]] || { printf 'ERROR: tmux could not resolve pane %s to a pane id\n' "$target_pane" >&2; exit 2; }
+  replaceable=0
+  if [[ $dead == 1 ]]; then replaceable=1; fi
+  if (( ! replaceable )); then
+    for allow in $shell_commands; do
+      [[ $cmd == "$allow" ]] && { replaceable=1; break; }
+    done
   fi
-  # A TIMEOUT MUST QUOTE WHAT THE PANE ACTUALLY SAYS. Measured 2026-12-15: the account was
-  # `anthropic:subscription`, which this host has no login for, so the pane came up
-  # "Not logged in · run /login" -- a CLEAR symptom that the timeout hid behind "did not
-  # show its prompt box". The operator then tried again with the same account. The frame
-  # is already captured above, so naming the cause costs one grep.
-  # Measured 2026-12-25 on opendesign:volker: panes timed out while the last capture held the
-  # prompt box with a startup turn running (`esc to interrupt` on the mode line), and the old
-  # generic line ("did not show its prompt box") claimed the box was missing. Classify from the
-  # last frame: the busy marker proves a turn is running; the box shape (prompt glyph + rule)
-  # without an idle row proves the box is drawn but not ready; only a frame with neither earns
-  # the old wording. Readiness itself stays strict (an idle empty prompt row, no busy marker).
-  if grep -q 'Not logged in' <<<"$frame"; then
-    printf 'ERROR: the claude pane %s is NOT LOGGED IN for account %s (it shows "Not logged in · run /login"); the pane is left open and readable\n' "$pane" "$account" >&2
-    printf 'ERROR: pass a logged-in account instead, e.g. --account opendesign:github2 (account-home.py --list names the labels)\n' >&2
-    exit 3
+  if (( ! replaceable )); then
+    printf 'ERROR: pane %s (%s) is still running a process (%s); refusing to replace a live pane\n' "$target_pane" "$pane" "${cmd:-unknown}" >&2
+    echo 'ERROR: close its process first, or start the controller in a new window (--new-window)' >&2
+    exit 2
   fi
-  box_shape=0
-  if grep -qE '^(❯|>|│)' <<<"$frame" && grep -qE '^[─━]{10,}' <<<"$frame"; then box_shape=1; fi
-  if grep -q 'esc to interrupt' <<<"$frame"; then
-    if (( box_shape )); then
-      printf 'ERROR: the claude pane %s is still BUSY/STARTING after %s s: the capture shows the prompt box drawn with the esc to interrupt busy marker (a turn is running, not an idle prompt box); the pane is left open and readable (capture it: tmux capture-pane -p -t %s)\n' "$pane" "$ready_timeout" "$pane" >&2
+  # remain-on-exit BEFORE respawning: a failure aborts before any shell is replaced.
+  tmux set-option -w -t "$pane" remain-on-exit on 2>/dev/null || {
+    printf 'ERROR: tmux could not set remain-on-exit on %s; refusing to respawn the pane\n' "$pane" >&2
+    exit 2; }
+  ready_timeout_opt=${CTL_CLAUDE_WINDOW_READY_SECONDS:?CTL_CLAUDE_WINDOW_READY_SECONDS is not set (see .env.controller)}
+  if [[ $target_mode == current ]]; then
+    # respawn-pane kills this launcher (it runs in the replaced pane): detach the readiness/paste
+    # waiter before respawning. It writes its status to the log named below.
+    log_file=${TMPDIR:-/tmp}/vbpub-claude-wait-${pane#%}-$$.log
+    if [[ -n $prose_path_out ]]; then
+      waiter_cmd=(env bash "${BASH_SOURCE[0]}" --_wait-ready --pane "$pane" --account "$account" --_ready-timeout "$ready_timeout_opt" --_prose-file "$prose_path_out")
     else
-      printf 'ERROR: the claude pane %s is still BUSY/STARTING after %s s: the capture shows the esc to interrupt busy marker (a turn is running, not an idle prompt box); the pane is left open and readable (capture it: tmux capture-pane -p -t %s)\n' "$pane" "$ready_timeout" "$pane" >&2
+      waiter_cmd=(env bash "${BASH_SOURCE[0]}" --_wait-ready --pane "$pane" --account "$account" --_ready-timeout "$ready_timeout_opt")
     fi
-    exit 3
+    if command -v setsid >/dev/null 2>&1; then
+      setsid nohup "${waiter_cmd[@]}" >"$log_file" 2>&1 &
+    else
+      nohup "${waiter_cmd[@]}" >"$log_file" 2>&1 &
+    fi
+    tmux respawn-pane -k -t "$pane" -c "$cwd" "$full_command" || {
+      printf 'ERROR: tmux could not respawn pane %s\n' "$pane" >&2; exit 2; }
+    printf 'launched: account=%s mode=%s topic=%s pane=%s readiness-waiter-log=%s\n' \
+      "$account" "$mode_label" "${topic_use:--}" "$pane" "$log_file" >&2
+    if [[ -n $prose_path_out ]]; then
+      printf 'seed prose will be pasted UNSENT into %s by the waiter (Enter NOT sent); saved artifact: %s\n' "$pane" "$prose_path_out" >&2
+    fi
+    printf '%s\n' "$pane"
+    exit 0
   fi
-  if (( box_shape )); then
-    printf 'ERROR: the claude pane %s shows its prompt box but NOT an idle one after %s s (the input row holds text or a placeholder/tip); the pane is left open and readable (capture it: tmux capture-pane -p -t %s)\n' "$pane" "$ready_timeout" "$pane" >&2
-    exit 3
-  fi
-  printf 'ERROR: the claude pane %s did not show its prompt box within %s s; the pane is left open and readable (capture it before closing: tmux capture-pane -p -t %s)\n' "$pane" "$ready_timeout" "$pane" >&2
-  exit 3
+  tmux respawn-pane -k -t "$pane" -c "$cwd" "$full_command" || {
+    printf 'ERROR: tmux could not respawn pane %s\n' "$pane" >&2; exit 2; }
 fi
-printf 'launched: account=%s mode=%s session=%s window=%s\n' "$account" "$mode" "$current_session" "$name" >&2
+ready_timeout=${CTL_CLAUDE_WINDOW_READY_SECONDS:?CTL_CLAUDE_WINDOW_READY_SECONDS is not set (see .env.controller)}
+claude_ready_and_paste "$pane" "$account" "$ready_timeout" "$prose_path_out"
+printf 'launched: account=%s mode=%s topic=%s pane=%s window=%s\n' \
+  "$account" "$mode_label" "${topic_use:--}" "$pane" "${name:-}" >&2
 printf '%s\n' "$pane"

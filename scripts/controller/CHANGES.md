@@ -6,6 +6,22 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### `ctl start` / `ctl resume` semantics, `--topic`, pane targeting, prose seeding; `ctl new` removed (2026-12-27)
+- `ctl start` is a FRESH conversation bound to a controller topic; with `--topic` it auto-creates
+  STATE.md/PRIME.md and registers a fresh session id (`claude --session-id`), using `ctl-start.py`
+  (the old `ctl new` creation code). `ctl resume` continues the SAME conversation (`--resume`).
+- Controller namespace renamed role -> topic: CLI prefers `--topic` with legacy `--role` aliases;
+  `CTX_TOPIC` preferred over `CTX_ROLE`; session marker written as `topic`, readers read `topic`
+  then legacy `role`; `sessions/index.tsv` format unchanged (no live data migration).
+- Pane targeting for claude and pi controller launchers: default current tmux pane, `--pane
+  %N|name` to an existing dead or shell pane (shell list `CTL_PANE_SHELL_COMMANDS` in
+  `.env.controller`), `--new-window`, `--ignore-tmux` (WARN outside tmux; refused with
+  `--prose-from`). Live harness panes refused (exit 2); remain-on-exit set before respawn.
+- `--prose-from <old-session-id>` renders bounded prose via `ctl resume-prose`'s extractor, saves
+  `<session-dir>/seed-prose.md`, and pastes the fenced block into the composer UNSENT (no Enter).
+- `ctl resume-prose` gained explicit `--session-id`/`--prose-from-id` resolution across
+  claude/pi/codex stores; `ctl new` is removed as an operator verb.
+
 ### `ctl compact` writes where the READER looks, so a compaction reaches its own successor (CTL-164, 2026-12-23)
 - **The verb wrote `<--state-dir>/…` while `resume-read.sh` prints the registered SESSION directory.**
   `ctl persistence` and `ctl-hygiene.sh` have resolved a role's files through `role_base()` since

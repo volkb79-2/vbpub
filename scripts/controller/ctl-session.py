@@ -109,11 +109,15 @@ def plan_path(root: Path, role: str) -> Path:
 def recorded_role(root: Path, session: str) -> str:
     if not session or not ROLE_NAME_RE.fullmatch(session):
         return ""
-    try:
-        value = (root / "sessions" / session / "role").read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
-        return ""
-    return value if ROLE_NAME_RE.fullmatch(value) else ""
+    # Readers read `topic` first, then the legacy `role` marker.
+    for name in ("topic", "role"):
+        try:
+            value = (root / "sessions" / session / name).read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if value and ROLE_NAME_RE.fullmatch(value):
+            return value
+    return ""
 
 
 def project_roles(root: Path) -> list[str]:
@@ -154,7 +158,8 @@ def normalise(name: str, source: str) -> str:
 
 def resolve(root: Path, args: argparse.Namespace) -> tuple[str, str]:
     for source, value in (
-        ("--role", args.role),
+        ("--topic", args.role),
+        ("CTX_TOPIC env", os.environ.get("CTX_TOPIC")),
         ("CTX_ROLE env", os.environ.get("CTX_ROLE")),
         ("PI_CTL_NAME env", os.environ.get("PI_CTL_NAME")),
         ("--session-name", args.session_name),
@@ -298,8 +303,10 @@ def describe(root: Path, role: str, how: str, geo: dict[str, object], session: s
         rows.append(f"successor handover: {geo['successor']}")
     if session:
         current = recorded_role(root, session)
-        rec = root / "sessions" / session / "role"
-        rows.append(f"role record: {rec} -> {current or '(none)'}"
+        rec = root / "sessions" / session / "topic"
+        if not rec.exists():
+            rec = root / "sessions" / session / "role"
+        rows.append(f"topic record: {rec} -> {current or '(none)'}"
                     + (" (matches)" if current == role else (f" (DIFFERS from {role}; --replace-record rewrites it)" if current else "")))
     return rows
 
@@ -317,7 +324,7 @@ def validate(root: Path, role: str, session: str, replace: bool) -> None:
         current = recorded_role(root, session)
         if current and current != role and not replace:
             raise Refusal(
-                f"this session is already recorded as {current!r} at {root / 'sessions' / session / 'role'}; "
+                f"this session is already recorded as {current!r} at {root / 'sessions' / session / 'topic'} (or the legacy role marker); "
                 f"refusing to rewrite it to {role!r}. If that role is wrong, re-run with "
                 "--replace-record (it moves this session's persistence, so state it deliberately)"
             )
@@ -354,9 +361,9 @@ def apply_role(root: Path, role: str, session: str, owns: list[str]) -> list[str
         done.append(f"PRIME rendered: {prime}" if result.returncode == 0
                     else f"PRIME NOT rendered: {(result.stderr or result.stdout).strip()}")
     if session:
-        record = root / "sessions" / session / "role"
+        record = root / "sessions" / session / "topic"
         record.parent.mkdir(parents=True, exist_ok=True)
-        temporary = record.with_name(f".role.{os.getpid()}")
+        temporary = record.with_name(f".topic.{os.getpid()}")
         temporary.write_text(role + "\n", encoding="utf-8")
         temporary.replace(record)
         done.append(f"role recorded: {record} -> {role}")
@@ -397,10 +404,10 @@ def state_skeleton(role: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="ctl session",
-        description=("Derive which controller role this session is and report what to do next. Writes "
-                     "nothing without --apply; an existing role is never overwritten."))
+        description=("Derive which controller topic this session is and report what to do next. Writes "
+                     "nothing without --apply; an existing topic is never overwritten."))
     parser.add_argument("--state-dir", help="controller state root (default: discover .controller-state)")
-    parser.add_argument("--role", help="state the role explicitly (beats every other carrier)")
+    parser.add_argument("--topic", "--role", dest="role", help="state the topic explicitly (beats every other carrier)")
     parser.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
                         help="this session's id (default: $CLAUDE_CODE_SESSION_ID)")
     parser.add_argument("--session-name", help="this session's NAME when a hook cannot read it (e.g. vbpub-rustdesk)")

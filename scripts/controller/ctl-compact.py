@@ -2763,8 +2763,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--state-text", metavar="PATH",
                         help="a file whose text becomes the new STATE section "
                              "(four-file form; refused together with --spec)")
-    parser.add_argument("--role", default="", metavar="NAME",
-                        help="the role whose READ will print these files (default: derived - a "
+    parser.add_argument("--topic", "--role", dest="role", default="", metavar="NAME",
+                        help="the topic whose READ will print these files (default: derived - a "
                              "session-index row naming this directory, the state root itself as "
                              "main, else the directory's own name; the receipt names the source). "
                              "It decides the EFFECTIVE caps: main prints seven slices, a topic "

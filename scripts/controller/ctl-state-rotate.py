@@ -377,9 +377,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--state-dir", metavar="DIR",
                         help="controller state directory containing STATE.md (the ROLE directory)")
-    parser.add_argument("--role", metavar="ROLE",
-                        help=("resolve the state directory from the reader's rule for this role "
-                              "(preferred over --state-dir when the role rotates its own state)"))
+    parser.add_argument("--topic", "--role", dest="role", metavar="TOPIC",
+                        help=("resolve the state directory from the reader's rule for this topic "
+                              "(preferred over --state-dir when the topic rotates its own state)"))
     parser.add_argument("--defaults", default=str(SCRIPT_DIR / ".env.controller"), metavar="PATH",
                         help="committed controller defaults that supply the advisory STATE cap")
     mode = parser.add_mutually_exclusive_group(required=True)

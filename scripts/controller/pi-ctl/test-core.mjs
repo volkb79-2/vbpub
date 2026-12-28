@@ -310,6 +310,18 @@ test("pi DERIVES a role from the recorded <session>/role like claude's resolve_p
 	const mr = caseFor({ PI_CTL_NAME: "", CTX_ROLE: "", CTL_SESSION_DIR: mainRecDir });
 	assert.ok(fs.existsSync(path.join(mr.root, "inbox", "main")),
 		`a recorded role "vbpub-main-controller" must derive 'main' as claude does (CTL-218), not the raw string`);
+	// (b2) CTX_TOPIC is the preferred carrier and wins over CTX_ROLE when both are set.
+	const topicC = caseFor({ PI_CTL_NAME: "", CTX_TOPIC: "ctx-topic", CTX_ROLE: "ctx-role", CTL_SESSION_DIR: recordedDir });
+	assert.ok(fs.existsSync(path.join(topicC.root, "inbox", "ctx-topic")),
+		"CTX_TOPIC must be preferred over the legacy CTX_ROLE carrier");
+	// (b3) a recorded `topic` marker is preferred over a legacy `role` marker in the same dir.
+	const topicMarkerDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-dr-topicmarker-"));
+	fs.writeFileSync(path.join(topicMarkerDir, "topic"), "topic-role\n");
+	fs.writeFileSync(path.join(topicMarkerDir, "role"), "legacy-role\n");
+	t.after(() => fs.rmSync(topicMarkerDir, { recursive: true, force: true }));
+	const tm = caseFor({ PI_CTL_NAME: "", CTX_ROLE: "", CTL_SESSION_DIR: topicMarkerDir });
+	assert.ok(fs.existsSync(path.join(tm.root, "inbox", "topic-role")),
+		"the recorded topic marker must win over the legacy role marker");
 	// (c) NO carrier at all still REFUSES (absent is not a guessed role, CTL-163) -- the guard is not
 	// weakened by the derivation chain. Built BY HAND so setup interpolation is not a factor.
 	const cf = fixture();
@@ -1189,9 +1201,9 @@ test("a pi session RECORDS its role where claude's hook will look for it", async
 	const f = fixture({ CTL_SESSION_ID: "sid-record-1", CTL_SESSION_DIR: sessionDir });
 	t.after(f.cleanup);
 	await f.events.get("session_start")({ type: "session_start", reason: "startup" }, f.fakeContext);
-	const record = path.join(sessionDir, "role");
+	const record = path.join(sessionDir, "topic");
 	assert.equal(fs.readFileSync(record, "utf8").trim(), ROLE,
-		"pi must record its role where claude's hook reads it, or a cross-harness resume loses the role");
+		"pi must record its topic where claude's hook reads it, or a cross-harness resume loses the role");
 	// IDEMPOTENT: a second start must not churn the record (same rule as ctl-session-dir.sh).
 	const before = fs.statSync(record).mtimeMs;
 	await f.events.get("session_start")({ type: "session_start", reason: "resume" }, f.fakeContext);

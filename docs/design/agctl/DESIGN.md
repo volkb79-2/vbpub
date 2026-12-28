@@ -213,6 +213,20 @@ notes at every ~50k (`ctx 203k … 508k`), and a `fork` subagent started at the 
 AGC-88 tracks the mechanical consequences (subagent force line / deny, fork flag, prose
 checkpoint convention).
 
+**Scope (operator 2026-12-27, verbatim):** *"the self-compact/or self-yield (and have controller
+restart a follower) should not only work for the role controller, why did you self-compact and the
+impleneter did not yet?"* — the self-compact / self-yield / controller-restarts-a-follower
+mechanism belongs to EVERY session kind, not only the controller role. A controller session can
+self-compact (`ctl compact --self`, HANDOFF + STATE + resume prompt in one call); a non-controller
+session (an Agent-tool subagent or a job/review implementer) has no tmux pane and no `/compact`, so
+its path is **self-yield at a sub-goal boundary** with a forward-oriented report (what the
+successor would NOT otherwise have: exact next actions, traps hit, open files, test commands), and
+the controller then restarts a FRESH follower briefed from that report — a SendMessage resume only
+when the session's context is still small. The controller therefore writes the yield recipe INTO
+the dispatch brief of every follower (when to yield, what the report must contain) and watches the
+follower's context, as measured in the 2026-12-27 addendum to AGC-88 (a subagent reached 380k
+before a prose directive stopped it; the mechanical subagent guard is still missing).
+
 ## 12. Dynamic compaction point (operator 2026-12-26)
 
 The compaction point is NOT a shared token constant and not a per-role habit; it is derived per
@@ -248,3 +262,65 @@ attribution of the resume package (bytes per source: HANDOFF block, STATE, DECIS
 delta, skills, AGENTS.md), so the analyzer can say which part of the floor is worth trimming
 and how many tokens remain to the next boundary. Only the user-text marker channel exists
 today; no writer verb emits live-session markers (AGC-90 item 7, AGC-91).
+
+## 13. Starting controllers: topic, start vs resume, prose seed, pane targeting (operator 2026-12-27)
+
+Supersedes the 2026-12-11 `ctl new` flow and the narrower "reuse-versus-create of a pane" item
+left open by `DECISION-2026-12-22-agctl-owns-the-session.md` §3. Binding record with the
+operator's verbatim wording: `DECISION-2026-12-27-ctl-start-resume-topic.md`.
+
+1. **`ctl start` = a FRESH conversation bound to a controller TOPIC; `ctl resume` = the SAME old
+   conversation.** The operator's use case is sitting in a tmux pane and continuing work on an
+   existing controller from its persisted state files — that is a new harness session, so it is
+   `ctl start`, not `ctl resume`. `claude` fresh start passes `--session-id <uuid>` (the
+   pre-registered session id equals the harness id; the SessionStart hook resolves the topic and
+   `ctl compact`/state reads work out of the box); resume passes `--resume <id>`, never
+   `--session-id`. Pi: `start` always fresh, `resume` continues the recorded session.
+2. **A topic is the persistence namespace; `role` is reserved.** `-r|--role implementer|reviewer|
+   series-reviewer` stays the high-level operational mode (`AGENT_ROLE`). The controller namespace
+   (formerly called role everywhere) is **topic**: `.controller-state/<topic>/` (STATE, plan,
+   HANDOFF, DECISIONS, PRIME) plus the session registry; several controllers may work on parts of
+   a project, each with its own topic directory. `ctl start`/`ctl resume` take `--topic NAME`
+   (legacy `--role` is an alias only). Internals renamed WITHOUT a live-data migration now:
+   `CTX_TOPIC` preferred over `CTX_ROLE`; session marker `topic` written, `topic` then legacy
+   `role` read; `sessions/index.tsv` format unchanged (`topic<TAB>dir`), ownership still by
+   REGISTRATION row, never by the marker; `PI_CTL_NAME` stays. Live `.controller-state/` data stays
+   readable through the legacy fallbacks until the combined front-matter + marker migration.
+3. **Unknown topic auto-creates; `ctl new` is removed.** `ctl start --topic X` on an absent topic
+   publishes STATE.md from the packaged skeleton (`agctl/src/agctl/templates/controller-state.md`),
+   renders PRIME.md from the generic template when absent (never overwriting), and
+   creates/registers the new session dir through the ONE writer `ctl-compact.py:register_session`.
+   An existing topic's STATE/HANDOFF/DECISIONS/PRIME is never rewritten by a start. The creation
+   code lives in `scripts/controller/ctl-start.py` (the old `ctl-new.py`).
+4. **Prose seed from an old session (`--prose-from OLD-ID`) is a paste, UNSENT.** The bounded prose
+   is rendered by the SAME extractor `ctl resume-prose` uses (`nyxloom-harness extract <transcript>
+   --format <fmt> --prose-only --max-words N`, byte refit, whole records, overshoot noted; claude,
+   pi and codex stores resolvable by explicit session id), saved under the new session dir as
+   `seed-prose.md`, and after readiness pasted into the composer inside a fence longer than any
+   fence in the prose, prefixed (operator wording) "Below you find the last prose/summaries from
+   the last session. We will continue its work in the context of your controller role <topic>:"
+   — via `tmux load-buffer` + `paste-buffer -p`, **no Enter**. The operator types its own
+   instructions after the quote block and presses Enter; a report says "pasted unsent". The
+   `--prose-from` option is refused with `--ignore-tmux`.
+5. **Pane targeting (both claude and pi controller launchers).** Default target is the caller's
+   CURRENT tmux pane (`$TMUX_PANE`); outside tmux that is an error (exit 2) unless `--ignore-tmux`
+   is given, which prints a WARN listing the unavailable functionality (prose seeding, pane
+   survival/remain-on-exit, pane read/steer/restart/compact) and execs the harness in this shell.
+   `--pane %N|NAME` targets an existing pane that may be replaced ONLY when dead (`pane_dead=1`) or
+   running a configured shell (`CTL_PANE_SHELL_COMMANDS` in `.env.controller`); a live pane running
+   another program (claude, pi, codex, node, ...) is REFUSED (exit 2), including the current pane.
+   `--new-window` creates a new detached window in the caller's tmux session. `remain-on-exit on`
+   is set for every path (AGC-22). Claude's readiness probe (idle prompt box, exit-3 classes) is
+   kept; prose is pasted only once the harness is ready and the composer empty.
+6. **Harness boundaries.** Claude full and pi aligned; `ctl start -H codex` stays the codex-tmux
+   implementer path (not a controller harness); opencode is refused for controller start/resume
+   (see `ctl harness`).
+7. **`agctl` inherits this contract.** When agctl's handle path (§ `DECISION-2026-12-22-agctl-owns-
+   the-session.md`) starts a controller, "start" means fresh topic-bound conversation and "resume"
+   means the same conversation; the dead-or-shell-only pane rule and the paste-unsent prose seed
+   apply identically.
+
+Implemented at `scripts/controller/`: `ctl` (dispatcher/help), `ctl-start.py`, `claude-window.sh`,
+`pi-ctl-launch.sh` + `pi-ctl-wait.sh` + `pi-ctl/core.mjs`, `ctl-resume-prose.py`, `hooks/ctx-hooks.py`,
+`ctl-session*.py|sh`, `ctl-compact.py`, `resume-read.sh`, `.env.controller`; README, docs and the
+controller-onboarding skill updated in the same change.

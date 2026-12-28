@@ -115,10 +115,20 @@ if [[ ${CONTROLLER_MUTATION_SCOPE:-} == auto ]]; then
   changed_production=0
   while IFS= read -r changed; do
     [[ -n $changed ]] || continue
+    # A DELETED file (the `ctl new` removal) owns no mutant and cannot: its diff path is gone from
+    # the tree. Skip it, or the guard demands a mutant for a file that does not exist -- and a
+    # mutant for a deletion is impossible to stage.
+    [[ -e $REPO_ROOT/$changed || -L $REPO_ROOT/$changed ]] || continue
     case $changed in
       scripts/controller/tests/*|scripts/netcup/runner/tests/*|scripts/controller/docs/*|*.md) continue ;;
       scripts/controller/*|scripts/netcup/runner/*) ;;
       *) continue ;;
+    esac
+    # A TEST file living outside `tests/` (e.g. `pi-ctl/test-core.mjs`, a node --test suite) is not
+    # a production source and is not in the mutation manifest: classify by its name, the same way
+    # the test directories are excluded above.
+    case ${changed##*/} in
+      test-*.mjs|test-*.js|test-*.py|test-*.sh|test_*.py|*.test.mjs|*.test.js) continue ;;
     esac
     normalized=$(realpath --relative-to="$REPO_ROOT" "$REPO_ROOT/$changed" 2>/dev/null || printf '%s' "$changed")
     [[ -e $REPO_ROOT/$normalized ]] || normalized=$changed

@@ -29,7 +29,7 @@ root() {
 ctl_session() {
   local dir=$1
   shift
-  env -u CTX_ROLE -u PI_CTL_NAME -u CTX_MAIN_CONTROLLER python3 "$UNDER_TEST" --state-dir "$dir" "$@" 2>&1
+  env -u CTX_TOPIC -u CTX_ROLE -u PI_CTL_NAME -u CTX_MAIN_CONTROLLER python3 "$UNDER_TEST" --state-dir "$dir" "$@" 2>&1
 }
 
 # --- 1. UNCONFIGURED: no carrier at all names the candidates and NEVER picks a role ---------
@@ -125,10 +125,10 @@ if contains "$out" "STATE created from the skeleton" && contains "$out" "PRIME r
 else
   no "--apply did not create everything: $out"
 fi
-if [[ $(cat "$R/sessions/$SID/role") == gamma ]]; then
-  ok "the role record names the role"
+if [[ $(cat "$R/sessions/$SID/topic") == gamma ]]; then
+  ok "the topic record names the topic"
 else
-  no "the role record is wrong: $(cat "$R/sessions/$SID/role" 2>&1)"
+  no "the topic record is wrong: $(cat "$R/sessions/$SID/topic" 2>&1)"
 fi
 out=$(ctl_session "$R" --role gamma --session "$SID" --owns 'gamma/**' --apply)
 if contains "$out" "STATE kept" && contains "$out" "PRIME kept" && contains "$out" "role recorded"; then
@@ -153,7 +153,7 @@ else
   no "the refused rewrite changed the record: $(cat "$R/sessions/$SID/role")"
 fi
 out=$(ctl_session "$R" --role epsilon --session "$SID" --apply --replace-record)
-if contains "$out" "role recorded" && [[ $(cat "$R/sessions/$SID/role") == epsilon ]]; then
+if contains "$out" "role recorded" && [[ $(cat "$R/sessions/$SID/topic") == epsilon ]]; then
   ok "--replace-record rewrites it when stated deliberately"
 else
   no "--replace-record did not rewrite: $out"
@@ -177,7 +177,7 @@ R=$(root)
 mkdir -p "$R/alpha" "$R/sessions/$SID"
 printf 'role dir state\n' > "$R/alpha/STATE.md"
 printf 'alpha\n' > "$R/sessions/$SID/role"
-out=$(env -u CTX_ROLE -u PI_CTL_NAME python3 "$UNDER_TEST" --state-dir "$R" --session "$SID" 2>&1)
+out=$(env -u CTX_TOPIC -u CTX_ROLE -u PI_CTL_NAME python3 "$UNDER_TEST" --state-dir "$R" --session "$SID" 2>&1)
 if contains "$out" "role: alpha" && contains "$out" "recorded session role"; then
   ok "a recorded role resolves with NO env carrier and NO --role"
 else
@@ -190,7 +190,7 @@ mkdir -p "$R/alpha" "$R/beta" "$R/sessions/$SID"
 printf 'a\n' > "$R/alpha/STATE.md"
 printf 'b\n' > "$R/beta/STATE.md"
 printf 'alpha\n' > "$R/sessions/$SID/role"
-out=$(CTX_ROLE=beta python3 "$UNDER_TEST" --state-dir "$R" --session "$SID" 2>&1)
+out=$(env -u CTX_TOPIC CTX_ROLE=beta python3 "$UNDER_TEST" --state-dir "$R" --session "$SID" 2>&1)
 if contains "$out" "role: beta" && contains "$out" "CTX_ROLE env"; then
   ok "CTX_ROLE beats a recorded role (a launcher's statement wins)"
 else
@@ -238,14 +238,14 @@ printf 'a\n' > "$R/alpha/STATE.md"
 printf 'pi state\n' > "$R/sessions/pi-row/STATE.md"
 printf 'stray\n' > "$R/sessions/stray-export/STATE.md"
 printf 'alpha\tpi-row\n' > "$R/sessions/index.tsv"
-out=$(CTL_SESSION_DIR="$R/sessions/pi-row" env -u CTX_ROLE -u PI_CTL_NAME \
+out=$(CTL_SESSION_DIR="$R/sessions/pi-row" env -u CTX_TOPIC -u CTX_ROLE -u PI_CTL_NAME \
   python3 "$UNDER_TEST" --state-dir "$R" --role alpha 2>&1)
 if contains "$out" "$R/sessions/pi-row" && contains "$out" "CTL_SESSION_DIR"; then
   ok "CTL_SESSION_DIR is the base when it IS the role's registered index row (CTL-206)"
 else
   no "a registered CTL_SESSION_DIR was not honoured: $out"
 fi
-out=$(CTL_SESSION_DIR="$R/sessions/stray-export" env -u CTX_ROLE -u PI_CTL_NAME \
+out=$(CTL_SESSION_DIR="$R/sessions/stray-export" env -u CTX_TOPIC -u CTX_ROLE -u PI_CTL_NAME \
   python3 "$UNDER_TEST" --state-dir "$R" --role alpha 2>&1)
 if contains "$out" "$R/alpha" && ! contains "$out" "$R/sessions/stray-export"; then
   ok "an UNREGISTERED CTL_SESSION_DIR is refused; the role's own dir wins (CTL-206, as the reader does)"
@@ -363,7 +363,7 @@ mkdir -p "$R/splitrole" "$R/sessions/splitrow"
 printf 'state\n' > "$R/splitrole/STATE.md"
 printf '## RESUME HERE #4\nSPLIT-ROW-HANDOVER\n' > "$R/sessions/splitrow/HANDOFF.md"
 printf 'splitrole\tsplitrow\n' > "$R/sessions/index.tsv"
-out=$(env -u CTX_ROLE -u PI_CTL_NAME -u CTL_SESSION_DIR python3 "$UNDER_TEST" --state-dir "$R" --role splitrole 2>&1)
+out=$(env -u CTX_TOPIC -u CTX_ROLE -u PI_CTL_NAME -u CTL_SESSION_DIR python3 "$UNDER_TEST" --state-dir "$R" --role splitrole 2>&1)
 if contains "$out" "$R/sessions/splitrow/HANDOFF.md" && contains "$out" 'HANDOFF'; then
   ok "CTL-212: the report names the READER's HANDOVER (the row holding it), not the STATE base"
 else
@@ -382,7 +382,7 @@ printf 'state\n' > "$R/ovrole/STATE.md"
 printf '## RESUME HERE #2\nROW-HANDOVER\n' > "$R/sessions/ovrow/HANDOFF.md"
 printf '## RESUME HERE #9\nOVERRIDE-HANDOVER\n' > "$R/overdir/HANDOFF.md"
 printf 'ovrole\tovrow\n' > "$R/sessions/index.tsv"
-out=$(env -u CTX_ROLE -u PI_CTL_NAME -u CTL_SESSION_DIR RESUME_HANDOFF_DIR="$R/overdir" python3 "$UNDER_TEST" --state-dir "$R" --role ovrole 2>&1)
+out=$(env -u CTX_TOPIC -u CTX_ROLE -u PI_CTL_NAME -u CTL_SESSION_DIR RESUME_HANDOFF_DIR="$R/overdir" python3 "$UNDER_TEST" --state-dir "$R" --role ovrole 2>&1)
 if contains "$out" "$R/overdir/HANDOFF.md"; then
   ok "CTL-220: the report honours RESUME_HANDOFF_DIR (the explicit override the reader serves)"
 else
@@ -390,7 +390,7 @@ else
 fi
 # ... and an override naming a dir with NO HANDOFF.md falls through to the row (existence-gated).
 mkdir -p "$R/emptyov"
-out=$(env -u CTX_ROLE -u PI_CTL_NAME -u CTL_SESSION_DIR RESUME_HANDOFF_DIR="$R/emptyov" python3 "$UNDER_TEST" --state-dir "$R" --role ovrole 2>&1)
+out=$(env -u CTX_TOPIC -u CTX_ROLE -u PI_CTL_NAME -u CTL_SESSION_DIR RESUME_HANDOFF_DIR="$R/emptyov" python3 "$UNDER_TEST" --state-dir "$R" --role ovrole 2>&1)
 if contains "$out" "$R/sessions/ovrow/HANDOFF.md" && ! contains "$out" "$R/emptyov/HANDOFF.md"; then
   ok "CTL-220: a non-file override falls through to the row (existence-gated, as claude+pi+reader)"
 else

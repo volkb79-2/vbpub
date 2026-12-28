@@ -485,10 +485,11 @@ export function createController(pi, injected = {}, overrides = {}) {
 	// HARNESS PARITY, role DERIVATION BOTH WAYS (CTL-199; operator 2026-12-24: "it should not matter
 	// if i resume a controller with pi or claude regardless of what harness was used on the last
 	// session"). claude resolves a role through `resolve_plan_role`, whose carriers are, in order:
-	// `CTX_ROLE`, a managed pane's `PI_CTL_NAME` (its `vbpub-<role>` alias), then the RECORDED ROLE at
-	// `<state>/sessions/<session_id>/role`; absent ALL of those it yields NO ROLE (never `main`, CTL-163).
+	// `CTX_TOPIC`, then legacy `CTX_ROLE`, a managed pane's `PI_CTL_NAME` (its `vbpub-<role>` alias),
+	// then the RECORDED TOPIC at `<state>/sessions/<session_id>/topic` (legacy `role`); absent ALL
+	// of those it yields NO ROLE (never `main`, CTL-163).
 	// pi used to REQUIRE `PI_CTL_NAME` and THROW otherwise -- so a session started on claude (which
-	// records `<session>/role` and need not export a name) could NOT be resumed on pi at all. That made
+	// records `<session>/topic` and need not export a name) could NOT be resumed on pi at all. That made
 	// the parity ONE-WAY (pi->claude worked; claude->pi was impossible), violating the FIRST clause.
 	// This mirrors the SAME chain so a carrier-only session derives the SAME role whichever harness runs
 	// it. A recorded role is read from the SAME dir the pi launcher exports (`CTL_SESSION_DIR`) and the
@@ -516,24 +517,25 @@ export function createController(pi, injected = {}, overrides = {}) {
 		const MAIN_NAMES = new Set(["main", "vbpub-main-controller"]);
 		const override = plain(overrides.name ?? "");
 		if (override) return override;
-		const rawCtx = (env.CTX_ROLE ?? "").trim();
-		if (rawCtx && MAIN_NAMES.has(rawCtx) && isValidName(rawCtx)) return "main";
-		const fromCtx = plain(env.CTX_ROLE);
+		const ctxValue = ((env.CTX_TOPIC ?? "").trim() || (env.CTX_ROLE ?? "").trim());
+		if (ctxValue && MAIN_NAMES.has(ctxValue) && isValidName(ctxValue)) return "main";
+		const fromCtx = plain(ctxValue);
 		if (fromCtx) return fromCtx;
 		const rawName = (env.PI_CTL_NAME ?? "").trim();
 		if (rawName && MAIN_NAMES.has(rawName) && isValidName(rawName)) return "main";
 		const fromName = stripAlias(env.PI_CTL_NAME);
 		if (fromName) return fromName;
-		// the RECORDED ROLE: <state>/sessions/<id>/role (or CTL_SESSION_DIR/role when exported).
+		// the RECORDED TOPIC: <state>/sessions/<id>/topic, legacy role (or CTL_SESSION_DIR/topic|role when exported).
 		const candidates = [];
 		if (typeof env.CTL_SESSION_DIR === "string" && env.CTL_SESSION_DIR.length > 0) {
-			candidates.push(path.join(env.CTL_SESSION_DIR, "role"));
+			candidates.push(path.join(env.CTL_SESSION_DIR, "topic"), path.join(env.CTL_SESSION_DIR, "role"));
 		}
 		const sessionId = env.CTL_SESSION_ID;
 		if (typeof sessionId === "string" && isValidName(sessionId)) {
 			const stateRoot = env.CTL_STATE_ROOT && env.CTL_STATE_ROOT.length > 0
 				? env.CTL_STATE_ROOT
 				: path.join(env.REPO_ROOT || process.cwd(), ".controller-state");
+			candidates.push(path.join(stateRoot, "sessions", sessionId, "topic"));
 			candidates.push(path.join(stateRoot, "sessions", sessionId, "role"));
 		}
 		for (const candidate of candidates) {
@@ -2093,8 +2095,8 @@ export function createController(pi, injected = {}, overrides = {}) {
 		// HARNESS PARITY, role DERIVATION (operator 2026-12-24: "it should not matter if i resume a
 		// controller with pi or claude regardless of what harness was used on the last session").
 		// claude's SessionStart hook DERIVES a role through `resolve_plan_role`, whose DURABLE carrier
-		// is `<state>/sessions/<session_id>/role` -- the file `ctl-session-dir.sh <role>` writes and
-		// which the hook reads back when `CTX_ROLE` and `PI_CTL_NAME` are absent (measured: 6 of 6
+		// is `<state>/sessions/<session_id>/topic` (legacy `role`) -- the file `ctl-session-dir.sh <topic>` writes and
+		// which the hook reads back when `CTX_TOPIC`/`CTX_ROLE` and `PI_CTL_NAME` are absent (measured: 6 of 6
 		// hand-started panes carry only TMUX_PANE). pi took its role from PI_CTL_NAME and RECORDED
 		// nothing, so a session started on pi left NO carrier behind: a later claude resume of that
 		// session id resolved to NO ROLE and got none of its role's slices. Recording it here closes
@@ -2108,16 +2110,17 @@ export function createController(pi, injected = {}, overrides = {}) {
 		const sessionDir = env.CTL_SESSION_DIR;
 		if (typeof sessionDir !== "string" || !pathModule.isAbsolute(sessionDir) || !NAME_PATTERN.test(name)) return;
 		const dir = sessionDir;
-		const record = pathModule.join(dir, "role");
+		const record = pathModule.join(dir, "topic");
 		try {
-			const current = fs.readFileSync(record, "utf8").trim();
-			if (current === name) return;   // already recorded: no write, no mtime churn
+			let current = "";
+			try { current = fs.readFileSync(record, "utf8").trim(); } catch { current = fs.readFileSync(pathModule.join(dir, "role"), "utf8").trim(); }
+			if (current === name && fs.existsSync(record)) return;   // already recorded: no write, no mtime churn
 		} catch {
 			// no record yet (or unreadable): write one below
 		}
 		try {
 			fs.mkdirSync(dir, { recursive: true });
-			const temp = pathModule.join(dir, `.role.${pid}`);
+			const temp = pathModule.join(dir, `.topic.${pid}`);
 			fs.writeFileSync(temp, `${name}\n`);
 			fs.renameSync(temp, record);
 		} catch (error) {

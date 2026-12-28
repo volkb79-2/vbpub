@@ -30,8 +30,7 @@ file: following them could silently make a role read state outside its root.
 
 `main` is reserved for the distinguished coordinator function because
 `resume-read.sh main` selects the coordinator's different PRIME, handoff,
-programme, decision, and Git slices. `ctl new main` therefore refuses instead
-of creating state that cannot be read as a project role.
+programme, decision, and Git slices. `ctl start --topic main` creates an ordinary topic like any other (`main` has no special persistence).
 
 ## Planned multipart STATE pruning
 
@@ -107,22 +106,23 @@ Alternatives rejected:
 - **One shared plan file for every controller**: it is the file that collides — two
   controllers writing one YAML struct is the incident, not an alternative to it.
 
-The role itself comes from `CTX_ROLE`, or a managed pane's `PI_CTL_NAME` (`vbpub-<role>`
-alias), else main: the hook input carries no role (the session name a model reads is not in
-the hook JSON), so a carrier is the only signal. A launch that exports neither is treated
-as main — correct for every unconfigured session today. `ctl new` therefore prints
-`CTX_ROLE=<project>` and `claude-window.sh` forwards it beside the two state values (CTL-127):
-the role is decided by the verb that launches the pane, never inferred from a window name.
+The topic/role itself comes from `CTX_TOPIC`, legacy `CTX_ROLE`, or a managed pane's
+`PI_CTL_NAME` (`vbpub-<role>` alias), else the recorded `<session>/topic` (legacy `role`)
+marker: the hook input carries no role (the session name a model reads is not in the hook
+JSON), so a carrier is the only signal. `ctl start --topic` auto-creates the topic and
+`claude-window.sh` forwards `CTX_TOPIC` (and the legacy `CTX_ROLE` alias) beside the two
+state values (CTL-127): the topic is decided by the verb that launches the pane, never
+inferred from a window name.
 
-`ctl new <project> --account <label>` publishes the packaged STATE skeleton
-atomically and prints a launch with the actual state root exported to both the
-reader and hook. It accepts a Claude label only when the selected account's
+`ctl start --topic <topic> --account <label>` auto-creates the packaged STATE
+skeleton and renders PRIME when absent, registers a new session and launches
+with the actual state root exported to both the reader and hook. It accepts a Claude label only when the selected account's
 live login is confirmed; it never chooses a registered label by default.
 `account-home.py --list` supplies labels and config homes, not auth state, so
-`ctl new` probes `CLAUDE_CONFIG_DIR=<registered-home> claude auth status --json`
+`ctl start` probes `CLAUDE_CONFIG_DIR=<registered-home> claude auth status --json`
 and accepts only a boolean `loggedIn: true`. A row is `label<TAB>provider<TAB>home`
 and an EMPTY provider or home is a legitimate state — a plain subscription needs no
-account home, a gateway route needs no provider key — so `ctl new` refuses only a row
+account home, a gateway route needs no provider key — so `ctl start` refuses only a row
 with an empty LABEL or one that is not exactly three fields, and says which rule a
 line broke. Making `--list` print a placeholder for an absent value was rejected: a
 sentinel that reads as a real provider or home is the bug class the estate rejects. A false result or an unavailable
@@ -133,7 +133,7 @@ gateway API key, not Claude's logged-in identity, and this tree has no live
 identity probe for that gateway; those labels print `login: unknown` and are
 refused rather than treating key presence or a prior response as current login.
 `agctl accounts` reports local credential readiness only. Codex has a separate
-live identity source in its app-server JSON-RPC `account/read`, but `ctl new`
+live identity source in its app-server JSON-RPC `account/read`, but `ctl start` (claude harness)
 launches Claude only; Pi/Open Design account history is not a live-login source.
 
 ## Deployment-only state-root overrides

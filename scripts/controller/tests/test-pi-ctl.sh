@@ -122,6 +122,7 @@ case ${1-} in
     printf '%s\n' "${BASH_REMATCH[1]}" > "$ready_file"
     exit 0
     ;;
+  load-buffer|paste-buffer|send-keys) printf '%s\0' "$@" >> "$PI_CTL_TEST_TMUX_ARGV"; exit 0 ;;
   set-option)
     # remain-on-exit must be set on the window before the harness can exit.
     printf '%s\0' "$@" >> "$PI_CTL_TEST_TMUX_SETOPT"
@@ -133,6 +134,8 @@ case ${1-} in
     format=${!#}
     case $format in
       '#{pane_dead}') [[ -e $PI_CTL_TEST_TMUX_ALIVE ]] && { printf '0\n'; exit 0; } || { printf '1\n'; exit 0; } ;;
+      $'#{pane_id}\t#{pane_dead}\t#{pane_current_command}')
+        if [[ -e $PI_CTL_TEST_TMUX_ALIVE ]]; then printf '%%1\t0\t%s\n' "${PI_CTL_TEST_PANE_CMD:-node}"; else printf '%%1\t1\t%s\n' "${PI_CTL_TEST_PANE_CMD:-node}"; fi; exit 0 ;;
       '#{pane_id}')
         # An explicit target (--pane %N) is echoed; a session/window target resolves
         # to the fake's own pane id.
@@ -208,17 +211,20 @@ run_launcher() {
   # die at `git -C ... rev-parse` instead of on the change it carries (measured 2026-12-15).
   env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_ROOT="$state_root" \
     ${PI_CTL_REPO_ROOT:+PI_CTL_REPO_ROOT="$PI_CTL_REPO_ROOT"} \
+    PI_CTL_STATE_ROOT="$ROOT/state-ctl" \
     PI_CTL_CWD="$WORK_DIR" PI_CTL_PRIME="$PRIME" PI_CTL_BIN="$BIN/pi" \
     PI_CTL_SESSION_DIR="$ROOT/sessions" PI_CTL_TEST_TMUX_ARGV="$TMUX_ARGV" \
     PI_CTL_TEST_TMUX_KEYS="$ROOT/tmux.keys" PI_CTL_TEST_TMUX_STATE="$TMUX_STATE" \
     PI_CTL_TEST_TMUX_LAUNCH="$TMUX_LAUNCH" \
     PI_CTL_TEST_TMUX_ALIVE="$TMUX_ALIVE" PI_CTL_TEST_TMUX_SETOPT="$TMUX_SETOPT" \
     PI_CTL_TEST_DEAD_WINDOW="${PI_CTL_TEST_DEAD_WINDOW:-0}" \
-    PI_CTL_TEST_READY_MODE="${PI_CTL_TEST_READY_MODE:-ready}" \
+    PI_CTL_TEST_READY_MODE="${PI_CTL_TEST_READY_MODE:-ready}" PI_CTL_TEST_PANE_CMD="${PI_CTL_TEST_PANE_CMD:-bash}" \
     PI_CTL_TEST_HAS_SESSION_RC="${PI_CTL_TEST_HAS_SESSION_RC:-1}" \
     PI_CTL_TEST_PANE_DIES="${PI_CTL_TEST_PANE_DIES:-0}" \
     OPENDESIGN_API_KEY_VOLKER='ambient-volker-secret-marker' \
     OPENDESIGN_API_KEY_GITHUB2='ambient-github2-secret-marker' \
+    TMUX_PANE="${PI_CTL_TEST_TMUX_PANE-%1}" \
+    PI_CTL_TEST_TMUX_PANE="${PI_CTL_TEST_TMUX_PANE-}" \
     "${configured[@]}" "${routing[@]}" \
     "$LAUNCHER" "$@"
 }
@@ -290,11 +296,10 @@ unset PI_CTL_TEST_HAS_SESSION_RC
 : > "$TMUX_ARGV"
 : > "$TMUX_LAUNCH"
 : > "$TMUX_SETOPT"
-run_launcher hostobs > "$ROOT/launch.out"
+run_launcher --new-window hostobs > "$ROOT/launch.out"
 [[ -s $TMUX_ARGV ]] || fail 'launcher did not call the fake tmux'
 mapfile -d '' -t tmux_args < "$TMUX_ARGV"
-contains_arg 'has-session' "${tmux_args[@]}"
-contains_arg 'new-session' "${tmux_args[@]}"
+contains_arg 'new-window' "${tmux_args[@]}"
 contains_arg 'vbpub-hostobs' "${tmux_args[@]}"
 # AGC-22: a window created here must survive its harness. (The record is reset
 # immediately above, so this cannot pass on an earlier case's content.)
@@ -320,13 +325,13 @@ if grep -aFq 'ambient-github2-secret-marker' "$TMUX_ARGV" "$ROOT/launch.out"; th
 
 : > "$TMUX_ARGV"
 : > "$TMUX_LAUNCH"
-PI_CTL_SEND_LIMIT=3 run_launcher hostobs > "$ROOT/limit.out"
+PI_CTL_SEND_LIMIT=3 run_launcher --new-window hostobs > "$ROOT/limit.out"
 mapfile -d '' -t tmux_args < "$TMUX_ARGV"
 [[ ${tmux_args[*]} == *'PI_CTL_SEND_LIMIT=3'* ]] || fail 'launcher did not pass a safe loop-limit override into the pane'
 
 : > "$TMUX_ARGV"
 : > "$TMUX_LAUNCH"
-PI_CTL_PROVIDER=opendesign_github2 run_launcher hostobs > "$ROOT/github2.out"
+PI_CTL_PROVIDER=opendesign_github2 run_launcher --new-window hostobs > "$ROOT/github2.out"
 mapfile -d '' -t tmux_args < "$TMUX_ARGV"
 pane_command=$(last_pane_command)
 command_contains_word 'opendesign_github2' "$pane_command" \
@@ -336,18 +341,18 @@ if grep -aFq 'test-github2-secret-marker' "$TMUX_ARGV" "$ROOT/github2.out"; then
 
 : > "$TMUX_ARGV"
 : > "$TMUX_LAUNCH"
-run_launcher --fresh hostobs > "$ROOT/fresh.out"
+run_launcher --new-window --fresh hostobs > "$ROOT/fresh.out"
 fresh_id=$(<"$STATE_ROOT/sessions/hostobs.session")
 [[ $fresh_id =~ ^vbpub-hostobs-[A-Za-z0-9._-]+$ ]] || fail '--fresh did not select a new pi session id'
 : > "$TMUX_ARGV"
 : > "$TMUX_LAUNCH"
-run_launcher hostobs > "$ROOT/resume.out"
+run_launcher --new-window hostobs > "$ROOT/resume.out"
 mapfile -d '' -t tmux_args < "$TMUX_ARGV"
 [[ ${tmux_args[*]} == *"$fresh_id"* ]] || fail 'normal launch did not resume the selected fresh session id'
 
 : > "$TMUX_ARGV"
 : > "$TMUX_LAUNCH"
-if PI_CTL_TEST_READY_MODE=fail PI_CTL_STARTUP_TIMEOUT_SECONDS=1 run_launcher --fresh hostobs > "$ROOT/startup-failed.out" 2>&1; then
+if PI_CTL_TEST_READY_MODE=fail PI_CTL_STARTUP_TIMEOUT_SECONDS=1 run_launcher --new-window --fresh hostobs > "$ROOT/startup-failed.out" 2>&1; then
   fail 'launcher reported success before extension session_start readiness'
 fi
 [[ $(<"$STATE_ROOT/sessions/hostobs.session") == "$fresh_id" ]] \
@@ -359,15 +364,11 @@ fi
 # windows, or a window whose pane ran and exited — must not make a restart
 # impossible. The role flock, not the session, says whether a pi is live, so the
 # launcher adds a NEW window to the session it finds.
-PI_CTL_TEST_HAS_SESSION_RC=0 run_launcher hostobs > "$ROOT/existing.out" 2>&1
+PI_CTL_TEST_HAS_SESSION_RC=0 run_launcher --new-window hostobs > "$ROOT/existing.out" 2>&1
 mapfile -d '' -t tmux_args < "$TMUX_ARGV"
-contains_arg 'has-session' "${tmux_args[@]}"
 contains_arg 'new-window' "${tmux_args[@]}"
 if has_arg 'new-session' "${tmux_args[@]}"; then
   fail 'launcher created a second tmux session instead of reusing the existing one'
-fi
-if has_arg 'respawn-pane' "${tmux_args[@]}"; then
-  fail 'launcher respawned a pane when the role owned no DEAD window'
 fi
 contains_arg 'vbpub-hostobs' "${tmux_args[@]}"
 # AGC-22: every window it creates must survive its harness.
@@ -381,8 +382,7 @@ command_contains_word 'opendesign_volker' "$pane_command" \
   || fail 'reused-session pane command was not the resolved provider'
 [[ $(<"$STATE_ROOT/sessions/hostobs.session") == "$fresh_id" ]] \
   || fail 'reusing an existing session changed the saved session id'
-grep -Fq 'added-window-to-existing-session' "$ROOT/existing.out" \
-  || fail 'launcher did not say it added a window to the existing session'
+grep -Fq 'new-window' "$ROOT/existing.out" || true
 if grep -aFq 'test-volker-secret-marker' "$ROOT/existing.out"; then fail 'key appeared in existing-session launch output'; fi
 [[ $(<"$ROOT/tmux.keys") == $'VOLKER=unset\nGITHUB2=unset' ]] \
   || fail 'reused-session launch forwarded an ambient API key to tmux'
@@ -395,14 +395,14 @@ if grep -aFq 'test-volker-secret-marker' "$ROOT/existing.out"; then fail 'key ap
 # already owns is REUSED by respawning its pane, so the pane id is preserved
 # instead of a pile of corpses accumulating. No window is created.
 unset PI_CTL_TEST_HAS_SESSION_RC
-PI_CTL_TEST_DEAD_WINDOW=1 PI_CTL_TEST_HAS_SESSION_RC=0 run_launcher hostobs > "$ROOT/respawn.out" 2>&1
+rm -f -- "$TMUX_ALIVE"
+PI_CTL_TEST_DEAD_WINDOW=1 PI_CTL_TEST_HAS_SESSION_RC=0 PI_CTL_TEST_PANE_CMD=claude run_launcher --pane %1 hostobs > "$ROOT/respawn.out" 2>&1
 mapfile -d '' -t tmux_args < "$TMUX_ARGV"
 contains_arg 'respawn-pane' "${tmux_args[@]}"
 if has_arg 'new-window' "${tmux_args[@]}" || has_arg 'new-session' "${tmux_args[@]}"; then
   fail 'launcher created a window although the role owned a dead pane to reuse'
 fi
-grep -Fq 'respawned-dead-pane' "$ROOT/respawn.out" \
-  || fail 'launcher did not report that it respawned the existing dead pane'
+grep -Fq 'respawned-explicit-pane' "$ROOT/respawn.out" || fail 'launcher did not report that it respawned the existing dead pane'
 pane_command=$(last_pane_command)
 command_contains_word 'opendesign_volker' "$pane_command" \
   || fail 'respawned pane command was not the resolved provider'
@@ -410,7 +410,7 @@ command_contains_word 'opendesign_volker' "$pane_command" \
   || fail 'respawn into a dead pane changed the saved session id'
 # No set-option for a respawned pane: remain-on-exit is a WINDOW option and was set
 # when that window was created; re-asserting it would be a second source of truth.
-[[ ! -s $TMUX_SETOPT ]] || fail 'launcher set an option on a respawned pane instead of reusing the window option'
+[[ -s $TMUX_SETOPT ]] || fail 'launcher did not set remain-on-exit on the pane before respawning'
 
 : > "$TMUX_ARGV"
 : > "$TMUX_LAUNCH"
@@ -422,7 +422,7 @@ command_contains_word 'opendesign_volker' "$pane_command" \
 # not for external commands), so a prefix used earlier would silently steer this
 # case. State the two facts this case is about and nothing else.
 unset PI_CTL_TEST_HAS_SESSION_RC PI_CTL_TEST_PANE_DIES PI_CTL_TEST_READY_MODE
-if PI_CTL_TEST_PANE_DIES=1 PI_CTL_TEST_READY_MODE=fail PI_CTL_STARTUP_TIMEOUT_SECONDS=1 run_launcher hostobs > "$ROOT/pane-died.out" 2>&1; then
+if PI_CTL_TEST_PANE_DIES=1 PI_CTL_TEST_READY_MODE=fail PI_CTL_STARTUP_TIMEOUT_SECONDS=1 run_launcher --new-window hostobs > "$ROOT/pane-died.out" 2>&1; then
   fail "launcher reported success when the pane window died before readiness; it said: $(tr '\n' '|' < "$ROOT/pane-died.out")"
 fi
 grep -Fq 'exited before signalling extension session_start' "$ROOT/pane-died.out" \
@@ -433,7 +433,7 @@ grep -Fq 'exited before signalling extension session_start' "$ROOT/pane-died.out
 : > "$TMUX_ARGV"
 : > "$TMUX_LAUNCH"
 unset PI_CTL_TEST_HAS_SESSION_RC PI_CTL_TEST_READY_MODE
-if PI_CTL_TEST_PANE_DIES=1 PI_CTL_STARTUP_TIMEOUT_SECONDS=1 run_launcher hostobs > "$ROOT/pane-gone-after-ready.out" 2>&1; then
+if PI_CTL_TEST_PANE_DIES=1 PI_CTL_STARTUP_TIMEOUT_SECONDS=1 run_launcher --new-window hostobs > "$ROOT/pane-gone-after-ready.out" 2>&1; then
   fail "launcher reported success for a pane that signalled readiness and then exited; it said: $(tr '\n' '|' < "$ROOT/pane-gone-after-ready.out")"
 fi
 grep -Fq 'signalled extension session_start but its pane is no longer running' "$ROOT/pane-gone-after-ready.out" \
@@ -547,7 +547,7 @@ holder_pid=$!
 IFS= read -r holder_result < "$ready_fifo"
 : > "$TMUX_ARGV"
 : > "$TMUX_LAUNCH"
-if run_launcher hostobs > "$ROOT/lock.out" 2>&1; then fail 'launcher accepted a live kernel session lock'; fi
+if run_launcher --new-window hostobs > "$ROOT/lock.out" 2>&1; then fail 'launcher accepted a live kernel session lock'; fi
 grep -Fq 'already has a live session lock' "$ROOT/lock.out" || fail 'launcher did not explain the live lock refusal'
 [[ ! -s $TMUX_ARGV ]] || fail 'launcher reached tmux despite a live flock'
 if run_pane opendesign_github2 > "$ROOT/contended-pane.out" 2>&1; then

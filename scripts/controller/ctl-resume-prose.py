@@ -1,4 +1,4 @@
-"""`ctl resume-prose <role>` — bounded prose of a role's LAST session, for a resume.
+"""`ctl resume-prose <topic>` — bounded prose of a topic's LAST session, for a resume.
 
 Why this exists (operator, 2026-12-24): a controller resuming from persisted state alone
 re-derives what the previous session already concluded. The persisted files carry the
@@ -42,6 +42,7 @@ STATE_ROOT = Path(os.environ.get("CTL_STATE_ROOT") or (Path.cwd() / ".controller
 INDEX = STATE_ROOT / "sessions" / "index.tsv"
 PI_STORE = Path(os.environ.get("PI_CTL_SESSION_DIR") or (Path.home() / ".pi/agent/sessions"))
 CLAUDE_STORE = Path.home() / ".claude/projects"
+CODEX_STORE = Path.home() / ".codex/sessions"
 # The extract executable is CONFIGURATION, not a literal here: its default lives in
 # `.env.controller` (`CTL_EXTRACT_BIN=nyxloom-harness`), because a literal in this file is a
 # SECOND home for a config value and `tests/test-config-centralized.sh` fails on it (the operator
@@ -157,28 +158,57 @@ def pi_transcript(session_id: str) -> Path | None:
     )
 
 
-def resolve(role: str) -> tuple[str, Path]:
-    session_id = recorded_id(role)
+def codex_transcript(session_id: str) -> Path | None:
+    """A codex transcript: ~/.codex/sessions/**/rollout-*-<session-id>.jsonl."""
+    if not session_id:
+        return None
+    return _newest(sorted(CODEX_STORE.glob(f"**/rollout-*-{session_id}.jsonl")))
+
+
+def resolve_id(session_id: str) -> tuple[str, Path]:
+    """Resolve an EXPLICIT session id across the harness transcript stores."""
     transcript = claude_transcript(session_id)
     if transcript:
         return "claude-code", transcript
     transcript = pi_transcript(session_id)
     if transcript:
         return "pi", transcript
+    transcript = codex_transcript(session_id)
+    if transcript:
+        return "codex", transcript
     raise Refusal(
-        f"session {session_id!r} from {INDEX} has no transcript under {CLAUDE_STORE} or {PI_STORE}"
+        f"session {session_id!r} has no transcript under {CLAUDE_STORE}, {PI_STORE} or {CODEX_STORE}"
     )
 
 
+def resolve(role: str) -> tuple[str, Path]:
+    session_id = recorded_id(role)
+    try:
+        return resolve_id(session_id)
+    except Refusal as error:
+        raise Refusal(
+            f"session {session_id!r} from {INDEX} has no transcript under {CLAUDE_STORE}, "
+            f"{PI_STORE} or {CODEX_STORE}"
+        ) from error
+
+
 def serve(role: str, words: int, fmt: str | None, transcript: Path | None,
-          budget: int | None = DEFAULT_BYTES) -> int:
+          budget: int | None = DEFAULT_BYTES, session_id: str | None = None) -> int:
     if transcript is None:
-        resolved_fmt, path = resolve(role)
-        if fmt and fmt != resolved_fmt:
-            return _fail(
-                f"role {role!r} resolves to {resolved_fmt}, not {fmt}",
-                "drop --format, or pass the role whose session is that harness's",
-            )
+        if session_id:
+            resolved_fmt, path = resolve_id(session_id)
+            if fmt and fmt != resolved_fmt:
+                return _fail(
+                    f"session {session_id!r} resolves to {resolved_fmt}, not {fmt}",
+                    "drop --format, or name the session id of that harness's transcript",
+                )
+        else:
+            resolved_fmt, path = resolve(role)
+            if fmt and fmt != resolved_fmt:
+                return _fail(
+                    f"topic {role!r} resolves to {resolved_fmt}, not {fmt}",
+                    "drop --format, or pass the topic whose session is that harness's",
+                )
     else:
         resolved_fmt, path = fmt or "claude-code", transcript
     try:
@@ -259,10 +289,16 @@ def serve(role: str, words: int, fmt: str | None, transcript: Path | None,
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="ctl resume-prose",
-        description="Bounded prose of a role's LAST session: operator turns, interview answers "
-                    "and the harness's own compaction summaries. Servable in ONE call.",
+        description="Bounded prose of a topic's LAST session (or an explicit session id): operator "
+                    "turns, interview answers and the harness's own compaction summaries. Servable "
+                    "in ONE call.",
     )
-    parser.add_argument("role", help="the role whose last-session prose to serve")
+    parser.add_argument("topic", nargs="?", default="",
+                        help="the topic whose last-session prose to serve (resolved from "
+                             "sessions/index.tsv); optional when --session-id or --transcript is given")
+    parser.add_argument("--session-id", "--prose-from-id", dest="session_id", default="",
+                        help="serve this explicit session id resolved across the harness transcript "
+                             "stores (claude, pi, codex) -- no index row needed")
     parser.add_argument(
         "--words", type=int, default=DEFAULT_WORDS,
         help=f"the prose bound (~4 chars/word; {DEFAULT_WORDS} measured ~3.5 KB). A NEGATIVE "
@@ -274,13 +310,17 @@ def main(argv: list[str] | None = None) -> int:
                          "(1100 words -> +201 B, then 1200 -> +2,495 B on one big record) and cannot "
                          "target a byte count by itself. This refits --words DOWNWARD until the "
                          "MEASURED output fits, so the prose stays whole AND the size is bounded")
-    parser.add_argument("--format", choices=("claude-code", "pi"), default=None,
-                    help="override the harness; refused when it disagrees with the recorded session")
+    parser.add_argument("--format", choices=("claude-code", "pi", "codex"), default=None,
+                    help="override the harness; refused when it disagrees with the resolved session")
     parser.add_argument("--transcript", type=Path, default=None,
-                    help="serve this transcript instead of the role's recorded session")
+                    help="serve this transcript instead of the topic's recorded session")
     parser.add_argument("--plan-only", action="store_true",
                     help="report what WOULD be served and its refit, resolving nothing else")
     args = parser.parse_args(argv)
+    label = args.topic or (args.session_id or "transcript")
+    if not args.topic and not args.session_id and args.transcript is None:
+        return _fail("no topic or --session-id or --transcript was given",
+                     "pass a topic, --session-id ID, or --transcript PATH")
 
     try:
         if args.transcript is not None:
@@ -288,17 +328,25 @@ def main(argv: list[str] | None = None) -> int:
             if not transcript.is_file():
                 return _fail(f"transcript {transcript} is not a regular file", "pass a real transcript path")
             if args.plan_only:
-                print(f"{args.role}: would serve {transcript} (~{args.words} words)")
+                print(f"{label}: would serve {transcript} (~{args.words} words)")
                 return 0
-            return serve(args.role, args.words, args.format, transcript, args.budget)
+            return serve(label, args.words, args.format, transcript, args.budget)
+
+        if args.session_id:
+            if args.plan_only:
+                fmt, path = resolve_id(args.session_id)
+                print(f"{args.session_id}: {fmt} session, transcript {path}, ~{args.words} words")
+                return 0
+            return serve(label, args.words, args.format, None, args.budget,
+                         session_id=args.session_id)
 
         if args.plan_only:
-            fmt, path = resolve(args.role)
-            print(f"{args.role}: {fmt} session, transcript {path}, ~{args.words} words")
+            fmt, path = resolve(args.topic)
+            print(f"{args.topic}: {fmt} session, transcript {path}, ~{args.words} words")
             return 0
-        return serve(args.role, args.words, args.format, None, args.budget)
+        return serve(args.topic, args.words, args.format, None, args.budget)
     except Refusal as refusal:
-        return _fail(str(refusal), "record the role's session id, or serve --transcript PATH")
+        return _fail(str(refusal), "record the topic's session id, pass --session-id ID, or serve --transcript PATH")
 
 
 if __name__ == "__main__":

@@ -435,8 +435,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--state-dir", required=True, metavar="DIR",
                         help="the controller state directory holding the files (a role directory, a "
                              "session directory, or the state root itself)")
-    parser.add_argument("--role", default="", metavar="NAME",
-                        help="the role whose READ will print these files (default: derived - a "
+    parser.add_argument("--topic", "--role", dest="role", default="", metavar="NAME",
+                        help="the topic whose READ will print these files (default: derived - a "
                              "session-index row naming this directory, the state root itself as "
                              "main, else the directory's own name; the report names the source)")
     parser.add_argument("--plan", default="", metavar="NAME",
