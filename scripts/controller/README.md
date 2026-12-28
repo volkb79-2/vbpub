@@ -112,8 +112,13 @@ and that every slot lock (`CONTROLLER_GATE_LOCK`, `CONTROLLER_GATE2_LOCK` from t
 slots on, and the derived `gate<N>.lock` files from three slots on) is set, absolute,
 distinct and in a writable directory (a failure otherwise); whether the keep-alive watcher's pid
 is running (read from `/proc/<pid>/cmdline`, never probed with a lock or signal; a WARN prints
-the detached start command); and where `$CONTROLLER_HOME` and `CONTROLLER_RUNS_DIR` really live (a
-symlink target inside a git work tree is a warning: `git clean -fdx` would delete it,
+the detached start command); which agctl a session resolves (a directory inside the repo tree or a
+non-editable wheel in the estate venv's site-packages is `OK agctl`; a worktree path, an editable
+install outside the tree, or an unimportable agctl is a `WARN` naming the fix); that the deployed
+controller tree `/opt/mdt/controller/current` is a symlink whose `VERSION` equals the installed
+agctl version (`agctl-deploy`, a WARN when absent, dangling, unversioned or mismatched; test seams
+`AGCTL_PROBE_CMD` and `AGCTL_DEPLOY_ROOT`); and where `$CONTROLLER_HOME` and `CONTROLLER_RUNS_DIR`
+really live (a symlink target inside a git work tree is a warning: `git clean -fdx` would delete it,
 see [`docs/STATE-VS-WORK.md`](docs/STATE-VS-WORK.md)). It prints names and paths only,
 never a value from the env file, the host table or a key: a failed expansion is
 reported by file, line and key, and the loader no longer re-emits the captured
