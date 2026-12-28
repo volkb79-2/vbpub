@@ -631,6 +631,63 @@ commit_registration() { # $1 pane description for errors
   return 0
 }
 
+# --- Receipts (review #2 finding 4) -----------------------------------------------------------
+# Ordered launch receipts printed identically by this launcher, claude-window.sh and the detached
+# pi-ctl-wait.sh waiter (one `receipt: <name> key=value...` line each on stderr):
+#   process-started        the harness process was spawned (tmux create/respawn or direct child)
+#   session-ready          the harness baseline is up. pi: the extension's session_start token
+#                          (`<session_id>-$$`, bound to this launch generation). It does NOT prove
+#                          an idle/empty composer -- see the empty-composer evidence below
+#   registration-committed the topic's row is registered in sessions/index.tsv (only when committed)
+#   seed-pasted-unsent     the saved seed-prose.md was pasted UNSENT (Enter NOT sent)
+#   seed-not-pasted reason=<why> artifact=<saved path>   the saved seed was kept, NOT pasted
+# Commit BEFORE paste: ownership of a confirmed-started session is recorded first; a paste refusal
+# leaves the registration and the saved artifact and exits 2.
+receipt() { # $1 = receipt name; remaining = key=value fields
+  local name=$1 field
+  shift
+  printf 'receipt: %s' "$name" >&2
+  for field in "$@"; do printf ' %s' "$field" >&2; done
+  printf '\n' >&2
+}
+# Empty-composer evidence before pasting into pi: the SAME measured pane geometry the restart
+# helpers use (pi-resume-lib.sh pi_parse/pi_state_of: footer `NN.N%/NNNk`, flat rule, top rule,
+# editor region between the rules blank, no busy marker on the top rule). The session_start token
+# proves extension startup only; the composer could still be busy or non-empty.
+RESUME_PREFIX=PI_CTL_START_PROBE
+pane=''
+# shellcheck source=pi-resume-lib.sh disable=SC1091
+. "$SCRIPT_DIR/pi-resume-lib.sh"
+pi_composer_probe() { # $1 pane: 0 idle+empty, 1 busy or unreadable box, 2 the composer has text
+  local p=$1 rc
+  pane=$p
+  pi_parse; rc=$?
+  (( rc == 0 )) || return 1
+  pi_state_of
+  case $? in
+    0) return 0 ;;
+    2) return 2 ;;
+    *) return 1 ;;
+  esac
+}
+pi_wait_composer_empty() { # $1 pane, $2 seconds: 0 idle+empty, 1 busy/unreadable, 2 has text
+  local p=$1 ticks=$(( $2 * 2 )) tick st=1
+  (( ticks >= 1 )) || ticks=1
+  for ((tick = 0; tick < ticks; tick++)); do
+    pi_composer_probe "$p"; st=$?
+    (( st == 0 )) && return 0
+    sleep 0.5
+  done
+  return "$st"
+}
+paste_seed_prose() { # $1 pane, $2 saved seed path; returns 0 only after BOTH tmux calls succeeded
+  if ! tmux load-buffer -b "vbpub-seed-$$" "$2" || ! tmux paste-buffer -p -d -b "vbpub-seed-$$" -t "$1"; then
+    printf 'ERROR: tmux could not paste the seed prose into %s from %s (NOT pasted)\n' "$1" "$2" >&2
+    return 2
+  fi
+  return 0
+}
+
 if (( ignore_tmux )); then
   # DIRECT LAUNCH (review #2 BLOCKING 1). The harness used to be `exec`ed after the registration
   # had ALREADY been committed and WITHOUT the pane script's lifetime flock / credential
@@ -645,6 +702,7 @@ if (( ignore_tmux )); then
     "$session_id" "$root" "$prime" "$pi_bin" "$session_dir" "$pidns_extension" \
     "$controller_extension" "$pidns_wrapper" "$session_name" &
   child_pid=$!
+  receipt process-started topic="$role" pane=- mode=direct session_id="$session_id"
   ready=0
   for ((tick = 0; tick < ready_timeout * 10; tick++)); do
     if [[ -f $ready_file && ! -L $ready_file ]]; then
@@ -676,12 +734,14 @@ if (( ignore_tmux )); then
     exit 2
   fi
   rm -f -- "$ready_file"
+  receipt session-ready topic="$role" pane=- session_id="$session_id" generation="$ready_token"
   if (( need_commit )); then
     if ! commit_registration direct; then
       kill "$child_pid" 2>/dev/null || true
       wait "$child_pid" 2>/dev/null || true
       exit 2
     fi
+    receipt registration-committed topic="$role" session_id="$session_id"
   fi
   session_tmp=$session_file.tmp.$BASHPID
   printf '%s\n' "$session_id" > "$session_tmp"
@@ -709,9 +769,10 @@ else
   if [[ $target_pane_mode == current ]]; then
     # respawn-pane kills this launcher (it shares the pane): detach the readiness/commit waiter.
     log_file=${TMPDIR:-/tmp}/vbpub-pi-wait-${existing#%}-$$.log
+    receipt_file=${TMPDIR:-/tmp}/vbpub-pi-wait-${existing#%}-$$.receipt
     waiter_commit_root=''
     if (( need_commit )); then waiter_commit_root=$ctl_state_root; fi
-    waiter=(env bash "$SCRIPT_DIR/pi-ctl-wait.sh" "$existing" "$ready_file" "$ready_token" "$ready_timeout" "$session_file" "$session_id" "$role" "$session_name" "$prose_path" "$waiter_commit_root" "$REPO_ROOT")
+    waiter=(env bash "$SCRIPT_DIR/pi-ctl-wait.sh" "$existing" "$ready_file" "$ready_token" "$ready_timeout" "$session_file" "$session_id" "$role" "$session_name" "$prose_path" "$waiter_commit_root" "$REPO_ROOT" "$receipt_file")
     if command -v setsid >/dev/null 2>&1; then
       setsid nohup "${waiter[@]}" >"$log_file" 2>&1 &
     else
@@ -721,7 +782,11 @@ else
       printf 'ERROR: tmux could not respawn pane %s\n' "$existing" >&2
       exit 2
     fi
-    printf 'launched: mode=respawned-current-pane topic=%s pane=%s readiness-waiter-log=%s\n' "$role" "$existing" "$log_file" >&2
+    receipt process-started topic="$role" pane="$existing" mode=respawned-current-pane session_id="$session_id" receipt_file="$receipt_file"
+    # The launcher returns BEFORE the detached waiter finishes; the waiter owns the remaining
+    # receipts (session-ready, registration-committed, seed-*, final=ok|failed) and writes them
+    # plus the final status atomically to its receipt file at the end (review #2 finding 4).
+    printf 'launched: mode=respawned-current-pane topic=%s pane=%s readiness-waiter-log=%s receipt-file=%s session-id=%s\n' "$role" "$existing" "$log_file" "$receipt_file" "$session_id" >&2
     printf '%s\n' "$existing"
     exit 0
   fi
@@ -747,6 +812,7 @@ pane_alive() { # 0 the pane's harness process is still running, 1 it is dead or 
   [[ $dead == 0 ]]
 }
 printf 'pi-ctl-launch: %s in tmux session %s, pane %s\n' "$launch_mode" "$session_name" "$pane_window" >&2
+receipt process-started topic="$role" pane="$pane_window" mode="$launch_mode" session_id="$session_id"
 
 ready=0
 for ((tick = 0; tick < ready_timeout * 10; tick++)); do
@@ -778,12 +844,14 @@ if ! pane_alive; then
     "$role" "$pane_window" "$session_name" >&2
   exit 2
 fi
+receipt session-ready topic="$role" pane="$pane_window" session_id="$session_id" generation="$ready_token"
 
 # Registration is committed ONLY here, after the launch is confirmed: a refused or never-ready
 # launch must not replace the topic's active rows in sessions/index.tsv. On failure the saved
 # session id is NOT changed and the launch reports loudly.
 if (( need_commit )); then
   commit_registration "$pane_window" || exit 2
+  receipt registration-committed topic="$role" session_id="$session_id"
 fi
 session_tmp=$session_file.tmp.$BASHPID
 printf '%s\n' "$session_id" > "$session_tmp"
@@ -791,10 +859,24 @@ chmod 0600 -- "$session_tmp"
 mv -f -- "$session_tmp" "$session_file"
 rm -f -- "$ready_file"
 if [[ -n $prose_path ]]; then
-  if ! tmux load-buffer -b "vbpub-seed-$$" "$prose_path" || ! tmux paste-buffer -p -d -b "vbpub-seed-$$" -t "$pane_window"; then
-    printf 'ERROR: tmux could not paste the seed prose into %s from %s (NOT pasted)\n' "$pane_window" "$prose_path" >&2
+  # Commit BEFORE paste (one order for both launchers, review #2 finding 4). Pasting into pi
+  # needs empty-composer evidence: the session_start token proves extension startup only.
+  pi_wait_composer_empty "$pane_window" "$ready_timeout"; probe_rc=$?
+  if (( probe_rc != 0 )); then
+    if (( probe_rc == 2 )); then
+      printf 'ERROR: pi composer of %s is not empty; seed prose NOT pasted (saved artifact: %s)\n' "$pane_window" "$prose_path" >&2
+      receipt seed-not-pasted reason=composer-has-text artifact="$prose_path"
+    else
+      printf 'ERROR: pi composer of %s did not show an idle empty prompt box; seed prose NOT pasted (saved artifact: %s)\n' "$pane_window" "$prose_path" >&2
+      receipt seed-not-pasted reason=composer-not-idle artifact="$prose_path"
+    fi
+    exit 2
+  fi
+  if ! paste_seed_prose "$pane_window" "$prose_path"; then
+    receipt seed-not-pasted reason=paste-failed artifact="$prose_path"
     exit 2
   fi
   printf 'seed prose pasted UNSENT into %s (Enter NOT sent; saved artifact: %s)\n' "$pane_window" "$prose_path" >&2
+  receipt seed-pasted-unsent topic="$role" pane="$pane_window" artifact="$prose_path"
 fi
 printf 'Started pi controller %s in tmux session %s (session id %s).\n' "$role" "$session_name" "$session_id"

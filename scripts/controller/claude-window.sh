@@ -77,6 +77,8 @@ session_id_opt=
 wait_only=0
 wait_prose_file=''
 wait_timeout=''
+wait_session=''
+wait_receipt=''
 commit_topic=''
 commit_session=''
 commit_state_dir=''
@@ -114,6 +116,8 @@ while (($#)); do
     --_wait-ready) wait_only=1 ;;
     --_prose-file) (($# >= 2)) || { echo 'ERROR: --_prose-file needs a path' >&2; exit 2; }; wait_prose_file=$2; shift ;;
     --_ready-timeout) (($# >= 2)) || { echo 'ERROR: --_ready-timeout needs a value' >&2; exit 2; }; wait_timeout=$2; shift ;;
+    --_session-id) (($# >= 2)) || { echo 'ERROR: --_session-id needs an id' >&2; exit 2; }; wait_session=$2; shift ;;
+    --_receipt-file) (($# >= 2)) || { echo 'ERROR: --_receipt-file needs a path' >&2; exit 2; }; wait_receipt=$2; shift ;;
     --_commit-topic) (($# >= 2)) || { echo 'ERROR: --_commit-topic needs a topic' >&2; exit 2; }; commit_topic=$2; shift ;;
     --_commit-session) (($# >= 2)) || { echo 'ERROR: --_commit-session needs a session id' >&2; exit 2; }; commit_session=$2; shift ;;
     --_commit-state-dir) (($# >= 2)) || { echo 'ERROR: --_commit-state-dir needs a directory' >&2; exit 2; }; commit_state_dir=$2; shift ;;
@@ -125,7 +129,57 @@ while (($#)); do
   shift
 done
 
-paste_unsent() { # $1 pane, $2 prose file
+# --- Receipts (review #2 finding 4) -----------------------------------------------------------
+# Ordered launch receipts printed identically by claude-window.sh, pi-ctl-launch.sh and the
+# detached waiters (`receipt: <name> key=value...` on stderr):
+#   process-started        the harness process was spawned (tmux create/respawn or direct exec)
+#   session-ready          the idle, EMPTY prompt box was observed; carries session=<expected id>
+#                          (the launch generation: a ready receipt naming another id does not
+#                          satisfy this launch)
+#   registration-committed the topic's row is registered in sessions/index.tsv (only when committed)
+#   seed-pasted-unsent     the saved seed-prose.md was pasted UNSENT (Enter NOT sent)
+#   seed-not-pasted reason=<why> artifact=<saved path>   the saved seed was kept, NOT pasted (exit 2)
+# One rule for both launchers: commit registration AFTER readiness is confirmed, BEFORE paste; a
+# paste refusal keeps the saved artifact and the registration and exits 2.
+receipt() { # $1 = receipt name; remaining = key=value fields
+  local name=$1 field
+  shift
+  printf 'receipt: %s' "$name" >&2
+  for field in "$@"; do printf ' %s' "$field" >&2; done
+  printf '\n' >&2
+}
+# Detached-waiter receipt file: the waiter owns session-ready, registration-committed and seed-*
+# receipts and writes them plus `final status=ok|failed rc=<n> reason=<slug>` ATOMICALLY at the
+# end (temp + rename), so a reader never sees a partial receipt file.
+receipt_lines=()
+final_status=ok final_rc=0 final_reason=''
+receipt_record() { # print + keep for the receipt file
+  local name=$1 field line
+  shift
+  line="receipt: $name"
+  for field in "$@"; do line+=" $field"; done
+  receipt_lines+=("$line")
+  printf '%s\n' "$line" >&2
+}
+write_wait_receipt_file() { # $1 = path; atomic temp + rename, mode 0600
+  local path=$1 tmp line
+  [[ -n $path ]] || return 0
+  tmp=$path.tmp.$$
+  {
+    for line in "${receipt_lines[@]}"; do printf '%s\n' "$line"; done
+    printf 'final status=%s rc=%s reason=%s\n' "$final_status" "$final_rc" "${final_reason:-none}"
+  } > "$tmp" || { rm -f -- "$tmp"; return 1; }
+  chmod 0600 -- "$tmp"
+  mv -f -- "$tmp" "$path" || { rm -f -- "$tmp"; return 1; }
+}
+finish_wait() { # $1 exit code, $2 reason slug: record final status, write the receipt file, exit
+  final_status=ok final_rc=0 final_reason=''
+  if (( $1 != 0 )); then final_status=failed final_rc=$1 final_reason=$2; fi
+  write_wait_receipt_file "$wait_receipt" || printf 'ERROR: could not write the receipt file %s\n' "$wait_receipt" >&2
+  exit "$1"
+}
+
+paste_seed_unsent() { # $1 pane, $2 prose file: 0 only after BOTH tmux calls succeeded
   local pane=$1 file=$2 buffer=vbpub-seed-$$
   command -v tmux >/dev/null 2>&1 || { echo 'ERROR: tmux is not available on PATH' >&2; return 2; }
   [[ -f $file && -r $file ]] || { printf 'ERROR: seed prose file is unreadable: %s\n' "$file" >&2; return 2; }
@@ -136,8 +190,11 @@ paste_unsent() { # $1 pane, $2 prose file
   return 0
 }
 
-claude_ready_and_paste() { # $1 pane, $2 account, $3 timeout, $4 prose file (optional)
-  local pane=$1 acct=$2 ready_timeout=$3 prose_file=${4:-} ready=0 dead=0 frame state tick
+# Wait for the harness's idle, EMPTY prompt box (evidence required BEFORE the commit and BEFORE
+# any paste). Exit 2 = bad timeout; exit 3 = never ready (pane left open/readable): dead, not
+# logged in, busy, non-empty input row, or no box.
+claude_wait_ready() { # $1 pane, $2 account, $3 timeout
+  local pane=$1 acct=$2 ready_timeout=$3 ready=0 dead=0 frame state tick
   [[ $ready_timeout =~ ^[0-9]+$ ]] || { printf 'ERROR: CTL_CLAUDE_WINDOW_READY_SECONDS is not a number: %s\n' "$ready_timeout" >&2; exit 2; }
   for ((tick = 0; tick < ready_timeout; tick++)); do
     state=$(tmux display-message -p -t "$pane" '#{pane_dead}' 2>/dev/null) || { dead=1; break; }
@@ -176,9 +233,6 @@ claude_ready_and_paste() { # $1 pane, $2 account, $3 timeout, $4 prose file (opt
     printf 'ERROR: the claude pane %s did not show its prompt box within %s s; the pane is left open and readable (capture it before closing: tmux capture-pane -p -t %s)\n' "$pane" "$ready_timeout" "$pane" >&2
     exit 3
   fi
-  if [[ -n $prose_file ]]; then
-    paste_unsent "$pane" "$prose_file" || exit 2
-  fi
 }
 
 # Register a prepared session ONLY after the launch is confirmed (the commit half of ctl-start.py:
@@ -196,17 +250,35 @@ commit_registration() { # $1 topic, $2 session id, $3 state root, $4 repo root
   return 0
 }
 
+# Seed delivery AFTER commit (one order for both launchers): paste UNSENT; on ANY refusal keep
+# the saved artifact, print seed-not-pasted + a seed-not-pasted receipt naming reason and artifact,
+# and exit 2 (the registration already committed stands).
+deliver_seed_or_exit() { # $1 pane, $2 prose file, $3 expected session id
+  local pane=$1 file=$2 session=$3
+  if ! paste_seed_unsent "$pane" "$file"; then
+    receipt_record seed-not-pasted reason=paste-failed artifact="$file"
+    finish_wait 2 paste-failed
+  fi
+  receipt_record seed-pasted-unsent topic="${topic_use:-}" pane="$pane" session_id="$session" artifact="$file"
+}
+
 # Internal detached waiter for the CURRENT pane path: tmux respawn-pane kills the launching
-# script, so this process (started with setsid) waits for readiness and pastes the seed prose, then
-# commits the registration (the launcher that started it is already gone).
+# script, so this process (started with setsid) waits for readiness, COMMITS the registration,
+# then pastes the seed prose (the launcher that started it is already gone and printed only the
+# pane id + the receipt file path). It owns the remaining receipts and the receipt file.
 if (( wait_only )); then
   [[ -n $target_pane ]] || { echo 'ERROR: internal waiter needs --pane' >&2; exit 2; }
   ready_timeout=${wait_timeout:-${CTL_CLAUDE_WINDOW_READY_SECONDS:?CTL_CLAUDE_WINDOW_READY_SECONDS is not set (see .env.controller)}}
-  claude_ready_and_paste "$target_pane" "$account" "$ready_timeout" "$wait_prose_file"
+  claude_wait_ready "$target_pane" "$account" "$ready_timeout"
+  receipt_record session-ready topic="${commit_topic:-}" pane="$target_pane" session_id="${wait_session:-$commit_session}" generation="${wait_session:-$commit_session}"
   if [[ -n $commit_topic && -n $commit_session && -n $commit_state_dir ]]; then
-    commit_registration "$commit_topic" "$commit_session" "$commit_state_dir" "$commit_repo" || exit 2
+    commit_registration "$commit_topic" "$commit_session" "$commit_state_dir" "$commit_repo" || finish_wait 2 commit-failed
+    receipt_record registration-committed topic="$commit_topic" session_id="$commit_session"
   fi
-  exit 0
+  if [[ -n $wait_prose_file ]]; then
+    deliver_seed_or_exit "$target_pane" "$wait_prose_file" "${wait_session:-$commit_session}"
+  fi
+  finish_wait 0 ok
 fi
 
 [[ -d $cwd ]] || { printf 'ERROR: --cwd is not a directory: %s\n' "$cwd" >&2; exit 2; }
@@ -387,6 +459,7 @@ if [[ -n $topic_use ]]; then
   pane_env+=("CTX_TOPIC=$topic_use")
 fi
 env_unset='-u CLAUDE_CODE_SESSION_ID -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SSE_PORT'
+expected_session=${session_id_use:-${resume_id:-}}
 
 if (( ignore_tmux )); then
   printf 'WARN: --ignore-tmux: running the harness directly in this shell; unavailable without a tmux pane: prose seeding into the composer, remain-on-exit/pane survival, pane read/steer/restart/compact --self\n' >&2
@@ -402,6 +475,7 @@ if (( ignore_tmux )); then
   for assignment in "${pane_env[@]}"; do export "${assignment?}"; done
   # shellcheck disable=SC2086 # the unset words are literal env flags
   unset CLAUDE_CODE_SESSION_ID CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SSE_PORT 2>/dev/null || true
+  receipt process-started topic="${topic_use:--}" pane=- mode=direct session_id="${expected_session:--}"
   exec "${launch[@]}"
 fi
 
@@ -423,10 +497,12 @@ if [[ $target_mode == new-window ]]; then
     echo "ERROR: tmux could not set remain-on-exit on $pane; the pane would die with its harness" >&2
     exit 2; }
 elif [[ $target_mode == current ]]; then
-  # respawn-pane kills this launcher (it runs in the replaced pane): detach the readiness/paste/
-  # commit waiter before respawning. It writes its status to the log named below.
+  # respawn-pane kills this launcher (it runs in the replaced pane): detach the readiness/commit/
+  # paste waiter before respawning. The waiter writes its receipts + final status atomically to
+  # the receipt file named on the launcher's stderr line (review #2 finding 4).
   log_file=${TMPDIR:-/tmp}/vbpub-claude-wait-${pane#%}-$$.log
-  waiter_cmd=(env bash "${BASH_SOURCE[0]}" --_wait-ready --pane "$pane" --account "$account" --_ready-timeout "$ready_timeout_opt")
+  receipt_file=${TMPDIR:-/tmp}/vbpub-claude-wait-${pane#%}-$$.receipt
+  waiter_cmd=(env bash "${BASH_SOURCE[0]}" --_wait-ready --pane "$pane" --account "$account" --_ready-timeout "$ready_timeout_opt" --_receipt-file "$receipt_file" --_session-id "$expected_session")
   if [[ -n $prose_path_out ]]; then
     waiter_cmd+=(--_prose-file "$prose_path_out")
   fi
@@ -440,8 +516,9 @@ elif [[ $target_mode == current ]]; then
   fi
   tmux respawn-pane -k -t "$pane" -c "$cwd" "$full_command" || {
     printf 'ERROR: tmux could not respawn pane %s\n' "$pane" >&2; exit 2; }
-  printf 'launched: account=%s mode=%s topic=%s pane=%s readiness-waiter-log=%s\n' \
-    "$account" "$mode_label" "${topic_use:--}" "$pane" "$log_file" >&2
+  receipt process-started topic="${topic_use:--}" pane="$pane" mode=respawned-current-pane session_id="${expected_session:--}" receipt_file="$receipt_file"
+  printf 'launched: account=%s mode=%s topic=%s pane=%s readiness-waiter-log=%s receipt-file=%s session-id=%s\n' \
+    "$account" "$mode_label" "${topic_use:--}" "$pane" "$log_file" "$receipt_file" "${expected_session:--}" >&2
   if [[ -n $prose_path_out ]]; then
     printf 'seed prose will be pasted UNSENT into %s by the waiter (Enter NOT sent); saved artifact: %s\n' "$pane" "$prose_path_out" >&2
   fi
@@ -451,7 +528,10 @@ else
   tmux respawn-pane -k -t "$pane" -c "$cwd" "$full_command" || {
     printf 'ERROR: tmux could not respawn pane %s\n' "$pane" >&2; exit 2; }
 fi
-claude_ready_and_paste "$pane" "$account" "$ready_timeout_opt" "$prose_path_out"
+# Order (one rule for both launchers, review #2 finding 4): wait for the idle EMPTY prompt box ->
+# receipt session-ready (bound to this session id) -> commit registration -> paste seed UNSENT.
+claude_wait_ready "$pane" "$account" "$ready_timeout_opt"
+receipt session-ready topic="${topic_use:--}" pane="$pane" session_id="${expected_session:--}" generation="$expected_session"
 if (( need_commit )); then
   commit_registration "$topic_use" "$session_id_use" "$state_root_out" "$prep_repo" || {
     if [[ $target_mode == new-window ]]; then
@@ -460,6 +540,14 @@ if (( need_commit )); then
     fi
     exit 2
   }
+  receipt registration-committed topic="$topic_use" session_id="$session_id_use"
+fi
+if [[ -n $prose_path_out ]]; then
+  if ! paste_seed_unsent "$pane" "$prose_path_out"; then
+    receipt seed-not-pasted reason=paste-failed artifact="$prose_path_out"
+    exit 2
+  fi
+  receipt seed-pasted-unsent topic="${topic_use:--}" pane="$pane" session_id="${expected_session:--}" artifact="$prose_path_out"
 fi
 printf 'launched: account=%s mode=%s topic=%s pane=%s window=%s\n' \
   "$account" "$mode_label" "${topic_use:--}" "$pane" "${name:-}" >&2
