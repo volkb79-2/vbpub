@@ -1500,6 +1500,7 @@ test("agent_end does NOT compact at fill alone without a prepared receipt (findi
 	assert.match(f.calls[0].message.content, /sid-no-receipt/);
 	assert.doesNotMatch(f.calls[0].message.content, /Compaction completed/);
 	// A second agent_end below backoff (no attempt was made, no backoff) stays silent: one notice only.
+	f.events.get("session_shutdown")({});
 });
 
 test("a prepared receipt bound to ANOTHER session is refused, not consumed", (t) => {
@@ -1515,6 +1516,7 @@ test("a prepared receipt bound to ANOTHER session is refused, not consumed", (t)
 	f.events.get("agent_end")({}, ctx);
 	assert.equal(compactCalls, 0, "a receipt bound to another session must not authorise compaction");
 	assert.ok(fs.existsSync(path.join(dir, "compact-prepared", "sid-mine.json")), "a refused receipt is not consumed");
+	f.events.get("session_shutdown")({});
 });
 
 test("an ineffective reset is reported as failure and never as 'Compaction completed' (finding 6)", async (t) => {
@@ -1557,6 +1559,8 @@ test("an ineffective reset is reported as failure and never as 'Compaction compl
 	assert.equal(f2.calls.length, 1);
 	assert.match(f2.calls[0].message.content, /Compaction INEFFECTIVE/);
 	assert.doesNotMatch(f2.calls[0].message.content, /Compaction completed/);
+	f.events.get("session_shutdown")({});
+	f2.events.get("session_shutdown")({});
 });
 
 test("an authorized emergency reset (PI_CTL_EMERGENCY_COMPACT=1) has its own explicit outcome (finding 6)", async (t) => {
@@ -1582,6 +1586,7 @@ test("an authorized emergency reset (PI_CTL_EMERGENCY_COMPACT=1) has its own exp
 	const log = fs.readFileSync(path.join(f.root, "events", "receiver.jsonl"), "utf8");
 	assert.match(log, /"event":"compaction_complete".*"outcome":"emergency"/);
 	assert.match(log, /"event":"compaction_start".*"outcome":"emergency"/);
+	f.events.get("session_shutdown")({});
 });
 
 test("forced-compaction guard: below force no block, grace passes, then only the handover path", (t) => {
