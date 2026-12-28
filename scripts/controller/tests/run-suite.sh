@@ -104,6 +104,7 @@ files=(
   "$SCRIPT_DIR/test-pi-prime-parity.sh"
   "$SCRIPT_DIR/test-ctl.sh"
   "$SCRIPT_DIR/test-ctl-pane.sh"
+  "$SCRIPT_DIR/test-pane-exit-shell.sh"
   "$SCRIPT_DIR/test-ctl-session-dir.sh"
   "$SCRIPT_DIR/test-ctl-prime.sh"
   "$SCRIPT_DIR/test-ctl-session.sh"
@@ -232,6 +233,8 @@ bash "$SCRIPT_DIR/test-ctl-session-dir.sh" || exit $?
 # lines came from running it by hand), and CTL-127's pane-forwarding witness lives there. A
 # witness the lane never runs is a witness that can regress silently.
 bash "$SCRIPT_DIR/test-claude-window.sh" || exit $?
+# CTL-239: the REAL-tmux witness of the pane-died exit hook (private scratch socket only).
+bash "$SCRIPT_DIR/test-pane-exit-shell.sh" || exit $?
 # CTL-236: codex-window.sh is the codex CONTROLLER launcher; `ctl -H codex start` reaches it.
 bash "$SCRIPT_DIR/test-codex-window.sh" || exit $?
 # AGC-76: the SAME class, one file over. `test-codex-steer.sh` measured four real pane frames
