@@ -42,7 +42,11 @@ cp -- "$CONTROLLER_DIR/../../agctl/src/agctl/templates/controller-state.md" \
 : > "$ROOT/repo/agctl/src/agctl/__init__.py"
 cp -- "$CONTROLLER_DIR/../../agctl/src/agctl/__init__.py" "$ROOT/repo/agctl/src/agctl/__init__.py"
 cp -- "$CONTROLLER_DIR/../../agctl/src/agctl/controller/__init__.py" \
-  "$CONTROLLER_DIR/../../agctl/src/agctl/controller/persistence.py" "$ROOT/repo/agctl/src/agctl/controller/"
+  "$CONTROLLER_DIR/../../agctl/src/agctl/controller/persistence.py" \
+  "$CONTROLLER_DIR/../../agctl/src/agctl/controller/transcripts.py" "$ROOT/repo/agctl/src/agctl/controller/"
+# ctl-resume-prose.py's transcripts module imports agctl.config/agctl.accounts (stdlib only).
+cp -- "$CONTROLLER_DIR/../../agctl/src/agctl/config.py" "$CONTROLLER_DIR/../../agctl/src/agctl/accounts.py" \
+  "$CONTROLLER_DIR/../../agctl/src/agctl/accounts.defaults.toml" "$ROOT/repo/agctl/src/agctl/"
 # A fixture account registry: the real home is never touched.
 cat > "$ROOT/repo/scripts/controller/model-defaults.json" <<JSON
 {"accounts": {"codex:github2": {"home": "$ROOT/home/.codex-github2", "provider": "openai-codex"}}}
