@@ -121,11 +121,103 @@ The import preview parses the host file WITHOUT evaluating it: an assignment is 
 and a value carrying `$(...)`, backticks or shell variable expansion is flagged for human
 resolution (executable/unsupported expressions are never run); non-assignment lines are
 problems, not assignments; repeated assignments are all listed (last wins at load).
-**Shadow mode**: launchers still read `.env.controller` and `.env.controller.local` through
-`lib.sh`; rollback of this step is simply ignoring the TOML reader and preview. Conversion
-of consumers (`estate.py`, `ctl-compact.py` caps, `ctl-resume-prose.py`, `resume-read.sh`,
-hooks) and the host flip are steps 2–3 of the migration review
+**Shadow mode (current default)**: launchers still read `.env.controller` and
+`.env.controller.local` through `lib.sh` unless the caller sets
+`AGCTL_CONTROLLER_CONFIG_SOURCE=toml`; the default has NOT been flipped. Conversion of
+consumers and the host flip are steps 2–3 of the migration review
 (`agctl/docs/reviews/REVIEW-2026-12-28b-holistic-architecture.md`).
+
+### Consumer projections (Step 3)
+
+The ONE evaluator is `agctl.controller_config.snapshot` (wheel `controller.defaults.toml`
+< one host `controller.toml` < caller env < selected CLI overrides). Three projection shapes
+serve the three consumer runtimes; each is read by its own documented route and none
+re-reads the legacy shell layer or `context-policy.json`:
+
+| consumer | projection | entry |
+|---|---|---|
+| Bash (`lib.sh`, `ctl-doctor.sh`, `ctl-keepalive.sh`, `ctl-decisions.py`) | NUL-delimited `KEY=value` records (+ `@layer=KEY:<layer>` provenance) | `controller_config_load_projection` in `lib.sh` (`AGCTL_CONTROLLER_CONFIG_SOURCE=toml`; rollback `AGCTL_CONTROLLER_CONFIG_LEGACY=1`) |
+| Python (`ctl-compact.py`, `ctl-resume-prose.py`, `hooks/ctx-hooks.py`, `agctl estate`) | `Snapshot` in-process (`agctl.controller_config.snapshot`) | stdlib-only import from THIS checkout's `agctl/src` (or an installed wheel) |
+| Node (`pi-ctl/core.mjs`, `pi-ctx-extension.js`, `pi-ctx-note-extension.js`) | schema-versioned JSON document `agctl-controller-config/1` | `scripts/controller/controller-config-projection.mjs` |
+
+**`agctl.controller_config_main` (stdlib-only)** is the producer the Node reader and the
+deployed-tree builder spawn: `python3 -I -c BOOTSTRAP <agctl/src>` where `BOOTSTRAP` inserts
+`sys.argv[1]` on `sys.path` and calls `main(sys.argv[2:], sys.stdout)`. It needs
+`tomllib` only (Python 3.11+), refuses an unexpected argument, a schema/version mismatch or
+a credential-shaped env name with exit status 2 on stderr (`controller-config-projection: ...`)
+and nothing on stdout; `main` returns 0 on success (one JSON line). The same one-liner lives
+in `controller-config-projection.mjs` (`BOOTSTRAP`) and in `build-deploy-tree.sh`
+(`generate_controller_config`).
+
+**`controller-config-projection.mjs` resolution order** (cached once per process; the module
+resolves its `agctl/src` candidate from its own REAL path, so a symlinked install such as
+`~/.pi/agent/extensions` resolves to the repo file):
+
+1. `AGCTL_CONTROLLER_CONFIG_JSON` — path to a pinned projection document (tests, pinned hosts);
+   the file's JSON and schema are asserted.
+2. `AGCTL_SRC` (if set and `agctl/controller_config_main.py` exists there), else
+   `<module dir>/../../agctl/src`; spawned via `python3 -I -c BOOTSTRAP <src>`. The producer's
+   EXIT STATUS is checked BEFORE stdout is parsed; a non-zero status refuses naming the
+   producer's stderr.
+3. `controller-config.json` beside the module — the DEPLOYED tree's build-time projection.
+4. Otherwise refuse naming every tried path and the deployed file path (never a silent default).
+
+Every source is asserted to be `schema == "agctl-controller-config/1"` and `schema_version == 1`
+and to carry a `fields` object; `projectionFieldValue(doc, key)` returns `undefined` for an
+absent or `present: false` field so the consumer's own type check refuses it.
+
+**Deployed `bin/controller-config.json`.** `build-deploy-tree.sh` GENERATES it
+(`GENERATED_FILES`; hashed into `MANIFEST.sha256`, added to `--verify`'s expected set, not in
+`--list`/`--excluded` tracked rows) with a CLEAN environment (`env -i HOME=<scratch>
+XDG_CONFIG_HOME=<scratch/xdg> PATH=/usr/bin:/bin python3 -I -c <bootstrap> "$agctl_src"`), so
+it contains the WHEEL DEFAULTS ONLY and no host value can be baked in. A deployed tree has no
+`agctl/src` to spawn and therefore cannot honour a host `controller.toml` for Node readers:
+this is the documented limit. `AGCTL_CONTROLLER_CONFIG_JSON` overrides a deployed tree's
+projection; a host that needs Node thresholds different from the wheel defaults pins a
+projection file.
+
+**`context-policy.json` readers — converted vs unconverted.** `context-policy.json` stays
+committed until every reader is converted (do not delete it yet):
+
+| reader | status |
+|---|---|
+| Bash `lib.sh` `controller_policy_threshold` / `controller_policy_keepalive_window` | CONVERTED to the snapshot |
+| `ctl-compact.py` caps, `ctl-resume-prose.py`, `hooks/ctx-hooks.py`, `agctl estate` | CONVERTED to `snapshot` |
+| Node `pi-ctl/core.mjs`, `pi-ctx-extension.js`, `pi-ctx-note-extension.js` | CONVERTED to the JSON projection |
+| `h-pi-job.sh` / `pi-impl.sh` `ctx_policy=$SCRIPT_DIR/context-policy.json` presence check (`[[ -r ]]` before the claim) | UNCONVERTED (still checks the file is readable beside the script, although the threshold VALUE comes from the snapshot) |
+| tests-as-oracle: `pi-ctl/test-core.mjs`, `test-pi-ctx.mjs`, `test-pi-ctx-note.mjs`, `test-codex-parity.sh`, `test-pi-impl.sh` policy_dir arms | UNCONVERTED (fixture oracle; the shipped values agree with the wheel defaults) |
+| `build-deploy-tree.sh` `runtime_required_files` + `LAYOUT_REFS` `hooks/ctx-hooks.py parent.parent/context-policy.json` | UNCONVERTED (ctx-hooks.py still resolves the JSON path for its fallback/legacy fixture; keep until converted) |
+
+**Rollback.** Set `AGCTL_CONTROLLER_CONFIG_LEGACY=1` to force the legacy shell layers
+regardless of `AGCTL_CONTROLLER_CONFIG_SOURCE`; Node readers revert by unsetting
+`AGCTL_CONTROLLER_CONFIG_JSON`/`AGCTL_SRC` (or removing a pinned projection file). Never
+edit the committed default.
+
+### Canary live steps (controller, on the host; do NOT flip the default before these pass)
+
+1. `agctl config import-preview` (read-only) and resolve NEEDS HUMAN lines (the `$VAR`
+   expansions and `CTL_MODEL_WINDOW_OPENAI`, `CONTROLLER_REMOTE_GATE_HOSTS`).
+2. Write `~/.config/agctl/controller.toml` (`schema_version = 1`) with `[gate] slots=3,
+   lock=…, lock2=…`, `[gate.remote] slots=8, budget_mb=32768,
+   python="/opt/mdt/venv/bin/python3"` and any other setting keys the host wants.
+3. Move EXTERNAL keys to the caller environment (`CONTROLLER_PROGRAM_DIR` and derived
+   `CONTROLLER_RUNS_DIR`/`CONTROLLER_LOGS_DIR`/`CONTROLLER_OD_STATE`, `CONTROLLER_HOSTS_FILE`,
+   `CONTROLLER_REMOTE_HOSTS_FILE`, `CONTROLLER_REMOTE_API_CHECK`, `CONTROLLER_REMOTE_GATE_HOSTS`,
+   `CONTROLLER_REMOTE_WEIGHTS_FILE`, `CONTROLLER_REMOTE_GATE_WORKTREE`, `CONTROLLER_REPO`,
+   `CONTROLLER_BACKUP_DIR`, `CODEX_HOME_LUNA`, `CODEX_HOME_REVIEW`).
+4. Canary with `AGCTL_CONTROLLER_CONFIG_SOURCE=toml agctl config projection --format nul` /
+   `ctl config` / `ctl-doctor.sh` and diff non-secret effective values vs legacy.
+5. **Node leg** (before and after step 2): run the shared reader from the checkout in the
+   controller's environment and print `origin` plus every `context.controller.*`,
+   `context.worker.*` and `context.texts.*` field with its value and layer:
+   `node --input-type=module -e 'import { pathToFileURL } from "node:url"; const m = await import(pathToFileURL(process.argv[1]).href); const { doc, origin } = m.controllerConfigProjection(); const keys = ["note_every_calls","note_step_tokens","compact_hint_percent","inform_tokens","urge_tokens","force_tokens","force_grace_calls"].map(k => doc.fields["context.controller."+k]); console.log(origin); for (const [k,f] of Object.entries(doc.fields)) if (/^context\.(controller|worker|texts)\./.test(k)) console.log(k, JSON.stringify(f.value), f.layer);' "$PWD/scripts/controller/controller-config-projection.mjs"`.
+   With no host `~/.config/agctl/controller.toml` the origin is `producer <checkout>/agctl/src`
+   and every value is `wheel`; after the host file is written, any key the host names reads
+   `host`. In a deployed tree `origin` is `bin/controller-config.json` (wheel defaults only)
+   unless `AGCTL_CONTROLLER_CONFIG_JSON` pins a projection.
+6. Only then flip the default in `lib.sh` to `toml` (second commit) and have the controller
+   restart/respawn new panes so the new loader applies. Keep `AGCTL_CONTROLLER_CONFIG_LEGACY=1`
+   for rollback.
 
 ## `.env.controller.local` (and the legacy `controller.local.env`)
 
@@ -289,7 +381,7 @@ did not agree with; it now reads the policy through `controller_policy_threshold
 And `CONTROLLER_GATE_SLOTS`/`RUN_GATE_PROFILE` stay OUT of this file, as the list
 above says: both are read through a named accessor in `lib.sh` instead.
 
-## `context-policy.json` (controller and pi policy)
+## `context-policy.json` (controller and pi policy — TEMPORARY; typed readers read `controller.defaults.toml`)
 
 Committed beside `pi-impl.sh`, not under `$CONTROLLER_HOME`. The extension
 reads it at every implementer launch. A missing or unreadable file refuses the
