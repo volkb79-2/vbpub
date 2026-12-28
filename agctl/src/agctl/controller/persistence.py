@@ -457,6 +457,41 @@ def compact_write_base(state_dir: Path, role: str) -> tuple[Path, str]:
     return role_base(state_dir, role)
 
 
+def state_base(state_dir: Path, role: str, *, honour_exports: bool = False) -> tuple[Path, str]:
+    """(directory, source): the directory whose STATE.md `resume-read.sh:read_topic` PRINTS.
+
+    The WRITE side (``honour_exports=False``) is ``role_base`` unchanged. The READER's predicate
+    (``honour_exports=True``) mirrors the shell body the reader carried: the ownership-gated
+    ``CTL_SESSION_DIR``/``RESUME_SESSION_DIR`` exports first (each only when it HOLDS a ``STATE.md``
+    and its directory is one of the role's registered rows), then the FIRST registered row of the
+    role holding a ``STATE.md``, else ``<root>/<role>`` (CTL-219; the HANDOVER slice uses the
+    separate ``handoff_base`` predicate, CTL-205)."""
+    if not honour_exports:
+        return role_base(state_dir, role)
+    if not role:
+        return state_dir, "state-dir"
+    root = state_root(state_dir)
+    for var in ("CTL_SESSION_DIR", "RESUME_SESSION_DIR"):
+        value = (os.environ.get(var) or "").strip()
+        if not value:
+            continue
+        directory = Path(value).expanduser()
+        if (directory / "STATE.md").exists() and _owns(root, directory, role):
+            return directory, var.lower()
+    try:
+        lines = (root / "sessions" / "index.tsv").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        reg_role, sep, directory_name = line.partition("\t")
+        if not sep or reg_role.strip() != role or not directory_name.strip():
+            continue
+        row = _registered_row_dir(root, role, Path(directory_name.strip()))
+        if (row / "STATE.md").exists():
+            return row, "session-index"
+    return root / role, "role-directory"
+
+
 def plan_file_for(state_dir: Path, role: str) -> Path:
     """The plan file a role's read prints: `<root>/<role>/plan.yaml` for EVERY role, `main`
     included (CTL-163 removed the `main`-only branch)."""

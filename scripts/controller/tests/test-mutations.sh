@@ -19,7 +19,7 @@ unset PI_IMPL_SCRIPT PI_PIDNS_WORKER_SCRIPT PI_PIDNS_WRAPPER_SCRIPT CODEX_REVIEW
 # widen every launch these mutants are judged through.
 unset PI_EXTRA_ARGS PI_REVIEW_MAX_SECONDS PI_REVIEW_MAX_STREAM_BYTES PI_REVIEW_POLL_SECONDS PI_REVIEW_KILL_WAIT_SECONDS
 # Test-side script seams (mutated copies are addressed explicitly, never inherited).
-unset CTL_STATE_EDIT_SCRIPT CTL_STATE_ROTATE_SCRIPT CTL_PERSISTENCE_SCRIPT CTL_COMPACT_SCRIPT CTL_RESUME_PROSE_SCRIPT
+unset CTL_STATE_EDIT_SCRIPT CTL_STATE_ROTATE_SCRIPT CTL_PERSISTENCE_SCRIPT CTL_COMPACT_SCRIPT CTL_RESUME_PROSE_SCRIPT CTL_READ_GEOMETRY_SCRIPT
 unset CTL_START_SCRIPT CLAUDE_WINDOW_SCRIPT CTL_SCRIPT CW_SCRIPT CTL_SESSION_DIR_SCRIPT PI_CTL_WAIT_SCRIPT
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd -P)
@@ -952,6 +952,14 @@ for persistence_mutant in write-binding-symlink-allowed binding-schema-drift con
     env PYTHONPATH="$ROOT/mutants-persist-ctl-persistence-$persistence_mutant/agctl/src:$REPO_ROOT/libraries/cli-extended/src" \
       "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$REPO_ROOT/agctl/tests/test_persistence.py"
 done
+# AGC-84 read-side helper (scripts/controller/ctl-read-geometry.py): the persistence export gate
+# (a raised one) and the helper's own conflict refusal, judged by test-ctl-read-geometry.py.
+expect_killed ctl-persistence-state-base-export-unowned \
+  env CTL_READ_GEOMETRY_SCRIPT="$ROOT/mutants-persist-ctl-persistence-state-base-export-unowned/scripts/controller/ctl-read-geometry.py" \
+    python3 -I "$SCRIPT_DIR/test-ctl-read-geometry.py"
+expect_killed ctl-read-geometry-conflict-guessed \
+  env CTL_READ_GEOMETRY_SCRIPT="$ROOT/mutants/scripts/controller/ctl-read-geometry-conflict-guessed.py" \
+    python3 -I "$SCRIPT_DIR/test-ctl-read-geometry.py"
 for pi_ctl_mutant in no-receipt-compaction-allowed prepared-session-bind-ignored emergency-flag-ignored confirmation-without-threshold force-line-ignores-override; do
   expect_assertion_killed_with_address_space_limit "pi-ctl-$pi_ctl_mutant" 2147483648 \
     env NODE_OPTIONS=--max-old-space-size=256 \

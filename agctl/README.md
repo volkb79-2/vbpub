@@ -128,6 +128,7 @@ agctl providers          # the loaded provider registry: service facts and crede
 agctl routes             # the loaded route registry: each route's own model, effort, harnesses
 agctl handle list        # durable placement handles, newest update first (read-only)
 agctl handle start --topic demo --role implementer --prompt 'carry on'  # resolve + place (Pi)
+agctl sessions --accounts  # pi sessions in the default stores AND account-registry auth_home stores (DESIGN §14.6)
 ```
 
 ### The two launch registries (DESIGN §5)

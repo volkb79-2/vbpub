@@ -3345,6 +3345,15 @@ topic_persistence_mutant("ctl-persistence-contiguity-duplicates-ignored.py",
 topic_persistence_mutant("ctl-persistence-resolve-conflict-not-reported.py",
     '    if len(topics) > 1:\n        result["evidence"] = "conflict"',
     '    if False:\n        result["evidence"] = "conflict"')
+# AGC-84 read-side helper (scripts/controller/ctl-read-geometry.py): the export gate that keeps an
+# UNREGISTERED CTL_SESSION_DIR out of the served STATE base, and the conflict refusal that stops a
+# guessed topic. Witnessed by test-ctl-read-geometry.py via CTL_READ_GEOMETRY_SCRIPT.
+topic_python_mutant("scripts/controller/ctl-read-geometry.py", "ctl-read-geometry-conflict-guessed.py",
+    '    if result["evidence"] == "conflict":\n        return None',
+    '    if False:\n        return None')
+topic_persistence_mutant("ctl-persistence-state-base-export-unowned.py",
+    '        if (directory / "STATE.md").exists() and _owns(root, directory, role):\n            return directory, var.lower()',
+    '        if (directory / "STATE.md").exists():\n            return directory, var.lower()')
 topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-prepared-receipt-schema.py",
     '                "schema": "agctl-compact-prepared/1",\n'
     '                "operation_id": operation_id or None,',

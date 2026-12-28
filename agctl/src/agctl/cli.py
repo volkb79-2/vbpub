@@ -823,6 +823,7 @@ def sessions_view(
     stores = session_reader.discover(
         Path(os.path.expanduser(root)) if root else None,
         home=environment.get("HOME"),
+        accounts=bool(getattr(args, "accounts", False)),
     )
     if runtime.json_mode:
         runtime.output.primary(session_reader.payload(stores))
@@ -1522,6 +1523,13 @@ def build_cli(cli_identity: CliIdentity | None = None):
                     group="OUTPUT CONTROL",
                     metavar="N",
                     parser_kwargs={"type": int},
+                ),
+                OptionSpec(
+                    ("--accounts",),
+                    "also list the pi transcript stores the account registry's auth_home directories "
+                    "declare (probed by layout, read-only)",
+                    group="INPUT",
+                    parser_kwargs={"action": "store_true"},
                 ),
             ),
             handler=sessions_view,
