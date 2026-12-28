@@ -3214,6 +3214,13 @@ topic_variant_mutant("scripts/controller/codex-window.sh", "codex-window-live-pa
 topic_variant_mutant("scripts/controller/codex-window.sh", "codex-window-ignore-tmux-prose-ok",
     "if (( ignore_tmux )) && [[ -n $prose_from ]]; then",
     "if false && [[ -n $prose_from ]]; then")
+# CTL-239 (S4): codex-window.sh registers the pane-died exit hook and reads the durable marker.
+topic_variant_mutant("scripts/controller/codex-window.sh", "codex-window-exit-hook-dropped",
+    "  controller_pane_exit_shell_hook \"$pane\" \"$cwd\" \"$exit_shell\" || {\n    tmux kill-pane -t \"$pane\" 2>/dev/null || true\n    exit 2; }",
+    "  true || {\n    tmux kill-pane -t \"$pane\" 2>/dev/null || true\n    exit 2; }")
+topic_variant_mutant("scripts/controller/codex-window.sh", "codex-window-exit-marker-ignored",
+    "    if [[ $(tmux display-message -p -t \"$pane\" '#{@vbpub_harness_exited}' 2>/dev/null) == 1 ]]; then dead=1; break; fi",
+    "    if false; then dead=1; break; fi")
 
 # ctl dispatcher: variant dir (its backends resolve from SELF_DIR).
 topic_variant_mutant("scripts/controller/ctl", "ctl-review-not-canonical",
