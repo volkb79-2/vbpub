@@ -489,6 +489,54 @@ repository root (`--driver` overrides it). Worked examples: `agctl/docs/CONSUMER
 - **Deploy ownership:** the cmru verb / deploy ownership (CTL-158) and the host flip are outside
   this package; `scripts/controller/**` stays owned by rollback until the cutover agreement.
 
+### 14.6 Read side: transcripts, read geometry, sessions (AGC-84 slices R2/R3)
+
+Three shared Python modules/entry points replace per-script transcript lookup and shell-side
+read geometry; the shell readers keep their bodies as fallbacks.
+
+- **Transcript stores (`agctl.controller.transcripts`, `agctl/src/agctl/controller/transcripts.py`).**
+  `Store(kind, root, source)` with kinds `claude-code`, `pi`, `codex`. `default_stores(home, env)`
+  gives `~/.claude/projects`, `~/.pi/agent/sessions` (`PI_CTL_SESSION_DIR` overrides), and
+  `~/.codex/sessions`; `alternate_stores(home, env)` reads the account registry's `accounts.toml`
+  `auth_home` directories (credential-free: only the registry path and each `auth_home` are used;
+  a missing/malformed registry contributes nothing) and **probes each home's layout** — `projects/`
+  is Claude Code; a `sessions/` directory's files decide `rollout-*` or a 4-digit year directory
+  as Codex, flat `*.jsonl` or `--<cwd>--` as Pi — because the registry's `harness` field is the
+  provider registry, not the transcript writer (`codex:github2` declares `harness="pi"` yet holds
+  Codex `rollout-*` files). The declared harness is only the fallback for an empty `sessions/`
+  directory. `all_stores` is defaults followed by alternates deduplicated by resolved root.
+  `find(session_id, stores, harness="")` searches `store_hits`, takes the **newest hit by mtime**
+  within one store, and **refuses ambiguity**: the same id matching transcripts in more than one
+  store raises `Refusal` naming every store unless `harness` (e.g. the session's `binding.json`)
+  selects one; zero matches also refuses naming the searched roots. `session_id_from_name` and
+  `pi_uuid` are the filename-id rules (a pi filename's tail after the last underscore must be a
+  36-char four-dash uuid; namespaced pi ids keep their plain suffix). `ctl-resume-prose.py`
+  delegates resolution to `transcripts.find` (keeping its store seams and `DEFAULTS`).
+- **Read geometry helper (`scripts/controller/ctl-read-geometry.py`; `agctl.controller.persistence`).**
+  `persistence.state_base(state_dir, role, honour_exports=False)` is the STATE-base predicate:
+  write side is `role_base`; `honour_exports=True` ports the reader's `CTL_SESSION_DIR` /
+  `RESUME_SESSION_DIR` arms (honoured only when the directory holds `STATE.md` AND is one of the
+  role's registered `sessions/index.tsv` rows — ownership by registration, never a `topic` marker),
+  then the first registered row holding `STATE.md`, then `<root>/<role>`. `handoff_base(...,
+  honour_exports=True)` is the parallel HANDOFF predicate (`RESUME_HANDOFF_DIR` existence-gated,
+  exports ownership-gated, first row with `HANDOFF.md`). `ctl-read-geometry.py` is the
+  stdlib-only entry point loading `persistence.py` by path: `state-dir <role> <state>`,
+  `handoff <role> <state>`, and `derive-topic <state>` print one path line (exit 0) or exit 2.
+  `derive-topic` follows the no-argument `resume-read.sh` order: carriers (`AGCTL_TOPIC`,
+  `CTX_TOPIC`, `PI_CTL_NAME` with `vbpub-` alias), then `resolve_session` with
+  `CTL_SESSION_ID`/`CLAUDE_CODE_SESSION_ID` (binding → index row → `topic` marker, `main` alias;
+  **`conflict` evidence exits 2 — never guessed**; `absent` → empty), then a cwd inside a topic
+  directory holding a readable regular `STATE.md`. `resume-read.sh` calls it where present and
+  falls back byte-identically to its bash bodies when the helper is absent (a deployed `flat/`
+  copy) or exits nonzero; legacy `role` markers and `CTX_ROLE` are ignored. AGC-87 (ordinary-topic
+  semantics for `main`) remains separate.
+- **Sessions read half (`agctl.sessions`).** `discover(root=None, *, home=None, accounts=False)`
+  keeps the flat + `--<cwd>--` project stores of `~/.pi/agent/sessions` and reuses
+  `transcripts.session_id_from_name` (the old `_session_id_from_name` name stays an alias). With
+  `accounts=True` (and no explicit `root`) it also lists the registry's **pi** transcript stores
+  (alternate stores of other kinds are skipped; the layout probe classifies them), reported with
+  the same flat/project labels. `agctl sessions --accounts` is the CLI option.
+
 ## 15. Prompt templates and compaction execution (review step 5, 2026-12-28)
 
 The shared lifecycle gains two modules from review step 5: `agctl.controller.templates` (prompt

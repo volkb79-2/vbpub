@@ -507,6 +507,47 @@ def test_handoff_base_index_skips_malformed_and_other_roles(tmp_path):
     assert P.handoff_base(root, "role") == (root / "role", "role-directory")
 
 
+def test_state_base_exports_and_rows(tmp_path, monkeypatch):
+    root = make_root(tmp_path)
+    for name in ("CTL_SESSION_DIR", "RESUME_SESSION_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    assert P.state_base(root, "role") == P.role_base(root, "role")
+    assert P.state_base(root, "role", honour_exports=True) == (root / "role", "role-directory")
+    assert P.state_base(state := tmp_path / "bare", "", honour_exports=True) == (state, "state-dir")
+
+    # export carrying STATE.md but NOT registered -> refused; empty export ignored
+    unowned = tmp_path / "unowned"
+    unowned.mkdir()
+    (unowned / "STATE.md").write_text("s\n", encoding="utf-8")
+    monkeypatch.setenv("CTL_SESSION_DIR", str(unowned))
+    assert P.state_base(root, "role", honour_exports=True) == (root / "role", "role-directory")
+    monkeypatch.setenv("CTL_SESSION_DIR", "")
+    monkeypatch.setenv("RESUME_SESSION_DIR", "")
+    assert P.state_base(root, "role", honour_exports=True) == (root / "role", "role-directory")
+
+    # registered export WITH STATE.md is served, CTL_SESSION_DIR first then RESUME_SESSION_DIR;
+    # an owned export WITHOUT STATE.md falls through to the index row
+    registered = seed_row(root, "role", "leaf", {"STATE.md": "s\n"})
+    monkeypatch.setenv("CTL_SESSION_DIR", str(registered))
+    assert P.state_base(root, "role", honour_exports=True) == (registered, "ctl_session_dir")
+    monkeypatch.delenv("CTL_SESSION_DIR")
+    monkeypatch.setenv("RESUME_SESSION_DIR", str(registered))
+    assert P.state_base(root, "role", honour_exports=True) == (registered, "resume_session_dir")
+    monkeypatch.delenv("RESUME_SESSION_DIR")
+    assert P.state_base(root, "role", honour_exports=True) == (registered, "session-index")
+    assert P.state_base(root, "role") == (registered, "session-index")
+
+    # index rows that are malformed, another role, or hold no STATE.md are skipped
+    other = make_root(tmp_path, "other")
+    (other / "sessions").mkdir()
+    (other / "sessions" / "index.tsv").write_text(
+        "malformed\nrole\t\nother\tx\nrole\tmissing\n", encoding="utf-8")
+    assert P.state_base(other, "role", honour_exports=True) == (other / "role", "role-directory")
+    (other / "sessions" / "index.tsv").unlink()
+    (other / "sessions" / "index.tsv").mkdir()  # directory: read_text raises OSError
+    assert P.state_base(other, "role", honour_exports=True) == (other / "role", "role-directory")
+
+
 def test_registered_rows(tmp_path):
     root = make_root(tmp_path)
     assert P.registered_rows(root, "role") == []

@@ -124,7 +124,7 @@ for file in "${files[@]}"; do bash -n "$file" || exit $?; done
 # (docstring prose) -- `|| exit $?`, so run-suite.sh exited at the LINT gate with ZERO tests run.
 # A `.py` belongs in THIS loop (ast.parse), never in the bash -n array. This is the CTL-192 class
 # ("a red suite is not a suite verdict"): the failure was mechanical in the LINT, not any test.
-for file in "$SCRIPT_DIR/../ctl-resume-prose.py" "$SCRIPT_DIR/../dev_profile.py" "$SCRIPT_DIR/../pi-pidns-bash" "$SCRIPT_DIR/../pi-rpc-driver.py" "$SCRIPT_DIR/../pi-auth-reseed.py" "$SCRIPT_DIR/test_dev.py" "$SCRIPT_DIR/../ctl-compact.py" "$SCRIPT_DIR/../ctl-decisions.py" "$SCRIPT_DIR/../ctl-state-prune.py" "$SCRIPT_DIR/../ctl-persistence.py" "$SCRIPT_DIR/../ctl-session.py" "$SCRIPT_DIR/../ctl-prime.py" "$SCRIPT_DIR/../ctl-handoff.py" "$SCRIPT_DIR/../ctl-state-edit.py" "$SCRIPT_DIR/../ctl-state-rotate.py" "$SCRIPT_DIR/../ctl-hop-off.py" "$SCRIPT_DIR/mutate-sources.py"; do
+for file in "$SCRIPT_DIR/../ctl-resume-prose.py" "$SCRIPT_DIR/../ctl-read-geometry.py" "$SCRIPT_DIR/../dev_profile.py" "$SCRIPT_DIR/../pi-pidns-bash" "$SCRIPT_DIR/../pi-rpc-driver.py" "$SCRIPT_DIR/../pi-auth-reseed.py" "$SCRIPT_DIR/test_dev.py" "$SCRIPT_DIR/../ctl-compact.py" "$SCRIPT_DIR/../ctl-decisions.py" "$SCRIPT_DIR/../ctl-state-prune.py" "$SCRIPT_DIR/../ctl-persistence.py" "$SCRIPT_DIR/../ctl-session.py" "$SCRIPT_DIR/../ctl-prime.py" "$SCRIPT_DIR/../ctl-handoff.py" "$SCRIPT_DIR/../ctl-state-edit.py" "$SCRIPT_DIR/../ctl-state-rotate.py" "$SCRIPT_DIR/../ctl-hop-off.py" "$SCRIPT_DIR/mutate-sources.py"; do
   python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$file" || exit $?
 done
 for file in "$SCRIPT_DIR/../pi-ctl/core.mjs" "$SCRIPT_DIR/../pi-ctl/extension.mjs" "$SCRIPT_DIR/../pi-ctl/bridge.mjs" "$SCRIPT_DIR/../pi-ctl/test-core.mjs" "$SCRIPT_DIR/../pi-ctl/test-controller-config-diff.mjs" "$SCRIPT_DIR/../controller-config-projection.mjs" "$SCRIPT_DIR/../pi-ctx-extension.js" "$SCRIPT_DIR/../pi-ctx-note-extension.js" "$SCRIPT_DIR/test-pi-ctx.mjs" "$SCRIPT_DIR/test-pi-ctx-note.mjs"; do
@@ -218,6 +218,9 @@ bash "$SCRIPT_DIR/test-ctl-keepalive.sh" || exit $?
 # Both were found by the 2026-12-24 migration agents, not by a lane. Registered here for CTL-192's
 # reason: a test the lane never runs is a test that can regress silently.
 python3 -I "$SCRIPT_DIR/test-ctl-resume-prose.py" || exit $?
+# AGC-84 read-side helper: the state-dir/handoff/derive-topic geometry resume-read.sh calls, with
+# the bash bodies kept as fallback when the helper is absent (the flat/ copy).
+python3 -I "$SCRIPT_DIR/test-ctl-read-geometry.py" || exit $?
 bash "$SCRIPT_DIR/test-pi-prime-parity.sh" || exit $?
 # AGC-19's pane contract and AGC-30's session-directory containment. BOTH were
 # written and never registered here until 2026-12-15: `test-ctl-pane.sh` shipped in

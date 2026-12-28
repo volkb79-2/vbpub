@@ -71,6 +71,11 @@ set -u
 # character at the cut can be split.
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# AGC-84: the read geometry (state base, handoff base, no-arg topic derivation) has ONE Python
+# implementation in agctl/src/agctl/controller/persistence.py exposed through this helper. The
+# bash bodies below stay byte-identical FALLBACKS for a tree where the helper is absent (the
+# deployed flat/ copy) or cannot run.
+GEOMETRY_PY=$SCRIPT_DIR/ctl-read-geometry.py
 # shellcheck source=lib.sh
 . "$SCRIPT_DIR/lib.sh"
 # Configuration only (not controller_init): this read is offline and must create no
@@ -198,7 +203,11 @@ _owns() {
 }
 
 handoff_base() {
-  local role=$1 state=$2 dir sdir
+  local role=$1 state=$2 dir sdir helper_dir
+  if [[ -f $GEOMETRY_PY ]]; then
+    helper_dir=$(python3 -I "$GEOMETRY_PY" handoff "$role" "$state" 2>/dev/null) || helper_dir=
+    if [[ -n $helper_dir ]]; then printf '%s\n' "$helper_dir"; return; fi
+  fi
   # EXPLICIT AND IT WINS -- but existence-gated (CTL-221): a RESUME_HANDOFF_DIR naming a dir with
   # NO HANDOFF.md is SERVED BLINDLY here (MISSING header) while claude (ctx-hooks.py:791), pi
   # (core.mjs:2073) and the writer (ctl-compact.handoff_base) all SKIP it and fall through to the
@@ -872,7 +881,14 @@ read_topic() {
   # the central topic directory is frozen durable history and is only read when
   # the session has no such file (e.g. before the first migration).
   local base=$state/$topic
-  local sdir
+  local sdir helper_base
+  helper_base=
+  if [[ -f $GEOMETRY_PY ]]; then
+    helper_base=$(python3 -I "$GEOMETRY_PY" state-dir "$topic" "$state" 2>/dev/null) || helper_base=
+  fi
+  if [[ -n $helper_base && -e $helper_base/STATE.md ]]; then
+    base=$helper_base
+  else
   # STATE/DECISIONS take the SAME ownership-gated predicate the HANDOVER slice already uses
   # (CTL-219). `session_dir` honoured CTL_SESSION_DIR UNCONDITIONALLY, and the pi launcher exports a
   # fresh, UNREGISTERED dir on every pane (`pi-ctl-launch.sh:342`), so a pi pane that exported an
@@ -898,6 +914,7 @@ read_topic() {
     fi
   fi
   if [[ -n $sdir && -e $sdir/STATE.md ]]; then base=$sdir; fi
+  fi
   # The decision cap belongs in the budget ONLY when the slice is printed. Counting it
   # unconditionally scaled every other slice down by its share (STATE 15000 -> 13032 on a
   # tree with no DECISIONS.md), which is a silent cut nobody asked for: a successor read
@@ -1080,7 +1097,13 @@ cwd_topic_name() {
 # recorded marker, then a cwd inside a topic directory. Carriers win over the record so a
 # launcher-stated fact beats a stale record (`ctx-hooks.py:resolve_plan_role`'s rule).
 derived_role_name() {
-  local state=$1 name
+  local state=$1 name helper_rc=1
+  if [[ -f $GEOMETRY_PY ]]; then
+    name=$(python3 -I "$GEOMETRY_PY" derive-topic "$state" 2>/dev/null); helper_rc=$?
+    # exit 0: the helper answered (empty = nothing derives); exit 2: evidence CONFLICT, a
+    # refusal never guessed. Any other status falls through to the bash body below.
+    if [[ $helper_rc -eq 0 || $helper_rc -eq 2 ]]; then printf '%s\n' "$name"; return 0; fi
+  fi
   name=$(ctl_role_name)
   if [[ -n $name ]]; then printf '%s\n' "$name"; return 0; fi
   name=$(session_recorded_topic "$state")

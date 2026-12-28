@@ -335,3 +335,90 @@ def test_a_child_directory_that_is_not_a_project_store_is_ignored(tmp_path: path
     stores = ag_sessions.discover(tmp_path)
     assert [store.kind for store in stores] == [ag_sessions.FLAT_STORE]
 
+
+
+def _registry(home: pathlib.Path, body: str) -> None:
+    path = home / ".config" / "agctl" / "accounts.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("schema_version = 1\n" + body, encoding="utf-8")
+
+
+def _account(label: str, harness: str, provider: str, home: pathlib.Path | None) -> str:
+    lines = [
+        "[[account]]",
+        f'label = "{label}"',
+        f'id = "{label.split(":")[1]}"',
+        f'harness = "{harness}"',
+        f'provider = "{provider}"',
+    ]
+    if home is not None:
+        lines.append(f'auth_home = "{home}"')
+    else:
+        lines.append(f'key_var = "SOME_KEY_{label.upper().replace(":", "_").replace("-", "_")}"')
+    return "\n".join(lines) + "\n"
+
+
+def test_discover_accounts_lists_registry_pi_homes_only_when_asked(tmp_path: pathlib.Path) -> None:
+    default = tmp_path / ".pi" / "agent" / "sessions"
+    default.mkdir(parents=True)
+    _session_file(default, f"2026-12-09T20-52-51-818Z_{UUID}.jsonl")
+    pi_home = tmp_path / "pi-home"
+    alt = pi_home / "sessions"
+    alt.mkdir(parents=True)
+    _session_file(alt, f"2026-12-10T20-52-51-818Z_{UUID}.jsonl")
+    project = alt / "--workspaces-vbpub--"
+    project.mkdir()
+    _session_file(project, f"2026-12-11T20-52-51-818Z_{UUID}.jsonl")
+    codex_home = tmp_path / "codex-home"
+    codex_sessions = codex_home / "sessions" / "2026" / "12"
+    codex_sessions.mkdir(parents=True)
+    _session_file(codex_sessions, f"rollout-2026-12-28-{UUID}.jsonl")
+    _registry(
+        tmp_path,
+        _account("pi:openai-codex-github2", "pi", "openai-codex", pi_home)
+        + _account("codex:github2", "pi", "openai-codex", codex_home)
+        + _account("opendesign:github2", "pi", "opendesign", None),
+    )
+
+    plain = ag_sessions.discover(None, home=str(tmp_path))
+    assert [store.path for store in plain] == [default]
+    listed = ag_sessions.discover(None, home=str(tmp_path), accounts=True)
+    assert [store.path for store in listed] == [default, alt, project]
+    assert listed[1].kind == ag_sessions.FLAT_STORE
+    assert listed[2].kind == ag_sessions.PROJECT_STORE
+    # an explicit --root never consults the registry (the caller pointed at one store)
+    explicit = ag_sessions.discover(tmp_path / "elsewhere", home=str(tmp_path), accounts=True)
+    assert [store.path for store in explicit] == [tmp_path / "elsewhere"]
+    # with no `home` threaded, the process HOME decides where the registry lives
+    assert [store.path for store in ag_sessions.discover(None, accounts=False)] == [
+        pathlib.Path.home() / ".pi/agent/sessions"
+    ]
+
+
+def test_discover_accounts_uses_process_home_when_home_is_not_threaded(
+    tmp_path: pathlib.Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    pi_home = tmp_path / "pi-home"
+    alt = pi_home / "sessions"
+    alt.mkdir(parents=True)
+    _session_file(alt, f"2026-12-10T20-52-51-818Z_{UUID}.jsonl")
+    _registry(tmp_path, _account("pi:other", "pi", "openai-codex", pi_home))
+    listed = ag_sessions.discover(None, accounts=True)
+    assert [store.path for store in listed] == [tmp_path / ".pi/agent/sessions", alt]
+
+
+def test_the_sessions_verb_accepts_accounts(tmp_path: pathlib.Path, monkeypatch) -> None:
+    root = tmp_path / ".pi" / "agent" / "sessions"
+    root.mkdir(parents=True)
+    _session_file(root, f"2026-12-09T20-52-51-818Z_{UUID}.jsonl")
+    alt = tmp_path / "pi-home" / "sessions"
+    alt.mkdir(parents=True)
+    _session_file(alt, f"2026-12-10T20-52-51-818Z_{UUID}.jsonl")
+    _registry(tmp_path, _account("pi:other", "pi", "openai-codex", tmp_path / "pi-home"))
+    status, stdout, stderr = _run_sessions(["sessions", "--accounts"], tmp_path, monkeypatch)
+    assert status == 0 and stderr == ""
+    assert str(alt) in stdout
+    status, stdout, _ = _run_sessions(["sessions", "--accounts", "--json"], tmp_path, monkeypatch)
+    payload = json.loads(stdout)
+    assert [store["path"] for store in payload["stores"]] == [str(root), str(alt)]

@@ -36,6 +36,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from .controller import transcripts
+
 SESSION_ROOT = Path("~/.pi/agent/sessions")
 FLAT_STORE = "flat"
 PROJECT_STORE = "project"
@@ -44,6 +46,9 @@ SESSION_SUFFIX = ".jsonl"
 # not match is REPORTED (it lives in the store, so it is real) but its id cannot be
 # derived, so it is marked rather than given a made-up one.
 SESSION_ID_KEYS = ("id", "sessionId", "session_id")
+# The filename-id parser lives ONCE in the shared transcript resolver (AGC-84, review row 4);
+# the old private name stays an alias for callers that import it directly.
+_session_id_from_name = transcripts.session_id_from_name
 
 
 @dataclass(frozen=True)
@@ -97,24 +102,6 @@ class Store:
             "count": len(self.sessions),
             "error": self.error,
         }
-
-
-def _session_id_from_name(path: Path) -> str | None:
-    """The id the harness encoded in the file name, when one is there.
-
-    The name is `<UTC>-<uuid>.jsonl`; the uuid is the id `--resume` takes. A name
-    without one is not an error -- it is a fact the caller must see, so the caller
-    gets ``None`` and the row says so.
-    """
-    stem = path.name
-    if stem.endswith(SESSION_SUFFIX):
-        stem = stem[: -len(SESSION_SUFFIX)]
-    if "_" not in stem:
-        return None
-    _, _, tail = stem.rpartition("_")
-    # A uuid is 36 characters with dashes at 8/13/18/23; anything else is refused
-    # rather than passed to `--resume` where it would fail confusingly later.
-    return tail if len(tail) == 36 and tail.count("-") == 4 else None
 
 
 def _head_session_id(path: Path, limit: int = 4096) -> str | None:
@@ -194,22 +181,8 @@ def _read_store(path: Path, kind: str) -> Store:
     return Store(path=path, kind=kind, sessions=tuple(entries), error=None)
 
 
-def discover(root: Path | None = None, *, home: str | None = None) -> tuple[Store, ...]:
-    """Both stores under the harness session root, plus each project directory.
-
-    `root` exists as an argument for a test and for an operator pointing at another
-    home; the default is the harness's own `~/.pi/agent/sessions`, which the
-    controller's launcher also writes to (that is the whole defect).
-    """
-    if root is not None:
-        base = Path(root)
-    else:
-        # `home` is the CALLER's HOME when one was threaded in (a test, or an
-        # operator pointing at another home). It is not itself a path -- expanding
-        # `~/.pi/...` against it is the whole job, which `expanduser` cannot do for
-        # a caller-supplied home because it reads the PROCESS environment.
-        base = Path(home).expanduser() if home else Path(os.path.expanduser("~"))
-        base = base / ".pi/agent/sessions"
+def _home_stores(base: Path) -> list[Store]:
+    """The flat store at `base` plus each `--<mangled-cwd>--` project directory under it."""
     stores: list[Store] = [_read_store(base, FLAT_STORE)]
     try:
         children = sorted(base.iterdir())
@@ -221,6 +194,38 @@ def discover(root: Path | None = None, *, home: str | None = None) -> tuple[Stor
         # reported as unreadable script rather than silently folded into the list.
         if child.is_dir() and child.name.startswith("--") and child.name.endswith("--"):
             stores.append(_read_store(child, PROJECT_STORE))
+    return stores
+
+
+def discover(
+    root: Path | None = None, *, home: str | None = None, accounts: bool = False
+) -> tuple[Store, ...]:
+    """Both stores under the harness session root, plus each project directory.
+
+    `root` exists as an argument for a test and for an operator pointing at another
+    home; the default is the harness's own `~/.pi/agent/sessions`, which the
+    controller's launcher also writes to (that is the whole defect). `accounts=True`
+    (only with no explicit `root`) additionally lists the pi transcript stores the
+    account registry's `auth_home` directories declare (AGC-84, review row 4): the
+    shared resolver probes each home's layout, so a codex- or claude-shaped home is
+    classified by its files, not by the registry's provider harness field.
+    """
+    if root is not None:
+        base = Path(root)
+    else:
+        # `home` is the CALLER's HOME when one was threaded in (a test, or an
+        # operator pointing at another home). It is not itself a path -- expanding
+        # `~/.pi/...` against it is the whole job, which `expanduser` cannot do for
+        # a caller-supplied home because it reads the PROCESS environment.
+        base = Path(home).expanduser() if home else Path(os.path.expanduser("~"))
+        base = base / ".pi/agent/sessions"
+    stores: list[Store] = _home_stores(base)
+    if root is None and accounts:
+        environment = os.environ if home is None else {**os.environ, "HOME": str(home)}
+        for alternate in transcripts.alternate_stores(home=home, env=environment):
+            if alternate.kind != transcripts.PI_KIND:
+                continue
+            stores.extend(_home_stores(Path(alternate.root)))
     return tuple(stores)
 
 
