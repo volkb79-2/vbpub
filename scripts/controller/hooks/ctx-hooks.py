@@ -780,9 +780,9 @@ def registered_session_dirs(state: Path, role: str) -> list[Path]:
 
 def dir_belongs_to_role(directory: Path, role: str, state: Path) -> bool:
     """TRUE iff `directory` IS one of `role`'s registered `sessions/index.tsv` rows -- OWNERSHIP BY
-    REGISTRATION, never by a `<dir>/role` marker and never by an export.
+    REGISTRATION, never by a `<dir>/topic` marker and never by an export.
 
-    The marker names a SESSION's recorded role, and pi's `recordRoleForSession()` writes it into
+    The marker names a SESSION's recorded topic, and pi's `recordRoleForSession()` writes it into
     WHATEVER `CTL_SESSION_DIR` was exported. So a foreign or stale export gets THIS role's marker
     stamped into it at session start, and a marker-based check then trusts the very directory it
     must refuse (MEASURED 2026-12-25: the pi CTL-206 arm named the foreign dir until this marker
@@ -868,7 +868,7 @@ def resolve_handoff(args: argparse.Namespace, state: Path | None, role: str | No
     #
     # ONE HANDOVER RULE, KEYED BY ROLE, WITH AN OWNERSHIP CHECK (CTL-200 + CTL-205 + CTL-206). A
     # directory owns THIS role's handover iff (a) it BELONGS to this role -- it IS one of the role's
-    # registered `sessions/index.tsv` rows (NOT a `<dir>/role` marker: pi stamps that into the exported
+    # registered `sessions/index.tsv` rows (NOT a `<dir>/topic` marker: pi stamps that into the exported
     # dir, so a marker check trusts a foreign export) -- AND (b) it HOLDS a HANDOFF.md. The
     # ownership check is what makes the launcher's export safe: pi exports `CTL_SESSION_DIR` on EVERY
     # pane, and the old code trusted it unconditionally, so a stale/misdirected export could supply
@@ -2590,7 +2590,7 @@ def run(mode: str, args: argparse.Namespace) -> int:
         # realpath to `<state>/plan.yaml`, a file no role owns any more; printing it would be a
         # path the caller cannot justify. The reader (`resume-read.sh plan-path <role>`) always
         # names a role, so this branch is the FORCED-YIELD line's own case: it names `--state-dir`
-        # and no `--role`, and used to be resolved to `main` by `derive_role`'s old identity rule.
+        # and no topic name, and used to be resolved to `main` by `derive_role`'s old identity rule.
         role = name or resolve_plan_role(hook, state)[0]
         if not role:
             print("plan-path: no topic carrier (CTX_TOPIC/PI_CTL_NAME/<session>/topic) was set and no "
