@@ -47,11 +47,15 @@ scanner with three checks over the typed controller configuration:
 - **live consumer**: every declared `.env.controller` key must be named by a non-test
   controller code file (comment-masked text), unless it carries a `# @external <why>`
   marker — dead configuration fails.
-- **mutation ownership**: every production file under `scripts/controller` must own
-  `>= 1` row in the manifest `tests/mutate-sources.py` writes, or be named in
+- **mutation ownership**: every production file under `scripts/controller` and every
+  `agctl/src/agctl/**/*.py` module (test-named files excluded) must own `>= 1` row in the
+  manifest `tests/mutate-sources.py` writes, or be named in
   `tests/mutation-ownership-exclusions.txt` (path, reason, owner; a stale exclusion is
-  a failure). `tests/test-suite-coverage.sh` additionally requires each CHANGED
-  production file to own a mutant when `CONTROLLER_MUTATION_SCOPE=auto`.
+  a failure). Controller entries in that file are relative to `scripts/controller/`;
+  agctl entries are repository-relative (`agctl/src/agctl/...`). `tests/test-suite-coverage.sh`
+  additionally requires each CHANGED production file (controller, netcup runner or
+  `agctl/src/agctl` Python module) to own a mutant, or to carry a documented exclusion,
+  when `CONTROLLER_MUTATION_SCOPE=auto`.
 
 Each check ships a RED-FIRST positive control. What the old regex rule protected
 (no script invents an inline default) is now covered by the schema binding and the

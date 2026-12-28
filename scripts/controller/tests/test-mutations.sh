@@ -1015,4 +1015,23 @@ expect_killed claude-job-rules-text-dropped \
   env CLAUDE_JOB_SCRIPT="$ROOT/mutants/scripts/controller/claude-job-rules-text-dropped.sh" \
     bash "$SCRIPT_DIR/test-claude-job.sh"
 
+# Step 7G: the agctl controller modules wired into controller verbs (mutated agctl/src variants).
+expect_killed templates-mismatched-pair-allowed \
+  env CTL_TEMPLATES_SCRIPT="$ROOT/mutants-agctl-templates-mismatched-pair-allowed/scripts/controller/ctl-templates.py" \
+    python3 -I "$SCRIPT_DIR/test-ctl-templates.py"
+expect_killed compaction-duplicate-decision-allowed \
+  env PYTHONPATH="$ROOT/mutants-agctl-compaction-duplicate-decision-allowed/agctl/src:$REPO_ROOT/libraries/cli-extended/src" \
+    "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$REPO_ROOT/agctl/tests/test_compaction.py"
+for policy_mutant in context-policy-urge-boundary-off-by-one context-policy-grace-off-by-one; do
+  expect_killed "$policy_mutant" \
+    env PYTHONPATH="$ROOT/mutants-agctl-$policy_mutant/agctl/src:$REPO_ROOT/libraries/cli-extended/src" \
+      "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$REPO_ROOT/agctl/tests/test_context_policy.py"
+done
+expect_killed orientation-growth-marker-dropped \
+  env AGCTL_SRC="$ROOT/mutants-agctl-orientation-growth-marker-dropped/agctl/src" \
+    bash "$SCRIPT_DIR/test-ctx-hooks.sh"
+expect_killed controller-config-host-layer-dropped \
+  env PYTHONPATH="$ROOT/mutants-agctl-controller-config-host-layer-dropped/agctl/src:$REPO_ROOT/libraries/cli-extended/src" \
+    "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$REPO_ROOT/agctl/tests/test_controller_config.py"
+
 mutation_runner_finish || exit $?

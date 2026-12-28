@@ -2,6 +2,7 @@
 set -uo pipefail
 unset NODE_OPTIONS
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd -P)
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-mutation-runner-test.XXXXXX")
 SURVIVOR_FIRST_FD=
 SURVIVOR_SECOND_FD=
@@ -26,6 +27,11 @@ source "$RUNNER"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 contains() { grep -Fq -- "$2" "$1" || fail "missing '$2' in $1"; }
+copy_agctl_tree() { # $1 destination fixture repo: mirror the real repo's agctl/src tree (no __pycache__)
+  mkdir -p "$1/agctl"
+  cp -a "$REPO_ROOT/agctl/src" "$1/agctl/src"
+  find "$1/agctl/src" -name __pycache__ -type d -prune -exec rm -rf {} +
+}
 not_contains() { ! grep -Fq -- "$2" "$1" || fail "unexpected '$2' in $1"; }
 
 export CONTROLLER_MUTATION_JOBS=1
@@ -489,6 +495,7 @@ for fixture in main-branch worktree-fixture; do
   mkdir -p "$scope_fixture_root/$fixture/scripts/controller/tests" "$scope_fixture_root/$fixture/scripts/netcup"
   cp -a "$SCRIPT_DIR/../." "$scope_fixture_root/$fixture/scripts/controller/"
   cp -a "$SCRIPT_DIR/../../netcup/runner" "$scope_fixture_root/$fixture/scripts/netcup/runner"
+  copy_agctl_tree "$scope_fixture_root/$fixture"
   git -C "$scope_fixture_root/$fixture" init -q -b main .
   git -C "$scope_fixture_root/$fixture" config user.email fixture@example.invalid
   git -C "$scope_fixture_root/$fixture" config user.name fixture
@@ -543,24 +550,29 @@ guard_fixture=$ROOT/guard-fixture
 mkdir -p "$guard_fixture/scripts/controller/tests" "$guard_fixture/scripts/netcup"
 cp -a "$SCRIPT_DIR/../." "$guard_fixture/scripts/controller/"
 cp -a "$SCRIPT_DIR/../../netcup/runner" "$guard_fixture/scripts/netcup/runner"
+copy_agctl_tree "$guard_fixture"
 git -C "$guard_fixture" init -q -b main .
 git -C "$guard_fixture" config user.email fixture@example.invalid
 git -C "$guard_fixture" config user.name fixture
 git -C "$guard_fixture" add -A
 git -C "$guard_fixture" commit -qm base
 git -C "$guard_fixture" checkout -qb feat
-printf '\n# no mutant owns this file\n' >> "$guard_fixture/scripts/controller/claude-window.sh"
-git -C "$guard_fixture" commit -qam uncovered
+# A NEW production file owns no manifest row by construction (claude-window.sh gained rows in
+# 9d46e4f71, so the old fixture selected a file that DID have mutants and the guard passed).
+printf '#!/usr/bin/env bash\n# no mutant owns this file\nexit 0\n' > "$guard_fixture/scripts/controller/unowned-guard-fixture.sh"
+git -C "$guard_fixture" add scripts/controller/unowned-guard-fixture.sh
+git -C "$guard_fixture" commit -qm uncovered
 if CONTROLLER_MUTATION_SCOPE=auto bash "$guard_fixture/scripts/controller/tests/test-suite-coverage.sh" > "$ROOT/guard-red.out" 2>&1; then
   fail 'coverage guard passed a changed production file with no mutant'
 fi
-contains "$ROOT/guard-red.out" 'changed production file has no mutant: scripts/controller/claude-window.sh'
+contains "$ROOT/guard-red.out" 'changed production file has no mutant: scripts/controller/unowned-guard-fixture.sh'
 
 # manifest row whose source does not resolve fails the guard too (a manifest-salting stub).
 guard_manifest_fixture=$ROOT/guard-manifest-fixture
 mkdir -p "$guard_manifest_fixture/scripts/controller/tests" "$guard_manifest_fixture/scripts/netcup"
 cp -a "$SCRIPT_DIR/../." "$guard_manifest_fixture/scripts/controller/"
 cp -a "$SCRIPT_DIR/../../netcup/runner" "$guard_manifest_fixture/scripts/netcup/runner"
+copy_agctl_tree "$guard_manifest_fixture"
 cat > "$guard_manifest_fixture/scripts/controller/tests/mutate-sources.py" <<'PYEOF'
 #!/usr/bin/env python3
 from pathlib import Path
@@ -576,5 +588,54 @@ if CONTROLLER_MUTATION_SCOPE=all bash "$guard_manifest_fixture/scripts/controlle
   fail 'coverage guard passed a manifest source that does not resolve'
 fi
 contains "$ROOT/guard-manifest-red.out" 'manifest mutant source does not resolve: scripts/controller/does-not-exist.sh'
+
+# 4. Step 7G: the auto-scope guard now covers agctl/src/agctl Python production files too.
+#    A changed agctl production file with no manifest row FAILS naming it; one that owns a row
+#    passes; one named in mutation-ownership-exclusions.txt passes as a documented exclusion.
+agctl_guard_fixture=$ROOT/agctl-guard-fixture
+mkdir -p "$agctl_guard_fixture/scripts/controller/tests" "$agctl_guard_fixture/scripts/netcup"
+cp -a "$SCRIPT_DIR/../." "$agctl_guard_fixture/scripts/controller/"
+cp -a "$SCRIPT_DIR/../../netcup/runner" "$agctl_guard_fixture/scripts/netcup/runner"
+copy_agctl_tree "$agctl_guard_fixture"
+# Two fixture production modules inside the copied agctl controller package: the owned one
+# gets a manifest row appended to the copied stager; the unowned one gets none.
+mkdir -p "$agctl_guard_fixture/agctl/src/agctl/controller"
+printf 'VALUE = 1\n' > "$agctl_guard_fixture/agctl/src/agctl/controller/owned-fixture.py"
+printf 'VALUE = 2\n' > "$agctl_guard_fixture/agctl/src/agctl/controller/unowned-fixture.py"
+# The copied stager appends one manifest row for the owned fixture module (a staged mutant file
+# that exists, as the manifest-completeness check requires) and nothing for the unowned one.
+cat >> "$agctl_guard_fixture/scripts/controller/tests/mutate-sources.py" <<'PYEOF'
+
+_fixture_staged = root / "mutants/scripts/controller/owned-fixture-mutant.sh"
+_fixture_staged.parent.mkdir(parents=True, exist_ok=True)
+_fixture_staged.write_text("exit 1\n", encoding="utf-8")
+with open(MANIFEST, "a", encoding="utf-8") as _fixture_handle:
+    _fixture_handle.write("mutants/scripts/controller/owned-fixture-mutant.sh\tagctl/src/agctl/controller/owned-fixture.py\tin-scope\n")
+PYEOF
+git -C "$agctl_guard_fixture" init -q -b main .
+git -C "$agctl_guard_fixture" config user.email fixture@example.invalid
+git -C "$agctl_guard_fixture" config user.name fixture
+git -C "$agctl_guard_fixture" add -A
+git -C "$agctl_guard_fixture" commit -qm base
+git -C "$agctl_guard_fixture" checkout -qb feat
+printf 'VALUE = 10\n' > "$agctl_guard_fixture/agctl/src/agctl/controller/owned-fixture.py"
+git -C "$agctl_guard_fixture" commit -qam covered
+if ! CONTROLLER_MUTATION_SCOPE=auto bash "$agctl_guard_fixture/scripts/controller/tests/test-suite-coverage.sh" > "$ROOT/agctl-guard-green.out" 2>&1; then
+  fail 'coverage guard failed a changed agctl production file that owns a mutant'
+fi
+contains "$ROOT/agctl-guard-green.out" 'ok mutation scope guard: 1 changed production file(s)'
+printf 'VALUE = 20\n' > "$agctl_guard_fixture/agctl/src/agctl/controller/unowned-fixture.py"
+git -C "$agctl_guard_fixture" commit -qam uncovered
+if CONTROLLER_MUTATION_SCOPE=auto bash "$agctl_guard_fixture/scripts/controller/tests/test-suite-coverage.sh" > "$ROOT/agctl-guard-red.out" 2>&1; then
+  fail 'coverage guard passed a changed agctl production file with no mutant'
+fi
+contains "$ROOT/agctl-guard-red.out" 'changed production file has no mutant: agctl/src/agctl/controller/unowned-fixture.py'
+# A documented exclusion in mutation-ownership-exclusions.txt is the same exception here.
+printf 'agctl/src/agctl/controller/unowned-fixture.py	deliberate fixture exclusion	controller-suite\n' >> \
+  "$agctl_guard_fixture/scripts/controller/tests/mutation-ownership-exclusions.txt"
+git -C "$agctl_guard_fixture" commit -qam documented-exclusion
+if ! CONTROLLER_MUTATION_SCOPE=auto bash "$agctl_guard_fixture/scripts/controller/tests/test-suite-coverage.sh" > "$ROOT/agctl-guard-excluded.out" 2>&1; then
+  fail 'coverage guard refused a changed agctl production file with a documented exclusion'
+fi
 
 echo 'PASS mutation runner: bounded outcomes, per-check limits, assertion-only kills, survivors, result guards, queues, final counts and mutation scope'
