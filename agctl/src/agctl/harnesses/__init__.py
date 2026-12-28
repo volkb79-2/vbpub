@@ -7,6 +7,7 @@ refuses an unsupported harness or a missing capability, naming the ask and the o
 
 from __future__ import annotations
 
+import subprocess
 from dataclasses import dataclass
 
 from ..config import ConfigError
@@ -67,3 +68,36 @@ def get(harness: str) -> Adapter:
             f"{', '.join(sorted(table))}"
         )
     return adapter
+
+
+def run_helper(argv: list[str], env: dict[str, str], timeout: int) -> tuple[int, str, str]:
+    """Run a native compaction helper synchronously; the default injectable runner seam.
+
+    An ``OSError`` (missing helper, unlaunchable binary) is NOT caught here: the caller
+    distinguishes a helper that could not be launched from a helper that ran and exited.
+    """
+
+    try:
+        completed = subprocess.run(
+            argv, env=env, capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except subprocess.TimeoutExpired:
+        return -1, "", f"the helper did not finish within {timeout}s"
+    return completed.returncode, completed.stdout, completed.stderr
+
+
+def compact_adapter(harness: str):
+    """The adapter module that owns native compaction for `harness`.
+
+    Claude and Pi each declare a compact operation (helper argv, preflight and receipt
+    confirmation). Any other declared harness goes through its own capability table and refuses
+    with the named obstacle (Codex: no qualified native compaction); an unknown harness refuses
+    naming the declared ones.
+    """
+
+    from . import claude, pi
+
+    module = {"claude": claude, "pi": pi}.get(harness)
+    if module is not None:
+        return module
+    get(harness).require("compact")
