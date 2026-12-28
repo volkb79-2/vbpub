@@ -1691,3 +1691,55 @@ def test_a_repo_root_without_a_controller_state_is_reported_not_guessed(tmp_path
 
     assert log_path is None
     assert "no hook state directory" in detail
+
+
+def test_a_setting_names_a_key_the_key_map_does_not_bind_to_controller_toml(monkeypatch):
+    from agctl import controller_config as cc
+
+    # An env key with no key-map entry at all, and one bound only as a derivation (toml is
+    # None): both refuse with the same binding detail instead of guessing a leaf name.
+    assert agg._setting("NOT_A_CONTROLLER_KEY", _config(pathlib.Path("/nonexistent")), "")[0] is None
+    value, detail = agg._setting("NOT_A_CONTROLLER_KEY", _config(pathlib.Path("/nonexistent")), "")
+    assert "NOT_A_CONTROLLER_KEY has no controller.toml binding in the key map" in detail
+    value, detail = agg._setting("PI_CTL_MODEL", _config(pathlib.Path("/nonexistent")), "")
+    assert value is None and "PI_CTL_MODEL has no controller.toml binding in the key map" in detail
+    assert cc.load_key_map().by_env("PI_CTL_MODEL").toml is None
+
+
+def test_a_setting_absent_from_the_snapshot_or_with_a_non_integer_value_is_reported(monkeypatch):
+    from dataclasses import replace
+
+    from agctl import controller_config as cc
+
+    live = pathlib.Path("/nonexistent-live")
+    config = _config(live.parent, live_config_dir=live)
+    real = cc.snapshot(live=live)
+    assert real.field("status.stall_seconds").present  # the wheel default supplies the leaf
+
+    # A leaf the snapshot does not carry (KeyError) is reported by name, never guessed.
+    def without_stall(**kwargs):
+        kept = tuple(item for item in real.fields if item.key != "status.stall_seconds")
+        return replace(real, fields=kept)
+
+    monkeypatch.setattr(cc, "snapshot", without_stall)
+    value, detail = agg._setting(agg.STALL_SETTING, config, "")
+    assert value is None and detail == (
+        f"{agg.STALL_SETTING} is not in the controller snapshot"
+    )
+
+    # A leaf present in the map but supplied by no layer: the detail names the TOML leaf and
+    # the host source, so the operator knows which file to write.
+    stall = real.field("status.stall_seconds")
+    absent = replace(stall, value=None, present=False, layer=ag_config.LAYER_NONE, source="")
+    monkeypatch.setattr(cc, "snapshot", lambda **kwargs: replace(real, fields=(absent,)))
+    value, detail = agg._setting(agg.STALL_SETTING, config, "")
+    assert value is None and f"{agg.STALL_SETTING} is not set (no layer supplies status.stall_seconds" in detail
+    assert f"host source {real.host_source.path}" in detail
+
+    # A non-integer leaf that still slipped into the snapshot (a bool is not integer seconds,
+    # and neither is a string): the digest refuses to decide a stall from it.
+    for wrong in (True, "90", 90.0):
+        bad = replace(stall, value=wrong)
+        monkeypatch.setattr(cc, "snapshot", lambda **kwargs: replace(real, fields=(bad,)))
+        value, detail = agg._setting(agg.STALL_SETTING, config, "")
+        assert value is None and f"={wrong!r} in {stall.source} is not integer seconds" in detail
