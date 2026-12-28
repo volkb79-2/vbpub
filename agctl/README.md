@@ -1,4 +1,12 @@
 # agctl — agent control
+## Controller configuration (shadow)
+
+`agctl config show` prints the effective shadow controller configuration per key with its
+layer and source (`controller.defaults.toml` < `~/.config/agctl/controller.toml` < caller
+environment < `--set`); `agctl config import-preview` validates a legacy `.env.controller.local`
+without evaluating it; `agctl config projection --format nul|json` emits the typed projection.
+Launchers are unchanged in this step (see `docs/CONSUMERS.md`).
+
 
 `agctl` gives a controller the estate picture in one read-only command: which package is in
 which state, which branch and head a worktree holds, whether that head is merged into

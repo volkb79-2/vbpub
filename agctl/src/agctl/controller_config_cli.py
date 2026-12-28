@@ -10,8 +10,7 @@ writes anything, and none changes a launcher.
 from __future__ import annotations
 
 import argparse
-import sys
-from pathlib import Path
+import json
 
 from cli_extended import CliFailure, CliIdentity, CliRegistry, CliRuntime, OptionSpec, VerbGroup, VerbSpec
 
@@ -61,11 +60,11 @@ def projection_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
         raise _refusal(error) from error
     fmt = args.format
     if fmt == "json":
-        import json
-
         if runtime.json_mode:
             raise CliFailure("--format json is already JSON; drop --json", exit_code=2)
-        sys.stdout.write(json.dumps(cc.json_projection(snap), sort_keys=True) + "\n")
+        # `runtime.output.primary` writes to the runtime's own stdout (the one a caller or a
+        # test hands in); writing `sys.stdout` directly would bypass the CLI's stream contract.
+        runtime.output.primary_json(cc.json_projection(snap))
         return 0
     try:
         payload = cc.null_projection(snap)
@@ -73,8 +72,16 @@ def projection_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
         raise _refusal(error) from error
     if runtime.json_mode:
         raise CliFailure("--format nul is a binary projection; it cannot combine with --json", exit_code=2)
-    sys.stdout.buffer.write(payload)
-    sys.stdout.buffer.flush()
+    # The NUL projection is binary: write through the runtime's stdout buffer, the same
+    # stream `primary` uses, so a redirected/test stream sees the exact bytes.
+    stream = runtime.output.stdout
+    buffer = getattr(stream, "buffer", None)
+    if buffer is not None:
+        buffer.write(payload)
+        buffer.flush()
+    else:  # a text-only stream (a test's StringIO): decode for inspection
+        stream.write(payload.decode("utf-8"))
+        stream.flush()
     return 0
 
 

@@ -339,7 +339,20 @@ case $verb in
     else
       printf 'host override: %s (missing; copy %s.example)\n' "$host" "$host"
     fi
-    printf 'caller environment: wins over both\n' ;;
+    printf 'caller environment: wins over both\n'
+    # Step 1 (shadow): the effective controller-config snapshot with its layer/source per key
+    # is agctl's (`agctl config show`); this arm only REPORTS it. Launchers still read the
+    # shell layers above through lib.sh. The agctl command is a seam so a test can drive it.
+    agctl_cmd=${CTL_CONFIG_AGCTL:-python3 -m agctl}
+    agctl_src=$SELF_DIR/../../agctl/src
+    out=$(PYTHONPATH="$agctl_src${PYTHONPATH:+:$PYTHONPATH}" $agctl_cmd config show "$@" 2>&1)
+    rc=$?
+    if (( rc == 0 )); then
+      printf '\n%s\n' "$out"
+    else
+      printf 'effective snapshot: UNAVAILABLE (agctl config show exited %s; the shell layers above still apply)\n' "$rc"
+      printf '%s\n' "$out" | sed 's/^/  /'
+    fi ;;
   harness)
     # THIS TABLE IS A COPY OF THE `case $verb` ARMS BELOW and has lied once
     # (claude printed `job -  review -` while `ctl:106`/`ctl:113` dispatch both).

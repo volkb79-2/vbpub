@@ -94,6 +94,7 @@ def test_unknown_table_or_key_refuses_naming_it(tmp_path):
     ("line", "expected"),
     [
         ("schema_version = 1\n[pane]\nidle_seconds = 0\n", "positive integer"),
+        ("schema_version = 1\n[dispatch]\nrun_force = -1\n", "non-negative integer"),
         ("schema_version = 1\n[pane]\nidle_seconds = true\n", "must be an integer"),
         ("schema_version = 1\n[transport]\npi_pidns = \"maybe\"\n", "must be one of on, off"),
         ("schema_version = 1\n[pane]\nidle_seconds = 3.5\n", "must be an integer"),
@@ -113,7 +114,7 @@ def test_wrong_types_refuse_with_the_file_and_key(tmp_path, line, expected):
         _snap(tmp_path, host=line)
 
 
-def test_an_argv_list_may_be_empty_and_a_multiline_text_preserves_trailing_newline(tmp_path):
+def test_an_argv_list_may_be_empty_and_a_multiline_text_preserves_trailing_newline_and_text_parses(tmp_path):
     text = (
         "schema_version = 1\n"
         "[dispatch]\nextra_args = []\n"
@@ -242,6 +243,21 @@ def _cli_unbound(tmp_path):
         env={}, base=tmp_path, live=tmp_path / "nolive", host_path=tmp_path / "none",
         cli={"context.controller.agent_soft_tokens": "1"},
     )
+
+
+def test_env_string_and_route_bindings_parse_and_unknown_field_raises(tmp_path):
+    snap = _snap(tmp_path, env={"CTL_EXTRACT_BIN": "my-extract"})
+    assert snap.value("launch.extract_bin") == "my-extract"
+    with pytest.raises(KeyError):
+        snap.field("no.such.key")
+    assert snap.by_env("NO_SUCH_ENV") is None
+
+
+def test_a_table_and_an_open_entry_must_be_tables(tmp_path):
+    with pytest.raises(ConfigError, match=r"\[pane\] must be a table"):
+        _snap(tmp_path, host="schema_version = 1\npane = 3\n")
+    with pytest.raises(ConfigError, match="must be a table"):
+        _snap(tmp_path, host="schema_version = 1\n[context.keepalive.observed.x]\ny = 3\n")
 
 
 def test_cli_value_may_be_a_typed_object(tmp_path):
@@ -455,13 +471,57 @@ def test_import_preview_unreadable_and_missing_and_bad_quoting(tmp_path):
     assert rows["C"]["value"] == "tab\tend" and rows["C"]["needs_human"] is False
     # Concatenated quote words are not interpreted; the raw text is carried for review.
     assert rows["D"]["value"] == "'single'x" and rows["D"]["needs_human"] is False
+    # Backtick substitution, a trailing backslash and an unreadable file.
+    host2 = tmp_path / "bt.env"
+    host2.write_text("X=`echo hi`\nY=$'abc\\'\n", encoding="utf-8")
+    p3 = cc.import_preview([("bt", host2)], env={}, base=tmp_path)
+    r3 = {row["env"]: row for row in p3["files"][0]["assignments"]}
+    assert r3["X"]["needs_human"] is True and "backtick" in r3["X"]["reason"]
+    # A trailing backslash escaped the closing quote, so the regex sees an incomplete word.
+    assert r3["Y"]["needs_human"] is True and "ANSI-C" in r3["Y"]["reason"]
+    # A complete quoted word carrying an unsupported escape reaches the decoder and is refused.
+    host3 = tmp_path / "esc.env"
+    host3.write_text("Z=$'abc\\q'\n", encoding="utf-8")
+    p4 = cc.import_preview([("esc", host3)], env={}, base=tmp_path)
+    z = {row["env"]: row for row in p4["files"][0]["assignments"]}["Z"]
+    assert z["needs_human"] is True and "unsupported ANSI-C escape" in z["reason"]
     assert rows["E"]["value"] == "plain"
-    # An unreadable file is reported as unreadable, never as absent.
-    if Path("/proc/1/mem").exists():
-        preview3 = cc.import_preview([("unreadable", Path("/proc/1/mem"))], env={}, base=tmp_path)
-        # Either absent or readable: only assert the branch shape when it reports unreadable.
-        if preview3["files"][0]["exists"] and not preview3["files"][0].get("readable"):
-            assert "cannot read" in preview3["files"][0]["error"]
+
+
+def test_render_preview_warns_on_missing_from_map_and_unreadable(tmp_path, monkeypatch):
+    text = "CONTROLLER_GATE_SLOTS=2\n"
+    host = tmp_path / ".env.controller.local"
+    host.write_text(text, encoding="utf-8")
+    preview = cc.import_preview([("h", host)], env={}, base=tmp_path, shell_keys=["CONTROLLER_GATE_SLOTS", "NOT_IN_MAP"])
+    assert preview["shipped_keys"]["missing_from_map"] == ["CONTROLLER_GATE_SLOTS", "NOT_IN_MAP"]
+    rendered = cc.render_preview(preview)
+    assert "WARNING: keys in .env.controller missing from the map: " in rendered
+    assert "NOT_IN_MAP" in rendered
+
+    # An unreadable file is reported unreadable with its reason, never absent.
+    import pathlib
+
+    real_path = pathlib.Path
+
+    class Unreadable:
+        def is_file(self):
+            return True
+        def read_text(self, encoding="utf-8"):
+            raise OSError("denied")
+        def __str__(self):
+            return "/nowhere"
+
+    preview2 = cc.import_preview([("u", Unreadable())], env={}, base=tmp_path)
+    assert preview2["files"][0]["exists"] is True
+    assert preview2["files"][0]["readable"] is False
+    assert "ERROR: cannot read: denied" in cc.render_preview(preview2)
+
+
+def test_decode_ansi_refuses_a_trailing_backslash_and_unknown_escape():
+    assert cc._decode_ansi("a\\nb") == "a\nb"
+    for bad in ("abc\\", "abc\\q"):
+        with pytest.raises(ValueError):
+            cc._decode_ansi(bad)
 
 
 def test_default_legacy_host_files_search_order_uses_bootstrap_paths(tmp_path):
@@ -542,3 +602,176 @@ def test_deep_copy_isolation_of_merged_lists(tmp_path):
     snap.value("pane.shell_commands").append("echo")
     snap2 = _snap(tmp_path)
     assert snap2.value("pane.shell_commands") == ["bash", "zsh", "sh", "fish"]
+
+
+# --- the `agctl config` verbs --------------------------------------------------------------
+
+
+def test_config_verbs_show_import_preview_and_projections(tmp_path, capsys, monkeypatch):
+    import io
+
+    from cli_extended import CliIdentity
+
+    from agctl.cli import build_cli
+
+    app = build_cli(CliIdentity("AGCTL", "1.0", "agent control", "agctl"))
+
+    def run(argv):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        status = app.run(argv=argv, stdout=stdout, stderr=stderr)
+        return status, stdout.getvalue(), stderr.getvalue()
+
+    status, out, err = run(["config", "show"])
+    assert status == 0 and "effective snapshot:" in out and "transport.pi_transport" in out
+    status, out, _ = run(["config", "show", "--json"])
+    assert status == 0 and '"schema": "agctl-controller-config/1"' in out
+    status, out, _ = run(["config", "show", "--set", "transport.pi_transport=print"])
+    assert status == 0 and "transport.pi_transport = 'print' [cli]" in out
+    status, out, _ = run(["config", "show", "--set", "bogus.key=1"])
+    assert status == 2
+    status, out, _ = run(["config", "show", "--set", "noequals"])
+    assert status == 2
+    status, out, _ = run(["config", "show", "--set", "transport.pi_transport=bad"])
+    assert status == 2
+    status, out, _ = run(["config", "import-preview", "--json"])
+    assert status == 0 and "shipped_keys" in out
+    status, out, _ = run(["config", "import-preview"])
+    assert status == 0 and "import preview" in out
+    status, out, _ = run(["config", "projection", "--format", "json"])
+    assert status == 0 and '"agctl-controller-config/1"' in out
+    status, out, _ = run(["config", "projection", "--format", "json", "--json"])
+    assert status == 2
+    status, out, _ = run(["config", "projection", "--format", "nul", "--json"])
+    assert status == 2
+    # A refused config (malformed explicit host file) exits 2 from show and projection.
+    bad = tmp_path / "bad.toml"
+    bad.write_text("schema_version = 1\n[pane\n", encoding="utf-8")
+    monkeypatch.setenv("AGCTL_CONTROLLER_TOML", str(bad))
+    status, out, _ = run(["config", "show"])
+    assert status == 2
+    status, out, _ = run(["config", "projection", "--format", "nul"])
+    assert status == 2
+
+
+def test_incomplete_host_document_may_omit_tables_and_the_open_map(tmp_path):
+    snap = _snap(tmp_path, host="schema_version = 1\n[pane]\nidle_seconds = 5\n")
+    assert snap.value("pane.idle_seconds") == 5
+    assert snap.value("context.keepalive.observed.anthropic.claude-sonnet-5-5.window_seconds") == 240
+    # A host that names [context.keepalive] without `observed` keeps the wheel observations.
+    snap2 = _snap(tmp_path, host="schema_version = 1\n[context.keepalive]\n")
+    assert snap2.value("context.keepalive.observed.anthropic.claude-sonnet-5-5.window_seconds") == 240
+    # `_cleared_value` renders a scalar clear as the empty string; no shipped scalar key uses
+    # empty=clear (only the argv key does), so the rule is pinned directly.
+    assert cc._cleared_value("str") == "" and cc._cleared_value("argv") == []
+
+
+def test_nul_projection_skips_fields_not_bound_to_a_setting_entry(tmp_path):
+    import dataclasses
+
+    km = cc.load_key_map()
+    entries = tuple(
+        dataclasses.replace(entry, klass=cc.CLASS_DERIVATION) if entry.env == "PI_TRANSPORT" else entry
+        for entry in km.entries
+    )
+    # A field bound to an env name whose map entry names a DIFFERENT toml key is not projected.
+    custom = cc.KeyMap(path=km.path, entries=entries)
+    snap = cc.snapshot(env={}, base=tmp_path, live=tmp_path / "nolive", host_path=tmp_path / "none", key_map=custom)
+    records = [r for r in cc.null_projection(snap, custom).split(b"\x00") if r]
+    assert not any(r.startswith(b"PI_TRANSPORT=") for r in records)
+
+
+def test_config_cli_error_paths_and_nul_stream(tmp_path, monkeypatch):
+    import io
+    import types
+
+    from agctl import controller_config_cli as cli_mod
+
+    app = None
+    from agctl.cli import build_cli
+    from cli_extended import CliIdentity
+
+    app = build_cli(CliIdentity("AGCTL", "1.0", "agent control", "agctl"))
+
+    def run(argv):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        status = app.run(argv=argv, stdout=stdout, stderr=stderr)
+        return status, stdout.getvalue(), stderr.getvalue()
+
+    # import-preview refusal (missing key map) is exit 2.
+    monkeypatch.setattr(cc, "key_map_path", lambda: tmp_path / "absent.toml")
+    status, _out, _err = run(["config", "import-preview"])
+    assert status == 2
+    status, _out, _err = run(["config", "import-preview", "--json"])
+    assert status == 2
+    monkeypatch.undo()
+    # projection refusal from a malformed explicit host file is exit 2.
+    bad = tmp_path / "bad.toml"
+    bad.write_text("schema_version = 1\n[pane\n", encoding="utf-8")
+    monkeypatch.setenv("AGCTL_CONTROLLER_TOML", str(bad))
+    status, _out, _err = run(["config", "projection", "--format", "json", "--set", "pane.idle_seconds=1"])
+    assert status == 2
+    status, _out, _err = run(["config", "projection", "--format", "nul"])
+    assert status == 2
+    monkeypatch.delenv("AGCTL_CONTROLLER_TOML")
+
+    # The NUL projection writes to the runtime's stdout buffer when it has one (a real process
+    # stream has `.buffer`), via a minimal runtime object with a byte buffer.
+    class FakeOutput:
+        json_mode = False
+        def __init__(self, stdout):
+            self.stdout = stdout
+
+    class FakeRuntime:
+        def __init__(self, stdout):
+            self.output = FakeOutput(stdout)
+            self.json_mode = False
+
+    class ByteStream:
+        def __init__(self):
+            self.buffer = io.BytesIO()
+            self.written = []
+        def write(self, text):
+            self.written.append(text)
+
+    stream = ByteStream()
+    args = types.SimpleNamespace(format="nul", set=None)
+    assert cli_mod.projection_view(args, FakeRuntime(stream)) == 0
+    assert b"CTL_PANE_IDLE_SECONDS=120\x00" in stream.buffer.getvalue()
+
+
+def test_complete_defaults_refuse_a_missing_open_map(tmp_path):
+    doc = cc._read_toml(ag_config.PACKAGE_DIR / cc.DEFAULTS_NAME)
+    del doc["context"]["keepalive"]["observed"]
+    with pytest.raises(ConfigError, match="must be required|is required by the schema"):
+        cc.validate_document(doc, tmp_path / "x.toml", complete=True)
+
+
+def test_projection_view_text_stream_and_null_projection_refusal(tmp_path, monkeypatch):
+    import io
+    import types
+
+    from agctl import controller_config_cli as cli_mod
+
+    class FakeOutput:
+        json_mode = False
+        def __init__(self, stdout):
+            self.stdout = stdout
+
+    class FakeRuntime:
+        def __init__(self, stdout):
+            self.output = FakeOutput(stdout)
+            self.json_mode = False
+
+    stream = io.StringIO()
+    args = types.SimpleNamespace(format="nul", set=None)
+    assert cli_mod.projection_view(args, FakeRuntime(stream)) == 0
+    assert "CTL_PANE_IDLE_SECONDS=120" in stream.getvalue()
+
+    real = cc.null_projection
+    def boom(_snap, _map=None):
+        raise ConfigError("projection refused")
+    monkeypatch.setattr(cc, "null_projection", boom)
+    with pytest.raises(Exception) as raised:
+        cli_mod.projection_view(args, FakeRuntime(io.StringIO()))
+    assert getattr(raised.value, "exit_code", None) == 2
+    monkeypatch.setattr(cc, "null_projection", real)

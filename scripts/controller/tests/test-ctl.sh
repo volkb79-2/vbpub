@@ -49,6 +49,19 @@ b=$(python3 "$SCRIPT_DIR/../ctl-state-prune.py" --help 2>&1 | norm)
 out=$(bash "$CTL" config 2>&1) || fail 'ctl config failed'
 grep -q 'committed default:' <<<"$out" || fail 'ctl config does not name the committed default'
 grep -q 'host override:' <<<"$out" || fail 'ctl config does not name the host override'
+# Step 1 (shadow): `ctl config` also reports the effective agctl snapshot (layer + source
+# per key). A `true` seam proves the reporting line: the shell layers still print and the
+# snapshot is reported UNAVAILABLE, never silently dropped.
+out=$(CTL_CONFIG_AGCTL=false bash "$CTL" config 2>&1) || fail 'ctl config failed with the agctl seam'
+grep -q 'effective snapshot: UNAVAILABLE' <<<"$out" || fail 'ctl config did not report an unavailable agctl snapshot'
+grep -q 'host override:' <<<"$out" || fail 'ctl config lost the shell layers when agctl was unavailable'
+# A seam that prints a snapshot is appended after the shell layers, and receives `config show`.
+seamdir=$(mktemp -d "${TMPDIR:-/tmp}/ctl-config-seam.XXXXXX")
+printf '%s\n' '#!/usr/bin/env bash' 'printf "SNAPSHOT-MARKER %s\\n" "$*"' > "$seamdir/agctl-seam"
+chmod +x "$seamdir/agctl-seam"
+out=$(CTL_CONFIG_AGCTL="$seamdir/agctl-seam" bash "$CTL" config 2>&1) || fail 'ctl config failed with a printing seam'
+grep -q 'SNAPSHOT-MARKER config show' <<<"$out" || fail 'ctl config did not delegate `config show` to the agctl seam'
+rm -rf -- "$seamdir"
 out=$(bash "$CTL" accounts 2>&1) || fail 'ctl accounts failed'
 [[ $(grep -c '	' <<<"$out") -ge 4 ]] || fail 'ctl accounts does not list the registry'
 out=$(bash "$CTL" harness 2>&1) || fail 'ctl harness failed'

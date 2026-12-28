@@ -76,6 +76,57 @@ that derives it or validates it elsewhere:
   (`lib.sh`) by BOTH bash launchers and directly by `pi-ctx-extension.js`
 - platform variables and test seams — the two classes above
 
+## Controller configuration in `controller.toml` — SHADOW (step 1, not yet read by launchers)
+
+`agctl` now carries the controller's operational settings as a typed TOML schema, and
+every reader can compare old and new effective values before anything flips:
+
+| layer (highest first) | where | owner |
+|---|---|---|
+| selected CLI overrides | `agctl config show --set KEY=VALUE` | caller |
+| caller environment | the documented key names (`PI_TRANSPORT`, `CTL_PANE_IDLE_SECONDS`, ...) | caller |
+| one host override | `~/.config/agctl/controller.toml` (or explicit `AGCTL_CONTROLLER_TOML`) | each host |
+| wheel default | `agctl/src/agctl/controller.defaults.toml` | the agctl wheel |
+
+There is **one** host override file and **no** legacy `$CONTROLLER_HOME/controller.toml`
+layer. `agctl.toml` stays strict and unchanged for agctl's own settings. Provider, account,
+route and model **facts** stay in `providers.toml`/`accounts.toml`/`routes.toml`/
+`models.toml`; an operational choice here names a route (`launch.controller_route = "od-eco"`).
+The schema is closed (unknown tables/keys and unknown types refuse; `schema_version` is
+required and must be `1`), lists and argv are TOML arrays, `*_TEXT` values are byte-exact
+multiline strings. Host-owned facts (`gate.slots`, `gate.lock`, `gate.lock2`, `gate.lock_dir`,
+the remote host pool and host table) have no shipped value; a snapshot reports them
+`<missing>` with the derivation that owns them. Settings whose owner is elsewhere
+(`RUN_GATE_PROFILE` in `gate-run.sh`, `*_auto` codex per-route values, the role aliases,
+E-021 thresholds) are listed as DERIVATIONS, not keys.
+
+The env-key -> TOML-key mapping, classification (setting / derivation / external), the
+empty-value rule and historical `@source` notes are data in
+`agctl/src/agctl/controller-key-map.toml` (versioned). An explicitly EMPTY caller value
+means **inherit** (fall through; the loader's documented default) except for the two keys
+whose consumers treat empty as **clear** (`PI_EXTRA_ARGS` clears extra argv; caller-set
+`PI_RUN_MODE` is restored by `pi-impl.sh` even when empty) — the map records both. Secrets
+are never in the schema, snapshot, diagnostics or argv; the legacy preview redacts
+credential-shaped values.
+
+Commands (all read-only):
+
+    agctl config show [--json]            effective snapshot: value, layer, source path/env, derivation per key
+    agctl config import-preview [--json]  classify `.env.controller.local` (live home, $CONTROLLER_HOME, legacy name) read-only
+    agctl config projection --format nul  NUL-delimited ENV=value scalars for temporary Bash consumers
+    agctl config projection --format json schema-versioned JSON (`agctl-controller-config/1`) for Node
+    ctl config                            the shell layers above, then the same `agctl config show` snapshot
+
+The import preview parses the host file WITHOUT evaluating it: an assignment is classified
+and a value carrying `$(...)`, backticks or shell variable expansion is flagged for human
+resolution (executable/unsupported expressions are never run); non-assignment lines are
+problems, not assignments; repeated assignments are all listed (last wins at load).
+**Shadow mode**: launchers still read `.env.controller` and `.env.controller.local` through
+`lib.sh`; rollback of this step is simply ignoring the TOML reader and preview. Conversion
+of consumers (`estate.py`, `ctl-compact.py` caps, `ctl-resume-prose.py`, `resume-read.sh`,
+hooks) and the host flip are steps 2–3 of the migration review
+(`agctl/docs/reviews/REVIEW-2026-12-28b-holistic-architecture.md`).
+
 ## `.env.controller.local` (and the legacy `controller.local.env`)
 
 This is shell-assignment syntax PARSED (not sourced as a script) by

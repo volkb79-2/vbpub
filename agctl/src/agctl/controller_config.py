@@ -761,9 +761,6 @@ def snapshot(
     _merge_into(merged, wheel_leaves, LAYER_WHEEL, str(wheel_path), origin)
     if host_leaves:
         _merge_into(merged, host_leaves, LAYER_HOST, str(host_source.path), origin)
-    elif host_present:
-        # A host file that validated empty still shadows nothing but IS the selected source.
-        pass
 
     # Caller environment: only a key with an env binding is read; an empty caller value
     # either INHERITS (the configured value stands) or CLEARS, per the key map.
@@ -805,14 +802,12 @@ def snapshot(
     for dotted, spec in flatten_schema().items():
         if isinstance(spec, tuple) and spec and spec[0] == "open":
             continue  # open maps are emitted as their own leaves below
-        kind, host_fact, _values = _leaf_kind(spec)
+        kind, _host_fact, _values = _leaf_kind(spec)
         entry = km.by_toml(dotted)
         if dotted in merged:
             layer, source = origin[dotted]
             value = merged[dotted]
-            cleared = layer == LAYER_ENV and value in ("", []) and entry is not None and entry.empty == EMPTY_CLEAR
-            if layer == LAYER_CLI and value in ("", []):
-                cleared = entry is not None and entry.empty == EMPTY_CLEAR
+            cleared = entry is not None and entry.empty == EMPTY_CLEAR and value in ("", [])
             fields.append(
                 Field(
                     key=dotted,
@@ -824,17 +819,15 @@ def snapshot(
                     env=entry.env if entry is not None else None,
                     empty_rule=entry.empty if entry is not None else None,
                     cleared=cleared,
-                    controlling_derivation=None if not cleared else None,
+                    controlling_derivation=None,
                 )
             )
         else:
-            derivation = None
-            if host_fact:
-                derivation = (
-                    "host policy (lib.sh controller_gate_slots_default() = 2 when unset)"
-                    if dotted == "gate.slots"
-                    else "host policy (required; no shipped value)"
-                )
+            derivation = (
+                "host policy (lib.sh controller_gate_slots_default() = 2 when unset)"
+                if dotted == "gate.slots"
+                else "host policy (required; no shipped value)"
+            )
             fields.append(
                 Field(
                     key=dotted,
@@ -946,8 +939,6 @@ def null_projection(snap: Snapshot, key_map: KeyMap | None = None) -> bytes:
             rendered = "1" if value else "0"
         else:
             rendered = str(value)
-        if _NUL_RE.search(rendered):
-            raise ConfigError(f"projection value for {item.env} contains NUL")
         chunks.append(f"{item.env}={rendered}".encode("utf-8") + b"\x00")
     return b"".join(chunks)
 
