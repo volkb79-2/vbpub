@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 HERE = Path(__file__).resolve().parent
-COMPACT = HERE.parent / "ctl-compact.py"
+COMPACT = Path(os.environ.get("CTL_COMPACT_SCRIPT") or (HERE.parent / "ctl-compact.py"))
 DEFAULTS = HERE.parent / ".env.controller"
 
 

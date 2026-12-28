@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 TOOL_NAME = "httpdocs-relink"
-VERSION = "0.1.4"
+VERSION = "0.1.5"
 
 REPORT_MD = "relink-changes.md"
 PLAN_MD = "relink-changes.plan.md"
@@ -47,6 +47,7 @@ PHP_EXTS = {".php", ".phtml", ".inc"}
 CONFIG_EXTS = {".htaccess", ".conf"}
 DEFAULT_EXTS = CONTENT_EXTS | PHP_EXTS | CONFIG_EXTS
 JS_LIKE_EXTS = {".js", ".mjs", ".cjs", ".html", ".htm", ".php", ".phtml", ".inc", ".svg", ".xml"}
+JS_SCRIPT_EXTS = {".js", ".mjs", ".cjs"}
 
 LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 HOST_SEPARATORS = re.compile(r"[,\s]+")
@@ -62,13 +63,17 @@ URL_RE = re.compile(
     re.IGNORECASE,
 )
 
-SCRIPT_END_RE = re.compile(r"</script\s*>", re.IGNORECASE)
+SCRIPT_END_RE = re.compile(r"</script(?=[\s/>])", re.IGNORECASE)
 RAW_TEXT_END_RE = {
     "script": re.compile(r"</script(?=[\s/>])", re.IGNORECASE),
     "style": re.compile(r"</style(?=[\s/>])", re.IGNORECASE),
 }
 RAW_TEXT_DOMAIN_BOUND_HINT = (
     "markup-shaped domain-bound reference inside a raw-text <script>/<style> body "
+    "(runtime-emitted markup); left untouched — review manually"
+)
+JS_DOMAIN_BOUND_HINT = (
+    "markup-shaped domain-bound reference inside a JS string literal "
     "(runtime-emitted markup); left untouched — review manually"
 )
 MAX_TAG_BYTES = 4096
@@ -384,15 +389,6 @@ def _raw_text_body_spans(
     return spans
 
 
-def _raw_text_body_at(
-    raw_spans: list[tuple[int, int]], pos: int
-) -> tuple[int, int] | None:
-    for start, end in raw_spans:
-        if start <= pos < end:
-            return start, end
-    return None
-
-
 def _tag_span_at(spans: list[tuple[int, int, bool]], pos: int) -> tuple[int, int, bool] | None:
     low, high = 0, len(spans)
     while low < high:
@@ -630,8 +626,22 @@ def _tag_domain_bound(tag: str) -> bool:
     return False
 
 
-def _embedded_tag_span(text: str, lt: int, limit: int) -> tuple[int, str] | None:
-    """Parse a tag-shaped construct at text[lt] with the same quote rules."""
+def _unescape_tag_text(tag: str) -> str:
+    """Decode one level of JS/PHP backslash-escaped quotes for classification."""
+    return tag.replace('\\"', '"').replace("\\'", "'")
+
+
+def _embedded_tag_span(text: str, lt: int, limit: int) -> tuple[int, str | None]:
+    """Scan a tag-shaped construct at text[lt]; return (stop, tag or None).
+
+    Attribute quote state follows the decoded one-level escape form: a
+    backslash before a quote is consumed with the quote as one unit, so an
+    escaped ``\"`` closes/opens a quoted attribute value in the same place
+    the decoded tag would. Plain markup has no backslashes and keeps exactly
+    its existing quote behaviour. ``stop`` is the index where the scan ended
+    (after ``>`` on success, or where it stopped on failure) so callers can
+    advance linearly without rescanning.
+    """
     j = lt + 1
     quote = ""
     closed = False
@@ -639,42 +649,172 @@ def _embedded_tag_span(text: str, lt: int, limit: int) -> tuple[int, str] | None
     too_long = False
     while j < limit:
         ch = text[j]
+        escaped = ch == "\\" and j + 1 < limit and text[j + 1] in "\"'"
+        if escaped:
+            ch = text[j + 1]
         if quote:
             if ch == quote:
                 quote = ""
         elif ch in "\"'":
             quote = ch
         elif ch == ">":
-            j += 1
+            j += 2 if escaped else 1
             closed = True
             break
         elif ch == "<":
             if j + 1 < limit and text[j + 1] in _TAG_START_NEXT:
                 break
             ambiguous = True
-        j += 1
+        j += 2 if escaped else 1
         if j - lt > MAX_TAG_BYTES:
             too_long = True
             break
     if not closed or ambiguous or too_long:
-        return None
+        return j, None
     return j, text[lt:j]
 
 
-def _raw_text_domain_bound_tag(
-    text: str, pos: int, body_start: int, body_end: int
-) -> bool:
-    """True when pos sits inside a tag-shaped domain-bound construct in raw text."""
-    lt = text.rfind("<", body_start, pos)
-    while lt != -1:
-        if lt + 1 < pos and text[lt + 1] in _TAG_START_NEXT:
-            parsed = _embedded_tag_span(text, lt, body_end)
-            if parsed is not None:
-                end, tag = parsed
-                if end > pos:
-                    return _tag_domain_bound(tag)
-        lt = text.rfind("<", body_start, lt)
-    return False
+def _embedded_tag_spans(
+    text: str, start: int, end: int
+) -> list[tuple[int, int, bool]]:
+    """Return (start, end, domain_bound) spans for embedded tags in [start, end).
+
+    One linear pass over the range: each candidate is parsed once with
+    escape-aware quote state and classified on its unescaped copy, while the
+    returned span end stays in original text coordinates.
+    """
+    spans: list[tuple[int, int, bool]] = []
+    i = start
+    while i < end:
+        if text[i] != "<" or i + 1 >= end or text[i + 1] not in _TAG_START_NEXT:
+            i += 1
+            continue
+        stop, tag = _embedded_tag_span(text, i, end)
+        if tag is None:
+            i = max(i + 1, stop)
+            continue
+        spans.append((i, stop, _tag_domain_bound(_unescape_tag_text(tag))))
+        i = stop
+    return spans
+
+
+def _embedded_span_at(
+    spans: list[tuple[int, int, bool]], pos: int
+) -> tuple[int, int, bool] | None:
+    low, high = 0, len(spans)
+    while low < high:
+        mid = (low + high) // 2
+        if spans[mid][0] <= pos:
+            low = mid + 1
+        else:
+            high = mid
+    idx = low - 1
+    if idx < 0:
+        return None
+    start, end, _domain_bound = spans[idx]
+    if start <= pos < end:
+        return spans[idx]
+    return None
+
+
+def _raw_text_embedded_tag_spans(
+    text: str, raw_spans: list[tuple[int, int]]
+) -> list[tuple[int, int, bool]]:
+    spans: list[tuple[int, int, bool]] = []
+    for body_start, body_end in raw_spans:
+        spans.extend(_embedded_tag_spans(text, body_start, body_end))
+    return spans
+
+
+def _js_string_literal_spans(text: str) -> list[tuple[int, int]]:
+    """Return (start, end) content spans for JS single/double/template strings.
+
+    Comments are skipped so quotes there never start a literal; backslash
+    escapes are honoured; template ``${...}`` expressions are walked
+    recursively and their nested string literals recorded too. Quotes inside
+    regex literals are not distinguished (conservative and rare).
+    """
+    spans: list[tuple[int, int]] = []
+    _js_string_walk(text, 0, len(text), spans, stop_at_brace=False)
+    spans.sort()
+    return spans
+
+
+def _js_string_walk(
+    text: str, i: int, limit: int, spans: list[tuple[int, int]], stop_at_brace: bool
+) -> int:
+    depth = 0
+    while i < limit:
+        ch = text[i]
+        if ch == "/" and i + 1 < limit:
+            nxt = text[i + 1]
+            if nxt == "/":
+                i += 2
+                while i < limit and text[i] not in "\r\n":
+                    i += 1
+                continue
+            if nxt == "*":
+                i += 2
+                while i + 1 < limit and not (text[i] == "*" and text[i + 1] == "/"):
+                    i += 1
+                i = min(limit, i + 2)
+                continue
+        if ch in "\"'":
+            quote = ch
+            start = i + 1
+            j = start
+            while j < limit:
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == quote:
+                    break
+                j += 1
+            end = min(j, limit)
+            spans.append((start, end))
+            i = min(limit, end + 1) if j < limit else limit
+            continue
+        if ch == "`":
+            i = _js_template_walk(text, i + 1, limit, spans)
+            continue
+        if stop_at_brace:
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                if depth == 0:
+                    return i + 1
+                depth -= 1
+        i += 1
+    return limit
+
+
+def _js_template_walk(
+    text: str, i: int, limit: int, spans: list[tuple[int, int]]
+) -> int:
+    seg_start = i
+    while i < limit:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "`":
+            spans.append((seg_start, min(i, limit)))
+            return min(limit, i + 1)
+        if ch == "$" and i + 1 < limit and text[i + 1] == "{":
+            spans.append((seg_start, i))
+            i = _js_string_walk(text, i + 2, limit, spans, stop_at_brace=True)
+            seg_start = i
+            continue
+        i += 1
+    spans.append((seg_start, limit))
+    return limit
+
+
+def _js_literal_embedded_tag_spans(text: str) -> list[tuple[int, int, bool]]:
+    spans: list[tuple[int, int, bool]] = []
+    for start, end in _js_string_literal_spans(text):
+        spans.extend(_embedded_tag_spans(text, start, end))
+    return spans
 
 
 def config_manual_category(line: str, old_hosts: set[str]) -> str | None:
@@ -1105,6 +1245,14 @@ class ScanContext:
         ld_spans = _ld_json_spans(text, tag_spans)
         template_spans = _template_spans(text)
         fetch_spans = _fetch_concat_spans(text)
+        raw_embedded_spans = (
+            []
+            if ext in JS_SCRIPT_EXTS
+            else _raw_text_embedded_tag_spans(text, raw_text_spans)
+        )
+        js_embedded_spans = (
+            _js_literal_embedded_tag_spans(text) if ext in JS_SCRIPT_EXTS else []
+        )
         new_lines: list[str] = []
         file_findings: list[dict[str, Any]] = []
         line_start = 0
@@ -1215,18 +1363,25 @@ class ScanContext:
                     )
                     continue
 
-                raw_body = _raw_text_body_at(raw_text_spans, abs_pos)
-                if (
-                    raw_body is not None
-                    and _tag_span_at(tag_spans, abs_pos) is None
-                    and not _in_ld_json(ld_spans, abs_pos)
-                    and _raw_text_domain_bound_tag(text, abs_pos, raw_body[0], raw_body[1])
+                if _tag_span_at(tag_spans, abs_pos) is None and not _in_ld_json(
+                    ld_spans, abs_pos
                 ):
-                    self.add_manual(
-                        rel, lineno, "domain-bound", match.group(0),
-                        RAW_TEXT_DOMAIN_BOUND_HINT,
-                    )
-                    continue
+                    embedded = _embedded_span_at(raw_embedded_spans, abs_pos)
+                    if embedded is not None and embedded[2]:
+                        self.add_manual(
+                            rel, lineno, "domain-bound", match.group(0),
+                            RAW_TEXT_DOMAIN_BOUND_HINT,
+                        )
+                        continue
+
+                if ext in JS_SCRIPT_EXTS:
+                    embedded = _embedded_span_at(js_embedded_spans, abs_pos)
+                    if embedded is not None and embedded[2]:
+                        self.add_manual(
+                            rel, lineno, "domain-bound", match.group(0),
+                            JS_DOMAIN_BOUND_HINT,
+                        )
+                        continue
 
                 is_domain_bound = False
                 if _tag_domain_bound(tag):
