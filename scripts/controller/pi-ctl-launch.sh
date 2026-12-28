@@ -368,7 +368,6 @@ fi
 # overrides a newer index row (review #2 BLOCKING 2: a stale pointer re-registering an older id
 # as newest). A conversation recorded for another HARNESS is refused (a fresh start with
 # --prose-from seeds its prose); a different ACCOUNT is announced by the helper.
-adopted_pointer_id=''
 index_id=''
 need_commit=0
 if (( fresh )); then
@@ -386,7 +385,6 @@ else
     if [[ -n $index_id ]]; then
       session_id=$index_id
     elif [[ -n $pointer_id ]]; then
-      adopted_pointer_id=$pointer_id
       session_id=$pointer_id
     else
       session_id=vbpub-$role
@@ -420,7 +418,6 @@ else
     elif [[ -n $pointer_id ]]; then
       # No index row: the legacy pointer is EXPLICITLY ADOPTED, announced loudly and registered
       # only after the launch is confirmed (need_commit below).
-      adopted_pointer_id=$pointer_id
       session_id=$pointer_id
       printf 'WARN: topic %s has no index row; adopting the legacy pi pointer %s as its conversation (announced; registered only after launch confirmation)\n' "$role" "$session_id" >&2
       need_commit=1
