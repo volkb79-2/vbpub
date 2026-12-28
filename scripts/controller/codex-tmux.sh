@@ -79,6 +79,10 @@ steer_verb() {
   tmux list-panes -t "$pane" >/dev/null 2>&1 || { echo "ERROR no such pane: $pane" >&2; exit 2; }
   [[ $(tmux display-message -p -t "$pane" '#{pane_dead}') == 1 ]] && {
     echo "ERROR pane $pane is dead; restart the harness in it before steering" >&2; exit 2; }
+  # CTL-239: a pane whose harness exited respawns a live shell (pane-died hook), so steer would
+  # paste into a bash prompt; @vbpub_harness_exited=1 is the durable exit evidence.
+  [[ $(tmux display-message -p -t "$pane" '#{@vbpub_harness_exited}' 2>/dev/null) == 1 ]] && {
+    echo "ERROR pane $pane's harness has exited (the pane returned to a shell); restart the harness in it before steering" >&2; exit 2; }
   tmux load-buffer -b "steer-$$" "$text"
   tmux paste-buffer -b "steer-$$" -t "$pane" -p
   tmux delete-buffer -b "steer-$$" 2>/dev/null || true
@@ -145,6 +149,15 @@ pane=$(tmux new-window -n "$name" -c "$workdir" -P -F '#{pane_id}' \
 # moment codex exits (operator, 2026-12-13).
 tmux set-option -w -t "$pane" remain-on-exit on 2>/dev/null || {
   echo "ERROR tmux could not set remain-on-exit on $pane; the pane would die with codex" >&2
+  tmux kill-pane -t "$pane" 2>/dev/null || true
+  exit 2; }
+# CTL-239: a harness pane RETURNS TO A LIVE SHELL when codex exits (one contract for every
+# harness pane starter). The codex window is new (no previous shell), so the pane returns to the
+# configured CTL_PANE_EXIT_SHELL instead of staying a dead corpse; the last output stays readable
+# in scrollback. h-claude-job.sh's --detach job pane is NOT a harness pane and keeps remain-on-exit
+# only (its output is the job record).
+exit_shell=${CTL_PANE_EXIT_SHELL:?CTL_PANE_EXIT_SHELL is not configured (see .env.controller)}
+controller_pane_exit_shell_hook "$pane" "$workdir" "$exit_shell" || {
   tmux kill-pane -t "$pane" 2>/dev/null || true
   exit 2; }
 # Wait for the composer: the TUI draws a bordered input box; an empty capture or a login/trust

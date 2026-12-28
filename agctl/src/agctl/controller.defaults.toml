@@ -27,6 +27,7 @@ schema_version = 1
 [pane]
 # Pane commands a controller launcher may replace when explicitly targeting a pane.
 shell_commands = ["bash", "zsh", "sh", "fish"]
+exit_shell = "bash -l"
 idle_seconds = 120
 poll_seconds = 5
 claude_ready_seconds = 30

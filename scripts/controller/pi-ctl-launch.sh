@@ -489,6 +489,7 @@ prep_out=''
 # explicit PI_CTL_PRIME) must leave STATE/PRIME/session dir/sessions/index.tsv untouched.
 # --print-command is strictly read-only and runs none of this (it creates NOTHING).
 shell_commands=${CTL_PANE_SHELL_COMMANDS:?CTL_PANE_SHELL_COMMANDS is not configured (see .env.controller)}
+exit_shell=${CTL_PANE_EXIT_SHELL:?CTL_PANE_EXIT_SHELL is not configured (see .env.controller)}
 pane_replaceable() { # $1 target; prints resolved pane id or fails
   local target=$1 resolved _pid dead cmd allow ok
   resolved=$(tmux display-message -p -t "$target" $'#{pane_id}\t#{pane_dead}\t#{pane_current_command}' 2>/dev/null) || resolved=
@@ -557,6 +558,8 @@ else
         printf 'ERROR: tmux could not set remain-on-exit on %s; refusing to respawn the pane\n' "$existing" >&2
         exit 2
       }
+      # CTL-239: the pane returns to a live shell when its harness exits (pane-died hook).
+      controller_pane_exit_shell_hook "$existing" "$cwd" "$exit_shell" || exit 2
     fi
   fi
 fi
@@ -777,6 +780,11 @@ if [[ $target_pane_mode == new-window ]]; then
     printf 'ERROR: tmux could not set remain-on-exit on %s; the pane would die with its harness\n' "$pane_window" >&2
     exit 2
   }
+  # CTL-239: the pane returns to a live shell when its harness exits (pane-died hook).
+  controller_pane_exit_shell_hook "$pane_window" "$cwd" "$exit_shell" || {
+    tmux kill-pane -t "$pane_window" 2>/dev/null || true
+    exit 2
+  }
   launch_mode="new-window"
 else
   if [[ $target_pane_mode == current ]]; then
@@ -820,9 +828,9 @@ fi
   exit 2
 }
 pane_alive() { # 0 the pane's harness process is still running, 1 it is dead or gone
-  local dead
-  dead=$(tmux display-message -p -t "$pane_window" '#{pane_dead}' 2>/dev/null) || return 1
-  [[ $dead == 0 ]]
+  # CTL-239: a pane whose harness exited respawns a live shell through the pane-died hook, so
+  # pane_dead=1 is only transient; @vbpub_harness_exited=1 is the durable exit evidence.
+  ! controller_pane_harness_exited "$pane_window"
 }
 printf 'pi-ctl-launch: %s in tmux session %s, pane %s\n' "$launch_mode" "$session_name" "$pane_window" >&2
 receipt process-started topic="$role" pane="$pane_window" mode="$launch_mode" session_id="$session_id"

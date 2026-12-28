@@ -88,6 +88,7 @@ KEEPALIVE_ENTRY = {
 SCHEMA: dict[str, Any] = {
     "pane": {
         "shell_commands": LIST,
+        "exit_shell": STR,
         "idle_seconds": INT,
         "poll_seconds": INT,
         "claude_ready_seconds": INT,

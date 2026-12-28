@@ -124,7 +124,11 @@ dead=0
 for (( attempt = 0; attempt < dead_tries; attempt++ )); do
   state=$(route_relaunch_tmux display-message -p -t "$pane" '#{pane_dead}' 2>/dev/null) || state=''
   [[ -n $state ]] || fail "no such tmux pane: $pane" 2
+  # CTL-239: the pane-died hook respawns a live shell within one tmux tick, so pane_dead=1 is
+  # transient and a poll can miss it; the @vbpub_harness_exited=1 marker is the durable exit evidence.
   if [[ $state == 1 ]]; then dead=1; break; fi
+  marker=$(route_relaunch_tmux display-message -p -t "$pane" '#{@vbpub_harness_exited}' 2>/dev/null) || marker=''
+  if [[ $marker == 1 ]]; then dead=1; break; fi
   sleep "$poll"
 done
 (( dead )) || {

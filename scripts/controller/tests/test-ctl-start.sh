@@ -57,6 +57,7 @@ case ${1-} in
     esac ;;
   new-window) printf '%%9\n'; exit 0 ;;
   set-option) printf '%s\0' "$@" >> "${START_TMUX_SETOPT:-/dev/null}"; [[ ${START_SETOPT_FAIL:-0} == 1 ]] && exit 1; exit 0 ;;
+  set-hook) printf '%s\0' "$@" >> "${START_TMUX_SETOPT:-/dev/null}"; exit 0 ;;
   respawn-pane|load-buffer|paste-buffer|send-keys) exit 0 ;;
   kill-pane) printf '%s\0' "$@" >> "${START_TMUX_ARGV:-/dev/null}"; exit 0 ;;
   capture-pane)

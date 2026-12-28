@@ -78,6 +78,7 @@ controller_load_config || exit 2
 
 account=${CTL_ACCOUNT_WINDOW_CLAUDE:?CTL_ACCOUNT_WINDOW_CLAUDE is not configured (see .env.controller)}
 shell_commands=${CTL_PANE_SHELL_COMMANDS:?CTL_PANE_SHELL_COMMANDS is not configured (see .env.controller)}
+exit_shell=${CTL_PANE_EXIT_SHELL:?CTL_PANE_EXIT_SHELL is not configured (see .env.controller)}
 resume_id=
 mode=start
 explicit_topic=0
@@ -228,6 +229,9 @@ claude_wait_ready() { # $1 pane, $2 account, $3 timeout
   for ((tick = 0; tick < ready_timeout; tick++)); do
     state=$(tmux display-message -p -t "$pane" '#{pane_dead}' 2>/dev/null) || { dead=1; break; }
     if [[ $state == 1 ]]; then dead=1; break; fi
+    # CTL-239: the pane-died hook respawns a live shell within one tick, so the transient
+    # pane_dead=1 can be missed; the @vbpub_harness_exited marker is the durable exit evidence.
+    if [[ $(tmux display-message -p -t "$pane" '#{@vbpub_harness_exited}' 2>/dev/null) == 1 ]]; then dead=1; break; fi
     frame=$(tmux capture-pane -p -t "$pane" 2>/dev/null) || true
     frame=${frame//$'\xc2\xa0'/ }
     if grep -q 'esc to interrupt' <<<"$frame"; then :
@@ -540,7 +544,15 @@ if [[ $target_mode == new-window ]]; then
     tmux kill-pane -t "$pane" 2>/dev/null || true
     echo "ERROR: tmux could not set remain-on-exit on $pane; the pane would die with its harness" >&2
     exit 2; }
+  # CTL-239: when the harness exits, the pane RETURNS TO A LIVE SHELL (pane-died hook) instead
+  # of staying a dead corpse; a failed registration aborts before the harness is spawned.
+  controller_pane_exit_shell_hook "$pane" "$cwd" "$exit_shell" || {
+    tmux kill-pane -t "$pane" 2>/dev/null || true
+    exit 2; }
 elif [[ $target_mode == current ]]; then
+  # CTL-239: the pane returns to a live shell when the harness exits (registered before respawn
+  # so the hook is in place the moment the harness can exit).
+  controller_pane_exit_shell_hook "$pane" "$cwd" "$exit_shell" || exit 2
   # respawn-pane kills this launcher (it runs in the replaced pane): detach the readiness/commit/
   # paste waiter before respawning. The waiter writes its receipts + final status atomically to
   # the receipt file named on the launcher's stderr line (review #2 finding 4).
@@ -569,6 +581,8 @@ elif [[ $target_mode == current ]]; then
   printf '%s\n' "$pane"
   exit 0
 else
+  # CTL-239: explicit --pane target: the hook is registered before the harness replaces the shell.
+  controller_pane_exit_shell_hook "$pane" "$cwd" "$exit_shell" || exit 2
   tmux respawn-pane -k -t "$pane" -c "$cwd" "$full_command" || {
     printf 'ERROR: tmux could not respawn pane %s\n' "$pane" >&2; exit 2; }
 fi

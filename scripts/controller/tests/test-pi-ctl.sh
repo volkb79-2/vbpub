@@ -128,6 +128,11 @@ case ${1-} in
     printf '%s\0' "$@" >> "$PI_CTL_TEST_TMUX_SETOPT"
     exit 0
     ;;
+  set-hook)
+    # CTL-239: the pane-died exit hook is registered like a pane option.
+    printf '%s\0' "$@" >> "$PI_CTL_TEST_TMUX_SETOPT"
+    exit 0
+    ;;
   display-message)
     # The liveness/handle probe: `#{pane_dead}` answers 0 while alive (a file
     # stands for the running child), `#{pane_id}` echoes the pane back.
