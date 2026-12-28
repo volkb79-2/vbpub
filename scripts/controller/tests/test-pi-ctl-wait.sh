@@ -58,6 +58,9 @@ mkdir -p "$ROOT/repo/agctl/src/agctl/templates"
 cp -- "$CONTROLLER_DIR/../../agctl/src/agctl/templates/controller-state.md" \
   "$CONTROLLER_DIR/../../agctl/src/agctl/templates/controller-prime.md" "$ROOT/repo/agctl/src/agctl/templates/"
 : > "$ROOT/repo/agctl/src/agctl/__init__.py"
+mkdir -p "$ROOT/repo/agctl/src/agctl/controller"
+cp -- "$CONTROLLER_DIR/../../agctl/src/agctl/__init__.py" "$ROOT/repo/agctl/src/agctl/__init__.py"
+cp -- "$CONTROLLER_DIR/../../agctl/src/agctl/controller/__init__.py" "$CONTROLLER_DIR/../../agctl/src/agctl/controller/persistence.py" "$ROOT/repo/agctl/src/agctl/controller/"
 TOPIC=waittopic
 SESSION=vbpub-waittopic-1
 python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" prepare --topic "$TOPIC" --session-id "$SESSION" \

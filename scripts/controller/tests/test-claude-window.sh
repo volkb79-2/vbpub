@@ -97,6 +97,9 @@ cp -- "$CONTROLLER_DIR/ctl-start.py" "$CONTROLLER_DIR/ctl-compact.py" "$CONTROLL
 cp -- "$CONTROLLER_DIR/../../agctl/src/agctl/templates/controller-state.md" \
   "$CONTROLLER_DIR/../../agctl/src/agctl/templates/controller-prime.md" "$ROOT/repo/agctl/src/agctl/templates/"
 : > "$ROOT/repo/agctl/src/agctl/__init__.py"
+mkdir -p "$ROOT/repo/agctl/src/agctl/controller"
+cp -- "$CONTROLLER_DIR/../../agctl/src/agctl/__init__.py" "$ROOT/repo/agctl/src/agctl/__init__.py"
+cp -- "$CONTROLLER_DIR/../../agctl/src/agctl/controller/__init__.py" "$CONTROLLER_DIR/../../agctl/src/agctl/controller/persistence.py" "$ROOT/repo/agctl/src/agctl/controller/"
 printf '{"type":"user","message":{"role":"user","content":"old"}}\n' \
   > "$ROOT/home/.claude/projects/x/33333333-3333-3333-3333-333333333333.jsonl"
 cat > "$BIN/fake-extract" <<'EXTRACT'
