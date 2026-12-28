@@ -6,6 +6,26 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### CTL-239: a controller pane returns to a live shell when its harness exits (2026-12-28)
+- Operator, 2026-12-28: "the current pane is used (ok), but on exiting the harness, the pane/shell is
+  dead, instead of just returning to the previous shell".
+- Implementation (`c92abc81a`): `lib.sh` `controller_shell_quote`,
+  `controller_pane_exit_shell_hook` (pane-scoped one-shot `set-hook -p -t %N pane-died` payload:
+  `@vbpub_harness_exited=1`, self-unset, `remain-on-exit off`, `respawn-pane -c <cwd> -- <shell>`;
+  stale marker cleared at launch; refuses non-`%N` pane and `;`/newline in the shell command) and
+  `controller_pane_harness_exited` (dead pane OR marker=1). New config key `CTL_PANE_EXIT_SHELL`
+  (`.env.controller`, `pane.exit_shell` in agctl defaults/key-map). Launchers `claude-window.sh`,
+  `pi-ctl-launch.sh`, `codex-tmux.sh` register the hook; waiters `claude_wait_ready`, pi
+  `pane_alive` (launcher + waiter), `route-relaunch.sh`, `ctl-relaunch-run.py`, `ctl-pane.sh`,
+  `codex-tmux.sh --steer` read the marker.
+- This follow-up (S3): `resume-lib.sh check_pane` refuses a marker=1 pane at once (no 30-minute
+  wait for a prompt box on a bash prompt); witnesses in `test-compact-resume.sh`,
+  `test-clear-resume.sh`, `test-pi-resume-helpers.sh`, `test-claude-window.sh`, `test-pi-ctl.sh`;
+  docs here, README and `docs/CONFIGURATION.md`; backlog rows CTL-237/CTL-239 marked.
+- NOT covered: `codex-window.sh` (the codex CONTROLLER launcher, CTL-236) was written in parallel and
+  merged after `c92abc81a` without the hook; it needs the same three call sites plus a
+  `codex_wait_ready` marker read (tracked as the open remainder of CTL-239).
+
 ### Topic-only controller namespace: legacy `role` compatibility removed (2026-12-28)
 - The 2026-12-27 `role` -> `topic` rename shipped with temporary compatibility; it is now removed
   at the operator's direction ("remove legacy compat `role` things, only `topic` now, also in

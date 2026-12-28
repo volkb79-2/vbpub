@@ -201,7 +201,20 @@ A lone positional `<topic>` on `start` is accepted as the topic (like `--topic <
 never forwarded to the harness prompt; `--prose-from` requires a topic (from `--topic`, the
 positional, `CTX_TOPIC`, or `--name vbpub-<topic>`) and refuses loudly (exit 2) without one (CTL-237).
 `ctl resume --topic <topic>` or `<session-id>` continues the SAME conversation
-with `claude --resume <id>`. Anthropic labels are checked with `claude auth status --json` in the
+with `claude --resume <id>`.
+**Pane exit contract (CTL-239, AGC-22 addendum).** A controller pane whose harness
+exits does not stay a dead corpse: the launchers (`claude-window.sh`,
+`pi-ctl-launch.sh`, `codex-tmux.sh`) register a pane-scoped one-shot tmux
+`pane-died` hook when the harness starts, and when the harness's child exits the
+hook marks the pane `@vbpub_harness_exited=1`, unsets itself, turns
+`remain-on-exit` off and respawns the pane into the configured shell
+(`CTL_PANE_EXIT_SHELL`, default `bash -l`) in the pane's cwd. The returned shell's
+own eventual exit closes the pane (no second corpse). Waiters
+(`claude_wait_ready`, pi `pane_alive`, `ctl-pane.sh exists`, `route-relaunch.sh`,
+`ctl-relaunch-run.py`, `codex-tmux.sh --steer`, the resume helpers' `check_pane`)
+treat the marker as a harness exit even though `pane_dead` is already back to 0.
+`h-claude-job.sh --detach` job panes are not harness panes and keep
+`remain-on-exit` only. See the [configuration table](docs/CONFIGURATION.md#pane-targeting-helpers). Anthropic labels are checked with `claude auth status --json` in the
 registered config home. Open Design gateway labels report `login: unknown` and
 are refused because no live identity probe exists; registration and local key
 readiness are not authentication. See the

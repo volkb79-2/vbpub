@@ -543,3 +543,15 @@ space-separated list of `pane_current_command` values that a controller launcher
 (`ctl start` / `ctl resume` with `--pane %N|name`) may replace in an existing
 pane; a dead pane (`pane_dead=1`) is always replaceable and any other live
 process is refused (exit 2).
+
+`CTL_PANE_EXIT_SHELL` (`.env.controller`, default `bash -l`) is the shell command
+words a controller pane is respawned into when its harness exits (CTL-239). The
+launchers register a pane-scoped one-shot tmux `pane-died` hook
+(`lib.sh controller_pane_exit_shell_hook`) whose payload sets the pane option
+`@vbpub_harness_exited=1`, unsets the hook, turns `remain-on-exit` off for the
+respawned shell and runs `respawn-pane -c <cwd> -- <CTL_PANE_EXIT_SHELL>` in the
+pane's cwd. The marker is the durable exit evidence waiters read
+(`controller_pane_harness_exited`, `ctl-pane.sh exists`, stale-check reads); a
+host overrides the shell in `.env.controller.local` (for example `zsh -l`).
+Override it there rather than on a command line: the value is passed through
+tmux's command list, so it must be a plain word sequence (no `;` or newline).
