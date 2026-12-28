@@ -24,6 +24,12 @@ no separate version number, so entries are grouped by the work that landed.
   `tests/fixtures/config-scan/` and `tests/config-centralized-exceptions.txt` deleted.
 - **7D** (docs only): living docs mark `context-policy.json` RETIRED and name the typed keys;
   DESIGN §15 documents the 7B executor.
+- **7E** (fix, Step 7B regression): the default operation id is now PER BOUNDARY
+  (`random-hex-<session>-<sha256(canonical payload)[:12]>`), derived through the same
+  `_executor_operation_id` in both executors after the payload is known; a second `ctl compact`
+  in one session no longer replays the first run's receipt (previously it wrote nothing, launched
+  nothing and exited 0 with the old handoff/pid). A replay reports `replayed: true` and
+  `launched_at` from the original receipt (never `now_utc()`).
 
 ### CTL-238: the limit-aware, probe-free route picker (2026-12-28)
 - Slices 1–4 merged (`57d0de69c`, `c7fa0a75f`, `049f5d545`, `2e88f8035`, `460d61046`); slice 5 is

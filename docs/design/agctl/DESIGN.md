@@ -705,7 +705,11 @@ module. The operation result carries schema `agctl-compact-operation/1`.
   receipt)`. Every outcome reports exactly which of these landed; a refusal never claims a step
   it did not cause.
 - **Idempotent replay.** A receipt with `completed: true` naming the same session and role is
-  returned as `replayed: true` with nothing re-applied and `native.kind = "replayed"`.
+  returned as `replayed: true` with nothing re-applied and `native.kind = "replayed"`. A replay
+  also carries `native.launched_pid` from the original receipt's launch (never a new launch). In
+  `ctl-compact.py`, a replayed operation reports `"replayed": true` on its reader-facing receipt,
+  `launched_at` from the receipt's `completed_at`/`started_at` (never `now_utc()`), and a `next`
+  naming the replay; a fresh operation reports `"replayed": false`.
 - **Self fold and report facts (Step 7B).** The `--self` fold (`ctl state rotate`, keeping the
   `--keep` selectors) runs AFTER the validate-before-fold `plan()` and BEFORE publication, in
   `ctl-compact.py`; the fold's result (`fold`) and the report facts (`elements`, `read_geometry`,
@@ -811,8 +815,14 @@ Every refusal is a `CompactionError` (exit 2) with a `kind`; the matrix, each cl
   the legacy flow. `plan()` validates the spec/targets/receipt BEFORE any fold or write; the
   `--self` fold (`ctl state rotate` with `--keep`) still runs before publication; `--no-resume`
   stays save-only (no pane, no helper, prepared receipt `agctl-compact-prepared/1`); the
-  operation id is `--operation-id` else `random-hex-<session>` (the same derivation the legacy
-  flow uses); the detached helper is launched through `_executor_spawn`
+  operation id is `--operation-id` else `random-hex-<session>-<digest>` where `<digest>` is the
+  first 12 hex chars of SHA-256 over the canonical payload text (`=== HANDOVER ===` /
+  `=== GUIDANCE ===` / `=== PROMPT ===` / `=== STATE ===`, plus any `=== DECISIONS ===`, each body
+  `rstrip("\n")`-normalized) — the SAME derivation the legacy flow uses, computed after the payload
+  is known. The id is PER BOUNDARY, not per session (Step 7E): a retry of the same payload in one
+  session replays; the next block (different payload) gets a fresh id and runs (the former
+  per-session id silently replayed the first run's receipt for every later compaction). The
+  detached helper is launched through `_executor_spawn`
   (`Popen(start_new_session=True, env=env, stdout/stderr=DEVNULL)`) and reported as
   `native.kind = "launched-detached"` with `launched_pid`/`argv`; the reader-facing receipt is
   rebuilt as `agctl-compact/1` from the operation result, carrying an `operation` block
