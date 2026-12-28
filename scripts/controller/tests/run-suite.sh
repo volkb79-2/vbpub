@@ -68,6 +68,7 @@ files=(
   "$SCRIPT_DIR/test-ctl-status.sh"
   "$SCRIPT_DIR/test-ctl-limits.sh"
   "$SCRIPT_DIR/test-ctl-pick.sh"
+  "$SCRIPT_DIR/test-ctl-pick-jobs.sh"
   "$SCRIPT_DIR/test-job-check.sh"
   "$SCRIPT_DIR/test-claude-job.sh"
   "$SCRIPT_DIR/test-wrappers.sh"
@@ -177,6 +178,7 @@ bash "$SCRIPT_DIR/test-ctl-status.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-limits.sh" || exit $?
 # CTL-238: `ctl pick` — the deterministic, probe-free picker (fixtures via AGCTL_LIMITS_JSON).
 bash "$SCRIPT_DIR/test-ctl-pick.sh" || exit $?
+bash "$SCRIPT_DIR/test-ctl-pick-jobs.sh" || exit $?
 bash "$SCRIPT_DIR/test-job-check.sh" || exit $?
 bash "$SCRIPT_DIR/test-claude-job.sh" || exit $?
 bash "$SCRIPT_DIR/test-codex-parity.sh" || exit $?

@@ -14,6 +14,11 @@ unset OPENCODE_COMMAND OPENCODE_MODEL OPENCODE_PROVIDER
 unset FAKE_CODEX_402 FAKE_CODEX_402_UNKNOWN FAKE_CODEX_THREAD_ID FAKE_CODEX_CORRUPT_STATE CODEX_RC FAKE_CODEX_DAEMON
 unset FAKE_CODEX_HOLD_ON_CALL FAKE_CODEX_HOLD_UNTIL FAKE_CODEX_HOLD_CALL_COUNT FAKE_CODEX_HOLD_PID FAKE_CODEX_REASONING
 unset FAKE_CODEX_RESUME_SEQUENCE FAKE_CODEX_RESUME_TEXT FAKE_CODEX_TEXT_REASONING_EMPTY FAKE_CODEX_TEXT_REASONING_HOLD
+# CTL-238: the job/review wrappers consult the limit-aware picker (ctl-pick.py) when
+# CTL_PICK=on and no caller named a route key. These checks exercise the STATIC defaults
+# and their explicit route overrides, so the caller layer pins the picker off (a caller
+# export is the highest layer and wins over the copied .env.controller's CTL_PICK=on).
+export CTL_PICK=off
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-wrapper-test.XXXXXX")
 cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }

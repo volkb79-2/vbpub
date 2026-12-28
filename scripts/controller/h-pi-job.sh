@@ -1273,6 +1273,82 @@ if [[ $mode == new ]]; then
   fi
 fi
 
+# --- CTL-238: the limit-aware route picker -----------------------------------
+# A FRESH launch that names no route/model/thinking of its own may let the
+# probe-free picker (`ctl-pick.py`) name them from the role's selection policy.
+# A caller-named PI_ROUTE/PI_MODEL/PI_THINKING (origin `caller`, which includes
+# the explicit values a review wrapper exports) and a resume keep the resolved
+# route untouched. When the picker refuses, or its route cannot be expressed in
+# this wrapper's grammar (an account with no pi credential home, a foreign
+# provider), the configured static default stays and ONE explanation line is
+# printed on stderr; the picker never fails a launch.
+pick_enabled=${CTL_PICK:?CTL_PICK is not configured (see .env.controller)}
+case $pick_enabled in on|off) ;; *) printf 'ERROR: CTL_PICK=%s; use on or off\n' "$pick_enabled" >&2; exit 2 ;; esac
+if [[ $pick_enabled == on && $mode == new ]] \
+  && [[ $(agent_role_origin PI_ROUTE) != caller && $(agent_role_origin PI_MODEL) != caller && $(agent_role_origin PI_THINKING) != caller ]]; then
+  pick_role=$(agent_role_canonical "${requested_role:-$run_mode}") || exit 2
+  pick_json=''
+  if pick_json=$(controller_pick_query "$pick_role" "$mode" 0); then
+    pick_account=$(controller_pick_field "$pick_json" account)
+    pick_model=$(controller_pick_field "$pick_json" model)
+    pick_effort=$(controller_pick_field "$pick_json" effort)
+    pick_route=''
+    pick_thinking=''
+    pick_codex_model=''
+    pick_receipt=''
+    pick_applied=0
+    pick_skip=''
+    case $pick_account in
+      opendesign:volker|opendesign:github2)
+        pick_route=deepseek-pi-${pick_account#opendesign:}
+        pick_thinking=$pick_effort
+        pick_applied=1
+        ;;
+      codex:volker|codex:github2)
+        pick_codex_acct=${pick_account#codex:}
+        if [[ -r $HOME/.pi-codex-$pick_codex_acct/auth.json ]]; then
+          pick_route=openai-codex-$pick_codex_acct
+          pick_codex_model=$pick_model
+          pick_thinking=$pick_effort
+          pick_applied=1
+        else
+          pick_skip="no seeded pi credential home $HOME/.pi-codex-$pick_codex_acct/auth.json for account $pick_account"
+        fi
+        ;;
+      '') pick_skip='the picker answered without an account' ;;
+      *) pick_skip="account $pick_account is not a pi route (opendesign:<volker|github2>, codex:<github2|volker>)" ;;
+    esac
+    if (( pick_applied == 1 )); then
+      case $pick_thinking in
+        off|minimal|low|medium|high|xhigh|max) ;;
+        *) pick_skip="effort '$pick_thinking' is not a pi thinking level"; pick_applied=0 ;;
+      esac
+    fi
+    if (( pick_applied == 1 )) && [[ -z $pick_model ]]; then
+      pick_skip='the picker answered without a model'; pick_applied=0
+    fi
+    if (( pick_applied == 1 )); then
+      # The picked tuple applies to THIS launch only: it is assigned to the
+      # wrapper's own variables, never written to a config file. A subscription
+      # route's model/thinking come from its agent dir settings unless
+      # PI_COROUTE_MODEL/PI_COROUTE_THINKING are set, so those are set too.
+      PI_ROUTE=$pick_route
+      PI_MODEL=$pick_model
+      PI_THINKING=$pick_thinking
+      if [[ -n $pick_codex_model ]]; then
+        PI_COROUTE_MODEL=$pick_codex_model
+        PI_COROUTE_THINKING=$pick_thinking
+        export PI_COROUTE_MODEL PI_COROUTE_THINKING
+      fi
+      pick_receipt=$(controller_pick_receipt "$pick_json")
+      [[ -z $pick_receipt ]] || printf '%s\n' "$pick_receipt" >&2
+    else
+      printf 'pi-job: picker chose %s, but %s; keeping the configured static default %s\n' \
+        "${pick_account:-<none>}" "${pick_skip:-the route is not expressible}" "$PI_ROUTE" >&2
+    fi
+  fi
+fi
+
 route=${PI_ROUTE:?PI_ROUTE is not configured (see .env.controller)}
 route_record=$route
 od_account=''

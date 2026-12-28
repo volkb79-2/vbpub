@@ -24,6 +24,11 @@ unset PI_RUN_MODE PI_REVIEW_WRAPPER
 # makes every PI_RUN_MODE=review launch refuse with "two different roles", so
 # this check unsets it like the other ambient selectors (AGC-57).
 unset AGENT_ROLE
+# CTL-238: the job/review wrappers consult the limit-aware picker (ctl-pick.py) when
+# CTL_PICK=on and no caller named a route key. These checks exercise the STATIC defaults
+# and their explicit route overrides, so the caller layer pins the picker off (a caller
+# export is the highest layer and wins over the copied .env.controller's CTL_PICK=on).
+export CTL_PICK=off
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 SRC=${PI_REVIEW_SCRIPT:-$SCRIPT_DIR/../pi-review.sh}
 # The three .done readers are judged here on the marker the launcher itself

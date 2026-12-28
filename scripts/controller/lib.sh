@@ -2291,3 +2291,61 @@ review_adjudicate() {
       ;;
   esac
 }
+
+# ---- CTL-238: the limit-aware route picker seam for the job/review wrappers --
+#
+# The picker (`ctl-pick.py`, probe-free: it reads allowances and never generates)
+# names the route/model/effort for ONE placement role. These three helpers are the
+# single seam the job wrappers call, so the "may the picker run?" rule and the
+# receipt format cannot drift between harnesses. The picker is OPTIONAL: a
+# refusal, a malformed/absent picker, `CTL_PICK=off`, a resume or a caller-named
+# route key always leaves the wrapper's configured static default in place.
+controller_pick_query() {
+  # Usage: controller_pick_query <role> <mode> <explicit>
+  #   role      the canonical placement role (implementer|reviewer|series-reviewer)
+  #   mode      the wrapper's launch mode (`new` may pick; any other mode keeps its route)
+  #   explicit  1 when the CALLER named a route/model/effort/account key, else 0
+  # Prints the picker's JSON object on stdout and returns 0 when it answered;
+  # returns 1 when the static default stays (silent for a deliberate skip:
+  # CTL_PICK=off, a resume, a caller-explicit value; ONE explanation line on
+  # stderr when the picker was consulted and refused); returns 2 for a malformed
+  # CTL_PICK (the caller refuses the launch).
+  local role=$1 mode=$2 explicit=$3
+  local lib_dir pick_enabled pick_out pick_err pick_why
+  lib_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+  pick_enabled=${CTL_PICK:?CTL_PICK is not configured (see .env.controller)}
+  case $pick_enabled in
+    on|off) ;;
+    *) printf 'ERROR: CTL_PICK=%s; use on or off\n' "$pick_enabled" >&2; return 2 ;;
+  esac
+  if [[ $pick_enabled == off || $mode != new || $explicit == 1 ]]; then
+    return 1
+  fi
+  pick_err=''
+  pick_err=$(mktemp "${TMPDIR:-/tmp}/ctl-pick-stderr.XXXXXX") || pick_err=''
+  pick_out=''
+  if [[ -n $pick_err ]] && pick_out=$(python3 "$lib_dir/ctl-pick.py" --role "$role" --json 2>"$pick_err") && [[ -n $pick_out ]]; then
+    rm -f -- "$pick_err"
+    printf '%s\n' "$pick_out"
+    return 0
+  fi
+  pick_why=''
+  if [[ -n $pick_err && -r $pick_err ]]; then pick_why=$(<"$pick_err"); fi
+  [[ -n $pick_err ]] && rm -f -- "$pick_err"
+  pick_why=${pick_why//$'\n'/ }
+  pick_why=${pick_why:0:400}
+  # A picker failure is never a launch failure: the static default stays.
+  printf 'ctl-pick: the picker refused for role %s (%s); keeping the configured static default\n' \
+    "$role" "${pick_why:-not executable or empty answer}" >&2
+  return 1
+}
+
+controller_pick_field() {
+  # Usage: controller_pick_field <json> <key> -- one field of the picker's JSON object.
+  python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get(sys.argv[2], ""))' "$1" "$2" 2>/dev/null
+}
+
+controller_pick_receipt() {
+  # Usage: controller_pick_receipt <json> -- the canonical `receipt: pick ...` line.
+  python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print("receipt: pick role={} route={} account={} model={} effort={} source={} reason={}".format(d.get("role",""),d.get("route",""),d.get("account",""),d.get("model",""),d.get("effort",""),d.get("source",""),d.get("reason") or "none"))' "$1" 2>/dev/null
+}
