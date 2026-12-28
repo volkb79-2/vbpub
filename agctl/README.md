@@ -83,6 +83,17 @@ reason.
 The compaction point is dynamic per session (DESIGN §12): the config carries only per-model
 limits; the session message carries the recent average growth per call, the extrapolated optimal
 point, the estimate to the next semantic boundary and the model limit.
+
+The live controller pressure ladder and orientation wording come from the shared modules
+`agctl.controller.context_policy` and `agctl.controller.orientation` (DESIGN §§11a, 12): the
+canonical event schema `agctl-context-event/1` (types `startup`, `request_usage`, `tool_call`,
+`ready`, `boundary`, `compaction`), the `agctl-context-decision/1` decision named by its policy,
+and ONE evaluator fed by both the Claude hook and the Pi extension observation shapes. The only
+active policy is the declared compatibility ladder **named `legacy`** (thresholds read from the
+typed controller configuration, each reporting its source layer); derived thresholds are computed
+and reported but enabled only per qualified route. The orientation builder delivers the growth
+note, next action, pending jobs/wake-ups/monitors surviving a supported compaction (exactly once
+per event), and marker-only spawned-session advice (`spawned_advice`, never a forced yield).
 See the paste-ready [`CONSUMERS.md`](docs/CONSUMERS.md) example, the formulas and assumptions in
 [`CONTEXT-ECONOMICS.md`](docs/CONTEXT-ECONOMICS.md), and the reasons for these boundaries in
 [`DESIGN-GUIDE.md`](docs/DESIGN-GUIDE.md), including the
