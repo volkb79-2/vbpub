@@ -26,6 +26,13 @@ ROOT=$(mktemp -d "${TMPDIR:-/tmp}/ctl-pick-jobs-test.XXXXXX")
 cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
 trap cleanup EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+# The kit copy below is `cp -a "$CONTROLLER_DIR/."`; if the script was invoked with a
+# relative path from the wrong CWD, SCRIPT_DIR is empty and CONTROLLER_DIR resolves to `/`,
+# which copies the container root (incl. /proc) into the fixture (measured 2026-12-28).
+# Refuse BEFORE cp so one bad invocation cannot fill the disk.
+if [[ $CONTROLLER_DIR == "/" || ! -f $CONTROLLER_DIR/lib.sh || ! -f $REPO_ROOT/agctl/src/agctl/__init__.py ]]; then
+  fail "cannot resolve the controller kit from $CONTROLLER_DIR (invoke by absolute path from the repo)"
+fi
 pass() { printf 'PASS pick-jobs: %s\n' "$*"; }
 contains() { grep -qF -- "$2" "$1" || fail "$3 (missing: $2)"; }
 
