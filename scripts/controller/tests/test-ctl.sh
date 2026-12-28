@@ -60,7 +60,7 @@ seamdir=$(mktemp -d "${TMPDIR:-/tmp}/ctl-config-seam.XXXXXX")
 printf '%s\n' '#!/usr/bin/env bash' 'printf "SNAPSHOT-MARKER %s\\n" "$*"' > "$seamdir/agctl-seam"
 chmod +x "$seamdir/agctl-seam"
 out=$(CTL_CONFIG_AGCTL="$seamdir/agctl-seam" bash "$CTL" config 2>&1) || fail 'ctl config failed with a printing seam'
-grep -q 'SNAPSHOT-MARKER config show' <<<"$out" || fail 'ctl config did not delegate `config show` to the agctl seam'
+grep -q 'SNAPSHOT-MARKER config show' <<<"$out" || fail 'ctl config did not delegate config show to the agctl seam'
 rm -rf -- "$seamdir"
 out=$(bash "$CTL" accounts 2>&1) || fail 'ctl accounts failed'
 [[ $(grep -c '	' <<<"$out") -ge 4 ]] || fail 'ctl accounts does not list the registry'
