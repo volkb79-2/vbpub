@@ -2780,7 +2780,7 @@ export function createController(pi, injected = {}, overrides = {}) {
 			if (!compactionRefusedLogged) {
 				compactionRefusedLogged = true;
 				try {
-					inject("pi-ctl-compact-refused", `compact-refused-${name}-${makeId()}`, `[Self-compaction withheld] Context is ${Math.floor(tokens / 1000)}k (threshold ${Math.floor(config.compactAt / 1000)}k) but ${prepared.reason}. Persist the handover first with ONE bare ctl compact --self --no-resume call (sections HANDOVER, GUIDANCE, PROMPT, STATE on STDIN) passing --session-id ${String(env.CTL_SESSION_ID ?? "<CTL_SESSION_ID>")} and a fresh --operation-id, then end the turn; the agent_end compaction consumes that prepared receipt.`);
+					inject("pi-ctl-compact-refused", `compact-refused-${name}-${makeId()}`, `[Self-compaction withheld] Context is ${Math.floor(tokens / 1000)}k (threshold ${Math.floor(config.compactAt / 1000)}k) but ${prepared.reason}. Persist the handover first with ONE bare ctl compact --self --no-resume call (sections HANDOVER, GUIDANCE, PROMPT, STATE on STDIN) passing --session-id ${typeof env.CTL_SESSION_ID === "string" ? env.CTL_SESSION_ID : "<session-id>"} and a fresh --operation-id, then end the turn; the agent_end compaction consumes that prepared receipt.`);
 				} catch {
 					log("compaction_refused_inject_error", {});
 				}
