@@ -435,7 +435,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--state-dir", required=True, metavar="DIR",
                         help="the controller state directory holding the files (a role directory, a "
                              "session directory, or the state root itself)")
-    parser.add_argument("--topic", "--role", dest="role", default="", metavar="NAME",
+    parser.add_argument("--topic", dest="role", default="", metavar="NAME",
                         help="the topic whose READ will print these files (default: derived - a "
                              "session-index row naming this directory, the state root itself as "
                              "main, else the directory's own name; the report names the source)")
@@ -477,7 +477,7 @@ def main(argv: list[str] | None = None) -> int:
         # read non-refusingly, so a host defaults file missing an advisory cap can never block this.
         ctl_compact.read_caps_cache = ctl_compact.read_caps(Path(args.defaults))
         ctl_compact.read_geometry_cache = ctl_compact.read_geometry_config(Path(args.defaults))
-        role, role_source = (args.role, "--role") if args.role else ctl_compact.derive_role(state_dir)
+        role, role_source = (args.role, "--topic") if args.role else ctl_compact.derive_role(state_dir)
         # THE FILES ARE THE READER'S, NOT THE CALLER'S DIRECTORY (AGC-71/T4): a role's STATE/HANDOFF/
         # DECISIONS live in its session directory when one is registered, and moving the file nobody
         # reads would leave the reader's truncation exactly as it was. `base_source` names which

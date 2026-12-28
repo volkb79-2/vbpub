@@ -2181,7 +2181,7 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     # ("session-index"), so the caller's choice is the answer by construction. A `write_base_source
     # == "state-dir"` answer only exists for an EMPTY role, where `role_base` already returns
     # `state_dir` verbatim -- which is why an explicit fallback here was dead code.
-    write_role, write_role_source = (args.role, "--role") if args.role else derive_role(state_dir)
+    write_role, write_role_source = (args.role, "--topic") if args.role else derive_role(state_dir)
     write_base, write_base_source = compact_write_base(state_dir, write_role)
     if not os.access(write_base, os.W_OK):
         raise Refusal(f"the directory holding this role's files is not writable: {write_base}")
@@ -2763,7 +2763,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--state-text", metavar="PATH",
                         help="a file whose text becomes the new STATE section "
                              "(four-file form; refused together with --spec)")
-    parser.add_argument("--topic", "--role", dest="role", default="", metavar="NAME",
+    parser.add_argument("--topic", dest="role", default="", metavar="NAME",
                         help="the topic whose READ will print these files (default: derived - a "
                              "session-index row naming this directory, the state root itself as "
                              "main, else the directory's own name; the receipt names the source). "

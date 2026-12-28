@@ -9,8 +9,7 @@ auto-creates a topic's persistence instead of a separate operator verb. It:
   * renders `<state>/<topic>/PRIME.md` from the generic template through
     `ctl-prime.py` when it is absent (never replacing an existing prime);
   * creates/registers `<state>/sessions/<session-id>` through the ONE writer
-    `ctl-compact.py:register_session` and writes the session marker `topic`
-    (readers read `topic` first, then the legacy `role` marker);
+    `ctl-compact.py:register_session` and writes the session marker `topic`;
   * with --prose-from, renders the bounded prose through the SAME extractor
     `ctl resume-prose` uses (`ctl-resume-prose.py`), wraps it in a fenced block
     with the operator's wording, and saves it under the new session dir as
@@ -180,28 +179,24 @@ def load_compact():
 
 
 def read_marker(session_dir: Path) -> str:
-    for name in ("topic", "role"):
-        try:
-            value = (session_dir / name).read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeDecodeError):
-            continue
-        if value:
-            return value
-    return ""
+    try:
+        return (session_dir / "topic").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
 
 
 def write_topic_marker(session_dir: Path, topic: str, *, create: bool) -> None:
     marker = session_dir / "topic"
     current = read_marker(session_dir)
     if create:
-        if current == topic and (marker.exists() or not (session_dir / "role").exists()):
+        if current == topic and marker.exists():
             return
         temporary = session_dir / f".topic.{os.getpid()}"
         temporary.write_text(topic + "\n", encoding="utf-8")
         temporary.replace(marker)
     else:
         if current == topic:
-            if not marker.exists() and not (session_dir / "role").exists():
+            if not marker.exists():
                 temporary = session_dir / f".topic.{os.getpid()}"
                 temporary.write_text(topic + "\n", encoding="utf-8")
                 temporary.replace(marker)
@@ -209,7 +204,7 @@ def write_topic_marker(session_dir: Path, topic: str, *, create: bool) -> None:
         if current:
             raise Refusal(
                 f"session {session_dir.name!r} is already recorded as topic {current!r} "
-                f"at {session_dir / 'topic'} (or the legacy role marker); refusing to rewrite it to {topic!r}"
+                f"at {session_dir / 'topic'}; refusing to rewrite it to {topic!r}"
             )
         temporary = session_dir / f".topic.{os.getpid()}"
         temporary.write_text(topic + "\n", encoding="utf-8")
@@ -355,20 +350,20 @@ def run(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     prepare = sub.add_parser("prepare", help="ensure a topic and register a new session id")
-    prepare.add_argument("--topic", "--role", dest="topic", required=True)
+    prepare.add_argument("--topic", dest="topic", required=True)
     prepare.add_argument("--session-id", required=True)
     prepare.add_argument("--prose-from", default="")
     prepare.add_argument("--state-dir")
     prepare.add_argument("--repo-root")
 
     resume = sub.add_parser("resume", help="resolve/ensure a recorded session for resume")
-    resume.add_argument("--topic", "--role", dest="topic", default="")
+    resume.add_argument("--topic", dest="topic", default="")
     resume.add_argument("--session-id", default="")
     resume.add_argument("--state-dir")
     resume.add_argument("--repo-root")
 
     recorded = sub.add_parser("recorded-id", help="print the recorded session id for a topic")
-    recorded.add_argument("--topic", "--role", dest="topic", required=True)
+    recorded.add_argument("--topic", dest="topic", required=True)
     recorded.add_argument("--state-dir")
     recorded.add_argument("--repo-root")
 

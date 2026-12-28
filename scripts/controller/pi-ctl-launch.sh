@@ -86,8 +86,8 @@ while (($#)); do
       shift
       ;;
     --prose-from=*) prose_from=${1#--prose-from=} ;;
-    --topic|--role)
-      (($# >= 2)) || { echo "ERROR: $1 needs a topic name" >&2; exit 2; }
+    --topic)
+      (($# >= 2)) || { echo 'ERROR: --topic needs a topic name' >&2; exit 2; }
       topic_flag=$2
       shift
       ;;
@@ -427,9 +427,8 @@ fi
 if (( ! print_command )); then
   mkdir -p -- "$ctl_session_dir"/{compact,briefs,reviews,runs}
 fi
-# CTX_TOPIC is the preferred controller-namespace carrier; legacy CTX_ROLE is exported with
-# the SAME value for transitional readers.
-controller_env+=("CTL_SESSION_DIR=$ctl_session_dir" "CTL_SESSION_ID=$session_id" "CTX_TOPIC=$role" "CTX_ROLE=$role" "CTL_STATE_ROOT=$ctl_state_root")
+# CTX_TOPIC is the controller-namespace carrier.
+controller_env+=("CTL_SESSION_DIR=$ctl_session_dir" "CTL_SESSION_ID=$session_id" "CTX_TOPIC=$role" "CTL_STATE_ROOT=$ctl_state_root")
 ready_token=$session_id-$$
 ready_file=$root/sessions/.ready-$role-$ready_token
 pane_args=(env "${controller_env[@]}" "PI_CTL_READY_FILE=$ready_file" "PI_CTL_READY_TOKEN=$ready_token" "$pane_script" "$role" "$provider" "$model" "$thinking" \

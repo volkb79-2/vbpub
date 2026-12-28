@@ -484,10 +484,10 @@ export function createController(pi, injected = {}, overrides = {}) {
 	const cwd = path.resolve(injected.cwd ?? process.cwd());
 	// HARNESS PARITY, role DERIVATION BOTH WAYS (CTL-199; operator 2026-12-24: "it should not matter
 	// if i resume a controller with pi or claude regardless of what harness was used on the last
-	// session"). claude resolves a role through `resolve_plan_role`, whose carriers are, in order:
-	// `CTX_TOPIC`, then legacy `CTX_ROLE`, a managed pane's `PI_CTL_NAME` (its `vbpub-<role>` alias),
-	// then the RECORDED TOPIC at `<state>/sessions/<session_id>/topic` (legacy `role`); absent ALL
-	// of those it yields NO ROLE (never `main`, CTL-163).
+	// session"). claude resolves a topic through `resolve_plan_role`, whose carriers are, in order:
+	// `CTX_TOPIC`, then a managed pane's `PI_CTL_NAME` (its `vbpub-<topic>` alias), then the
+	// RECORDED TOPIC at `<state>/sessions/<session_id>/topic`; absent ALL of those it yields NO
+	// TOPIC (never `main`, CTL-163).
 	// pi used to REQUIRE `PI_CTL_NAME` and THROW otherwise -- so a session started on claude (which
 	// records `<session>/topic` and need not export a name) could NOT be resumed on pi at all. That made
 	// the parity ONE-WAY (pi->claude worked; claude->pi was impossible), violating the FIRST clause.
@@ -497,9 +497,9 @@ export function createController(pi, injected = {}, overrides = {}) {
 	// claude skips a malformed carrier (a path or `..` must never name a role).
 	const deriveRole = () => {
 		// `vbpub-` is the MANAGED-PANE ALIAS and is stripped from `PI_CTL_NAME` ONLY, exactly as
-		// `resolve_plan_role` does -- NOT from `CTX_ROLE` and NOT from a recorded role (stripping it
-		// everywhere would derive a DIFFERENT role than claude for a `CTX_ROLE=vbpub-<role>`, a
-		// divergence in the very chain this mirrors).
+		// `resolve_plan_role` does -- NOT from `CTX_TOPIC` and NOT from a recorded topic (stripping
+		// it everywhere would derive a DIFFERENT topic than claude for a `CTX_TOPIC=vbpub-<topic>`,
+		// a divergence in the very chain this mirrors).
 		const plain = (value) => {
 			if (typeof value !== "string") return "";
 			const v = value.trim();
@@ -509,15 +509,15 @@ export function createController(pi, injected = {}, overrides = {}) {
 			const v = plain(value);
 			return v.startsWith("vbpub-") ? plain(v.slice("vbpub-".length)) : v;
 		};
-		// PLAN_MAIN_NAMES (CTL-213): claude's `resolve_plan_role` (ctx-hooks.py:617) checks these
-		// spellings for BOTH CTX_ROLE and PI_CTL_NAME *before* stripping `vbpub-`, so
+		// PLAN_MAIN_NAMES (CTL-213): claude's `resolve_plan_role` checks these spellings for
+		// BOTH CTX_TOPIC and PI_CTL_NAME *before* stripping `vbpub-`, so
 		// `vbpub-main-controller` resolves to `main` there. pi only did the generic strip, which turned
 		// it into `main-controller` -- a role that does not exist -- so the SAME carrier derived two
 		// different roles by harness (clause i's FIRST item). The list is claude's own table, shared.
 		const MAIN_NAMES = new Set(["main", "vbpub-main-controller"]);
 		const override = plain(overrides.name ?? "");
 		if (override) return override;
-		const ctxValue = ((env.CTX_TOPIC ?? "").trim() || (env.CTX_ROLE ?? "").trim());
+		const ctxValue = (env.CTX_TOPIC ?? "").trim();
 		if (ctxValue && MAIN_NAMES.has(ctxValue) && isValidName(ctxValue)) return "main";
 		const fromCtx = plain(ctxValue);
 		if (fromCtx) return fromCtx;
@@ -525,10 +525,10 @@ export function createController(pi, injected = {}, overrides = {}) {
 		if (rawName && MAIN_NAMES.has(rawName) && isValidName(rawName)) return "main";
 		const fromName = stripAlias(env.PI_CTL_NAME);
 		if (fromName) return fromName;
-		// the RECORDED TOPIC: <state>/sessions/<id>/topic, legacy role (or CTL_SESSION_DIR/topic|role when exported).
+		// the RECORDED TOPIC: <state>/sessions/<id>/topic (or CTL_SESSION_DIR/topic when exported).
 		const candidates = [];
 		if (typeof env.CTL_SESSION_DIR === "string" && env.CTL_SESSION_DIR.length > 0) {
-			candidates.push(path.join(env.CTL_SESSION_DIR, "topic"), path.join(env.CTL_SESSION_DIR, "role"));
+			candidates.push(path.join(env.CTL_SESSION_DIR, "topic"));
 		}
 		const sessionId = env.CTL_SESSION_ID;
 		if (typeof sessionId === "string" && isValidName(sessionId)) {
@@ -536,7 +536,6 @@ export function createController(pi, injected = {}, overrides = {}) {
 				? env.CTL_STATE_ROOT
 				: path.join(env.REPO_ROOT || process.cwd(), ".controller-state");
 			candidates.push(path.join(stateRoot, "sessions", sessionId, "topic"));
-			candidates.push(path.join(stateRoot, "sessions", sessionId, "role"));
 		}
 		for (const candidate of candidates) {
 			try {
@@ -545,7 +544,7 @@ export function createController(pi, injected = {}, overrides = {}) {
 				// does (ctx-hooks.py:633, `if recorded in PLAN_MAIN_NAMES: return "main"`). The old
 				// comment claimed a recorded role is always a plain name; MEASURED otherwise (CTL-218):
 				// `ctl-session-dir.sh vbpub-main-controller --id ...` writes that exact string into
-				// `<session>/role`, so claude derives `main` and pi derived `vbpub-main-controller`,
+				// `<session>/topic`, so claude derives `main` and pi derived `vbpub-main-controller`,
 				// resolving main's files on one harness and a non-existent role on the other.
 				const read = plain(fs.readFileSync(candidate, "utf8"));
 				// MAIN ALIAS normalised as claude's `resolve_plan_role` does (ctx-hooks.py:633):
@@ -557,7 +556,7 @@ export function createController(pi, injected = {}, overrides = {}) {
 				// no record at this path: try the next
 			}
 		}
-		throw new Error("PI_CTL_NAME must match " + NAME_PATTERN + " (or set CTX_ROLE, or record the role with ctl-session-dir.sh)");
+		throw new Error("PI_CTL_NAME must match " + NAME_PATTERN + " (or set CTX_TOPIC, or record the topic with ctl-session-dir.sh)");
 	};
 	const name = requireName(deriveRole(), "role");
 	const home = env.HOME;
@@ -2095,8 +2094,8 @@ export function createController(pi, injected = {}, overrides = {}) {
 		// HARNESS PARITY, role DERIVATION (operator 2026-12-24: "it should not matter if i resume a
 		// controller with pi or claude regardless of what harness was used on the last session").
 		// claude's SessionStart hook DERIVES a role through `resolve_plan_role`, whose DURABLE carrier
-		// is `<state>/sessions/<session_id>/topic` (legacy `role`) -- the file `ctl-session-dir.sh <topic>` writes and
-		// which the hook reads back when `CTX_TOPIC`/`CTX_ROLE` and `PI_CTL_NAME` are absent (measured: 6 of 6
+		// is `<state>/sessions/<session_id>/topic` -- the file `ctl-session-dir.sh <topic>` writes and
+		// which the hook reads back when `CTX_TOPIC` and `PI_CTL_NAME` are absent (measured: 6 of 6
 		// hand-started panes carry only TMUX_PANE). pi took its role from PI_CTL_NAME and RECORDED
 		// nothing, so a session started on pi left NO carrier behind: a later claude resume of that
 		// session id resolved to NO ROLE and got none of its role's slices. Recording it here closes
@@ -2113,7 +2112,7 @@ export function createController(pi, injected = {}, overrides = {}) {
 		const record = pathModule.join(dir, "topic");
 		try {
 			let current = "";
-			try { current = fs.readFileSync(record, "utf8").trim(); } catch { current = fs.readFileSync(pathModule.join(dir, "role"), "utf8").trim(); }
+			try { current = fs.readFileSync(record, "utf8").trim(); } catch { current = ""; }
 			if (current === name && fs.existsSync(record)) return;   // already recorded: no write, no mtime churn
 		} catch {
 			// no record yet (or unreadable): write one below
@@ -2127,8 +2126,8 @@ export function createController(pi, injected = {}, overrides = {}) {
 			log("role_record_error", { role: name, reason: String(error?.message ?? error) });
 		}
 		// CTL-227: also REGISTER the session dir in sessions/index.tsv (ownership by registration,
-		// CTL-206) through the ONE writer, ctl-compact.py:register_session. The role marker alone
-		// is NOT ownership, so without this row a pi session's `ctl compact` wrote the role dir.
+		// CTL-206) through the ONE writer, ctl-compact.py:register_session. The topic marker alone
+		// is NOT ownership, so without this row a pi session's `ctl compact` wrote the topic dir.
 		// Fail-open: only a direct child of <state>/sessions and a plain role register; anything
 		// else (or any error) is a no-op, exactly as for a fresh, unregistered pi export.
 		try {
