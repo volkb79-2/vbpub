@@ -1,5 +1,23 @@
 # httpdocs-relink changes
 
+## 0.1.5
+
+- Raw-text `<script>`/`<style>` bodies and `.js`/`.mjs`/`.cjs` JS string
+  literals: markup-shaped domain-bound tags written with one level of
+  backslash-escaped attribute quotes (`\"`/`\'`) are classified like their
+  unescaped counterparts — manual `domain-bound` and left untouched in both
+  modes, with the raw-text hint for raw-text bodies and a JS-string hint for JS
+  files. Tag-shaped domain-bound constructs in JS string literals (escaped or
+  unescaped quotes) are always manual `domain-bound`, including with
+  `--new-domain`; plain JS URL literals and comment/plain-code URLs remain
+  ordinary `content` rewrites.
+- `</script/>` now closes `<script type="application/ld+json">` spans, aligned
+  with the raw-text close, so a following raw-text script body or plain markup
+  is no longer suppressed by an over-long ld+json span.
+- Raw-text embedded-tag detection is a linear pre-pass per raw-text body (and
+  per JS file) with interval lookup per URL, instead of a backward search that
+  re-parsed tags for every URL.
+
 ## 0.1.4
 
 - Raw-text bodies containing markup-shaped domain-bound references (for example a

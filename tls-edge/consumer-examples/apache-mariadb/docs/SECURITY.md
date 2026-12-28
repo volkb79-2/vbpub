@@ -231,6 +231,8 @@ Apache `.htaccess` SPA site needs:
   `ingress_public` when `normal`) membership. No host port is published.
 - **php writable webroot**: `php` mounts `/var/www/html` read-write so
   `uploads/` can be written; `web`'s mount stays `:ro`.
+- **Shared scanner and importer sources**: the CSP scanner core is `consumer-examples/shared/csp_core.py`, vendored byte-exact as `hooks/_csp_core.py`; the importer core is `consumer-examples/shared/import_core.py`, vendored byte-exact as `hooks/_import_core.py`. Both stacks' `hooks/content_csp.py` and `hooks/import_content.py` are thin wrappers that keep that stack's API, CLI and messages. The shared derived-CSP fixture table is `consumer-examples/shared/csp_fixtures.py`, imported by both test suites. Edit the canonical file, run `python3 tls-edge/tools/sync_consumer_shared.py`, and commit canonical plus copies; never edit a vendored copy by hand.
+- **Scanner and importer symlink policy (never follow)**: a symlinked file is skipped and a symlinked directory is not descended into; skipped symlinks are counted in `files_skipped`. A symlink source, a symlink inside a folder import, or a symlink zip member is refused.
 - **Derived CSP scanner: shared classification contract** (the same rules as
   `nginx-mariadb`, with mirrored fixtures in both test suites): resource
   attributes map to directives (`<script src>`, `<link rel=stylesheet>`,
@@ -241,7 +243,10 @@ Apache `.htaccess` SPA site needs:
   `rel=preload` (`modulepreload` for scripts). CSS rules: `@import` →
   `style-src`; `@font-face` and font-file URLs → `font-src`; every other CSS
   `url(...)` (outside `@font-face`, including a `style=` attribute) → `img-src`
-  regardless of extension. `ws://`/`wss://` and real API call sites — `fetch(`,
+  regardless of extension. A CSS `url(...)`/`@import` referencing `ws://` or
+  `wss://` also records `connect-src` in addition to its asset directive. URL
+  matching uses a left word boundary before the scheme, so a longer identifier
+  such as `xwss://` or `xhttps://` is not treated as a URL. `ws://`/`wss://` and real API call sites — `fetch(`,
   `axios(`/`axios.get(`, `.open(method, url)`, WebSocket/EventSource,
   `sendBeacon(`, `.ajax(`, PHP cURL, and `createClient(...)` first arguments —
   are `connect-src`. A plain URL literal in script code (inline or external,
@@ -269,9 +274,10 @@ Apache `.htaccess` SPA site needs:
   treated as PHP text rather than declarations, so tags and blocks emitted by
   PHP code are extracted; the `.php` whole-file API-call scan runs over the
   normalised text outside inactive spans. Before both the tokenizer and the
-  whole-file sweep, `.php` text is normalised by replacing PHP string escapes
-  `\"` and `\'` with `"` and `'` (a literal backslash-quote in PHP single-quoted
-  text is treated the same way — documented approximation), so tags and
+  whole-file sweep, `.php` text is normalised by replacing every backslash-escaped
+  `\"`/`\'` pair anywhere in the `.php` file with `"`/`'` (a documented
+  approximation that also normalises a literal backslash-quote in PHP single-quoted
+  text), so tags and
   attributes in PHP string literals are tokenised with aligned spans; a
   PHP-emitted inline JS script or `<style>` block adds `'unsafe-inline'` in
   both scanners. `data:image/` and `data:font/` add `data:` to

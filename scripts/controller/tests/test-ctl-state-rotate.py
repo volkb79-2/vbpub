@@ -18,12 +18,13 @@ The contracts witnessed here:
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CONTROLLER = HERE.parent
-UNDER_TEST = CONTROLLER / "ctl-state-rotate.py"
+UNDER_TEST = Path(os.environ.get("CTL_STATE_ROTATE_SCRIPT") or (CONTROLLER / "ctl-state-rotate.py"))
 
 
 def load_module(name: str = "ctl_state_rotate_under_test"):

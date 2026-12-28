@@ -5,7 +5,7 @@
 # --print-command output, normalising only the per-invocation readiness PID.
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-CTL=$SCRIPT_DIR/../ctl
+CTL=${CTL_SCRIPT:-$SCRIPT_DIR/../ctl}
 fail() { echo "FAIL: $*" >&2; exit 1; }
 norm() { sed -E 's/-[0-9]{8}T[0-9]{6}Z/-STAMP/g' | sed -E 's/-[0-9]{4,}/-PID/g' | sed -E 's/328[0-9]{4}/PID/g'; }
 
@@ -192,7 +192,7 @@ grep -qF 'review_receipt_kind' "$runs_source" \
 #    the SOURCE: grep the arm for each (verb, harness) pair, and the table must agree
 #    with it in both directions -- a dispatch the table denies, and a dispatch the
 #    table promises that does not exist.
-ctl_src=$SCRIPT_DIR/../ctl
+ctl_src=$CTL
 out=$(bash "$CTL" harness 2>&1) || fail 'ctl harness failed'
 for harness_name in pi codex claude opencode; do
   row=$(grep -E "^$harness_name +" <<<"$out") || fail "ctl harness has no row for $harness_name"
