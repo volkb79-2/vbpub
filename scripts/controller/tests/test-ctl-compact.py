@@ -2456,7 +2456,7 @@ def test_the_HANDOVER_is_written_where_the_reader_serves_it_not_the_STATE_base(c
     monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
     monkeypatch.setattr(compact, "subprocess", _launch_shim(4242))
     receipt = compact.compact(compact.build_parser().parse_args([
-        "--pane", "%test", "--state-dir", str(state), "--role", "main",
+        "--pane", "%test", "--state-dir", str(state), "--topic", "main",
         "--guidance", "g.txt", "--prompt", "p.txt", "--log", "l.txt",
         "--spec", str(spec_file), "--defaults", str(DEFAULTS),
     ]))

@@ -190,12 +190,12 @@ else
   bad 'the deployed override did not move where the session directory is created'
 fi
 
-# --- CTL-163 item 1: this verb is the WRITER of the role record the hook READS ---------
-# `resolve_plan_role()` resolves a session's role from the RECORDED `<sessions>/<session_id>/role`
+# --- CTL-163 item 1: this verb is the WRITER of the topic record the hook READS ---------
+# `resolve_plan_role()` resolves a session's topic from the RECORDED `<sessions>/<session_id>/topic`
 # when no env carrier is set -- the measured case on all 6 live panes. The hook's SessionStart note
-# and its docstring both promise `ctl-session-dir.sh <role>` writes that record, so a script that
+# and its docstring both promise `ctl-session-dir.sh <topic>` writes that record, so a script that
 # only created dirs made the documented recovery a lie: a controller could run the advertised
-# command and still resolve NO role at the next compaction.
+# command and still resolve NO topic at the next compaction.
 #
 # The record must be reachable by the id the HOOK asks for, so the DEFAULT id is the harness's
 # `CLAUDE_CODE_SESSION_ID`. This case pins BOTH halves: the default id, and the file content.
@@ -212,15 +212,21 @@ else
 fi
 recfile=$REC/.controller-state/sessions/9dc103db-e2e-4b7f-8c1a-000000000001/topic
 if [[ -f $recfile && $(cat -- "$recfile") == harness-audit ]]; then
-  ok 'the topic record is written at <sessions>/<session_id>/topic (legacy role)'
+  ok 'the topic record is written at <sessions>/<session_id>/topic'
 else
-  bad "the role record was not written/reachable at the harness session id (expected $recfile = harness-audit)"
+  bad "the topic record was not written/reachable at the harness session id (expected $recfile = harness-audit)"
 fi
 # A rerun must not churn the record (a session may call this repeatedly), and the mtime proves it.
 before=$(stat -c %Y -- "$recfile")
 CTL_SESSION_ID='' CLAUDE_CODE_SESSION_ID='9dc103db-e2e-4b7f-8c1a-000000000001' \
   "$REC/scripts/controller/ctl-session-dir.sh" harness-audit >/dev/null 2>&1
-[[ $(stat -c %Y -- "$recfile") == "$before" ]] || bad 'a rerun rewrote an unchanged role record'
+[[ $(stat -c %Y -- "$recfile") == "$before" ]] || bad 'a rerun rewrote an unchanged topic record'
+# TOPIC-ONLY (2026-12-28): the writer creates ONLY `topic`; it never writes a legacy `role` file.
+if [[ ! -e $REC/.controller-state/sessions/9dc103db-e2e-4b7f-8c1a-000000000001/role ]]; then
+  ok 'the writer records ONLY topic (no legacy role marker is created)'
+else
+  bad 'ctl-session-dir.sh still wrote a legacy role marker'
+fi
 # A role the hook would SKIP (its ROLE_NAME_RE refuses a path) must not be written as though it
 # were recorded: a record the reader refuses is worse than none, because it looks like one.
 "$REC/scripts/controller/ctl-session-dir.sh" '..escape' --id pathrole >/dev/null 2>&1

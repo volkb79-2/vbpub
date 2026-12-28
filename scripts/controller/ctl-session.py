@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Resolve WHICH controller role this session is, and say what to do next (CTL-168).
 
-WHY THIS EXISTS. Starting a controller used to require knowing the kit: `CTX_ROLE`, which state
+WHY THIS EXISTS. Starting a controller used to require knowing the kit: `CTX_TOPIC`, which state
 directory a role keeps, whether a `sessions/index.tsv` row exists, and that a session's own
 directory wins over the role's. The operator's rule (2026-12-23): "usually an operator would just
 start a harness of his choice and start typing - the agctl/controller scripts skill should be used
@@ -109,15 +109,11 @@ def plan_path(root: Path, role: str) -> Path:
 def recorded_role(root: Path, session: str) -> str:
     if not session or not ROLE_NAME_RE.fullmatch(session):
         return ""
-    # Readers read `topic` first, then the legacy `role` marker.
-    for name in ("topic", "role"):
-        try:
-            value = (root / "sessions" / session / name).read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeDecodeError):
-            continue
-        if value and ROLE_NAME_RE.fullmatch(value):
-            return value
-    return ""
+    try:
+        value = (root / "sessions" / session / "topic").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    return value if value and ROLE_NAME_RE.fullmatch(value) else ""
 
 
 def project_roles(root: Path) -> list[str]:
@@ -160,7 +156,6 @@ def resolve(root: Path, args: argparse.Namespace) -> tuple[str, str]:
     for source, value in (
         ("--topic", args.role),
         ("CTX_TOPIC env", os.environ.get("CTX_TOPIC")),
-        ("CTX_ROLE env", os.environ.get("CTX_ROLE")),
         ("PI_CTL_NAME env", os.environ.get("PI_CTL_NAME")),
         ("--session-name", args.session_name),
     ):
@@ -304,8 +299,6 @@ def describe(root: Path, role: str, how: str, geo: dict[str, object], session: s
     if session:
         current = recorded_role(root, session)
         rec = root / "sessions" / session / "topic"
-        if not rec.exists():
-            rec = root / "sessions" / session / "role"
         rows.append(f"topic record: {rec} -> {current or '(none)'}"
                     + (" (matches)" if current == role else (f" (DIFFERS from {role}; --replace-record rewrites it)" if current else "")))
     return rows
@@ -324,7 +317,7 @@ def validate(root: Path, role: str, session: str, replace: bool) -> None:
         current = recorded_role(root, session)
         if current and current != role and not replace:
             raise Refusal(
-                f"this session is already recorded as {current!r} at {root / 'sessions' / session / 'topic'} (or the legacy role marker); "
+                f"this session is already recorded as {current!r} at {root / 'sessions' / session / 'topic'}; "
                 f"refusing to rewrite it to {role!r}. If that role is wrong, re-run with "
                 "--replace-record (it moves this session's persistence, so state it deliberately)"
             )
@@ -407,7 +400,7 @@ def main(argv: list[str] | None = None) -> int:
         description=("Derive which controller topic this session is and report what to do next. Writes "
                      "nothing without --apply; an existing topic is never overwritten."))
     parser.add_argument("--state-dir", help="controller state root (default: discover .controller-state)")
-    parser.add_argument("--topic", "--role", dest="role", help="state the topic explicitly (beats every other carrier)")
+    parser.add_argument("--topic", dest="role", help="state the topic explicitly (beats every other carrier)")
     parser.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
                         help="this session's id (default: $CLAUDE_CODE_SESSION_ID)")
     parser.add_argument("--session-name", help="this session's NAME when a hook cannot read it (e.g. vbpub-rustdesk)")
@@ -434,7 +427,7 @@ def main(argv: list[str] | None = None) -> int:
                 print("Candidates on disk: " + (", ".join(candidates) or "none"))
                 print("ASK the operator which role this session is. A role is never guessed: a wrong one")
                 print("writes another controller's files (CTL-163).")
-                print(f"Then: `ctl session --role <name> --session {args.session or '<id>'} --apply`")
+                print(f"Then: `ctl session --topic <name> --session {args.session or '<id>'} --apply`")
             return 0
         geo = geometry(root, role, args.session)
         status = "existing" if (geo["state_present"] or geo["handoff_present"]) else "new"

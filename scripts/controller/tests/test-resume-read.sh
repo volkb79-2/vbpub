@@ -4,13 +4,13 @@ set -uo pipefail
 # slices per role, caps with a visible truncation marker, MISSING headers, the successor-newer rule,
 # exit 2 for an unknown role, and that nothing is written. No real controller state is read.
 while IFS= read -r name; do unset "$name"; done < <(compgen -v | grep -E '^RESUME_READ_' | grep -vx RESUME_READ_SCRIPT)
-# The role CARRIERS must not be ambient either: a Claude pane exports CTX_ROLE (this checkout's
-# own shell does), and resume-read.sh prefers CTX_ROLE over PI_CTL_NAME. Every arm below that
+# The topic CARRIERS must not be ambient either: a Claude pane exports CTX_TOPIC (this checkout's
+# own shell does), and resume-read.sh prefers CTX_TOPIC over PI_CTL_NAME. Every arm below that
 # needs a carrier states it EXPLICITLY on the `rr` line; one that does not must see none, or the
-# ambient value answers for the fixture -- measured 2026-12-25: CTX_ROLE=harness-audit in the
+# ambient value answers for the fixture -- measured 2026-12-25: CTX_TOPIC=harness-audit in the
 # pane turned `rr vbpub-agctl PI_CTL_NAME=vbpub-agctl` into a refusal (exit 2) in the running
-# suite, and the same file passes with `env -u CTX_ROLE`.
-unset CTX_TOPIC CTX_ROLE PI_CTL_NAME CTL_SESSION_ID CLAUDE_CODE_SESSION_ID CTX_MAIN_CONTROLLER
+# suite, and the same file passes with `env -u CTX_TOPIC`.
+unset CTX_TOPIC PI_CTL_NAME CTL_SESSION_ID CLAUDE_CODE_SESSION_ID CTX_MAIN_CONTROLLER
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 CONTROLLER_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
 SCRIPT=${RESUME_READ_SCRIPT:-$SCRIPT_DIR/../resume-read.sh}
@@ -396,23 +396,27 @@ contains "$ROOT/err" 'write .controller-state/nostate/STATE.md' \
   'a refused role NAMES the file to create, not just that it is unreadable'
 contains "$ROOT/err" 'makes the role real' \
   'and says WHY that file is the prerequisite, so it is not mistaken for boilerplate'
-# (c3) AGC-36: `CTX_ROLE` is the HARNESS-NEUTRAL carrier and must work where PI_CTL_NAME does.
-#      Measured before the fix: a Claude pane launched as `--name vbpub-wp-aio` exports CTX_ROLE
+# (c3) AGC-36: `CTX_TOPIC` is the HARNESS-NEUTRAL carrier and must work where PI_CTL_NAME does.
+#      Measured before the fix: a Claude pane launched as `--name vbpub-wp-aio` exports CTX_TOPIC
 #      (claude-window.sh) and NO PI_CTL_NAME, and the read exited 2 telling the controller to
-#      create a directory that will never exist. The hook already read CTX_ROLE FIRST
+#      create a directory that will never exist. The hook already read CTX_TOPIC FIRST
 #      (ctx-hooks.py resolve_plan_role); only this script was pi-only.
-rr vbpub-agctl CTX_ROLE=vbpub-agctl
-[[ $RC == 0 ]] || fail "a CTX_ROLE-derived project role exited $RC, not 0"
-contains "$O" 'STATE-PROJECT-MARKER' 'AGC-36: CTX_ROLE derives the role exactly as PI_CTL_NAME did'
+rr vbpub-agctl CTX_TOPIC=vbpub-agctl
+[[ $RC == 0 ]] || fail "a CTX_TOPIC-derived project role exited $RC, not 0"
+contains "$O" 'STATE-PROJECT-MARKER' 'AGC-36: CTX_TOPIC derives the role exactly as PI_CTL_NAME did'
 # NEGATIVE half: the alias must stay READ, not be replaced. A pi pane still carries PI_CTL_NAME,
-# and a fix that only taught CTX_ROLE would silently break every pi pane in the estate.
+# and a fix that only taught CTX_TOPIC would silently break every pi pane in the estate.
 rr vbpub-agctl PI_CTL_NAME=vbpub-agctl
-[[ $RC == 0 ]] || fail "the PI_CTL_NAME alias no longer resolves after the CTX_ROLE fix"
+[[ $RC == 0 ]] || fail "the PI_CTL_NAME alias no longer resolves after the CTX_TOPIC fix"
 contains "$O" 'STATE-PROJECT-MARKER' 'AGC-36: PI_CTL_NAME remains a working alias'
-# And a CTX_ROLE naming a directory with no STATE.md is refused, so the new carrier is
+# And the removed legacy carrier CTX_ROLE has NO effect (topic-only rename, 2026-12-28): with only
+# CTX_ROLE set and no other carrier the derivation finds no topic and refuses like an unknown role.
+rr vbpub-agctl CTX_ROLE=vbpub-agctl
+[[ $RC == 2 ]] || fail "a legacy CTX_ROLE carrier still resolved (exit $RC, expected 2)"
+# And a CTX_TOPIC naming a directory with no STATE.md is refused, so the new carrier is
 # subject to the SAME guard as the old one and cannot become a fail-open path.
-rr vbpub-nostate CTX_ROLE=vbpub-nostate
-[[ $RC == 2 ]] || fail "CTX_ROLE deriving a directory without STATE.md exited $RC, not 2"
+rr vbpub-nostate CTX_TOPIC=vbpub-nostate
+[[ $RC == 2 ]] || fail "CTX_TOPIC deriving a directory without STATE.md exited $RC, not 2"
 # (d) PI_CTL_NAME that does not match the requested role is not consulted
 rr other PI_CTL_NAME=vbpub-agctl
 [[ $RC == 2 ]] || fail "a mismatched PI_CTL_NAME exited $RC, not 2"
@@ -533,8 +537,10 @@ printf 'STATE-XCHECK-MARKER\n' > "$STATE/xcheck/STATE.md"
 printf 'XCHECK-PLAN\n' > "$STATE/xcheck/plan.yaml"
 [[ $(planpath xcheck) == "$STATE/xcheck/plan.yaml" ]] \
   || fail "the hook does not derive a project role's plan beside its STATE.md: $(planpath xcheck)"
-[[ $(planpath '' CTX_ROLE=xcheck) == "$STATE/xcheck/plan.yaml" ]] \
-  || fail 'CTX_ROLE does not reach the derivation'
+[[ $(planpath '' CTX_TOPIC=xcheck) == "$STATE/xcheck/plan.yaml" ]] \
+  || fail 'CTX_TOPIC does not reach the derivation'
+# The removed legacy carrier CTX_ROLE must NOT reach the derivation any more.
+nopath=$(planpath '' CTX_ROLE=xcheck 2>&1) && fail "a legacy CTX_ROLE still produced a plan path: $nopath"
 [[ $(planpath '' PI_CTL_NAME=vbpub-xcheck) == "$STATE/xcheck/plan.yaml" ]] \
   || fail 'a managed pane PI_CTL_NAME alias does not reach the derivation'
 # CTL-163 item 1 INVERTS this assertion, deliberately. It used to demand that a carrier-less
@@ -1526,7 +1532,7 @@ grep -qF 'the file is CHRONOLOGICAL (newest at the END)' "$ROOT/out" \
 # --- NO-ARGUMENT topic derivation (2026-12-27 operator request) --------------------------------
 # `resume-read.sh` with NO argument must work in a harness terminal: the topic comes from the env
 # carriers the hook reads, else the session's RECORDED `<state>/sessions/<session-id>/topic`
-# (legacy `role`) marker keyed by CTRL_SESSION_ID/CLAUDE_CODE_SESSION_ID, else a working directory
+# marker keyed by CTRL_SESSION_ID/CLAUDE_CODE_SESSION_ID, else a working directory
 # inside a topic directory. An explicit argument never falls back; an unknown derived name refuses
 # like an unknown argument. Own fixtures, distinct from every earlier arm's.
 mkdir -p "$STATE/noarg-a" "$STATE/noarg-b"
@@ -1535,13 +1541,15 @@ printf 'PRIME-NOARG-A\n' > "$STATE/noarg-a/PRIME.md"
 printf 'STATE-NOARG-B-MARKER\n' > "$STATE/noarg-b/STATE.md"
 printf 'PRIME-NOARG-B\n' > "$STATE/noarg-b/PRIME.md"
 mkdir -p "$STATE/sessions/sid-noarg-topic" "$STATE/sessions/sid-noarg-legacy" \
-  "$STATE/sessions/sid-noarg-both" "$STATE/sessions/sid-noarg-main" "$STATE/sessions/sid-noarg-bad"
+  "$STATE/sessions/sid-noarg-both" "$STATE/sessions/sid-noarg-main" "$STATE/sessions/sid-noarg-bad" \
+  "$STATE/sessions/sid-noarg-ctl"
 printf 'noarg-a\n' > "$STATE/sessions/sid-noarg-topic/topic"
 printf 'noarg-b\n' > "$STATE/sessions/sid-noarg-legacy/role"
 printf 'noarg-a\n' > "$STATE/sessions/sid-noarg-both/topic"
 printf 'noarg-b\n' > "$STATE/sessions/sid-noarg-both/role"
 printf 'main\n' > "$STATE/sessions/sid-noarg-main/topic"
 printf '../escape\n' > "$STATE/sessions/sid-noarg-bad/topic"
+printf 'noarg-b\n' > "$STATE/sessions/sid-noarg-ctl/topic"
 noarg_before=$(tree_sum)
 
 # (1) no argument + a `topic` marker for CLAUDE_CODE_SESSION_ID resolves and reads the topic.
@@ -1549,17 +1557,19 @@ rr_none "$ROOT/repo" CLAUDE_CODE_SESSION_ID=sid-noarg-topic
 [[ $RC == 0 ]] || fail "no-arg with a topic marker exited $RC (expected 0): $(cat "$ROOT/err")"
 contains "$O" 'STATE-NOARG-A-MARKER' 'no-arg: the recorded topic marker selects the topic'
 contains "$O" 'PRIME-NOARG-A' 'no-arg: the topic PRIME slice is printed too'
-# (2) the legacy `role` marker still resolves when no `topic` marker exists.
+# (2) a LEGACY `role` marker is IGNORED (topic-only rename, 2026-12-28): with no `topic` marker
+# the derivation finds nothing and prints the usage, exit 2 -- it never resolves the old marker.
 rr_none "$ROOT/repo" CLAUDE_CODE_SESSION_ID=sid-noarg-legacy
-[[ $RC == 0 ]] || fail "no-arg with a legacy role marker exited $RC (expected 0): $(cat "$ROOT/err")"
-contains "$O" 'STATE-NOARG-B-MARKER' 'no-arg: the legacy role marker still selects the topic'
-# (3) `topic` WINS over the legacy `role` marker when both exist.
+[[ $RC == 2 ]] || fail "no-arg with only a legacy role marker exited $RC (expected 2): $(cat "$ROOT/err")"
+not_contains "$O" 'STATE-NOARG-B-MARKER' 'no-arg: a legacy role marker must not select a topic'
+contains "$ROOT/err" 'usage:' 'no-arg with only a legacy role marker prints the usage'
+# (3) with both markers present the `topic` marker is used (the legacy `role` marker is ignored).
 rr_none "$ROOT/repo" CLAUDE_CODE_SESSION_ID=sid-noarg-both
 [[ $RC == 0 ]] || fail "no-arg with both markers exited $RC (expected 0)"
-contains "$O" 'STATE-NOARG-A-MARKER' 'no-arg: the topic marker wins over the legacy role marker'
+contains "$O" 'STATE-NOARG-A-MARKER' 'no-arg: the topic marker wins when both exist'
 not_contains "$O" 'STATE-NOARG-B-MARKER' 'no-arg: the legacy role marker is not consulted when topic exists'
 # (4) CTL_SESSION_ID is consulted when CLAUDE_CODE_SESSION_ID is absent.
-rr_none "$ROOT/repo" CTL_SESSION_ID=sid-noarg-legacy
+rr_none "$ROOT/repo" CTL_SESSION_ID=sid-noarg-ctl
 [[ $RC == 0 ]] || fail "no-arg with CTL_SESSION_ID exited $RC (expected 0): $(cat "$ROOT/err")"
 contains "$O" 'STATE-NOARG-B-MARKER' 'no-arg: CTL_SESSION_ID keys the session record too'
 # (5) a recorded `main` resolves the main read.
@@ -1575,14 +1585,19 @@ contains "$ROOT/err" 'usage:' 'no-arg with no marker prints the usage'
 rr_none "$ROOT/repo" CLAUDE_CODE_SESSION_ID=sid-noarg-bad
 [[ $RC == 2 ]] || fail "no-arg with a malformed marker exited $RC (expected 2)"
 [[ ! -s $O ]] || fail 'a malformed marker produced output'
-# (8) an env carrier BEATS the recorded marker (CTX_TOPIC first, then legacy CTX_ROLE).
-rr_none "$ROOT/repo" CLAUDE_CODE_SESSION_ID=sid-noarg-topic CTX_ROLE=noarg-b
-[[ $RC == 0 ]] || fail "no-arg with a CTX_ROLE carrier exited $RC (expected 0)"
-contains "$O" 'STATE-NOARG-B-MARKER' 'no-arg: a CTX_ROLE carrier beats the recorded marker'
-not_contains "$O" 'STATE-NOARG-A-MARKER' 'no-arg: the recorded topic marker loses to CTX_ROLE'
+# (8) an env carrier BEATS the recorded marker, and the removed legacy CTX_ROLE carrier has no
+# effect at all (topic-only rename, 2026-12-28).
+rr_none "$ROOT/repo" CLAUDE_CODE_SESSION_ID=sid-noarg-topic CTX_TOPIC=noarg-b
+[[ $RC == 0 ]] || fail "no-arg with a CTX_TOPIC carrier exited $RC (expected 0)"
+contains "$O" 'STATE-NOARG-B-MARKER' 'no-arg: a CTX_TOPIC carrier beats the recorded marker'
+not_contains "$O" 'STATE-NOARG-A-MARKER' 'no-arg: the recorded topic marker loses to CTX_TOPIC'
 rr_none "$ROOT/repo" CLAUDE_CODE_SESSION_ID=sid-noarg-topic CTX_TOPIC=noarg-b CTX_ROLE=noarg-a
 [[ $RC == 0 ]] || fail "no-arg with CTX_TOPIC+CTX_ROLE exited $RC (expected 0)"
-contains "$O" 'STATE-NOARG-B-MARKER' 'no-arg: CTX_TOPIC beats legacy CTX_ROLE'
+contains "$O" 'STATE-NOARG-B-MARKER' 'no-arg: CTX_TOPIC beats a legacy CTX_ROLE (which is ignored)'
+rr_none "$ROOT/repo" CLAUDE_CODE_SESSION_ID=sid-noarg-topic CTX_ROLE=noarg-b
+[[ $RC == 0 ]] || fail "no-arg with only a legacy CTX_ROLE exited $RC (expected 0 via the record)"
+contains "$O" 'STATE-NOARG-A-MARKER' 'no-arg: a legacy CTX_ROLE carrier has NO effect (the record decides)'
+not_contains "$O" 'STATE-NOARG-B-MARKER' 'no-arg: CTX_ROLE no longer overrides the recorded topic'
 # (9) a working directory INSIDE a topic directory names the topic with no env at all.
 rr_none "$STATE/noarg-b"
 [[ $RC == 0 ]] || fail "no-arg from inside a topic directory exited $RC (expected 0): $(cat "$ROOT/err")"

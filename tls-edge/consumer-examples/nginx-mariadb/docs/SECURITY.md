@@ -191,8 +191,8 @@ What relax changes vs strict:
   `media-src`). Runtime-injected scripts and frames in script code
   (including backtick template-literal quoting) are classified into
   `script-src`/`frame-src`; non-JavaScript `<script type>` data blocks are data
-  and contribute no `'unsafe-inline'` or origins (and are excluded from PHP raw
-  tag/API scans too); CSS `@import` is `style-src`, `@font-face`/font-file URLs
+  and contribute no `'unsafe-inline'` or origins (and are excluded from the PHP
+  whole-file API scan too); CSS `@import` is `style-src`, `@font-face`/font-file URLs
   are `font-src`, and every other CSS `url(...)` is `img-src` regardless of
   extension; `<script src>` blocks never add inline `'unsafe-inline'` for
   their body, while inline JS scripts (including PHP-emitted ones) set it; and
@@ -203,9 +203,12 @@ What relax changes vs strict:
   `//host/...` literal follows the same rule). Plain-text
   content (`.json`, and `.txt`/`.xml` without an actual asset tag) contributes
   no origins. `data:image/...` adds `data:` to `img-src` and `data:font/...`
-  adds `data:` to `font-src`. `'unsafe-inline'` appears in `script-src` only
-  when inline script content, event-handler attributes or a `javascript:` link
-  were found, and in `style-src` only for inline styles. The strict profile
+  adds `data:` to `font-src` only outside inactive spans (comments, CDATA,
+  declarations and non-JS `<script type>` blocks; `.css`/`.js`/`.mjs` are
+  scanned whole). `'unsafe-inline'` appears in `script-src` only when inline
+  script content, event-handler attributes or a `javascript:` link were found,
+  and in `style-src` only for inline styles; IPv6 literal hosts are not emitted
+  as CSP origins. The strict profile
   ignores the derived value and keeps its fixed strict CSP.
 - **generic content import** — `bootstrap.sh configure --import PATH` stages a
   content folder or `.zip` from strictly inside the CIU root (the root itself
@@ -244,23 +247,32 @@ What relax changes vs strict:
   `<script src>` blocks are `script-src` and a fallback body inside them adds
   no `'unsafe-inline'`; an inline JS `<script>` block without `src` and with
   non-empty content adds `'unsafe-inline'`, as do inline `on*=` attributes and
-  `javascript:` links on `<a>`/`<area>`. Non-JavaScript `<script type>` blocks
-  (for example `application/ld+json`, `application/json`, `text/template`;
-  executable JS is absent/empty type, `module`, or a MIME type ending in
-  `javascript`/`ecmascript`) are data and contribute neither `'unsafe-inline'`
-  nor origins — their bodies are excluded from raw markup-tag, `<style>` block,
-  API-call and code-context scanning, including in PHP files; a `<style>` block
-  inside a JS script body is likewise not markup (its URL literals follow the
-  script-code asset-extension rule, so a `.css` literal adds the `style-src`
-  origin without `'unsafe-inline'`). PHP files are scanned by raw markup
-  extraction (all start tags, `<style>` blocks, JS `<script>` blocks and API
-  calls) over the whole file instead of `html.parser` (whose `<?php ... >`
-  processing-instruction tokenization ends at the first `>` and would swallow
-  PHP-emitted openers), excluding non-JS data spans and JS script bodies from
-  markup scanning; PHP-emitted non-script tags such as `embed`, `a`/`area`
-  `javascript:` links and `on*`/`style` attributes are detected too, and a
+  `javascript:` links on `<a>`/`<area>`. Every non-empty `on*=` attribute value
+  and the body of a `javascript:` link are also scanned as JS code, with the
+  same classification rules as inline script bodies (so a `fetch(...)` origin in
+  an inline handler is `connect-src`, and an image literal is `img-src`). A
+  non-JavaScript `<script type>` block (for example `application/ld+json`,
+  `application/json`, `text/template`; executable JS is absent/empty type,
+  `module`, or a MIME type ending in `javascript`/`ecmascript`) is data and
+  contributes neither `'unsafe-inline'` nor origins — its body is excluded from
+  markup-tag, `<style>`-block, API-call and code-context scanning, including in
+  PHP files; a `<style>` block inside a JS script body is likewise not markup
+  (its URL literals follow the script-code asset-extension rule, so a `.css`
+  literal adds the `style-src` origin without `'unsafe-inline'`). PHP files are
+  scanned by the same quote-, comment- and CDATA-aware
+  `_tokenize_markup(..., php=True)` tokenizer as markup, with `<?`/`<?php`/`<?=`
+  treated as PHP text rather than declarations, so tags and blocks emitted by
+  PHP code are extracted; the `.php` whole-file API-call scan runs over the
+  normalised text outside inactive spans. Before both the tokenizer and the
+  whole-file sweep, `.php` text is normalised by replacing PHP string escapes
+  `\"` and `\'` with `"` and `'` (a literal backslash-quote in PHP single-quoted
+  text is treated the same way — documented approximation), so tags and
+  attributes in PHP string literals are tokenised with aligned spans; a
   PHP-emitted inline JS script or `<style>` block adds `'unsafe-inline'` in
-  both scanners. `data:image/` and `data:font/` add `data:` to `img-src`/`font-src`;
+  both scanners. `data:image/` and `data:font/` add `data:` to
+  `img-src`/`font-src` only when the token appears outside inactive spans
+  (HTML comments, CDATA, declarations and non-JS `<script type>` blocks; `.css`,
+  `.js` and `.mjs` files have no markup tokens and are scanned whole), and
   `.json` and tag-free `.txt`/`.xml` contribute no origins or `data:`. There is
   no third-party host or loader-path allowlist in either scanner; both are
   generic; both are quote-, comment- and CDATA-aware tokenizers implementing
@@ -276,10 +288,18 @@ What relax changes vs strict:
   tag incomplete (no contribution) while later markup stays scannable;
   unclosed `<script>`/`<style>` blocks run to EOF and are classified when
   non-empty (an unclosed `<style>` body records `'unsafe-inline'` and its CSS
-  origins in both stacks, `.html` and `.php`); a `src` attribute present with
-  any value, including valueless `src`, suppresses the fallback body's
-  `'unsafe-inline'`; and CSS quoted `url(...)`/`@import` targets may contain
-  `)`.
+  origins in both stacks, `.html` and `.php`); `</script/>` and `</style/>`
+  (an end tag with `/` after the name) close raw-text blocks; duplicate
+  attributes keep the first occurrence (`html_dup_attr`, `html_dup_src`);
+  `<script/>` is raw text, not self-closing (`html_selfclose`); a `src`
+  attribute present with any value, including valueless `src`, suppresses the
+  fallback body's `'unsafe-inline'`; inline `on*=` attribute values and
+  `javascript:` link bodies are scanned as JS code; `data:` tokens count only
+  outside inactive spans (comments/CDATA/declarations/non-JS script blocks)
+  while `.css`/`.js` are scanned whole; PHP string escapes `\"`/`\'` are
+  normalised in `.php` (the documented approximation above); IPv6 literal hosts
+  are not emitted as CSP origins; and CSS quoted `url(...)`/`@import` targets
+  may contain `)`.
 - **php egress** — `php` joins an `egress` Docker bridge network (with
   `driver: bridge` and NO `internal: true`) so PHP can call external APIs.
   `db` stays on the internal `private` network only, `web` keeps only its

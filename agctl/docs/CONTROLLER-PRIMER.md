@@ -55,7 +55,7 @@ records and state. The verbs you will actually use:
 |---|---|---|
 | your slices after a restart | `resume-read.sh <role>` | one call; sized; read-only |
 | gate a commit | `remote-gate.sh <host> <project-dir> <lane> <sha>` | **read `result.json`'s `verdict`**, never the exit code; a PASS is worthless without `binding: verified` and `killed==reported` |
-| compact yourself at a boundary | `ctl compact --self --pane $TMUX_PANE --state-dir <dir> --role <role> --keep 'marker-prefix:## <heading>' --guidance <name> --prompt <name> --spec -` | ONE call, payload on STDIN; it validates the payload first, folds STATE keeping only `--keep`, preflights the pane and launches the helper itself; add `--no-resume` to save everything without resuming (no pane needed) |
+| compact yourself at a boundary | `ctl compact --self --pane $TMUX_PANE --state-dir <dir> --topic <topic> --keep 'marker-prefix:## <heading>' --guidance <name> --prompt <name> --spec -` | ONE call, payload on STDIN; it validates the payload first, folds STATE keeping only `--keep`, preflights the pane and launches the helper itself; add `--no-resume` to save everything without resuming (no pane needed) |
 | rotate/prune state | `ctl state prune` (see its warning: it does NOT archive — CTL-133) | copy the file first |
 | occupancy of a host | `remote-gate.sh status --occupancy [host-alias]` (read-only; takes and drops each fork lock) | a wall clock cannot witness a held lock |
 | doctor for the kit | `ctl-doctor.sh` | reports what is running or absent |

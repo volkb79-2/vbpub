@@ -377,7 +377,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--state-dir", metavar="DIR",
                         help="controller state directory containing STATE.md (the ROLE directory)")
-    parser.add_argument("--topic", "--role", dest="role", metavar="TOPIC",
+    parser.add_argument("--topic", dest="role", metavar="TOPIC",
                         help=("resolve the state directory from the reader's rule for this topic "
                               "(preferred over --state-dir when the topic rotates its own state)"))
     parser.add_argument("--defaults", default=str(SCRIPT_DIR / ".env.controller"), metavar="PATH",
@@ -407,7 +407,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if not args.state_dir and not args.role:
-        print("ctl state rotate: one of --state-dir (a role directory) or --role is required",
+        print("ctl state rotate: one of --state-dir (a topic directory) or --topic is required",
               file=sys.stderr)
         return 2
     if args.role:

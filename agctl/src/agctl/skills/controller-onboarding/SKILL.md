@@ -28,10 +28,10 @@ It answers, from the estate, one of three things:
   the "which role am I" area came from a guess that sent a session to another role's files.
 - **A candidate list alone is never an answer.** An unknown session name is not a role.
 
-Carriers, strongest first (the verb already applies this order): an explicit `--topic` (legacy
-`--role` alias), `CTX_TOPIC` (legacy `CTX_ROLE` alias), a managed pane's `PI_CTL_NAME`, the
-session's own name when you know it (`--session-name vbpub-<topic>`), then the topic RECORDED for
-this session id at `.controller-state/sessions/<id>/topic` (legacy `role`). A launcher's statement
+Carriers, strongest first (the verb already applies this order): an explicit `--topic`,
+`CTX_TOPIC`, a managed pane's `PI_CTL_NAME`, the session's own name when you know it
+(`--session-name vbpub-<topic>`), then the topic RECORDED for this session id at
+`.controller-state/sessions/<id>/topic`. A launcher's statement
 always beats a stale record.
 
 ## 2. Decide which of the two situations you are in, and act

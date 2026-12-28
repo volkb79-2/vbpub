@@ -1,5 +1,15 @@
 # httpdocs-relink changes
 
+## 0.1.4
+
+- Raw-text bodies containing markup-shaped domain-bound references (for example a
+  canonical link or `og:url` meta emitted from a `<script>`/`<style>` string) are
+  reported as manual `domain-bound` and left untouched instead of being
+  root-relativised; with `--new-domain` they are also reported manual rather than
+  rewritten, a deliberate conservative change versus 0.1.3's base behaviour.
+- `</script/>` and `</style/>` close raw-text blocks instead of running raw text
+  through the following markup to EOF.
+
 ## 0.1.3
 
 - Explicit-state markup tokenizer: `<!--`/`<![CDATA[` interiors no longer open attribute-quote state or hide real tags, declarations `<!...>`/`<?...>` are skipped, `<script>`/`<style>` bodies are raw text, over-long tags stop at the `MAX_TAG_BYTES` cap, and unquoted self-closing attributes no longer keep a trailing `/`.

@@ -262,12 +262,14 @@ test("requires a safe controller name and an absolute state root outside the rep
 	assert.equal(fs.statSync(path.join(f.root, "inbox", "receiver")).mode & 0o777, 0o700);
 });
 
-test("pi DERIVES a role from the recorded <session>/role like claude's resolve_plan_role (parity, both ways)", (t) => {
-	// CTL-199. The goal's FIRST clause is role derivation IDENTICALLY both ways. claude derives
-	// CTX_ROLE -> PI_CTL_NAME -> the RECORDED `<state>/sessions/<id>/role`; pi used to require
+test("pi DERIVES a topic from the recorded <session>/topic like claude's resolve_plan_role (parity, both ways)", (t) => {
+	// CTL-199. The goal's FIRST clause is topic derivation IDENTICALLY both ways. claude derives
+	// CTX_TOPIC -> PI_CTL_NAME -> the RECORDED `<state>/sessions/<id>/topic`; pi used to require
 	// PI_CTL_NAME and THROW otherwise, so a session started on claude (which records the carrier and
 	// need not export a name) could not be resumed on pi AT ALL -- parity one-way. Each case below mirrors
 	// one carrier of claude's chain, at the PRODUCTION seam (createController's own derivation).
+	// TOPIC-ONLY (2026-12-28): the legacy `CTX_ROLE` carrier and the `<session>/role` marker are GONE
+	// and are proven IGNORED below (arms (a2), (b2)).
 	const caseFor = (envExtra) => {
 		// Build the environment BY HAND, not via `fixture()`: `fixture()` eagerly builds a controller from
 		// PI_CTL_NAME at setup, so passing PI_CTL_NAME:"" would throw there before the derivation we are
@@ -277,59 +279,69 @@ test("pi DERIVES a role from the recorded <session>/role like claude's resolve_p
 		const env = { ...base.env, PI_CTL_NAME: "", ...envExtra };
 		return createController(fakeApiNoop(), { env, cwd: base.repo, verifySessionLock: () => 12 }, { root: path.join(base.temp, "dr-root") });
 	};
-	// (a) a RECORDED role, NO PI_CTL_NAME: the claude-started shape. Written to the SAME file
+	// (a) a RECORDED topic, NO PI_CTL_NAME: the claude-started shape. Written to the SAME file
 	// `ctl-session-dir.sh` / claude's hook read, under the SAME CTL_SESSION_DIR the launcher exports.
 	const recordedDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-dr-record-"));
-	fs.writeFileSync(path.join(recordedDir, "role"), "recorded-role\n");
+	fs.writeFileSync(path.join(recordedDir, "topic"), "recorded-topic\n");
 	t.after(() => fs.rmSync(recordedDir, { recursive: true, force: true }));
-	// The role is observable through the inbox dir it owns (built from `name`): a derived role creates
-	// its own inbox under PI_CTL_ROOT. Assert the inbox for the RECORDED role exists.
+	// The topic is observable through the inbox dir it owns (built from `name`): a derived topic creates
+	// its own inbox under PI_CTL_ROOT. Assert the inbox for the RECORDED topic exists.
 	const c = caseFor({ PI_CTL_NAME: "", CTL_SESSION_DIR: recordedDir });
-	assert.ok(fs.existsSync(path.join(c.root, "inbox", "recorded-role")),
-		"pi must derive the role from <session>/role so a claude-started session resumes identically");
-	// (b) CTX_ROLE wins over the record (an explicit carrier decides, a stale record must not override).
-	const ctxC = caseFor({ PI_CTL_NAME: "", CTX_ROLE: "ctx-role", CTL_SESSION_DIR: recordedDir });
-	assert.ok(fs.existsSync(path.join(ctxC.root, "inbox", "ctx-role")),
-		"CTX_ROLE must win, exactly as claude's resolve_plan_role orders its carriers");
-	// (d) CTL-213: PLAN_MAIN_NAMES. claude's `resolve_plan_role` (ctx-hooks.py:617) resolves BOTH
-	// `vbpub-main-controller` carriers (CTX_ROLE and PI_CTL_NAME) to `main` BEFORE the generic `vbpub-`
-	// strip; pi only stripped, giving `main-controller` -- a role that does not exist. Same carrier, two
-	// roles, by harness. Assert both carriers derive `main` (observable as main's inbox dir).
-	for (const carrier of ["CTX_ROLE", "PI_CTL_NAME"]) {
-		const mc = caseFor({ PI_CTL_NAME: "", CTX_ROLE: "", [carrier]: "vbpub-main-controller" });
+	assert.ok(fs.existsSync(path.join(c.root, "inbox", "recorded-topic")),
+		"pi must derive the topic from <session>/topic so a claude-started session resumes identically");
+	// (a2) a LEGACY `<session>/role` marker is IGNORED: with no `topic` marker and no other carrier
+	// the derivation finds nothing and REFUSES (never resolves the old marker).
+	const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-dr-legacy-"));
+	fs.writeFileSync(path.join(legacyDir, "role"), "legacy-topic\n");
+	t.after(() => fs.rmSync(legacyDir, { recursive: true, force: true }));
+	assert.throws(() => caseFor({ PI_CTL_NAME: "", CTL_SESSION_DIR: legacyDir }),
+		/PI_CTL_NAME/, "a legacy <session>/role marker must not resolve a topic (topic-only rename)");
+	// (b) CTX_TOPIC wins over the record (an explicit carrier decides, a stale record must not override).
+	const ctxC = caseFor({ PI_CTL_NAME: "", CTX_TOPIC: "ctx-topic", CTL_SESSION_DIR: recordedDir });
+	assert.ok(fs.existsSync(path.join(ctxC.root, "inbox", "ctx-topic")),
+		"CTX_TOPIC must win, exactly as claude's resolve_plan_role orders its carriers");
+	// (b2) the REMOVED legacy CTX_ROLE carrier has NO effect: with only CTX_ROLE set the recorded
+	// topic still decides, and with only CTX_ROLE and no record the derivation refuses.
+	const legacyEnvC = caseFor({ PI_CTL_NAME: "", CTX_ROLE: "ctx-role", CTL_SESSION_DIR: recordedDir });
+	assert.ok(fs.existsSync(path.join(legacyEnvC.root, "inbox", "recorded-topic")),
+		"a legacy CTX_ROLE carrier must be IGNORED (the recorded topic decides)");
+	assert.throws(() => caseFor({ PI_CTL_NAME: "", CTX_ROLE: "ctx-role" }),
+		/PI_CTL_NAME/, "a legacy CTX_ROLE carrier alone must not resolve a topic (topic-only rename)");
+	// (d) CTL-213: PLAN_MAIN_NAMES. claude's `resolve_plan_role` resolves BOTH `vbpub-main-controller`
+	// carriers (CTX_TOPIC and PI_CTL_NAME) to `main` BEFORE the generic `vbpub-` strip; pi only
+	// stripped, giving `main-controller` -- a topic that does not exist. Same carrier, two topics, by
+	// harness. Assert both carriers derive `main` (observable as main's inbox dir).
+	for (const carrier of ["CTX_TOPIC", "PI_CTL_NAME"]) {
+		const mc = caseFor({ PI_CTL_NAME: "", CTX_TOPIC: "", [carrier]: "vbpub-main-controller" });
 		assert.ok(fs.existsSync(path.join(mc.root, "inbox", "main")),
-			`the ${carrier} carrier "vbpub-main-controller" must derive role 'main' as claude does (CTL-213)`);
+			`the ${carrier} carrier "vbpub-main-controller" must derive topic 'main' as claude does (CTL-213)`);
 	}
 	// (e) CTL-218: the RECORDED carrier for the main alias. claude's `resolve_plan_role` normalises a
-	// recorded `vbpub-main-controller` to `main` (ctx-hooks.py:633); pi returned the raw string, so a
-	// session whose `<session>/role` file held that value (the string `ctl-session-dir.sh vbpub-main-
-	// controller --id ...` writes) resolved main's files on claude and a non-existent role on pi.
+	// recorded `vbpub-main-controller` to `main`; pi returned the raw string, so a session whose
+	// `<session>/topic` file held that value (the string `ctl-session-dir.sh vbpub-main-controller
+	// --id ...` writes) resolved main's files on claude and a non-existent topic on pi.
 	const mainRecDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-dr-mainrec-"));
-	fs.writeFileSync(path.join(mainRecDir, "role"), "vbpub-main-controller\n");
+	fs.writeFileSync(path.join(mainRecDir, "topic"), "vbpub-main-controller\n");
 	t.after(() => fs.rmSync(mainRecDir, { recursive: true, force: true }));
-	const mr = caseFor({ PI_CTL_NAME: "", CTX_ROLE: "", CTL_SESSION_DIR: mainRecDir });
+	const mr = caseFor({ PI_CTL_NAME: "", CTX_TOPIC: "", CTL_SESSION_DIR: mainRecDir });
 	assert.ok(fs.existsSync(path.join(mr.root, "inbox", "main")),
-		`a recorded role "vbpub-main-controller" must derive 'main' as claude does (CTL-218), not the raw string`);
-	// (b2) CTX_TOPIC is the preferred carrier and wins over CTX_ROLE when both are set.
-	const topicC = caseFor({ PI_CTL_NAME: "", CTX_TOPIC: "ctx-topic", CTX_ROLE: "ctx-role", CTL_SESSION_DIR: recordedDir });
-	assert.ok(fs.existsSync(path.join(topicC.root, "inbox", "ctx-topic")),
-		"CTX_TOPIC must be preferred over the legacy CTX_ROLE carrier");
-	// (b3) a recorded `topic` marker is preferred over a legacy `role` marker in the same dir.
+		`a recorded topic "vbpub-main-controller" must derive 'main' as claude does (CTL-218), not the raw string`);
+	// (b3) a recorded `topic` marker is read when a legacy `role` marker sits beside it in the same dir.
 	const topicMarkerDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-dr-topicmarker-"));
-	fs.writeFileSync(path.join(topicMarkerDir, "topic"), "topic-role\n");
+	fs.writeFileSync(path.join(topicMarkerDir, "topic"), "topic-only\n");
 	fs.writeFileSync(path.join(topicMarkerDir, "role"), "legacy-role\n");
 	t.after(() => fs.rmSync(topicMarkerDir, { recursive: true, force: true }));
-	const tm = caseFor({ PI_CTL_NAME: "", CTX_ROLE: "", CTL_SESSION_DIR: topicMarkerDir });
-	assert.ok(fs.existsSync(path.join(tm.root, "inbox", "topic-role")),
-		"the recorded topic marker must win over the legacy role marker");
-	// (c) NO carrier at all still REFUSES (absent is not a guessed role, CTL-163) -- the guard is not
+	const tm = caseFor({ PI_CTL_NAME: "", CTL_SESSION_DIR: topicMarkerDir });
+	assert.ok(fs.existsSync(path.join(tm.root, "inbox", "topic-only")),
+		"the recorded topic marker is the one that decides (the legacy role marker is ignored)");
+	// (c) NO carrier at all still REFUSES (absent is not a guessed topic, CTL-163) -- the guard is not
 	// weakened by the derivation chain. Built BY HAND so setup interpolation is not a factor.
 	const cf = fixture();
 	t.after(cf.cleanup);
 	assert.throws(() => createController(fakeApiNoop(),
 		{ env: { ...cf.env, PI_CTL_NAME: "" }, cwd: cf.repo, verifySessionLock: () => 12 },
 		{ root: path.join(cf.temp, "dr-root-c") }),
-		/PI_CTL_NAME/, "with no carrier at all pi must still refuse, never guess a role");
+		/PI_CTL_NAME/, "with no carrier at all pi must still refuse, never guess a topic");
 });
 
 test("pi's handoverPointer resolves BY ROLE like claude's resolve_handoff -- a harness switch loses nothing (CTL-200, both ways)", async (t) => {
@@ -380,7 +392,7 @@ test("pi's handoverPointer resolves BY ROLE like claude's resolve_handoff -- a h
 	assert.ok((await pointer("11111111-2222-3333-4444-555555555555")).includes(want),
 		`a harness switch must still resolve the role's registered HANDOFF (lose nothing): want ${want}`);
 	// (c) CTL-206: a FOREIGN, unregistered CTL_SESSION_DIR that HOLDS a HANDOFF.md must NOT be served
-	// as this role's -- ownership (an index row or a <dir>/role marker), not a trusted export. The old
+	// as this role's -- ownership (an index row or a <dir>/topic marker), not a trusted export. The old
 	// code read the first candidate with ANY text and named it, so a stale/misdirected export leaked
 	// another role's handover. This FAILS on that code (it names foreignh/HANDOFF.md).
 	const foreign = path.join(stateRoot, "sessions", "foreignh");
@@ -453,7 +465,7 @@ test("pi's handoverPointer resolves BY ROLE like claude's resolve_handoff -- a h
 		return Array.isArray(r?.message?.content) ? r.message.content.join("\n") : String(r?.message?.content ?? "");
 	})();
 	const claudeHook = path.join(path.dirname(new URL(import.meta.url).pathname), "..", "hooks", "ctx-hooks.py");
-	const claudeRun = spawnSync(process.env.PYTHON ?? "python3", [claudeHook, "session-start", JSON.stringify({ session_id: "eq-session", cwd: repo, session_name: "vbpub-eqrole", hook_event_name: "SessionStart", source: "startup" }), "--state-dir", roleOnlyState], { encoding: "utf8", env: { ...process.env, CTX_ROLE: "eqrole", PI_CTL_NAME: "", RESUME_READ_REPO: repo, RESUME_READ_STATE: roleOnlyState }, timeout: 30000 });
+	const claudeRun = spawnSync(process.env.PYTHON ?? "python3", [claudeHook, "session-start", JSON.stringify({ session_id: "eq-session", cwd: repo, session_name: "vbpub-eqrole", hook_event_name: "SessionStart", source: "startup" }), "--state-dir", roleOnlyState], { encoding: "utf8", env: { ...process.env, CTX_TOPIC: "eqrole", PI_CTL_NAME: "", RESUME_READ_REPO: repo, RESUME_READ_STATE: roleOnlyState }, timeout: 30000 });
 	const claudeBlock = String(claudeRun.stdout ?? "");
 	const shared = [
 		"supplementary to the slices, never a replacement",
@@ -1191,7 +1203,7 @@ test("self-compaction runs only at agent_end and carries the goal, in-flight ids
 
 test("a pi session RECORDS its role where claude's hook will look for it", async (t) => {
 	// HARNESS PARITY, role DERIVATION. claude's SessionStart derives a role through
-	// `resolve_plan_role`, whose DURABLE carrier is `<state>/sessions/<session_id>/role`.
+	// `resolve_plan_role`, whose DURABLE carrier is `<state>/sessions/<session_id>/topic`.
 	// pi took its role from PI_CTL_NAME and recorded NOTHING, so a session started on pi
 	// left no carrier: a later claude resume of that id resolved to NO ROLE (the CTL-163
 	// "absent is not main" path) and got none of its role's slices. Asserted at the

@@ -190,7 +190,9 @@ cp -r /path/to/httpdocs imports/httpdocs
   a non-image `<source src>` → `media-src`; `ws://`/`wss://` and
   fetch/XHR/WebSocket/EventSource/sendBeacon/axios/ajax/`createClient(...)` (any
   quote form)/PHP cURL URLs → `connect-src`. `data:image/...` adds `data:` to
-  `img-src`; `data:font/...` adds `data:` to `font-src`. Runtime-injected
+  `img-src`; `data:font/...` adds `data:` to `font-src` (outside inactive
+  comments, CDATA, declarations and non-JS `<script type>` blocks; `.css`/
+  `.js`/`.mjs` are scanned whole). Runtime-injected
   scripts and frames in script code are also recognised, with `'`, `"` or
   backtick template-literal quoting: `createElement('script')` with a
   `src`/`setAttribute('src', ...)` assignment or a `<script src>` tag string →

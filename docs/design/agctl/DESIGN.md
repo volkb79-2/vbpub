@@ -280,12 +280,12 @@ operator's verbatim wording: `DECISION-2026-12-27-ctl-start-resume-topic.md`.
    series-reviewer` stays the high-level operational mode (`AGENT_ROLE`). The controller namespace
    (formerly called role everywhere) is **topic**: `.controller-state/<topic>/` (STATE, plan,
    HANDOFF, DECISIONS, PRIME) plus the session registry; several controllers may work on parts of
-   a project, each with its own topic directory. `ctl start`/`ctl resume` take `--topic NAME`
-   (legacy `--role` is an alias only). Internals renamed WITHOUT a live-data migration now:
-   `CTX_TOPIC` preferred over `CTX_ROLE`; session marker `topic` written, `topic` then legacy
-   `role` read; `sessions/index.tsv` format unchanged (`topic<TAB>dir`), ownership still by
-   REGISTRATION row, never by the marker; `PI_CTL_NAME` stays. Live `.controller-state/` data stays
-   readable through the legacy fallbacks until the combined front-matter + marker migration.
+   a project, each with its own topic directory. `ctl start`/`ctl resume` take `--topic NAME`.
+   The topic is the ONLY controller-namespace carrier (topic-only, 2026-12-28: the legacy
+   `--role` flag, `CTX_ROLE` env carrier and `<session>/role` marker are removed -- `--role`
+   there is REFUSED and the old carriers are ignored): `CTX_TOPIC` is the env carrier; the
+   session marker is `topic` only; `sessions/index.tsv` format unchanged (`topic<TAB>dir`),
+   ownership still by REGISTRATION row, never by the marker; `PI_CTL_NAME` stays.
 3. **Unknown topic auto-creates; `ctl new` is removed.** `ctl start --topic X` on an absent topic
    publishes STATE.md from the packaged skeleton (`agctl/src/agctl/templates/controller-state.md`),
    renders PRIME.md from the generic template when absent (never overwriting), and

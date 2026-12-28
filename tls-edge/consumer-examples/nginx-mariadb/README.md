@@ -247,7 +247,9 @@ are the same classification rules as `apache-mariadb` (the shared contract in
 `docs/SECURITY.md`). Plain-text content (`.json`, and `.txt`/`.xml` without an
 actual `<script>`, `<link>` or `<img>` tag) contributes no origins, so license
 text and sitemap `<loc>` URLs never enter the policy. `data:image/...` and
-`data:font/...` add `data:` to `img-src`/`font-src`. An empty webroot records
+`data:font/...` add `data:` to `img-src`/`font-src` outside inactive comments,
+CDATA, declarations and non-JS `<script type>` blocks (`.css`/`.js`/`.mjs` are
+scanned whole). An empty webroot records
 no `csp.env` and
 the relax template uses its generic default:
 
