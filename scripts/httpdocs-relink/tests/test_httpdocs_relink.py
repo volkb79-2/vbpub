@@ -1168,3 +1168,171 @@ def test_overlong_tag_stops_at_cap(tmp_path, capsys):
     findings = report["findings"]["index.html"]
     assert [f["category"] for f in findings] == ["content"]
     assert not _file_manual(report)
+
+
+N3_DOMAIN_BOUND_ROWS = [
+    (
+        "n3_canon",
+        '<script>var s = \'<link rel="canonical" href="https://old.example/canon">\';</script>\n',
+    ),
+    (
+        "n3_og",
+        '<script>var s = \'<meta property="og:url" content="https://old.example/og">\';</script>\n',
+    ),
+    (
+        "n3_xhtml",
+        '<script>var s = \'<xhtml:link rel="canonical" href="https://old.example/canon">\';</script>\n',
+    ),
+    (
+        "n3_style_embedded",
+        '<style>/* \'<link rel="canonical" href="https://old.example/canon">\' */</style>\n',
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "new_domain", [None, "new.example"], ids=["no-new", "with-new"]
+)
+@pytest.mark.parametrize(
+    "name,html", N3_DOMAIN_BOUND_ROWS, ids=[row[0] for row in N3_DOMAIN_BOUND_ROWS]
+)
+def test_raw_text_embedded_domain_bound_is_manual_both_modes(
+    tmp_path, capsys, name, html, new_domain
+):
+    root, out = _apply_fixture(
+        tmp_path, capsys, f"{name}-{new_domain or 'none'}", html, new_domain
+    )
+    assert (root / "index.html").read_text(encoding="utf-8") == html
+    report = read_json(out)
+    assert report["findings"] == {}
+    entries = _file_manual(report)
+    assert len(entries) == 1
+    assert entries[0]["category"] == "domain-bound"
+    assert entries[0]["text"] == (
+        "https://old.example/canon"
+        if "canon" in html else "https://old.example/og"
+    )
+    assert "raw-text <script>/<style> body" in entries[0]["hint"]
+    assert "runtime-emitted markup" in entries[0]["hint"]
+
+
+def test_raw_text_embedded_domain_bound_with_new_domain_not_rewritten(tmp_path, capsys):
+    html = N3_DOMAIN_BOUND_ROWS[0][1]
+    root, out = _apply_fixture(
+        tmp_path, capsys, "explicit-new", html, "new.example"
+    )
+    converted = (root / "index.html").read_text(encoding="utf-8")
+    assert converted == html
+    assert "https://new.example/canon" not in converted
+    report = read_json(out)
+    assert report["findings"] == {}
+    entries = _file_manual(report)
+    assert [e["category"] for e in entries] == ["domain-bound"]
+
+
+@pytest.mark.parametrize(
+    "new_domain", [None, "new.example"], ids=["no-new", "with-new"]
+)
+def test_raw_text_embedded_domain_bound_mixed_plain_url(tmp_path, capsys, new_domain):
+    html = (
+        '<script>var s = \'<link rel="canonical" href="https://old.example/canon">\'; '
+        'var t = "https://old.example/x";</script>\n'
+    )
+    expected = html.replace("https://old.example/x", "/x")
+    root, out = _apply_fixture(
+        tmp_path, capsys, f"mixed-{new_domain or 'none'}", html, new_domain
+    )
+    assert (root / "index.html").read_text(encoding="utf-8") == expected
+    report = read_json(out)
+    findings = report["findings"]["index.html"]
+    assert len(findings) == 1
+    assert findings[0]["category"] == "content"
+    assert findings[0]["old"] == "https://old.example/x"
+    assert findings[0]["new"] == "/x"
+    entries = _file_manual(report)
+    assert [e["category"] for e in entries] == ["domain-bound"]
+    assert entries[0]["text"] == "https://old.example/canon"
+
+
+@pytest.mark.parametrize(
+    "new_domain", [None, "new.example"], ids=["no-new", "with-new"]
+)
+def test_raw_text_plain_urls_and_non_domain_bound_markup_remain_content(
+    tmp_path, capsys, new_domain
+):
+    html = (
+        '<script>var u = "https://old.example/x";</script>\n'
+        '<script>var s = \'<a href="https://old.example/a">a</a>\';</script>\n'
+        '<style>body { background: url("https://old.example/bg.png"); }</style>\n'
+    )
+    expected = (
+        '<script>var u = "/x";</script>\n'
+        '<script>var s = \'<a href="/a">a</a>\';</script>\n'
+        '<style>body { background: url("/bg.png"); }</style>\n'
+    )
+    root, out = _apply_fixture(
+        tmp_path, capsys, f"guards-{new_domain or 'none'}", html, new_domain
+    )
+    assert (root / "index.html").read_text(encoding="utf-8") == expected
+    report = read_json(out)
+    findings = report["findings"]["index.html"]
+    assert [f["category"] for f in findings] == ["content", "content", "content"]
+    assert not _file_manual(report)
+
+
+SLASH_CLOSE_ROWS = [
+    (
+        "slash_link",
+        '<script>x</script/><link rel="canonical" href="https://old.example/canon">\n',
+        '<script>x</script/><link rel="canonical" href="https://new.example/canon">\n',
+    ),
+    (
+        "slash_og",
+        '<script>x</script/><meta property="og:url" content="https://old.example/og">\n',
+        '<script>x</script/><meta property="og:url" content="https://new.example/og">\n',
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "new_domain", [None, "new.example"], ids=["no-new", "with-new"]
+)
+@pytest.mark.parametrize(
+    "name,html,converted_new",
+    SLASH_CLOSE_ROWS,
+    ids=[row[0] for row in SLASH_CLOSE_ROWS],
+)
+def test_raw_text_slash_close_restores_following_domain_bound_tag(
+    tmp_path, capsys, name, html, converted_new, new_domain
+):
+    root, out = _apply_fixture(
+        tmp_path, capsys, f"{name}-{new_domain or 'none'}", html, new_domain
+    )
+    final = (root / "index.html").read_text(encoding="utf-8")
+    report = read_json(out)
+    if new_domain:
+        assert final == converted_new
+        findings = report["findings"]["index.html"]
+        assert [f["category"] for f in findings] == ["domain-bound"]
+        assert not _file_manual(report)
+    else:
+        assert final == html
+        assert report["findings"] == {}
+        entries = _file_manual(report)
+        assert [e["category"] for e in entries] == ["domain-bound"]
+
+
+@pytest.mark.parametrize(
+    "new_domain", [None, "new.example"], ids=["no-new", "with-new"]
+)
+def test_raw_text_slash_close_following_anchor_is_content(tmp_path, capsys, new_domain):
+    html = '<script>x</script/><a href="https://old.example/x">x</a>\n'
+    expected = '<script>x</script/><a href="/x">x</a>\n'
+    root, out = _apply_fixture(
+        tmp_path, capsys, f"slash-guard-{new_domain or 'none'}", html, new_domain
+    )
+    assert (root / "index.html").read_text(encoding="utf-8") == expected
+    report = read_json(out)
+    findings = report["findings"]["index.html"]
+    assert [f["category"] for f in findings] == ["content"]
+    assert not _file_manual(report)

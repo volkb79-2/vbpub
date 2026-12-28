@@ -90,7 +90,12 @@ inside a quoted attribute value (`data-note="a > b"`) does not end the tag and a
 state and without suppressing real tags (their interiors scan as text), other
 `<!...>`/`<?...>` declarations are skipped through `>`, and a closed `<script>`
 or `<style>` start tag treats its body as raw text until the matching closing
-tag. `axios.<method>(...)` calls and nested template literals are treated like
+tag (`</script/>` and `</style/>` also close raw-text blocks). Nothing inside a
+`<script>`/`<style>` raw-text body is a markup tag; a markup-shaped
+domain-bound reference in that body (for example a canonical link or `og:url`
+meta emitted from a script) is reported as manual `domain-bound` and left
+untouched in both modes rather than root-relativised, while plain URLs there
+remain ordinary content rewrites. `axios.<method>(...)` calls and nested template literals are treated like
 their plain forms, and a `+` inside a quoted fetch/axios argument is not
 mistaken for concatenation. When the context cannot be proven (for example an
 unclosed tag or an ambiguous unquoted `<`), the URL is reported as a manual
@@ -185,6 +190,10 @@ yourself.
   concatenation (detected across lines);
 - URLs whose markup/tag context is unclosed or cannot be proven (reported as
   `manual-context` or `domain-bound` and never rewritten);
+- markup-shaped domain-bound references inside a `<script>`/`<style>` raw-text
+  body (runtime-emitted markup): reported as manual `domain-bound` and left
+  untouched in both modes, deliberately more conservative than rewriting them
+  with `--new-domain`;
 - a database reminder on every run: a file scan cannot see rows in MySQL /
   MariaDB / Supabase / WordPress; use `wp search-replace` for WordPress and
   app-specific SQL for other databases;
