@@ -289,12 +289,27 @@ assert claude_rest.startswith(" The readback"), (
 #     THIS test's scratch dir, never scripts/controller/ -- a check that writes into the live tree is
 #     a check that can corrupt the tree it judges (a recorded defect class).
 core = (script_dir / "pi-ctl" / "core.mjs")
+# REVIEW FINDING 6: agent_end self-compaction now consumes a PREPARED publication receipt bound
+# to CTL_SESSION_ID (written by `ctl compact --self --no-resume`); without one it refuses and
+# `compact()` is never called. The probe therefore publishes a matching receipt for its own
+# session id, exactly as the real launcher's session would have before an agent_end boundary.
+probe_state = scratch / "probe-state"
+probe_sid = "rbparity-probe-sid"
+probe_dir = probe_state / "sessions" / probe_sid
+(probe_dir / "compact-prepared").mkdir(parents=True, exist_ok=True)
+(probe_dir / "HANDOFF.md").write_text("## RESUME HERE #1 (probe) SUPERSEDES #0\nFIRST ACTION: probe\n", encoding="utf-8")
+(probe_dir / "compact-prepared" / f"{probe_sid}.json").write_text(json.dumps({
+    "schema": "agctl-compact-prepared/1", "operation_id": "op-probe",
+    "session_id": probe_sid, "handover_number": 1,
+    "handover_path": str(probe_dir / "HANDOFF.md"),
+}), encoding="utf-8")
 probe = (
     "import { createController } from " + json.dumps(str(core.as_uri())) + ";\n"
     "let captured;\n"
     "const handlers = new Map();\n"
     "const api = { on(e, fn){ handlers.set(e,fn); }, registerTool(){}, appendEntry(){}, sendMessage(){} };\n"
-    "const env = { PI_CTL_NAME:'rbparity', CTL_STATE_ROOT:" + json.dumps(str(scratch / "probe-state")) + ",\n"
+    "const env = { PI_CTL_NAME:'rbparity', CTL_STATE_ROOT:" + json.dumps(str(probe_state)) + ",\n"
+    "  CTL_SESSION_ID:" + json.dumps(probe_sid) + ",\n"
     "  HOME: process.env.HOME ?? '', PATH: process.env.PATH ?? '', REPO_ROOT: " + json.dumps(str(script_dir.parent.parent)) + " };\n"
     "createController(api, { env, cwd: " + json.dumps(str(scratch)) + ", verifySessionLock: () => 12 },\n"
     "  { root: " + json.dumps(str(scratch / "probe-root")) + " });\n"
