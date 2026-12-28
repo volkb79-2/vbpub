@@ -353,6 +353,7 @@ def resolve(
     partner: Source | None = None,
     required: bool = True,
     warn: Callable[[str], None] | None = None,
+    allow_legacy: bool = True,
 ) -> Source:
     """Resolve one named file (`providers.toml`, `routes.toml`, `accounts.toml`, `agctl.toml`).
 
@@ -413,7 +414,7 @@ def resolve(
         "one value"
     )
     candidates = (
-        (live_file, LAYER_CONFIG, shadow if legacy_file.is_file() else None),
+        (live_file, LAYER_CONFIG, shadow if allow_legacy and legacy_file.is_file() else None),
         (
             legacy_file,
             LAYER_LEGACY,
@@ -430,6 +431,8 @@ def resolve(
         ),
     )
     for candidate, layer, warning in candidates:
+        if layer == LAYER_LEGACY and not allow_legacy:
+            continue
         if candidate.is_file():
             if warning is not None:
                 emit(warning)

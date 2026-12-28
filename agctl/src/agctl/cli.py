@@ -1517,6 +1517,16 @@ def build_cli(cli_identity: CliIdentity | None = None):
             delegate=build_job_cli(resolved_identity),
         )
     )
+    from .controller_config_cli import build_config_cli
+
+    registry.register(
+        VerbSpec(
+            "config",
+            description="read-only shadow view of controller configuration: effective snapshot "
+            "with source per key, legacy host-file import preview, typed projections",
+            delegate=build_config_cli(resolved_identity),
+        )
+    )
     from .watch_cli import build_watch_cli
 
     registry.register(
