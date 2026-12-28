@@ -106,6 +106,8 @@ git -C "$worktree" rev-parse --git-dir >/dev/null 2>&1 || { echo "h-claude-job: 
 role=$(agent_role claude implementer) || { echo 'h-claude-job: the launch role is not a usable role' >&2; exit 2; }
 # The role paragraph is selected by the ROLE, not by the alias spelling, so the
 # wiring points below cannot drift from `AGENT_ROLE`'s sense of these names.
+# The flat md files are the no-agctl fallback/rollback (a deployed flat tree has no
+# agctl/src beside it); the packaged templates through ctl-templates.py are primary.
 rule_file=$SCRIPT_DIR/implementer-prompt-rules.md
 case $role in
   reviewer) rule_file=$SCRIPT_DIR/review-prompt-rules.md ;;
@@ -223,7 +225,7 @@ route=${CLAUDE_JOB_ROUTE:?CLAUDE_JOB_ROUTE is not configured (see .env.controlle
 # shared file carries for the Codex routes; everything else is verbatim, so one
 # template still owns the contract for every harness (AGC-14's wanted shape).
 prompt_text=$(cat -- "$prompt") || { echo "h-claude-job: cannot read $prompt" >&2; controller_run_release; exit 2; }
-rules_text=$(cat -- "$rule_file") || { echo "h-claude-job: cannot read $rule_file" >&2; controller_run_release; exit 2; }
+controller_rules_text "$rule_file" rules_text
 codex_trailer_line='Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>'
 # The Claude trailer is the estate's established shape and the ONE string
 # `job-check.sh`'s `claude` route accepts; the pinned model stays in `.route`

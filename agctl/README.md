@@ -303,8 +303,10 @@ Two shared modules carry prompt assembly and compaction execution; neither is ex
   role and workflow, and `compose_prompt(role, workflow, brief)` returns the brief then the rule
   text; `Composition.provenance()`, `text()`, `delivered()` and `self_review` report what was
   composed. The small builders `next_action`, `growth_note` and `bounded_orientation` replace
-  prose assembled on the fly. Today the wrappers still read the rule files directly; the
-  composer is the shared module that wiring uses later.
+  prose assembled on the fly. The job wrappers (`h-claude-job.sh`, `h-codex-job.sh`,
+  `h-pi-job.sh`) now compose the rule paragraph and the implementer yield block through this
+  module via `scripts/controller/ctl-templates.py`; the flat `scripts/controller/*.md` files are
+  kept as the no-agctl fallback (DESIGN §15.5).
 - **`agctl.controller.compaction`** runs one compaction operation under one operation id
   (`agctl-compact-operation/1`) across the validated spec, the per-session receipt
   (`agctl-compact-receipt/1`, `<write_base>/receipts/<operation_id>.json`), the native request and

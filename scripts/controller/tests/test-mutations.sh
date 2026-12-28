@@ -13,7 +13,7 @@ unset PI_TEST_FOCUS
 unset PI_CTL_CORE_MODULE
 unset CONTROLLER_OD_STATE CONTROLLER_OD_PREFER_EXPIRING CONTROLLER_OD_UNKNOWN_BLOCK_SECONDS OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2
 unset CONTROLLER_OD_ACCOUNTS_SCRIPT OPENCODE_COMMAND OPENCODE_MODEL OPENCODE_PROVIDER OPENCODE_IMPL_SCRIPT
-unset PI_IMPL_SCRIPT PI_PIDNS_WORKER_SCRIPT PI_PIDNS_WRAPPER_SCRIPT CODEX_REVIEW_SCRIPT
+unset PI_IMPL_SCRIPT PI_PIDNS_WORKER_SCRIPT PI_PIDNS_WRAPPER_SCRIPT CODEX_REVIEW_SCRIPT CLAUDE_JOB_SCRIPT CTL_TEMPLATES_SCRIPT
 # The pi seams pi-review.sh exports for its own child, and the review budget: an
 # ambient PI_EXTRA_ARGS (exactly what a review launcher exports) would refuse or
 # widen every launch these mutants are judged through.
@@ -995,5 +995,18 @@ for pane_exit_mutant in pane-exit-hook-respawn-dropped pane-exit-hook-marker-dro
     env CTL_PANE_SCRIPT="$ROOT/mutants/scripts/controller/pane-exit-shell-$pane_exit_mutant/ctl-pane.sh" \
       bash "$SCRIPT_DIR/test-pane-exit-shell.sh"
 done
+
+# Step 7A: the wrapper template bridge (ctl-templates.py) and the lib.sh flat fallback.
+expect_killed ctl-templates-rules-wrong-role \
+  env CTL_TEMPLATES_SCRIPT="$ROOT/mutants/scripts/controller/ctl-templates-rules-wrong-role.py" \
+    python3 -I "$SCRIPT_DIR/test-ctl-templates.py"
+for template_lib_mutant in ctl-templates-rules-fallback-wrong ctl-templates-yield-prime-dropped; do
+  expect_killed "$template_lib_mutant" \
+    env LIB_SCRIPT="$ROOT/mutants/scripts/controller/$template_lib_mutant.sh" \
+      python3 -I "$SCRIPT_DIR/test-ctl-templates.py"
+done
+expect_killed claude-job-rules-text-dropped \
+  env CLAUDE_JOB_SCRIPT="$ROOT/mutants/scripts/controller/claude-job-rules-text-dropped.sh" \
+    bash "$SCRIPT_DIR/test-claude-job.sh"
 
 mutation_runner_finish || exit $?

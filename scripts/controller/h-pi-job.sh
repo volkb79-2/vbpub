@@ -874,6 +874,8 @@ fi
 # The paragraph is chosen by the ROLE (AGC-10), so `series-reviewer` gets the
 # whole-diff scope paragraph and not the per-package one. It runs under pi's
 # `review` MODE (the tool/extension contract is the same); only the text differs.
+# The flat md files are the no-agctl fallback/rollback (a deployed flat tree has no
+# agctl/src beside it); the packaged templates through ctl-templates.py are primary.
 rules_file=$SCRIPT_DIR/implementer-prompt-rules.md
 [[ $run_mode != review ]] || rules_file=$SCRIPT_DIR/review-prompt-rules.md
 [[ ${requested_role:-} != series-reviewer ]] || rules_file=$SCRIPT_DIR/series-review-prompt-rules.md
@@ -1533,7 +1535,7 @@ IFS= read -r -d '' continue_prompt < "$continue_prompt_file" || :
 # every invocation (a resume is a launch too). The EMPTY-COMPLETION continuation
 # is the one other prompt this wrapper sends, so it carries the same paragraph.
 rules_text=''
-IFS= read -r -d '' rules_text < "$rules_file" || :
+controller_rules_text "$rules_file" rules_text
 printf -v prompt_text '%s\n%s' "$prompt_text" "$rules_text"
 printf -v continue_prompt '%s\n%s' "$continue_prompt" "$rules_text"
 # THE EXPECTED REPORT PATH IS TOLD TO THE AGENT, NOT ONLY CHECKED AFTERWARDS (AGC-64).
@@ -1576,15 +1578,8 @@ if (( yield_block_enabled == 1 )) && \
 fi
 if (( yield_block_enabled == 1 )); then
   yield_block_text=''
-  IFS= read -r -d '' yield_block_text < "$yield_block_file" || :
-  # Every replacement is QUOTED: bash 5.2's pattern substitution replaces an
-  # unquoted `&` with the matched text, and a run name or a runs directory may
-  # contain one (the default runs dir is `$CONTROLLER_HOME/runs/`, and a caller
-  # may name any absolute one).
-  yield_block_text=${yield_block_text//@E021_RUN@/"$name"}
-  yield_block_text=${yield_block_text//@E021_PRIME@/"$out/$name.prime.md"}
-  yield_block_text=${yield_block_text//@E021_SOFT@/"$e021_soft"}
-  yield_block_text=${yield_block_text//@E021_HARD@/"$e021_hard"}
+  controller_yield_block_text "$yield_block_file" "$name" "$out/$name.prime.md" \
+    "$e021_soft" "$e021_hard" yield_block_text
   printf -v prompt_text '%s\n%s' "$prompt_text" "$yield_block_text"
   printf -v continue_prompt '%s\n%s' "$continue_prompt" "$yield_block_text"
   printf 'pi-impl: implementer prompt carries the E-021 yield block for %s (soft %s, hard %s)\n' \

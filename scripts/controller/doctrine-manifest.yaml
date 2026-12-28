@@ -24,6 +24,11 @@
 schema: agctl-doctrine/1
 measured: 2026-12-17
 applies_to: scripts/controller
+# Step 7A (2026-12-28): the appended rule paragraphs and the E-021 yield block are composed
+# through the packaged `agctl/src/agctl/templates/blocks/` (`agctl.controller.templates`) by
+# `ctl-templates.py` (`lib.sh` controller_rules_text/controller_yield_block_text). The flat
+# `scripts/controller/*.md` files listed below are the no-agctl fallback and rollback (a
+# deployed flat tree has no agctl source beside it).
 
 artifacts:
   - name: implementer-prompt-rules.md
