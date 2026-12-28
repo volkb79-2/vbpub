@@ -11,7 +11,7 @@ cleanup() { rm -rf -- "$ROOT"; }
 trap cleanup EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
-WAIT=$CONTROLLER_DIR/pi-ctl-wait.sh
+WAIT=${PI_CTL_WAIT_SCRIPT:-$CONTROLLER_DIR/pi-ctl-wait.sh}
 [[ -f $WAIT ]] || fail 'pi-ctl-wait.sh is missing'
 BIN=$ROOT/bin; mkdir -p "$BIN"
 # Fake tmux: display-message answers pane_dead (0 alive / 1 dead); load-buffer/paste-buffer exit 0
@@ -108,6 +108,15 @@ WAIT_PROSE=$PROSE WAIT_PASTE_FAIL='' run_wait "$STATE" >"$ROOT/paste-ok.out" 2>&
 grep -Fq 'pasted UNSENT' "$ROOT/paste-ok.out" || fail 'paste success did not report pasted UNSENT'
 grep -Fq 'Enter NOT sent' "$ROOT/paste-ok.out" || fail 'paste success did not say Enter not sent'
 
+# 4b. Session file contract: content is `<sid>\n` (one line), mode 0600, and the temp file is gone.
+rm -f "$SESSION_FILE" "$READY_FILE"
+printf '%s\n' "$TOKEN" > "$READY_FILE"
+run_wait "$STATE" >"$ROOT/session-contract.out" 2>&1 || fail "session-contract waiter failed: $(cat "$ROOT/session-contract.out")"
+[[ $(od -An -tx1 "$SESSION_FILE" | tr -d ' \n') == "$(printf '%s\n' "$SESSION" | od -An -tx1 | tr -d ' \n')" ]] \
+  || fail 'session file content is not exactly <session_id> followed by a newline'
+[[ $(stat -c %a "$SESSION_FILE") == 600 ]] || fail "session file mode is $(stat -c %a "$SESSION_FILE"), want 600"
+compgen -G "$SESSION_FILE.tmp.*" >/dev/null && fail 'session temp file was left behind'
+
 # 5. Never ready (timeout): exit 2, no session file.
 rm -f "$SESSION_FILE" "$READY_FILE"
 rc=0
@@ -123,5 +132,46 @@ fail_line=$(grep -n 'tmux could not paste the seed prose' "$launch" | head -1 | 
 ok_line=$(grep -n 'seed prose pasted UNSENT' "$launch" | head -1 | cut -d: -f1)
 [[ -n $fail_line && -n $ok_line ]] || fail 'pi-ctl-launch.sh paste lines missing'
 (( fail_line < ok_line )) || fail 'pi-ctl-launch.sh prints the paste success line before/without the failure check'
+
+# 7. Wrong token (a ready file exists but names another token): timeout, exit 2, session file UNCHANGED.
+rm -f "$SESSION_FILE" "$READY_FILE"
+printf '%s\n' "$SESSION" > "$SESSION_FILE"
+before=$(cat "$SESSION_FILE")
+printf '%s\n' other-token > "$READY_FILE"
+rc=0
+WAIT_TIMEOUT=1 run_wait "$STATE" >"$ROOT/wrong-token.out" 2>&1 || rc=$?
+[[ $rc -eq 2 ]] || fail "wrong-token rc was $rc (want 2)"
+grep -Fq 'did not signal extension session_start within 1 seconds' "$ROOT/wrong-token.out" || fail 'wrong token did not time out with its own message'
+[[ $(cat "$SESSION_FILE") == "$before" ]] || fail 'wrong token changed the session file'
+
+# 8. Pane dead BEFORE ready: exit 2, names "exited before signalling", session file unchanged.
+rm -f "$READY_FILE"
+before=$(cat "$SESSION_FILE")
+rc=0
+WAIT_PANE_DEAD=1 WAIT_TIMEOUT=1 run_wait "$STATE" >"$ROOT/dead-before.out" 2>&1 || rc=$?
+[[ $rc -eq 2 ]] || fail "dead-before-ready rc was $rc (want 2)"
+grep -Fq 'exited before signalling extension session_start' "$ROOT/dead-before.out" || fail 'dead-before-ready did not name the exit ("exited before signalling")'
+[[ $(cat "$SESSION_FILE") == "$before" ]] || fail 'dead-before-ready changed the session file'
+
+# 9. Token appears but the pane dies afterwards: exit 2, names "no longer running", session file unchanged.
+rm -f "$READY_FILE"
+printf '%s\n' "$TOKEN" > "$READY_FILE"
+before=$(cat "$SESSION_FILE")
+rc=0
+WAIT_PANE_DEAD=1 run_wait "$STATE" >"$ROOT/dead-after.out" 2>&1 || rc=$?
+[[ $rc -eq 2 ]] || fail "dead-after-ready rc was $rc (want 2)"
+grep -Fq 'signalled extension session_start but its pane is no longer running' "$ROOT/dead-after.out" || fail 'dead-after-ready did not name the dead pane'
+[[ $(cat "$SESSION_FILE") == "$before" ]] || fail 'dead-after-ready changed the session file'
+
+# 10. Registration commit never happens BEFORE readiness: on timeout the index.tsv is NOT created.
+STATE_FRESH=$ROOT/state-fresh
+mkdir -p "$ROOT/repo/scripts/controller"
+python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" prepare --topic freshwait --session-id freshsid \
+  --state-dir "$STATE_FRESH" --repo-root "$ROOT/repo" >/dev/null 2>&1 || fail 'fresh fixture prepare failed'
+rm -f "$READY_FILE" "$SESSION_FILE"
+rc=0
+WAIT_TIMEOUT=1 run_wait "$STATE_FRESH" >"$ROOT/commit-not-before.out" 2>&1 || rc=$?
+[[ $rc -eq 2 ]] || fail "commit-not-before-ready rc was $rc (want 2)"
+[[ ! -e $STATE_FRESH/sessions/index.tsv ]] || fail 'the waiter committed the registration BEFORE readiness'
 
 echo 'PASS pi-ctl-wait: ready commits+registers then writes session file, commit failure loud+no session file, paste failure has no success line, timeout exits 2'

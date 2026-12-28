@@ -90,12 +90,15 @@ inside a quoted attribute value (`data-note="a > b"`) does not end the tag and a
 state and without suppressing real tags (their interiors scan as text), other
 `<!...>`/`<?...>` declarations are skipped through `>`, and a closed `<script>`
 or `<style>` start tag treats its body as raw text until the matching closing
-tag (`</script/>` and `</style/>` also close raw-text blocks). Nothing inside a
-`<script>`/`<style>` raw-text body is a markup tag; a markup-shaped
-domain-bound reference in that body (for example a canonical link or `og:url`
-meta emitted from a script) is reported as manual `domain-bound` and left
-untouched in both modes rather than root-relativised, while plain URLs there
-remain ordinary content rewrites. `axios.<method>(...)` calls and nested template literals are treated like
+tag (`</script/>` and `</style/>` also close raw-text blocks; inline
+`<script type="application/ld+json">` spans end at the same `</script` forms,
+including `</script/>`). Nothing inside a `<script>`/`<style>` raw-text body is
+a markup tag; a markup-shaped domain-bound reference in that body (for example
+a canonical link or `og:url` meta emitted from a script) is reported as manual
+`domain-bound` and left untouched in both modes rather than root-relativised,
+including when its attribute quotes are written with one level of backslash
+escaping (`\"`/`\'` inside a JS/CSS string), while plain URLs there remain
+ordinary content rewrites. `axios.<method>(...)` calls and nested template literals are treated like
 their plain forms, and a `+` inside a quoted fetch/axios argument is not
 mistaken for concatenation. When the context cannot be proven (for example an
 unclosed tag or an ambiguous unquoted `<`), the URL is reported as a manual
@@ -193,7 +196,12 @@ yourself.
 - markup-shaped domain-bound references inside a `<script>`/`<style>` raw-text
   body (runtime-emitted markup): reported as manual `domain-bound` and left
   untouched in both modes, deliberately more conservative than rewriting them
-  with `--new-domain`;
+  with `--new-domain`; escaped-quote spellings (`\"`/`\'`, one JS/PHP escape
+  level) are decoded for classification and treated the same way;
+- tag-shaped domain-bound references in `.js`/`.mjs`/`.cjs` string literals
+  (escaped or unescaped attribute quotes): reported as manual `domain-bound`
+  with the JS-string hint and left untouched in both modes; plain JS URL
+  literals and URLs in comments or plain code remain ordinary content rewrites;
 - a database reminder on every run: a file scan cannot see rows in MySQL /
   MariaDB / Supabase / WordPress; use `wp search-replace` for WordPress and
   app-specific SQL for other databases;

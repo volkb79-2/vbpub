@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import fnmatch
 import re
+import subprocess
+import sys
 import tomllib
 from pathlib import PurePosixPath
 
@@ -430,8 +432,17 @@ def test_bundle_copy_allowlist_is_operator_only():
         "bundle_wheels.py",
         "render.sh",
         "render_standalone.py",
+        "sync_consumer_shared.py",
         "update-rendered.sh",
     ]
+
+
+def test_consumer_shared_vendored_copies_match_canonical():
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "sync_consumer_shared.py"), "--check"],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_publish_glob_matches_every_variant_but_not_the_retired_single_asset_name():
@@ -461,3 +472,4 @@ def test_release_runs_a_registered_release_gate_lane():
     assert declared["judge"]["require_branch"] is True
     assert declared["judge"]["canary"]["mechanism"] == "import-break"
     assert declared["judge"]["canary"]["target"] == "src/tls_edge_cli/config.py"
+

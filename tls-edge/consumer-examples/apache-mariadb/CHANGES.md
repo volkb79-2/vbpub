@@ -6,6 +6,17 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: release history -->
 
+## [0.2.7] - 2026-12-28
+<!-- cmru: generated -->
+<!-- cmru: source-end=9d0c0504905e5d5ed6a6a47ee4afdcc704826afd -->
+
+### Fixed
+- fix(tls-edge): restrict createClient connect-context skip to its immediate call argument (16afe4625)
+
+### Changed
+- refactor(tls-edge): consolidate consumer-example CSP scanners and importers (TE-19) (afe57a017)
+
+
 ## [0.2.6] - 2026-12-28
 <!-- cmru: generated -->
 <!-- cmru: source-end=302bd4afc122fa8770e71f0ac0686c6946ad77f4 -->

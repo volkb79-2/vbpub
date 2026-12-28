@@ -351,6 +351,9 @@ the installed layout, the install command, moving the instance and the timer's u
 | `templates/site-index.php` | the demo page installed into the webroot |
 | `hooks/validate_public_host.py` | `pre_compose` hook: refuses invalid public hosts |
 | `hooks/domain_set.py` | host-side `--domain` validation for `configure` |
+| `hooks/content_csp.py` | host-side webroot scanner and derived-CSP CLI (thin wrapper over `_csp_core.py`) |
+| `hooks/import_content.py` | host-side folder/zip staging for `configure --import` (thin wrapper over `_import_core.py`) |
+| `hooks/_csp_core.py`, `hooks/_import_core.py` | vendored byte-exact copies of `../shared/csp_core.py` / `../shared/import_core.py`; do not edit by hand |
 | `hooks/db_common.sh`, `hooks/init_db.sh`, `hooks/configure_site.sh` | the one-shot jobs |
 | `php/Dockerfile` | php-fpm base (cmru pin) + `pdo_mysql`, `mysqli`, `gd`, `exif`, `intl` |
 | `php/zz-site.ini` | production php.ini: `display_errors = Off`, stderr logging, upload limits |
@@ -362,3 +365,5 @@ the installed layout, the install command, moving the instance and the timer's u
 | `docs/INSTALL.md` | install, operate and update an installed instance |
 | `docs/SECURITY.md` | canonical security/hardening record: trust boundaries, modes, container identities/capabilities, secrets, headers/CSP, `mod_forwarded_ssl` trust boundary, `AllowOverride All` consequences |
 | `tests/` | offline render, contract and installer tests |
+
+The two consumer-example stacks share canonical sources in `consumer-examples/shared/`: `csp_core.py` (the derived-CSP scanner), `import_core.py` (the content importer) and the tests-only fixture table `csp_fixtures.py`. `hooks/_csp_core.py` and `hooks/_import_core.py` are byte-exact vendored copies written by `python3 tls-edge/tools/sync_consumer_shared.py`; edit the canonical file, run the sync tool, and commit the canonical file plus both copies. `python3 tls-edge/tools/sync_consumer_shared.py --check` compares the copies byte-for-byte; the drift tests in `tests/test_release_contract.py` also fail on a hand-edited copy. Both stacks' `tests/test_project.py` import the shared fixture table from `../shared/csp_fixtures.py`.

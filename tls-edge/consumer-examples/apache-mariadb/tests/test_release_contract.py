@@ -129,9 +129,13 @@ STACK_INPUTS = (
     "docs/INSTALL.md",
     "docs/SECURITY.md",
     "docs/DESIGN.md",
+    "hooks/_csp_core.py",
+    "hooks/_import_core.py",
     "hooks/configure_site.sh",
+    "hooks/content_csp.py",
     "hooks/db_common.sh",
     "hooks/domain_set.py",
+    "hooks/import_content.py",
     "hooks/init_db.sh",
     "hooks/validate_public_host.py",
     "web/Dockerfile",
@@ -379,3 +383,15 @@ def test_bundle_config_is_parseable_by_the_shipped_schema():
     assert BUNDLE["dist_dir"] == "dist" and BUNDLE["bundle_dir"] == "bundle"
     assert (PROJECT / "tools" / "bundle_contract.py").is_file()
     assert "web" in BUNDLE["copy"]["dirs"], BUNDLE["copy"]["dirs"]
+
+
+def test_vendored_shared_cores_match_the_canonical_sources():
+    shared = PROJECT.parent / "shared"
+    for vendored, canonical in (
+        ("hooks/_csp_core.py", "csp_core.py"),
+        ("hooks/_import_core.py", "import_core.py"),
+    ):
+        assert (PROJECT / vendored).read_bytes() == (shared / canonical).read_bytes(), (
+            f"{vendored} drifted from consumer-examples/shared/{canonical}; "
+            "run python3 tls-edge/tools/sync_consumer_shared.py"
+        )

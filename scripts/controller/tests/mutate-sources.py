@@ -200,6 +200,17 @@ copy_config(controller)
 for _sibling in ("ctl-relaunch.py", "ctl-compact.py", "ctl-decisions.py", "pi-resume-lib.sh", "resume-lib.sh", "lib.sh"):
     shutil.copy2(repo / "scripts/controller" / _sibling, controller / _sibling)
 
+# Brief C2 (2026-12-28): the topic-contract verbs load their siblings by SCRIPT_DIR; a lone mutant
+# in `controller/` without them cannot load at all (a kill that proves nothing). Copy the sibling
+# set once; `agctl/src` travels at `<root>/mutants/agctl/src` (parents[2] of a Python verb here).
+for _sibling in ("ctl-state-prune.py", "ctl-state-edit.py", "ctl-state-rotate.py", "ctl-prime.py",
+                 "ctl-resume-prose.py", "ctl-start.py", "model-defaults.json", "account-home.py",
+                 "ctl-session-dir.sh", "pi-ctl-wait.sh"):
+    shutil.copy2(repo / "scripts/controller" / _sibling, controller / _sibling)
+if not (root / "mutants/agctl/src").exists():
+    (root / "mutants/agctl").mkdir(parents=True, exist_ok=True)
+    shutil.copytree(repo / "agctl/src", root / "mutants/agctl/src")
+
 # A mutant wrapper must be judged on the change it carries, not on a missing
 # sibling file: the continuation prompt and the run-mode rule files are read from
 # SCRIPT_DIR, and review mode reads the one read-only argv definition.
@@ -2982,5 +2993,217 @@ pi_ctl_bridge_mutant(
     "\treturn envInteger(env, ACK_TIMEOUT_ENV, ACK_TIMEOUT_DEFAULT_SECONDS, { min: 1, max: 604_800 }) * 1000;",
     "\treturn ACK_TIMEOUT_DEFAULT_SECONDS * 1000;",
 )
+
+# ---------------------------------------------------------------- topic-contract production files
+# Brief C2 (2026-12-28): the ten production files the ctl start/resume topic contract changed had
+# ZERO mutants. Each test addresses its subject through a test-side seam (see test-mutations.sh),
+# so a plain `mutant()` in `controller/` is enough for the Python verbs and the standalone shell
+# verbs. The `ctl` dispatcher and `claude-window.sh` ARE needed beside their siblings, so each gets
+# a variant DIRECTORY carrying the controller's real sibling set, exactly as the pi-review wrappers
+# do (`wrapper_mutant`). A `.py` mutant must LOAD: `--help` is executed on every staged Python
+# mutant below, and a load failure aborts the staging (a mutant that dies at import is killed by
+# every test for the wrong reason).
+def topic_sibling_dir(variant: Path) -> None:
+    variant.mkdir(parents=True, exist_ok=True)
+    for entry in sorted((repo / "scripts/controller").iterdir()):
+        if entry.name in ("tests", "docs", "reports", "__pycache__", "hosts.local.json.example",
+                          "doctrine-manifest.yaml"):
+            continue
+        if entry.is_dir():
+            if entry.name in ("pi-ctl", "pi-shims", "hooks"):
+                shutil.copytree(entry, variant / entry.name,
+                                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            continue
+        if entry.name.endswith((".sh", ".py", ".md", ".json", ".toml")) or entry.name in (
+                "ctl", "dev", "pi-pidns-bash", "pi-review-argv", ".env.controller",
+                "remote-gate-weights.tsv.example"):
+            shutil.copy2(entry, variant / entry.name)
+    # The Python verbs resolve their packaged templates/agctl through `parents[2] / "agctl/src"`;
+    # a variant at `<root>/mutants/scripts/controller` has `<root>/mutants` as parents[2], so the
+    # AGCTL source package travels beside scripts/ and the template lookup resolves (mutants tree
+    # is disposable; this is not a repository change).
+    agctl_src = root / "mutants/agctl/src"
+    if not agctl_src.exists():
+        shutil.copytree(repo / "agctl/src", agctl_src)
+    os.chmod(variant, 0o755)
+
+
+def topic_python_mutant(source: str, name: str, before: str, after: str) -> Path:
+    target = mutant(source, name, before, after)
+    loaded = subprocess.run([sys.executable, str(target), "--help"], capture_output=True, text=True)
+    if loaded.returncode != 0:
+        raise SystemExit(f"{name}: the staged mutant cannot load: "
+                         f"exit {loaded.returncode}: {loaded.stderr.strip()[:400]}")
+    return target
+
+
+def topic_shell_mutant(source: str, name: str, before: str, after: str) -> Path:
+    target = mutant(source, name, before, after)
+    checked = subprocess.run(["bash", "-n", str(target)], capture_output=True, text=True)
+    if checked.returncode != 0:
+        raise SystemExit(f"{name}: the staged shell mutant has a syntax error: "
+                         f"{checked.stderr.strip()[:400]}")
+    return target
+
+
+def topic_variant_mutant(source: str, name: str, before: str, after: str) -> Path:
+    variant = controller / f"topic-{name}"
+    if not claim_mutant(source, variant, directory=True):
+        return variant
+    topic_sibling_dir(variant)
+    original = (repo / source).read_text(encoding="utf-8")
+    count = original.count(before)
+    if count != 1:
+        raise SystemExit(f"{source}: expected one mutation target, found {count}: {before!r}")
+    basename = source.rsplit("/", 1)[-1]
+    target = variant / basename
+    target.write_text(original.replace(before, after, 1), encoding="utf-8")
+    target.chmod(0o755)
+    return variant
+
+
+# ctl-start.py: fence length, never overwrite an existing STATE, the commit registers the session.
+topic_python_mutant("scripts/controller/ctl-start.py", "ctl-start-fence-short.py",
+    '    return "`" * max(3, longest + 1)',
+    '    return "`" * max(3, longest)')
+topic_python_mutant("scripts/controller/ctl-start.py", "ctl-start-state-overwrite.py",
+    '    if not state_file.exists():',
+    '    if True:')
+topic_python_mutant("scripts/controller/ctl-start.py", "ctl-start-commit-no-register.py",
+    '    module = load_compact()\n    result = module.register_session(root, topic, session_dir)',
+    '    module = load_compact()\n    result = {"ok": True}')
+
+# claude-window.sh is a top-level launcher `ctl start -H claude` execs by SCRIPT_DIR: variant dir.
+topic_variant_mutant("scripts/controller/claude-window.sh", "claude-window-live-pane-replaced",
+    "    if (( ! replaceable )); then\n      printf 'ERROR: pane %s (%s) is still running a process (%s); refusing to replace a live pane\\n' \"$target_pane\" \"$pane\" \"${cmd:-unknown}\" >&2",
+    "    if false; then\n      printf 'ERROR: pane %s (%s) is still running a process (%s); refusing to replace a live pane\\n' \"$target_pane\" \"$pane\" \"${cmd:-unknown}\" >&2")
+topic_variant_mutant("scripts/controller/claude-window.sh", "claude-window-busy-frame-ready",
+    "    if grep -q 'esc to interrupt' <<<\"$frame\"; then :",
+    "    if false; then :")
+topic_variant_mutant("scripts/controller/claude-window.sh", "claude-window-ignore-tmux-prose-ok",
+    "if (( ignore_tmux )) && [[ -n $prose_from ]]; then",
+    "if false && [[ -n $prose_from ]]; then")
+topic_variant_mutant("scripts/controller/claude-window.sh", "claude-window-commit-skipped",
+    'if (( need_commit )); then\n  commit_registration "$topic_use" "$session_id_use" "$state_root_out" "$prep_repo" || {\n    if [[ $target_mode == new-window ]]; then',
+    'if false; then\n  commit_registration "$topic_use" "$session_id_use" "$state_root_out" "$prep_repo" || {\n    if [[ $target_mode == new-window ]]; then')
+
+# ctl dispatcher: variant dir (its backends resolve from SELF_DIR).
+topic_variant_mutant("scripts/controller/ctl", "ctl-review-not-canonical",
+    "  [[ $role != review ]] || role=reviewer",
+    "  [[ $role == review ]] || role=reviewer")
+topic_variant_mutant("scripts/controller/ctl", "ctl-py-backend-via-bash",
+    '    *.py) exec python3 "$SELF_DIR/$script" "$@" ;;',
+    '    *.py) exec bash "$SELF_DIR/$script" "$@" ;;')
+topic_variant_mutant("scripts/controller/ctl", "ctl-harness-row-codex-resume",
+    "    printf 'codex     yes    no       yes   yes      -\\n'",
+    "    printf 'codex     yes    yes      yes   yes      -\\n'")
+topic_variant_mutant("scripts/controller/ctl", "ctl-role-vocab-drops-series",
+    "    implementer | reviewer | review | series-reviewer) ;;",
+    "    implementer | reviewer | review) ;;")
+
+# ctl-compact.py: one row per topic (replaces), seq continues past the existing max, newest never
+# rotates, declared-descending refuses rotation.
+topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-register-keeps-old-row.py",
+    '                if sep and row_role.strip() == role:',
+    '                if sep and row_role.strip() == role and False:')
+topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-seq-restarts.py",
+    '        next_seq = highest_state_seq(current) + 1',
+    '        next_seq = highest_state_seq(current)')
+topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-rotates-newest.py",
+    '        newest = newest_section_start(section_seq_list(merged_body), order)',
+    '        newest = len(merged_body) - 1')
+topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-rotates-descending.py",
+    '    if rotate and order == "descending" and len(merged.encode()) > rotation_cap:',
+    '    if False and order == "descending" and len(merged.encode()) > rotation_cap:')
+
+# ctl-persistence.py: pointer left on a move, provable body required for release, front-matter kept.
+topic_python_mutant("scripts/controller/ctl-persistence.py", "ctl-persistence-plan-pointer-dropped.py",
+    '    return text[:start] + pointer_replacement(pointer, rest) + rest, moved, pointer',
+    '    return text[:start] + rest, moved, pointer')
+topic_python_mutant("scripts/controller/ctl-persistence.py", "ctl-persistence-state-pointer-dropped.py",
+    '    new_body = body[:start] + pointer_replacement(pointer, rest) + rest',
+    '    new_body = body[:start] + rest')
+topic_python_mutant("scripts/controller/ctl-persistence.py", "ctl-persistence-release-unprovable.py",
+    '        if heading in bodies:',
+    '        if True:')
+topic_python_mutant("scripts/controller/ctl-persistence.py", "ctl-persistence-state-fm-dropped.py",
+    '    return block + "\\n" + new_body, moved, pointer',
+    '    return new_body, moved, pointer')
+
+# ctl-resume-prose.py: newest-by-mtime, namespaced pi fallback, missing extract key refusal,
+# --format mismatch refusal on an explicit id.
+topic_python_mutant("scripts/controller/ctl-resume-prose.py", "ctl-resume-prose-oldest-wins.py",
+    '    return max(hits, key=lambda path: path.stat().st_mtime) if hits else None',
+    '    return min(hits, key=lambda path: path.stat().st_mtime) if hits else None')
+topic_python_mutant("scripts/controller/ctl-resume-prose.py", "ctl-resume-prose-pi-fallback-empty.py",
+    '    uuid = uuid_match.group(0).lower() if uuid_match else session_id.strip()',
+    '    uuid = uuid_match.group(0).lower() if uuid_match else ""')
+topic_python_mutant("scripts/controller/ctl-resume-prose.py", "ctl-resume-prose-extract-key-invented.py",
+    '    raise Refusal(f"{DEFAULTS} does not define {EXTRACT_KEY}; it is not guessed here "\n                  "(no controller script invents a config default)")',
+    '    return "nyxloom-harness"')
+topic_python_mutant("scripts/controller/ctl-resume-prose.py", "ctl-resume-prose-format-mismatch-allowed.py",
+    '            if fmt and fmt != resolved_fmt:\n                return _fail(\n                    f"session {session_id!r} resolves to {resolved_fmt}, not {fmt}",',
+    '            if False and fmt and fmt != resolved_fmt:\n                return _fail(\n                    f"session {session_id!r} resolves to {resolved_fmt}, not {fmt}",')
+
+# ctl-state-edit.py: stale plan refused, never remove newest, archive before STATE, ambiguity
+# refused, seq bumped on an inserted section.
+topic_python_mutant("scripts/controller/ctl-state-edit.py", "ctl-state-edit-stale-plan-applied.py",
+    '        if apply_id != plan["plan_id"]:',
+    '        if False:')
+topic_python_mutant("scripts/controller/ctl-state-edit.py", "ctl-state-edit-removes-newest.py",
+    '        if newest_start is not None and span["start"] == newest_start:',
+    '        if False:')
+topic_python_mutant("scripts/controller/ctl-state-edit.py", "ctl-state-edit-archive-skipped.py",
+    '                write_atomic(plan["archive_path"], plan["archive_text"])',
+    '                pass')
+topic_python_mutant("scripts/controller/ctl-state-edit.py", "ctl-state-edit-ambiguous-first-wins.py",
+    '        if len(hits) != 1:\n            raise Refusal(f"--update {selector} --match {match!r} matched {len(hits)} line(s) inside "',
+    '        if len(hits) == 0:\n            raise Refusal(f"--update {selector} --match {match!r} matched {len(hits)} line(s) inside "')
+topic_python_mutant("scripts/controller/ctl-state-edit.py", "ctl-state-edit-seq-not-bumped.py",
+    '                next_seq_value[0] += 1',
+    '                next_seq_value[0] += 0')
+
+# ctl-state-rotate.py: keeps the caller order (no re-sort), never empty, backup+archive before
+# STATE, preamble carried by default.
+topic_python_mutant("scripts/controller/ctl-state-rotate.py", "ctl-state-rotate-resorts-order.py",
+    '    ordered = kept_spans',
+    '    ordered = sorted(kept_spans, key=lambda part: part["start"])')
+topic_python_mutant("scripts/controller/ctl-state-rotate.py", "ctl-state-rotate-empty-allowed.py",
+    '    if not keep:\n        raise Refusal("at least one --keep selector is required',
+    '    if False:\n        raise Refusal("at least one --keep selector is required')
+topic_python_mutant("scripts/controller/ctl-state-rotate.py", "ctl-state-rotate-no-preamble.py",
+    '        live_preamble = "" if drop_preamble else preamble',
+    '        live_preamble = ""')
+topic_shell_mutant("scripts/controller/ctl-session-dir.sh", "ctl-session-dir-containment-dropped.sh",
+    'case $resolved in "$root_resolved"/?*) ;; *)',
+    'case $resolved in *) ;; *)')
+topic_shell_mutant("scripts/controller/ctl-session-dir.sh", "ctl-session-dir-slash-id-accepted.sh",
+    '  if (( ! id_escapes )); then',
+    '  if false; then')
+topic_shell_mutant("scripts/controller/ctl-session-dir.sh", "ctl-session-dir-old-row-kept.sh",
+    '      keep=$(awk -F \'\\t\' -v r="$role" \'NF && $1!=r\' "$index")',
+    '      keep=$(awk -F \'\\t\' -v r="$role" \'NF\' "$index")')
+topic_shell_mutant("scripts/controller/ctl-session-dir.sh", "ctl-session-dir-no-seed.sh",
+    '      if [[ ! -e $dir/$f && -f $src ]] && [[ $(realpath -m -- "$src") != $(realpath -m -- "$dir/$f") ]]; then',
+    '      if false; then')
+
+# pi-ctl-wait.sh: token must match, pane_alive on pane_dead, session file moved, paste failure
+# checked before the success line, commit runs only when asked.
+topic_shell_mutant("scripts/controller/pi-ctl-wait.sh", "pi-ctl-wait-any-token.sh",
+    '    if [[ $observed_token == "$ready_token" ]]; then ready=1; break; fi',
+    '    if [[ -n $observed_token ]]; then ready=1; break; fi')
+topic_shell_mutant("scripts/controller/pi-ctl-wait.sh", "pi-ctl-wait-dead-pane-alive.sh",
+    'pane_alive() {\n  local dead\n  dead=$(tmux display-message -p -t "$pane" \'#{pane_dead}\' 2>/dev/null) || return 1\n  [[ $dead == 0 ]]\n}',
+    'pane_alive() {\n  local dead\n  dead=$(tmux display-message -p -t "$pane" \'#{pane_dead}\' 2>/dev/null) || return 1\n  [[ $dead == 0 || $dead == 1 ]]\n}')
+topic_shell_mutant("scripts/controller/pi-ctl-wait.sh", "pi-ctl-wait-session-not-moved.sh",
+    'mv -f -- "$session_tmp" "$session_file"',
+    'rm -f -- "$session_tmp"')
+topic_shell_mutant("scripts/controller/pi-ctl-wait.sh", "pi-ctl-wait-paste-success-before-check.sh",
+    '  if ! tmux load-buffer -b "vbpub-seed-$$" "$prose_path" || ! tmux paste-buffer -p -d -b "vbpub-seed-$$" -t "$pane"; then',
+    '  printf \'seed prose pasted UNSENT into %s (Enter NOT sent; saved artifact: %s)\\n\' "$pane" "$prose_path" >&2\n  if ! tmux load-buffer -b "vbpub-seed-$$" "$prose_path" || ! tmux paste-buffer -p -d -b "vbpub-seed-$$" -t "$pane"; then')
+topic_shell_mutant("scripts/controller/pi-ctl-wait.sh", "pi-ctl-wait-commit-skipped.sh",
+    'if [[ -n $commit_state_root ]]; then',
+    'if false; then')
+
 
 write_manifest()

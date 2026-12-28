@@ -11,7 +11,7 @@
 # root), so a case can never touch the real `.controller-state/sessions/`.
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-UNDER_TEST=$SCRIPT_DIR/../ctl-session-dir.sh
+UNDER_TEST=${CTL_SESSION_DIR_SCRIPT:-$SCRIPT_DIR/../ctl-session-dir.sh}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/ctl-session-dir-test.XXXXXX")
 cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
 trap cleanup EXIT
