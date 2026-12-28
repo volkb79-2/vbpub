@@ -165,7 +165,7 @@ usage() {
 # handoff_base <role> <state>: the directory whose HANDOFF.md the reader serves (CTL-205/206/207).
 # ONE predicate for the HANDOVER slice across ALL consumers (claude's resolve_handoff, pi's
 # handoverPointer, and this reader): a directory owns the handover iff it BELONGS to the role (an
-# _owns check -- one of the role's index rows, or a `<dir>/role` marker naming the role) AND it HOLDS
+# _owns check -- one of the role's index rows, never a `<dir>/topic` marker) AND it HOLDS
 # a HANDOFF.md. Both halves matter: the export and the index row are CANDIDATES, not authorities --
 # each is honoured only when it actually has the file AND the dir is the role's (this reader used to
 # honour CTL_SESSION_DIR blindly, and `pi-ctl-launch.sh` exports an empty sessions/vbpub-<role> dir
@@ -176,12 +176,12 @@ usage() {
 # STATE/DECISIONS keep their own STATE.md-gated `base` -- only the HANDOVER slice uses this predicate,
 # because a migrated role's STATE and a session dir's HANDOFF can legitimately identify different dirs.
 # _owns <dir> <role> <state>: TRUE iff <dir> IS one of <role>'s registered `sessions/index.tsv` rows --
-# OWNERSHIP BY REGISTRATION, never by a `<dir>/role` marker (pi's record_role stamps the marker into
+# OWNERSHIP BY REGISTRATION, never by a `<dir>/topic` marker (pi's recordRoleForSession stamps the marker into
 # WHATEVER CTL_SESSION_DIR was exported, so a marker check trusts a foreign export; MEASURED
 # 2026-12-25) and never by the export itself. Any OTHER dir -- a stale/misdirected export, a foreign
 # pane's dir -- is not owned, so it can never supply another role's handover (CTL-206, CTL-187 class).
 _owns() {
-  # OWNERSHIP IS REGISTRATION, never a `<dir>/role` marker: pi's recordRoleForSession writes the
+  # OWNERSHIP IS REGISTRATION, never a `<dir>/topic` marker: pi's recordRoleForSession writes the
   # marker into WHATEVER CTL_SESSION_DIR was exported, so a foreign/stale export gets this role's
   # marker stamped into it and a marker-based check would trust the dir it must refuse (MEASURED
   # 2026-12-25). `sessions/index.tsv` is the authoritative row (CTL-187's precedent).

@@ -2164,7 +2164,7 @@ export function createController(pi, injected = {}, overrides = {}) {
 			? env.CTL_STATE_ROOT
 			: pathModule.join(env.REPO_ROOT || process.cwd(), ".controller-state");
 		// A directory owns THIS role's handover iff it is one of the role's index rows (OWNERSHIP BY
-		// REGISTRATION; a `<dir>/role` marker is deliberately NOT ownership -- pi stamps the marker into
+		// REGISTRATION; a `<dir>/topic` marker is deliberately NOT ownership -- pi stamps the marker into
 		// whatever CTL_SESSION_DIR was exported). The check makes the launcher export safe: pi exports
 		// `CTL_SESSION_DIR` on EVERY pane, so a stale/misdirected export must not supply another role's
 		// handover (CTL-206). Presence (a readable HANDOFF.md), NOT a RESUME-block validity, selects the
@@ -2189,7 +2189,7 @@ export function createController(pi, injected = {}, overrides = {}) {
 			return rows;
 		};
 		const ownerOf = (dir) => {
-			// OWNERSHIP IS REGISTRATION, not a `<dir>/role` marker. The marker names a SESSION's recorded
+			// OWNERSHIP IS REGISTRATION, not a `<dir>/topic` marker. The marker names a SESSION's recorded
 			// role, and `recordRoleForSession()` writes it into WHATEVER `CTL_SESSION_DIR` was exported --
 			// so a foreign/stale export gets this role's marker stamped into it at start, and a marker-based
 			// check then TRUSTS the very dir it must refuse (MEASURED: this exact arm named the foreign dir

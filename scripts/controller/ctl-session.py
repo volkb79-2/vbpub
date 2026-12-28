@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Resolve WHICH controller role this session is, and say what to do next (CTL-168).
 
-WHY THIS EXISTS. Starting a controller used to require knowing the kit: `CTX_ROLE`, which state
+WHY THIS EXISTS. Starting a controller used to require knowing the kit: `CTX_TOPIC`, which state
 directory a role keeps, whether a `sessions/index.tsv` row exists, and that a session's own
 directory wins over the role's. The operator's rule (2026-12-23): "usually an operator would just
 start a harness of his choice and start typing - the agctl/controller scripts skill should be used

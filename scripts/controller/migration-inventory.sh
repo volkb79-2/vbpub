@@ -10,7 +10,7 @@
 # This script writes NOTHING and MIGRATES NOTHING. It is a report, so the plan that follows it is
 # derived from the estate rather than from anyone's memory of it.
 #
-#   usage: scripts/controller/migration-inventory.sh [--state-dir DIR] [--role ROLE]
+#   usage: scripts/controller/migration-inventory.sh [--state-dir DIR] [--topic TOPIC]
 set -uo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -20,7 +20,7 @@ JSON=0
 while [[ $# -gt 0 ]]; do
   case $1 in
     --state-dir) STATE_ROOT=$2; shift 2 ;;
-    --role) ONLY_ROLE=$2; shift 2 ;;
+    --topic) ONLY_ROLE=$2; shift 2 ;;
     --json) printf 'migration-inventory: --json is not implemented; this script emits markdown only\n' >&2; exit 2 ;;
     *) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
   esac
