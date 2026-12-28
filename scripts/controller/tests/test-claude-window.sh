@@ -15,6 +15,8 @@ set -uo pipefail
 #   * not inside tmux is a usage refusal (exit 2), and nothing is created.
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 CONTROLLER_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
+# Test-side seam: the mutation harness points this at a staged copy; production is unchanged.
+CW_SCRIPT=${CW_SCRIPT:-$CONTROLLER_DIR/claude-window.sh}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/claude-window-test.XXXXXX")
 cleanup() { rm -rf -- "$ROOT"; }
 trap cleanup EXIT
@@ -117,7 +119,7 @@ run() { # rest = verb argv; CW_ACCOUNT overrides the default label for one call
     CW_BOX_TEXT="${CW_BOX_TEXT:-0}" CW_DELAY_TICKS="${CW_DELAY_TICKS:-0}" \
     CW_ASCII_SPACE="${CW_ASCII_SPACE:-0}" \
     "${role_env[@]}" \
-    bash "$CONTROLLER_DIR/claude-window.sh" --cwd "$ROOT/cwd" --new-window \
+    bash "$CW_SCRIPT" --cwd "$ROOT/cwd" --new-window \
       --state-dir "$ROOT/state" --repo-root "$ROOT/repo" "$@"
 }
 has() { local w=$1; shift; local a; for a in "$@"; do [[ $a == "$w" ]] && return 0; done; return 1; }
@@ -186,7 +188,7 @@ if env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" \
   CTL_SOURCE_FILES="$ROOT/home/.env.ai" CW_ARGV="$CW_ARGV" CW_SETOPT="$CW_SETOPT" \
   CW_SESSION_RC=1 \
   CW_CLAUDE_ARGV="$CW_CLAUDE_ARGV" CW_CLAUDOD_ARGV="$CW_CLAUDOD_ARGV" CW_CLAUDOD_ACCOUNT="$CW_CLAUDOD_ACCOUNT" \
-  bash "$CONTROLLER_DIR/claude-window.sh" >/dev/null 2>&1; then
+  bash "$CW_SCRIPT" >/dev/null 2>&1; then
   fail 'launcher started a window without being inside a tmux session'
 fi
 has new-window "$(tr '\0' '\n' < "$CW_ARGV")" && fail 'a window was created although not inside tmux'

@@ -31,7 +31,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERB = Path(__file__).resolve().parent.parent / "ctl-resume-prose.py"
+VERB = Path(os.environ.get("CTL_RESUME_PROSE_SCRIPT") or (Path(__file__).resolve().parent.parent / "ctl-resume-prose.py"))
 failures = 0
 
 

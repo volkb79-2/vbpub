@@ -11,7 +11,7 @@ cleanup() { rm -rf -- "$ROOT"; }
 trap cleanup EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
-WAIT=$CONTROLLER_DIR/pi-ctl-wait.sh
+WAIT=${PI_CTL_WAIT_SCRIPT:-$CONTROLLER_DIR/pi-ctl-wait.sh}
 [[ -f $WAIT ]] || fail 'pi-ctl-wait.sh is missing'
 BIN=$ROOT/bin; mkdir -p "$BIN"
 # Fake tmux: display-message answers pane_dead (0 alive / 1 dead); load-buffer/paste-buffer exit 0

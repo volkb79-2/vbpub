@@ -18,13 +18,14 @@ Every witness here is about a CONTRACT the operator named:
 from __future__ import annotations
 
 import hashlib
+import os
 import importlib.util
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CONTROLLER = HERE.parent
-UNDER_TEST = CONTROLLER / "ctl-state-edit.py"
+UNDER_TEST = Path(os.environ.get("CTL_STATE_EDIT_SCRIPT") or (CONTROLLER / "ctl-state-edit.py"))
 SHARED = CONTROLLER / "ctl-compact.py"
 
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -23,7 +24,7 @@ import pytest
 
 HERE = Path(__file__).resolve().parent
 CONTROLLER = HERE.parent
-PERSISTENCE = CONTROLLER / "ctl-persistence.py"
+PERSISTENCE = Path(os.environ.get("CTL_PERSISTENCE_SCRIPT") or (CONTROLLER / "ctl-persistence.py"))
 DEFAULTS = CONTROLLER / ".env.controller"
 
 PLAN_KEY = "later"
