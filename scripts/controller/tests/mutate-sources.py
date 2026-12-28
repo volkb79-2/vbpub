@@ -3241,8 +3241,8 @@ topic_shell_mutant("scripts/controller/pi-ctl-wait.sh", "pi-ctl-wait-any-token.s
     '    if [[ $observed_token == "$ready_token" ]]; then ready=1; break; fi',
     '    if [[ -n $observed_token ]]; then ready=1; break; fi')
 topic_shell_mutant("scripts/controller/pi-ctl-wait.sh", "pi-ctl-wait-dead-pane-alive.sh",
-    'pane_alive() {\n  local dead\n  dead=$(tmux display-message -p -t "$pane" \'#{pane_dead}\' 2>/dev/null) || return 1\n  [[ $dead == 0 ]]\n}',
-    'pane_alive() {\n  local dead\n  dead=$(tmux display-message -p -t "$pane" \'#{pane_dead}\' 2>/dev/null) || return 1\n  [[ $dead == 0 || $dead == 1 ]]\n}')
+    'pane_alive() {\n  # CTL-239: a pane whose harness exited respawns a live shell through the pane-died hook, so\n  # pane_dead=1 is only transient; @vbpub_harness_exited=1 is the durable exit evidence.\n  local dead marker\n  dead=$(tmux display-message -p -t "$pane" \'#{pane_dead}\' 2>/dev/null) || return 1\n  [[ $dead == 0 ]] || return 1\n  marker=$(tmux display-message -p -t "$pane" \'#{@vbpub_harness_exited}\' 2>/dev/null) || return 1\n  [[ $marker != 1 ]]\n}',
+    'pane_alive() {\n  # CTL-239: a pane whose harness exited respawns a live shell through the pane-died hook, so\n  # pane_dead=1 is only transient; @vbpub_harness_exited=1 is the durable exit evidence.\n  local dead marker\n  dead=$(tmux display-message -p -t "$pane" \'#{pane_dead}\' 2>/dev/null) || return 1\n  [[ $dead == 0 || $dead == 1 ]] || return 1\n  marker=$(tmux display-message -p -t "$pane" \'#{@vbpub_harness_exited}\' 2>/dev/null) || return 1\n  [[ $marker != 1 ]]\n}')
 topic_shell_mutant("scripts/controller/pi-ctl-wait.sh", "pi-ctl-wait-session-not-moved.sh",
     'mv -f -- "$session_tmp" "$session_file"',
     'rm -f -- "$session_tmp"')

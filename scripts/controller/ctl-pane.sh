@@ -72,6 +72,13 @@ pane_target_ok() {
     echo "ctl-pane: the pane's process has exited: $pane" >&2
     return 2
   fi
+  # CTL-239: a controller pane whose harness exited respawns a LIVE SHELL (pane-died hook), so
+  # pane_dead=0 again -- but the harness is gone. @vbpub_harness_exited=1 is the durable exit
+  # evidence; steering the returned shell would lose the text just the same.
+  if [[ $(tmux display-message -p -t "$pane" '#{@vbpub_harness_exited}' 2>/dev/null) == 1 ]]; then
+    echo "ctl-pane: the pane's harness has exited (it returned to a shell): $pane" >&2
+    return 2
+  fi
   return 0
 }
 

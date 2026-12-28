@@ -48,6 +48,7 @@ case ${1-} in
     printf '%s\n' "${CW_PANE:-%7}"
     exit 0 ;;
   set-option) printf '%s\0' "$@" >> "$CW_SETOPT"; exit 0 ;;
+  set-hook) printf '%s\0' "$@" >> "$CW_SETOPT"; exit 0 ;;
   respawn-pane) printf '%s\0' "$@" >> "$CW_ARGV"; exit 0 ;;
   load-buffer) printf '%s\0' "$@" >> "$CW_ARGV"; exit 0 ;;
   paste-buffer) printf '%s\0' "$@" >> "$CW_ARGV"; [[ ${CW_PASTE_FAIL:-0} == 1 ]] && exit 1; exit 0 ;;

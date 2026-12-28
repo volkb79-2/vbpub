@@ -10,6 +10,42 @@ controller_help_page() {
   awk 'NR==1{next} /^#/{sub(/^# ?/,""); if ($0 ~ /^shellcheck /) next; print; next} {exit}' "$file"
 }
 
+controller_shell_quote() { # $1 = text: single-quoted for a tmux/shell command string
+  printf '%s' "$1" | sed "s/'/'\\\\''/g; s/^/'/; s/\$/'/"
+}
+
+controller_pane_exit_shell_hook() { # $1 pane id (%N), $2 cwd, $3 shell command words (CTL_PANE_EXIT_SHELL)
+  # CTL-239: a controller pane whose harness exits RETURNS TO A LIVE SHELL instead of staying a
+  # dead corpse (remain-on-exit only). The tmux `pane-died` hook fires once when the pane's child
+  # exits: it records @vbpub_harness_exited=1 (so a waiter that misses the brief pane_dead=1 can
+  # still see the exit), unsets itself, turns remain-on-exit off (so the shell's OWN later exit
+  # closes the pane) and respawns the pane with the configured shell in the same cwd.
+  # The hook is PANE-scoped (-p) and its target is the LITERAL %N: tmux does not expand #{...}
+  # inside set-hook (measured). Pane-scoped works on tmux 3.5a (tester-unified) and 3.7c (cockpit)
+  # and fires only for THIS pane in a split window.
+  local pane=$1 cwd=$2 shell_command=$3 hook
+  [[ $pane =~ ^%[0-9]+$ ]] || { printf 'ERROR: pane exit hook needs a literal pane id (%%N), got %s\n' "$pane" >&2; return 1; }
+  [[ -n $shell_command ]] || { echo 'ERROR: CTL_PANE_EXIT_SHELL is empty' >&2; return 1; }
+  case $shell_command in
+    *';'*|*$'\n'*) printf 'ERROR: CTL_PANE_EXIT_SHELL must be a plain command (no ; or newline): %s\n' "$shell_command" >&2; return 1 ;;
+  esac
+  # A pane reused from an earlier harness still carries its exit marker: clear it at launch.
+  tmux set-option -p -t "$pane" -u @vbpub_harness_exited 2>/dev/null || true
+  hook="set-option -p -t $pane @vbpub_harness_exited 1 ; set-hook -p -u -t $pane pane-died ; set-option -w -t $pane remain-on-exit off ; respawn-pane -t $pane -c $(controller_shell_quote "$cwd") -- $shell_command"
+  tmux set-hook -p -t "$pane" pane-died "$hook" 2>/dev/null || {
+    printf 'ERROR: tmux could not register the pane-died exit hook on %s\n' "$pane" >&2
+    return 1
+  }
+}
+
+controller_pane_harness_exited() { # $1 pane: 0 = its harness exited (dead pane OR respawned shell marker), 1 = no evidence
+  local pane=$1 dead marker
+  dead=$(tmux display-message -p -t "$pane" '#{pane_dead}' 2>/dev/null) || return 1
+  [[ $dead == 1 ]] && return 0
+  marker=$(tmux display-message -p -t "$pane" '#{@vbpub_harness_exited}' 2>/dev/null) || return 1
+  [[ $marker == 1 ]]
+}
+
 controller_init_resolve() {
   # $1 = variable name. Replaces its value with the physical path. With CONTROLLER_INIT_READONLY=1 (ctl-doctor.sh) a
   # directory that does not exist keeps its configured spelling, so a read-only caller can still report on it.

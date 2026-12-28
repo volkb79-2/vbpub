@@ -167,7 +167,12 @@ def pane_command(pane: str) -> str:
 
 def pane_dead(pane: str) -> bool:
     try:
-        return tmux("display-message", "-p", "-t", pane, "#{pane_dead}").strip() == "1"
+        if tmux("display-message", "-p", "-t", pane, "#{pane_dead}").strip() == "1":
+            return True
+        # CTL-239: the pane-died hook respawns a live shell within one tmux tick, so the
+        # transient pane_dead=1 can be missed; @vbpub_harness_exited=1 is the durable exit
+        # evidence and is cleared again by the launcher that respawns the harness.
+        return tmux("display-message", "-p", "-t", pane, "#{@vbpub_harness_exited}").strip() == "1"
     except Refusal as error:
         raise Refusal(f"can't read pane {pane}: {error}") from error
 

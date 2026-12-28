@@ -213,6 +213,12 @@ class = "setting"
 sep = "space"
 source = "claude-window.sh, pi-ctl-launch.sh"
 
+[[key]]
+env = "CTL_PANE_EXIT_SHELL"
+toml = "pane.exit_shell"
+class = "setting"
+source = "lib.sh controller_pane_exit_shell_hook (CTL-239)"
+
 # --- Codex ----------------------------------------------------------------------------------
 [[key]]
 env = "CODEX_ROUTE"

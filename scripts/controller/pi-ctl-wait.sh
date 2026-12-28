@@ -55,9 +55,13 @@ finish() { # $1 exit code, $2 reason slug: record the final status, write the re
 }
 
 pane_alive() {
-  local dead
+  # CTL-239: a pane whose harness exited respawns a live shell through the pane-died hook, so
+  # pane_dead=1 is only transient; @vbpub_harness_exited=1 is the durable exit evidence.
+  local dead marker
   dead=$(tmux display-message -p -t "$pane" '#{pane_dead}' 2>/dev/null) || return 1
-  [[ $dead == 0 ]]
+  [[ $dead == 0 ]] || return 1
+  marker=$(tmux display-message -p -t "$pane" '#{@vbpub_harness_exited}' 2>/dev/null) || return 1
+  [[ $marker != 1 ]]
 }
 
 # Empty-composer evidence before pasting into pi (SHARED geometry, one source): pi-resume-lib.sh's
