@@ -496,3 +496,40 @@ dynamic figures:
 Config carries only the per-model limits; `inform`/`urge`/`force` thresholds and the optimum
 are computed per session. Do not put a second fixed token number in a script or in `agctl.toml`
 (one source, no literal defaults).
+
+## 10. A controller's own compaction: prepared publication (Pi) and deferred registration
+
+**Pi controller at a boundary** — persist the handover and end the turn; `agent_end` compacts only
+against the prepared publication receipt:
+
+```bash
+scripts/controller/ctl compact --self --no-resume \
+  --state-dir .controller-state/<topic> --topic <topic> --keep 'marker-prefix:## <heading>' \
+  --session-id "$CTL_SESSION_ID" --operation-id "compact-$(date -u +%Y%m%dT%H%M%SZ)" \
+  --guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC'
+=== HANDOVER ===
+## RESUME HERE #<next> (<UTC stamp>, <topic>) SUPERSEDES #<prev>
+FIRST ACTION: <exact next step>
+=== GUIDANCE ===
+=== PROMPT ===
+FIRST ACTION: read .controller-state/<topic>/HANDOFF.md (newest block) in full, then run scripts/controller/resume-read.sh <topic>.
+=== STATE ===
+## <dated heading> — <this boundary>
+SPEC
+```
+
+That writes `<write_base>/compact-prepared/<sid>.json` (schema `agctl-compact-prepared/1`) after the
+handover and STATE landed, and echoes its path as `prepared_receipt` in the JSON receipt. `agent_end`
+consumes it only when it is bound to this session (`CTL_SESSION_ID`), has a non-empty `operation_id`
+and a positive `handover_number`, and the handover file still carries `## RESUME HERE #N`; without it,
+the extension refuses to compact on fill alone and says so. Success is confirmed only by a measured
+post-reset fill below the shared threshold (`PI_CTL_COMPACT_AT`, else `force_tokens`); an ineffective
+reset reports `[Compaction INEFFECTIVE]`. `PI_CTL_EMERGENCY_COMPACT=1` is the operator-authorized
+bypass with its own explicit `emergency` outcome.
+
+**Managed launches and deferred registration.** `claude-window.sh`, `pi-ctl-launch.sh` and
+`pi-ctl-wait.sh` continue the `ctl-start.py commit` contract after readiness: the pane exports
+`CTL_REGISTER_DEFERRED=1`, so the Claude `SessionStart` hook (matcher `startup|resume|compact`) and
+the Pi extension deliver orientation without writing `sessions/index.tsv` or seeding the prepared
+session directory until the waiter commits. `ctl-start.py commit --operation-id <id>` echoes the id
+in its TSV result for a retrying caller (the row-comparison guard still decides).

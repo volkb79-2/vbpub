@@ -337,6 +337,21 @@ operator's verbatim wording: `DECISION-2026-12-27-ctl-start-resume-topic.md`.
    the-session.md`) starts a controller, "start" means fresh topic-bound conversation and "resume"
    means the same conversation; the dead-or-shell-only pane rule and the paste-unsent prose seed
    apply identically.
+8. **Launch receipts, deferred ownership, and prepared publication (review #2 findings 4-6).**
+   Both launchers emit the same ordered stderr receipts (`process-started`, `session-ready` bound to
+   the launch generation, `registration-committed`, `seed-pasted-unsent` or `seed-not-pasted
+   reason=<slug> artifact=<path>`); the order is readiness -> commit -> paste, paste refusal exits 2
+   with the saved artifact kept. A current-pane waiter writes its remaining receipts plus
+   `final status=ok|failed rc=<n> reason=<slug>` atomically to the `receipt-file=` path. Managed
+   panes export `CTL_REGISTER_DEFERRED=1` so the Claude `SessionStart` hook (matcher
+   `startup|resume|compact`) and Pi's `recordRoleForSession` deliver orientation without writing
+   `sessions/index.tsv` before the commit. Pi compaction consumes only a prepared publication
+   receipt: `ctl compact --self --no-resume --session-id <sid> --operation-id <op>` writes
+   `compact-prepared/<sid>.json` (schema `agctl-compact-prepared/1`) after the handover and STATE
+   land; `core.mjs` validates the session bind, operation id and handover block, confirms success
+   only by a measured post-reset fill `< compactAt` (else `[Compaction INEFFECTIVE]`), and treats
+   `PI_CTL_EMERGENCY_COMPACT=1` as the explicit emergency bypass. `ctl-start.py commit` accepts an
+   optional `--operation-id` echoed in its TSV result; the row comparison remains the retry guard.
 
 Implemented at `scripts/controller/`: `ctl` (dispatcher/help), `ctl-start.py`, `claude-window.sh`,
 `pi-ctl-launch.sh` + `pi-ctl-wait.sh` + `pi-ctl/core.mjs`, `ctl-resume-prose.py`, `hooks/ctx-hooks.py`,

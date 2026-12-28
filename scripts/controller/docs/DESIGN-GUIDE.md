@@ -178,6 +178,40 @@ refused rather than treating key presence or a prior response as current login.
 live identity source in its app-server JSON-RPC `account/read`, but `ctl start` (claude harness)
 launches Claude only; Pi/Open Design account history is not a live-login source.
 
+### Pi compacts only against a prepared publication; deferred ownership on both launchers (review #2 findings 5-6)
+
+**Why a receipt and not fill alone.** DEC-015 leaves `agent_end` as the mechanical stop, but a
+native reset without a durable handover loses the boundary's state. `ctl compact --self --no-resume
+--session-id <sid> --operation-id <op>` therefore writes `<write_base>/compact-prepared/<sid>.json`
+(schema `agctl-compact-prepared/1`: `session_id`, `operation_id`, `role`, `prepared_at`,
+`handover_number`, `handover_path`, `state_path`, `prompt_path`, echoed as `prepared_receipt` in
+the verb's JSON receipt) ONLY after the HANDOVER block and STATE section landed on disk — a
+refused write never produces a receipt. `pi-ctl/core.mjs` `readPreparedOperation` accepts it only
+when bound to `CTL_SESSION_ID`, with a non-empty `operation_id`, a positive `handover_number`, and
+a handover file that still holds `## RESUME HERE #N`; it is unlinked only after the compaction
+confirms. Without a valid receipt the normal path refuses to compact on fill alone (one
+`[Self-compaction withheld]` notice naming the exact `ctl compact --self --no-resume ...` call,
+with the session id filled from the environment or left as a literal placeholder — no silent
+invented default). `PI_CTL_EMERGENCY_COMPACT=1` is the explicit, operator-authorized bypass
+(`emergency` outcome, `[Resume after EMERGENCY compaction]`, never "Compaction completed").
+
+**Why confirmation is measured.** The `onComplete` callback declares success only when the
+post-reset fill was measured AND is `< compactAt`; an unknown fill or fill still at/above the
+threshold records a failure with backoff and injects `[Compaction INEFFECTIVE]`. `compactAt`,
+`forceAt` and the Pi note extension `pi-ctx-note-extension.js` share ONE derivation: the
+`PI_CTL_COMPACT_AT` override else `context-policy.json` `force_tokens` — a per-session override
+moves all three, never only the trigger.
+
+**Deferred ownership (`CTL_REGISTER_DEFERRED=1`).** The launch path commits registration only
+after confirmed readiness, so a startup or resume hook firing before the waiter commits must not
+publish the prepared session. Both managed launchers (`claude-window.sh` when a commit is needed,
+`pi-ctl-launch.sh`) export `CTL_REGISTER_DEFERRED=1` into the pane; the Claude `SessionStart` hook
+(`hooks/ctx-hooks.py`, settings matcher `startup|resume|compact`) and Pi's `recordRoleForSession`
+deliver orientation WITHOUT writing `sessions/index.tsv` or seeding the session directory while
+it is set. Direct/legacy wiring with the variable unset keeps the index refresh (hand-started
+adoption stays explicit). `ctl-start.py commit` accepts an optional `--operation-id` echoed in its
+TSV result; the row comparison (`expected_prior`) remains the retry guard, not the id.
+
 ## Deployment-only state-root overrides
 
 `CTL_SESSION_REPO` and `SKILLS_SYNC_REPO_ROOT` let the deployed flat `bin/`
