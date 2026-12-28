@@ -323,4 +323,38 @@ grep -q '^receipt: registration-committed ' "$ROOT/err17" || fail 'paste failure
 pf_seed=$(sed -n 's/.*artifact=\([^ ]*\).*/\1/p' "$ROOT/err17" | head -1)
 [[ -n $pf_seed && -s $pf_seed ]] || fail "paste failure lost the saved seed artifact: $pf_seed"
 
+# 14. CTL-237: --prose-from with NO topic refuses loudly (exit 2 naming --topic) BEFORE anything
+#     is prepared -- never a silent prose drop.
+CW_TOPIC="" : > "$CW_ARGV"
+out=$(CW_TOPIC="" CW_PASTE_FAIL=0 run --name notopic --prose-from "$OLD_ID" 2>"$ROOT/err18"); rc=$?
+[[ $rc -eq 2 ]] || fail "--prose-from without a topic exited $rc (want 2): $(cat "$ROOT/err18")"
+grep -q -- '--topic' "$ROOT/err18" || fail "the no-topic prose refusal did not name --topic: $(cat "$ROOT/err18")"
+grep -qF -- "--prose-from $OLD_ID" "$ROOT/err18" || fail "the refusal did not name the correct invocation: $(cat "$ROOT/err18")"
+[[ ! -e $ROOT/state/notopic ]] || fail 'the refused no-topic prose start created topic files'
+has paste-buffer "$(tr '\0' '\n' < "$CW_ARGV")" && fail 'the refused no-topic prose start pasted something'
+
+# 15. CTL-237: one positional <topic> word is the TOPIC on start: prepare+commit+paste run with
+#     the real prose artifact, and the word is never forwarded to the harness as a prompt.
+: > "$CW_ARGV"
+out=$(CW_TOPIC="" CW_PASTE_FAIL=0 run --name poswin --prose-from "$OLD_ID" pos-topic 2>"$ROOT/err19"); rc=$?
+[[ $rc -eq 0 ]] || fail "positional-topic prose launch exited $rc: $(cat "$ROOT/err19")"
+pos_row=$(grep $'^pos-topic\t' "$ROOT/state/sessions/index.tsv") || fail 'the positional topic was not registered'
+pos_sid=${pos_row#*$'\t'}
+POS_SEED=$ROOT/state/sessions/$pos_sid/seed-prose.md
+[[ -s $POS_SEED ]] || fail 'positional-topic launch did not save seed-prose.md under its session dir'
+grep -qF 'old prose line' "$POS_SEED" || fail "the seed artifact does not carry the extracted prose: $POS_SEED"
+grep -q '^receipt: registration-committed ' "$ROOT/err19" || fail 'positional-topic launch did not commit registration'
+grep -q '^receipt: seed-pasted-unsent ' "$ROOT/err19" || fail 'positional-topic launch did not paste the seed'
+p_ready=$(grep -n '^receipt: session-ready' "$ROOT/err19" | cut -d: -f1)
+p_commit=$(grep -n '^receipt: registration-committed' "$ROOT/err19" | cut -d: -f1)
+p_paste=$(grep -n '^receipt: seed-pasted-unsent' "$ROOT/err19" | cut -d: -f1)
+(( p_ready < p_commit && p_commit < p_paste )) || fail 'positional-topic receipts out of order'
+cmd=$(pane_command)
+[[ $cmd == *'CTX_TOPIC=pos-topic'* ]] || fail "the positional topic did not bind the pane topic: $cmd"
+[[ $cmd != *"'pos-topic'"* ]] || fail "the positional topic word was forwarded into the harness argv: $cmd"
+mapfile -d '' -t pa < "$CW_ARGV"
+contains paste-buffer "${pa[@]}"
+contains load-buffer "${pa[@]}"
+grep -aq "$POS_SEED" "$CW_ARGV" || fail 'the paste buffer did not name the prose artifact'
+
 echo "PASS claude-window: detached window + remain-on-exit, resume vs new, account route, role forwarded, name-derived role, death reported, busy/placeholder/no-box/logged-out timeout reasons, delayed box ready, NBSP and ASCII-space prompt rows"

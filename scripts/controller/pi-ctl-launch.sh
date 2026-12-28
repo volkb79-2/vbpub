@@ -166,7 +166,14 @@ if [[ -n $route_agent_dir ]]; then
        exit 2 ;;
   esac
 fi
-[[ -n $role ]] || { usage; exit 2; }
+[[ -n $role ]] || {
+  # CTL-237 parity: --prose-from needs a topic to prepare the session and render the prose block.
+  # Without a <topic>/--topic, refuse loudly naming what is missing (never silently drop prose).
+  if [[ -n $prose_from ]]; then
+    printf 'ERROR: --prose-from requires a topic: pass <topic> (positional) or --topic <topic>; correct invocation: ctl -H pi start --topic <topic> --prose-from %s\n' "$prose_from" >&2
+  fi
+  usage; exit 2
+}
 [[ $role =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || {
   printf 'ERROR: invalid controller role name: %s\n' "$role" >&2
   exit 2
