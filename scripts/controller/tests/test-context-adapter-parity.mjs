@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import extensionNote from "../pi-ctx-note-extension.js";
-import { createContextSignals, loadPolicy } from "../pi-ctx-extension.js";
+import { createContextSignals, snapshotPolicy, validatePolicy } from "../pi-ctx-extension.js";
 // A mutation seam (MUTATION_RUNNER): the real module unless a staged mutant names itself.
 const { PolicyEngine, canonicalFromClaudeHook, canonicalFromPiExtension, growthNote, legacyPolicy, spawnedAdvice, WEIGH, FORWARD_HANDOFF_PATH } =
 	await import(process.env.CONTEXT_POLICY_MODULE ? new URL(`file://${process.env.CONTEXT_POLICY_MODULE}`).href : "../context-policy.mjs");
@@ -132,7 +132,7 @@ print(json.dumps(cc.json_projection(s)["fields"]["context.controller.force_token
 	const saved = { ...process.env };
 	const handlers = {};
 	const prime = join(tmpdir(), "unused-prime.md");
-	const policy = loadPolicy(join(CONTROLLER_DIR, "context-policy.json"), {});
+	const policy = validatePolicy(snapshotPolicy(), {});
 	createContextSignals({ on: (name, cb) => { handlers[name] = cb; } }, { policy, run: "r", prime });
 	let tokens = 1000;
 	const ctx = { cwd: "/w", getContextUsage: () => ({ tokens, contextWindow: 128000 }) };
@@ -162,7 +162,7 @@ print(json.dumps(cc.json_projection(s)["fields"]["context.controller.force_token
 
 // 4. Unknown window: the worker extension keeps the configured hard limit; no invented clamp.
 {
-	const policy = loadPolicy(join(CONTROLLER_DIR, "context-policy.json"), {});
+	const policy = validatePolicy(snapshotPolicy(), {});
 	const handlers = {};
 	createContextSignals({ on: (name, cb) => { handlers[name] = cb; } }, { policy, run: "r", prime: "/tmp/p.md" });
 	let tokens = 100000;

@@ -1,93 +1,61 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC1091,SC2317 # the scanner is an embedded python3 program, not shell
+# shellcheck disable=SC1091,SC2317 # the checks are an embedded python3 program, not shell
 set -uo pipefail
-# The GENERAL form of the rule tests/test-controller-config.sh states narrowly
-# (its job 6): NO controller script invents a default for a CONFIG key of its
-# own. That narrower check reads five entrypoints and a fixed key list; this one
-# reads every executable in scripts/controller and fails on any literal default
-# it finds, so a new script cannot join the kit with an inline default and no
-# test noticing. The sibling change that introduced it is the
-# `controller-config-sweep` package.
+# Step 7C C2: the shell-key REGEX scanner is replaced by three checks over the
+# centralised typed controller configuration:
 #
-# WHAT COUNTS (the rule, stated once):
+#   1. SCHEMA: every key declared in `.env.controller` is classified in
+#      `agctl/src/agctl/controller-key-map.toml` (setting / derivation / external),
+#      every setting binds a valid leaf of `agctl/src/agctl/controller.defaults.toml`,
+#      no env binding is duplicated, and the wheel defaults validate against the
+#      closed schema. The ONE evaluator (`agctl.controller_config`: load_key_map,
+#      import_preview, snapshot) is called; no TOML parser is re-implemented here.
+#   2. LIVE CONSUMER (the former dead-config check): every declared `.env.controller`
+#      key must be named by a non-test controller code file (comment-masked text),
+#      unless it carries a `# @external <why>` marker directly above it.
+#   3. MUTATION OWNERSHIP: every production file under `scripts/controller` must own
+#      >=1 row in the manifest `mutate-sources.py` writes, or be named in the
+#      documented exclusion list `tests/mutation-ownership-exclusions.txt` (a stale
+#      exclusion is a failure). The existing auto-scope guard in
+#      `tests/test-suite-coverage.sh` (DEC-011 / CTL-230) additionally requires each
+#      CHANGED production file to own a mutant when CONTROLLER_MUTATION_SCOPE=auto.
 #
-#   1. an ENVIRONMENT-VARIABLE name -- `[A-Z][A-Z0-9_]*` -- with a literal
-#      fallback is configuration: it belongs in `.env.controller`.
-#      `${KEY:?message}` (a loud refusal) and `${KEY:-$derived}` (a DERIVATION,
-#      such as a per-route table or an owner's accessor) are not findings.
-#   2. a shell-LOCAL variable (lowercase) default is internal control flow or a
-#      message fragment ("unknown", "RUNNING"), not a configuration surface: the
-#      estate's config file is keyed by environment names, and a local default
-#      cannot be set from any config layer, so moving it there would be a lie.
-#   3. a default inside a single-quoted string is not a shell default at all
-#      (bash never expands it), so it is not a finding.
-#
-# TWO ALLOWLISTED CLASSES, named here rather than in the exceptions file, because
-# they are classes and not files: a new script using one must not need an
-# exception (and an exception that no longer matches a finding is itself a
-# failure -- see below).
-#
-#   PLATFORM_KEYS  a POSIX or terminal variable whose ABSENCE has a defined
-#       meaning. Committing a value for it would export that value into every
-#       child of every controller command, which is the shadowing default the
-#       rule exists to prevent. `/tmp` in the absence of TMPDIR is the
-#       platform's answer, not estate policy.
-#   TEST_SEAM_KEYS a path or clock a test overrides to run the code against a
-#       fake. The literal is only the value of a HAND run; every test sets the
-#       key itself, so no test depends on it. These stay inline by design
-#       (`ctl-keepalive.sh`'s header states the same list for its own seams).
-#
-# AND ONE DEAD-CONFIG CHECK in the other direction: a key declared in
-# `.env.controller` that NO non-test controller file names is dead configuration
-# -- a knob that does nothing, which reads as policy and is not. A key whose
-# consumer lives outside these scripts (a host service, a lane harness, a
-# caller that is not a controller script) is marked with a `# @external <why>`
-# comment line directly above it in that file.
+# Each check ships a RED-FIRST positive control (a fixture that must make it fail).
 #
 # Usage: test-config-centralized.sh [controller-dir]   (default: this file's ..)
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 CONTROLLER_DIR=${1:-$(cd -- "$SCRIPT_DIR/.." && pwd -P)}
-command -v python3 >/dev/null 2>&1 || { echo 'FAIL: python3 is required to scan the controller scripts' >&2; exit 2; }
-exec python3 -I - "$CONTROLLER_DIR" <<'PY'
+REPO_ROOT=$(cd -- "$CONTROLLER_DIR/../.." && pwd -P)
+AGCTL_SRC=${AGCTL_SRC:-$REPO_ROOT/agctl/src}
+command -v python3 >/dev/null 2>&1 || { echo 'FAIL: python3 is required to run the config-centralized checks' >&2; exit 2; }
+exec python3 -I - "$CONTROLLER_DIR" "$AGCTL_SRC" <<'PY'
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 
 CONTROLLER_DIR = sys.argv[1]
+AGCTL_SRC = sys.argv[2]
+REPO_ROOT = os.path.realpath(os.path.join(CONTROLLER_DIR, "..", ".."))
+CONTROLLER_REL_PREFIX = os.path.relpath(CONTROLLER_DIR, REPO_ROOT).replace(os.sep, "/") + "/"
 TESTS_DIR = os.path.join(CONTROLLER_DIR, "tests")
 DEFAULTS = os.path.join(CONTROLLER_DIR, ".env.controller")
-EXCEPTIONS = os.path.join(TESTS_DIR, "config-centralized-exceptions.txt")
-
-# See the header of the wrapping shell file for why these are classes.
-PLATFORM_KEYS = {"TMPDIR", "TMUX_TMPDIR", "TERM", "LANG", "PATH", "HOME"}
-TEST_SEAM_KEYS = {
-    "CONTROLLER_PROC_ROOT",
-    "CONTROLLER_SELF_STAT",
-    "KEEPALIVE_PROC",
-    "KEEPALIVE_READBACK_WAIT",
-    "AGENT_DEV_TEST_PSI_DIR",
-    "CONTROLLER_GATE_PSI_FILE",
-    "RELEASE_PSI_FILE",
-    "CLAUDE_JOB_CLAUDE",
-    # CTL-158 added the ctl-doctor resolution seam and never registered it here, so the
-    # first-ever run of this check (the run-suite shellcheck gate had exited before any
-    # test) reported `ctl-doctor.sh:107` as an inline default. It is a seam by the class
-    # definition: `test-ctl-doctor.sh:92` and `:515` both SET it to a literal path, and no
-    # real run depends on the fallback's value.
-    "AGCTL_RESOLVE_CMD",
-}
-ALLOWLISTED = PLATFORM_KEYS | TEST_SEAM_KEYS
-
-ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+EXCLUSIONS = os.path.join(TESTS_DIR, "mutation-ownership-exclusions.txt")
 CODE_SUFFIXES = (".sh", ".py", ".mjs", ".js")
-# Files with no suffix that are executable programs of the kit.
-EXTRA_FILES = {"dev", "pi-pidns-bash", "pi-review-argv"}
+EXTRA_FILES = {"dev", "pi-pidns-bash", "pi-review-argv", "ctl"}
+
+sys.path.insert(0, AGCTL_SRC)
+from agctl import controller_config as cc  # noqa: E402
+from agctl.config import ConfigError  # noqa: E402
+
+
+def rel(path):
+    return os.path.relpath(path, CONTROLLER_DIR)
 
 
 def is_code_file(name):
-    # `test-*` / `test_*` programs are tests even when they live beside the code
-    # they cover (pi-ctl/test-core.mjs): their literals are the point, like
-    # everything under tests/.
     if name.startswith(("test-", "test_")):
         return False
     return name.endswith(CODE_SUFFIXES) or name in EXTRA_FILES
@@ -95,29 +63,22 @@ def is_code_file(name):
 
 def code_files():
     for dirpath, dirnames, filenames in os.walk(CONTROLLER_DIR):
-        # tests/ holds fixtures whose literals are the point; never scanned.
-        dirnames[:] = [d for d in dirnames if os.path.join(dirpath, d) != TESTS_DIR]
+        rel_dir = os.path.relpath(dirpath, CONTROLLER_DIR)
+        if rel_dir.split(os.sep)[0] in ("tests", "docs", "reports", "__pycache__", ".run-gate"):
+            dirnames[:] = []
+            continue
+        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
         for name in sorted(filenames):
             if is_code_file(name):
                 yield os.path.join(dirpath, name)
 
 
-def rel(path):
-    return os.path.relpath(path, CONTROLLER_DIR)
-
-
-def mask_comments_and_single_quotes(text, lang):
-    """Return text with comments and non-expanding strings blanked out.
-
-    A `${KEY:-literal}` inside a comment or inside a single-quoted string is not
-    a shell default: bash never expands either. Blanking them (keeping the
-    newlines, so line numbers stay true) is what keeps the finding list honest
-    instead of noisy.
-    """
+def mask_comments(text, lang):
+    """Blank comments and single-quoted strings so a key named only in a comment is dead."""
     out = []
     i = 0
     n = len(text)
-    in_single = in_double = False
+    in_single = False
     block_comment = False
     while i < n:
         c = text[i]
@@ -136,14 +97,6 @@ def mask_comments_and_single_quotes(text, lang):
                 out.append(c)
             else:
                 out.append("\n" if c == "\n" else " ")
-            i += 1
-            continue
-        if in_double:
-            if c == '"':
-                in_double = False
-                out.append(c)
-            else:
-                out.append(c)
             i += 1
             continue
         if lang == "js" and text.startswith("//", i):
@@ -169,150 +122,91 @@ def mask_comments_and_single_quotes(text, lang):
             out.append(c)
             i += 1
             continue
-        if c == '"':
-            in_double = True
-            out.append(c)
-            i += 1
-            continue
         out.append(c)
         i += 1
     return "".join(out)
 
 
-def strip_quotes(value):
-    value = value.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-        return value[1:-1].strip()
-    for quote in ('"', "'"):
-        if value.startswith(quote):
-            value = value[1:]
-    return value
-
-
-def bash_findings(text):
-    """`${NAME:-literal}` / `:=` / `-` / `=` with a literal fallback."""
-    findings = []
-    masked = mask_comments_and_single_quotes(text, "bash")
-    for match in re.finditer(r"\$\{", masked):
-        start = match.end()
-        depth = 1
-        i = start
-        while i < len(masked):
-            if masked[i] == "{":
-                depth += 1
-            elif masked[i] == "}":
-                depth -= 1
-                if depth == 0:
+def defaults_keys(text):
+    """[(key, @external reason or None)] declared in a .env.controller text."""
+    keys = []
+    block = []
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if stripped.startswith("#"):
+            block.append(stripped)
+            continue
+        match = re.match(r"(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)", stripped)
+        if match:
+            external = None
+            for comment in reversed(block):
+                found = re.search(r"@external\s+(.*)", comment)
+                if found:
+                    external = found.group(1).strip()
                     break
-            i += 1
-        if depth != 0:
-            continue
-        inner = masked[start:i]
-        outer = text[match.end():i]
-        name_match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)(:?[=-])", inner)
-        if not name_match:
-            continue
-        name = name_match.group(1)
-        if not ENV_NAME.match(name) or name in ALLOWLISTED:
-            continue
-        fallback = strip_quotes(outer[len(name_match.group(0)):])
-        if not fallback or fallback.startswith("$"):
-            continue
-        line = masked.count("\n", 0, match.start()) + 1
-        findings.append((line, name, fallback))
-    return findings
+                if not comment.startswith("#"):
+                    break
+            keys.append((match.group(1), external))
+        block = []
+    return keys
 
 
-def py_findings(text):
-    findings = []
-    masked = mask_comments_and_single_quotes(text, "py")
-    pattern = re.compile(
-        r"(?:os\.environ\.get|os\.getenv)\s*\(\s*([\"'])([A-Z][A-Z0-9_]*)\1\s*,"
-        r"\s*([\"'])(.*?)\3"
+def live_consumer_findings(keys, texts):
+    joined = "\n".join(texts)
+    failures = []
+    for key, why in keys:
+        if why is not None:
+            continue
+        if not re.search(r"\b%s\b" % re.escape(key), joined):
+            failures.append(
+                "%s is declared but no controller file names it (dead config; "
+                "mark it `# @external <why>` if its consumer is outside these scripts)" % key
+            )
+    return failures
+
+
+def schema_check(shell_keys):
+    failures = []
+    try:
+        km = cc.load_key_map()
+    except ConfigError as error:
+        return ["key map refused: %s" % error]
+    try:
+        preview = cc.import_preview([], shell_keys=shell_keys)
+        missing = preview["shipped_keys"]["missing_from_map"]
+    except ConfigError as error:
+        return ["import_preview refused: %s" % error]
+    failures.extend(
+        ".env.controller key %s is not classified in controller-key-map.toml" % key for key in missing
     )
-    for match in pattern.finditer(masked):
-        name, value = match.group(2), match.group(4)
-        if name in ALLOWLISTED or not value.strip() or value.strip().startswith("$"):
+    flat = cc.flatten_schema()
+    for entry in km.entries:
+        if entry.origin != "shipped":
             continue
-        line = masked.count("\n", 0, match.start()) + 1
-        findings.append((line, name, value))
-    # A named constant or a bare number is a default too; a DERIVATION (a value
-    # read from context-policy.json) is a call expression, not a name, and is
-    # deliberately not matched here.
-    bare = re.compile(
-        r"(?:os\.environ\.get|os\.getenv)\(\s*([\"'])([A-Z][A-Z0-9_]*)\1\s*,"
-        r"\s*(\d[\d_]*|[A-Z_][A-Z0-9_]*)"
-    )
-    # A helper call is another shape of the same defect: `env_int("CTX_X", 300000)`
-    # invents the value even though the direct get has been replaced by a helper.
-    helper = re.compile(
-        r"env_int\s*\(\s*([\"'])([A-Z][A-Z0-9_]*)\1\s*,\s*(\d[\d_]*)"
-    )
-    for match in helper.finditer(masked):
-        line = masked.count("\n", 0, match.start()) + 1
-        findings.append((line, match.group(2), match.group(3)))
-    for match in bare.finditer(masked):
-        name, value = match.group(2), match.group(3)
-        if name in ALLOWLISTED:
-            continue
-        line = masked.count("\n", 0, match.start()) + 1
-        findings.append((line, name, value))
-    return findings
+        if entry.klass == cc.CLASS_SETTING and entry.toml not in flat:
+            failures.append("key %s binds %r, not a schema leaf" % (entry.env, entry.toml))
+    try:
+        cc.snapshot(env={}, host_path="/nonexistent-controller-host.toml", warn=lambda _m: None)
+    except ConfigError as error:
+        failures.append("wheel defaults do not validate: %s" % error)
+    return failures
 
 
-def js_findings(text):
-    findings = []
-    masked = mask_comments_and_single_quotes(text, "js")
-    pattern = re.compile(
-        r"env\.([A-Z][A-Z0-9_]*)\s*(?:\?\?|\|\|)\s*([\"'])(.*?)\2"
-    )
-    # A fallback need not be a STRING to be a default: `|| 15` and
-    # `|| SOME_CONSTANT` invent policy just as much. Named DERIVATIONS are
-    # dotted and lowercase (`policy.note_every_calls`) or call expressions, so
-    # only numbers and shouty (ALL-CAPS, non-dotted) names are findings.
-    bare = re.compile(
-        r"process\.env\.([A-Z][A-Z0-9_]*)\s*(?:\?\?|\|\|)\s*(\d[\d_]*|[A-Z_][A-Z0-9_]*)"
-    )
-    # envInteger(env, "KEY", 150000, ...) is the helper shape core.mjs uses.
-    helper = re.compile(
-        r"envInteger\s*\(\s*env\s*,\s*([\"'])([A-Z][A-Z0-9_]*)\1\s*,\s*(\d[\d_]*)"
-    )
-    for match in helper.finditer(masked):
-        line = masked.count("\n", 0, match.start()) + 1
-        findings.append((line, match.group(2), match.group(3)))
-    for match in pattern.finditer(masked):
-        name, value = match.group(1), match.group(3)
-        if name in ALLOWLISTED or not value.strip() or value.strip().startswith("$"):
-            continue
-        line = masked.count("\n", 0, match.start()) + 1
-        findings.append((line, name, value))
-    for match in bare.finditer(masked):
-        name, value = match.group(1), match.group(2)
-        if name in ALLOWLISTED:
-            continue
-        line = masked.count("\n", 0, match.start()) + 1
-        findings.append((line, name, value))
-    return findings
+def schema_positive_control():
+    preview = cc.import_preview([], shell_keys=["__UNCLASSIFIED_FIXTURE_KEY__"])
+    if "__UNCLASSIFIED_FIXTURE_KEY__" in preview["shipped_keys"]["missing_from_map"]:
+        return []
+    return ["RED-FIRST: an unclassified shell key was not reported missing from the key map"]
 
 
-def scan(path):
-    with open(path, "r", errors="replace") as handle:
-        text = handle.read()
-    if path.endswith(".py"):
-        return py_findings(text)
-    if path.endswith((".mjs", ".js")):
-        return js_findings(text)
-    if path == os.path.join(CONTROLLER_DIR, "pi-review-argv"):
-        return []  # an argument list, never a shell program
-    return bash_findings(text)
-
-
-def read_exceptions():
-    """`path<TAB>reason<TAB>owner`, comments and blank lines ignored."""
+def read_exclusions():
     entries = []
-    if not os.path.exists(EXCEPTIONS):
-        return None
-    with open(EXCEPTIONS, "r", errors="replace") as handle:
+    if not os.path.exists(EXCLUSIONS):
+        raise SystemExit(
+            "FAIL: %s is missing (create it, even empty, so a stale exclusion cannot "
+            "become a permanent loophole)" % rel(EXCLUSIONS)
+        )
+    with open(EXCLUSIONS, "r", errors="replace") as handle:
         for number, raw in enumerate(handle, 1):
             line = raw.rstrip("\n")
             if not line.strip() or line.lstrip().startswith("#"):
@@ -321,153 +215,124 @@ def read_exceptions():
             if len(fields) != 3 or not all(field.strip() for field in fields):
                 raise SystemExit(
                     "FAIL: %s:%d: expected `path<TAB>reason<TAB>owner`, got %r"
-                    % (rel(EXCEPTIONS), number, line)
+                    % (rel(EXCLUSIONS), number, line)
                 )
             path, reason, owner = (field.strip() for field in fields)
-            entries.append({"path": path, "reason": reason, "owner": owner, "line": number})
+            entries.append({"path": path, "reason": reason, "owner": owner})
     return entries
 
 
-def defaults_keys():
-    """Keys declared in .env.controller, with their @external marker."""
-    keys = []
-    if not os.path.exists(DEFAULTS):
-        raise SystemExit("FAIL: %s is missing" % rel(DEFAULTS))
-    block = []
-    with open(DEFAULTS, "r", errors="replace") as handle:
-        for raw in handle:
-            line = raw.rstrip("\n")
-            stripped = line.strip()
-            if stripped.startswith("#"):
-                block.append(stripped)
-                continue
-            match = re.match(r"(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)", stripped)
-            if match:
-                external = None
-                for comment in reversed(block):
-                    found = re.search(r"@external\s+(.*)", comment)
-                    if found:
-                        external = found.group(1).strip()
-                        break
-                    if not comment.startswith("#"):
-                        break
-                keys.append((match.group(1), external))
-            block = []
-    return keys
-
-
-SCAN_FIXTURES = os.path.join(TESTS_DIR, "fixtures", "config-scan")
-
-
-def fixture_findings():
-    """RED-FIRST self-check: the scanners must FIND what they claim to find.
-
-    A scanner that quietly stopped matching would pass every real file; the
-    fixtures under tests/fixtures/config-scan/ are excluded from the sweep, so
-    their offenders can only be seen by this check. Named-constant DERIVATIONS
-    (a value read from context-policy.json) are legitimate and are not fixtures.
-    """
-    expected = {
-        "numeric-fallback.js": "PI_CTX_EVERY_CALLS",
-        "numeric-fallback-unspaced.js": "PI_CTX_EVERY_CALLS",
-        "named-constant.py": "PI_CTL_COMPACT_AT",
-        "env-int-literal.py": "CTX_FORCE_AT",
-        "env-integer-literal.js": "PI_CTL_COMPACT_AT",
-    }
-    failures = []
-    for name, key in expected.items():
-        path = os.path.join(SCAN_FIXTURES, name)
-        if not os.path.exists(path):
-            failures.append("%s: fixture is missing" % rel(path))
+def production_files():
+    prod = []
+    for path in code_files():
+        if os.path.islink(path):
             continue
-        found = [finding[1] for finding in scan(path)]
-        if found != [key]:
+        prod.append(rel(path).replace(os.sep, "/"))
+    return sorted(prod)
+
+
+def mutation_ownership_findings(prod, manifest_sources, excluded):
+    failures = []
+    for path in prod:
+        if path in excluded or path in manifest_sources:
+            continue
+        failures.append(
+            "%s has no mutant row in mutate-sources.py (add a row, or list it in %s with a reason)"
+            % (path, rel(EXCLUSIONS))
+        )
+    for path in sorted(excluded):
+        if path not in prod:
             failures.append(
-                "%s: expected the scanner to find %s, got %r"
-                % (rel(path), key, found)
+                "%s: exclusion names %s, which is not a production file (stale exclusion)"
+                % (rel(EXCLUSIONS), path)
             )
     return failures
 
 
-def main():
-    exceptions = read_exceptions()
-    if exceptions is None:
-        print(
-            "FAIL: %s is missing (create it, even empty, so a stale exception "
-            "cannot become a permanent loophole)" % rel(EXCEPTIONS),
-            file=sys.stderr,
-        )
-        return 1
-    by_path = {}
-    for entry in exceptions:
-        by_path.setdefault(entry["path"], []).append(entry)
-
-    findings = []
-    text_by_path = {}
-    for path in code_files():
-        path_findings = scan(path)
-        text_by_path[rel(path)] = path
-        for line, name, value in path_findings:
-            findings.append({"path": rel(path), "line": line, "key": name, "value": value})
-
+def mutation_positive_control():
     failures = []
-    matched = set()
-    for finding in findings:
-        entries = by_path.get(finding["path"])
-        if entries:
-            matched.add(entries[0]["line"])
-            continue
-        failures.append("%s:%d: %s %s" % (finding["path"], finding["line"], finding["key"], finding["value"]))
+    if not mutation_ownership_findings(["a.sh", "b.sh"], {"a.sh"}, set()):
+        failures.append("RED-FIRST: an unowned production file was not reported")
+    if mutation_ownership_findings(["a.sh", "b.sh"], {"a.sh"}, {"b.sh"}):
+        failures.append("RED-FIRST: an excluded production file was still reported")
+    if not mutation_ownership_findings(["a.sh"], {"a.sh"}, {"gone.sh"}):
+        failures.append("RED-FIRST: a stale exclusion was not reported")
+    return failures
 
-    # An exception that no longer matches a finding is a failure too: a
-    # permanent loophole outlives the defect it was written for.
-    for entry in exceptions:
-        if entry["line"] not in matched:
-            failures.append(
-                "%s: exception for %s matches no finding (%s, owner %s)"
-                % (rel(EXCEPTIONS), entry["path"], entry["reason"], entry["owner"])
-            )
 
-    # Dead configuration: a declared key no controller file READS. The scan uses
-    # COMMENT-MASKED text on purpose: a key that survives only in a comment is
-    # still dead, and counting it would certify a knob that does nothing.
-    all_text = ""
+def main():
+    failures = []
+    if not os.path.exists(DEFAULTS):
+        print("FAIL: %s is missing" % rel(DEFAULTS), file=sys.stderr)
+        return 1
+    with open(DEFAULTS, "r", errors="replace") as handle:
+        keys = defaults_keys(handle.read())
+    shell_keys = [key for key, _why in keys]
+
+    # 1. schema
+    failures.extend("schema: " + item for item in schema_check(shell_keys))
+    failures.extend("schema: " + item for item in schema_positive_control())
+
+    # 2. live consumer
+    texts = []
     for path in code_files():
         with open(path, "r", errors="replace") as handle:
             text = handle.read()
-        if path.endswith(".py"):
-            all_text += mask_comments_and_single_quotes(text, "py") + "\n"
-        elif path.endswith((".mjs", ".js")):
-            all_text += mask_comments_and_single_quotes(text, "js") + "\n"
-        else:
-            all_text += mask_comments_and_single_quotes(text, "bash") + "\n"
-    external = []
-    for key, why in defaults_keys():
-        if why is not None:
-            external.append((key, why))
-            continue
-        if not re.search(r"\b%s\b" % re.escape(key), all_text):
-            failures.append(
-                "%s: %s is declared but no controller file names it (dead config; "
-                "mark it `# @external <why>` if its consumer is outside these scripts)"
-                % (rel(DEFAULTS), key)
-            )
+        lang = "py" if path.endswith(".py") else "js" if path.endswith((".mjs", ".js")) else "bash"
+        texts.append(mask_comments(text, lang))
+    for finding in live_consumer_findings(keys, texts):
+        failures.append("live-consumer: %s" % finding)
+    # RED-FIRST: a declared key without @external that no text names must be reported.
+    control = defaults_keys("# no marker\nDEAD_FIXTURE_KEY=1\n")
+    if not live_consumer_findings(control, ["echo hi"]):
+        failures.append("RED-FIRST: a dead declared key was not reported")
+    if live_consumer_findings(control, ["echo $DEAD_FIXTURE_KEY"]):
+        failures.append("RED-FIRST: a named declared key was reported dead")
 
-    failures.extend(fixture_findings())
+    # 3. mutation ownership
+    exclusions = read_exclusions()
+    excluded = {entry["path"] for entry in exclusions}
+    manifest_root = tempfile.mkdtemp(prefix="controller-mutation-manifest.XXXXXX")
+    try:
+        staged = subprocess.run(
+            [sys.executable, os.path.join(TESTS_DIR, "mutate-sources.py"), manifest_root],
+            env={**os.environ, "CONTROLLER_MUTATION_SCOPE": "all"},
+            capture_output=True, text=True,
+        )
+        manifest = os.path.join(manifest_root, "mutation-manifest.tsv")
+        if staged.returncode != 0 or not os.path.isfile(manifest):
+            failures.append("mutation-ownership: mutate-sources.py did not stage cleanly: %s" % staged.stderr.strip()[:300])
+            manifest_sources = set()
+        else:
+            with open(manifest, "r", encoding="utf-8") as handle:
+                manifest_sources = set()
+                for line in handle:
+                    if not line.strip():
+                        continue
+                    source = line.split("\t")[1]
+                    if source.startswith(CONTROLLER_REL_PREFIX):
+                        source = source[len(CONTROLLER_REL_PREFIX):]
+                    manifest_sources.add(source)
+    finally:
+        shutil.rmtree(manifest_root, ignore_errors=True)
+    prod = production_files()
+    for finding in mutation_ownership_findings(prod, manifest_sources, excluded):
+        failures.append("mutation-ownership: %s" % finding)
+    failures.extend("mutation-ownership: " + item for item in mutation_positive_control())
 
     if failures:
         for failure in failures:
             print(failure)
         print(
-            "FAIL config-centralized: %d finding(s), %d exception(s) in %s"
-            % (len(failures), len(exceptions), rel(EXCEPTIONS)),
+            "FAIL config-centralized: %d finding(s) across schema / live-consumer / mutation-ownership"
+            % len(failures),
             file=sys.stderr,
         )
         return 1
     print(
-        "PASS config-centralized: %d environment-name default(s) found, all covered by "
-        "%d documented exception(s); %d allowlisted class(es); no dead config key"
-        % (len(findings), len(exceptions), len(ALLOWLISTED))
+        "PASS config-centralized: %d declared key(s) classified and schema-bound, all consumed, "
+        "%d production file(s) with mutant ownership (%d documented exclusion(s))"
+        % (len(shell_keys), len(prod), len(excluded))
     )
     return 0
 

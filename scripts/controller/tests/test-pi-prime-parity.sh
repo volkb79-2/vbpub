@@ -255,15 +255,19 @@ printf 'regrole\tregdir\n' > "$HSTATE/sessions/index.tsv"
 #    that is precisely how the two lists diverged while the arm stayed green. The assertion here is
 #    FULL EQUALITY of the rendered clause, so no partial copy and no paraphrase can pass it.
 #
-#    The clause is read from context-policy.json by both sides, so this arm also pinpoints WHICH
-#    side drifted: a failure names the claude text, the pi text and the shared text side by side.
+#    The clause is read from the typed controller snapshot by both sides, so this arm also
+#    pinpoints WHICH side drifted: a failure names the claude text, the pi text and the
+#    shared text side by side.
 readback_parity=$(python3 -I - "$SCRIPT_DIR/.." "$TMP" <<'PY'
 import json, pathlib, subprocess, sys
 
 script_dir, scratch = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve()
-policy = json.load(open(script_dir / "context-policy.json", encoding="utf-8"))
-shared = policy["controller"].get("compaction_readback_requirement")
-assert isinstance(shared, str) and shared.strip(), "controller.compaction_readback_requirement is absent/empty"
+repo = script_dir.parent.parent
+sys.path.insert(0, str(repo / "agctl" / "src"))
+from agctl import controller_config as cc
+shared = cc.snapshot(env={}, host_path="/nonexistent-controller-host.toml", warn=lambda _m: None).value(
+    "context.controller.compaction_readback_requirement")
+assert isinstance(shared, str) and shared.strip(), "context.controller.compaction_readback_requirement is absent/empty"
 
 # --- claude: the REAL rendered PreCompact note, produced by the same function the hook calls ---
 import importlib.util

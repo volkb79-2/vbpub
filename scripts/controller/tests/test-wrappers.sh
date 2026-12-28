@@ -488,7 +488,6 @@ check_codex_model_config() {
   rm -rf "$mutilated"; mkdir -p "$mutilated"
   ln -s "$(cd -- "$SCRIPT_DIR/.." && pwd -P)/lib.sh" \
     "$(cd -- "$SCRIPT_DIR/.." && pwd -P)/ctl-limits.sh" \
-    "$(cd -- "$SCRIPT_DIR/.." && pwd -P)/context-policy.json" \
     "$(cd -- "$SCRIPT_DIR/.." && pwd -P)/implementer-prompt-rules.md" \
     "$(cd -- "$SCRIPT_DIR/.." && pwd -P)/implementer-yield-block.md" "$mutilated"/
   ln -s "$(cd -- "$SCRIPT_DIR/.." && pwd -P)/h-codex-job.sh" "$mutilated/codex-impl.sh"

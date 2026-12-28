@@ -594,7 +594,7 @@ export function createController(pi, injected = {}, overrides = {}) {
 		loopWindowMs: envInteger(env, "PI_CTL_LOOP_WINDOW_SECONDS", CONFIG_DEFAULTS.loopWindowMs / 1000, { min: 1, max: 86_400 }) * 1000,
 		// ONE derivation for the force line (review finding 6): the trigger (compactAt), the
 		// forced-yield guard (forceAt) and the note (pi-ctx-note-extension.js, same variable) all
-		// read PI_CTL_COMPACT_AT else context-policy.json's force_tokens. A per-session override
+		// read PI_CTL_COMPACT_AT else the typed controller configuration's force_tokens. A per-session override
 		// therefore moves the guard and the note with the trigger instead of leaving them behind.
 		compactAt: envInteger(env, "PI_CTL_COMPACT_AT", controllerPolicyValue("force_tokens"), { min: 1, max: 2_000_000 }),
 		forceAt: envInteger(env, "PI_CTL_COMPACT_AT", controllerPolicyValue("force_tokens"), { min: 1, max: 2_000_000 }),
@@ -2481,7 +2481,7 @@ export function createController(pi, injected = {}, overrides = {}) {
 		return [
 			"Controller self-compaction readback requirements:",
 			// CTL-224: the requirement clause is READ, not restated. It lives in
-			// context-policy.json's `controller.compaction_readback_requirement` and is the SAME string
+			// the typed controller configuration's `context.controller.compaction_readback_requirement` and is the SAME string
 			// claude's `summariser_note` renders -- `tests/test-pi-prime-parity.sh` asserts that by full
 			// equality, because a token scan passed a partial copy and so CTL-214 updated this file's
 			// copy while claude's kept naming four in-flight categories.

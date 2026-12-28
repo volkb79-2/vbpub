@@ -71,7 +71,7 @@ PI_IMPL_SOURCE_DIR=$(cd -- "$(dirname -- "$PI_IMPL_SOURCE")" && pwd -P)
 mkdir -p "$TEST_CONTROLLER"
 for sibling in lib.sh ctl-templates.py .env.controller pi-live.py opendesign-accounts.py pi-review-argv \
   continue-empty-completion.md implementer-prompt-rules.md implementer-yield-block.md \
-  review-prompt-rules.md series-review-prompt-rules.md pi-pidns-extension.js pi-ctx-extension.js controller-config-projection.mjs context-policy.json; do
+  review-prompt-rules.md series-review-prompt-rules.md pi-pidns-extension.js pi-ctx-extension.js controller-config-projection.mjs; do
   if [[ -e $PI_IMPL_SOURCE_DIR/$sibling ]]; then
     cp -a -- "$PI_IMPL_SOURCE_DIR/$sibling" "$TEST_CONTROLLER/$sibling"
   else
@@ -100,6 +100,18 @@ SRC=$TEST_CONTROLLER/pi-impl.sh
 # through AGCTL_SRC, inherited by every launch below.
 AGCTL_SRC=$(cd -- "$SCRIPT_DIR/../../../agctl/src" && pwd -P)
 export AGCTL_SRC
+# The shipped soft/hard thresholds come from the typed controller snapshot through the ONE
+# evaluator (agctl.controller_config: wheel controller.defaults.toml < host controller.toml <
+# caller env), never a literal here, so a policy change moves these checks with it. The
+# snapshot is read with a clean env and no host file so the WHEEL default is the oracle.
+policy_worker_threshold() {
+  python3 -I - "$AGCTL_SRC" "context.worker.$1" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from agctl import controller_config as cc
+print(cc.snapshot(env={}, host_path="/nonexistent-controller-host.toml", warn=lambda _m: None).value(sys.argv[2]))
+PY
+}
 # The copied wrapper resolves shims and PID namespace files beside itself.
 SHIM_DIR=$TEST_CONTROLLER/pi-shims
 PI_PIDNS_PROBE_LOG=$ROOT/pidns-probe.argv
@@ -552,21 +564,19 @@ resolved_runs() {
   (cd -- "$CONTROLLER_ROOT/runs" && pwd -P)
 }
 assert_yield_block() {
-  # The soft/hard defaults are NOT literals here: they are read from the same
-  # `context-policy.json` the wrapper renders the block from, so a policy change
-  # moves this check with it instead of leaving a test that passes for a policy
-  # nobody ships. (They were hardcoded once; the 2026-12-05 threshold change from
+  # The soft/hard defaults are NOT literals here: they are read from the same typed
+  # controller snapshot the wrapper renders the block from, so a policy change moves
+  # this check with it instead of leaving a test that passes for a policy nobody
+  # ships. (They were hardcoded once; the 2026-12-05 threshold change from
   # 120000/250000 to 220000/252000 made the block stop matching and this test
   # failed for the wrong reason.)
   local run=$1 text=$2 runs=${3:-} soft=${4:-} hard=${5:-}
-  local policy_for_defaults
-  policy_for_defaults=$(dirname -- "$YIELD_BLOCK")/context-policy.json
   if [[ -z $soft || -z $hard ]]; then
     local psoft phard
-    psoft=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["soft_tokens"])' "$policy_for_defaults" 2>/dev/null || true)
-    phard=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["hard_tokens"])' "$policy_for_defaults" 2>/dev/null || true)
+    psoft=$(policy_worker_threshold soft_tokens 2>/dev/null || true)
+    phard=$(policy_worker_threshold hard_tokens 2>/dev/null || true)
     [[ -n $psoft && -n $phard ]] \
-      || fail "cannot read the shipped soft/hard thresholds from $policy_for_defaults"
+      || fail "cannot read the shipped soft/hard thresholds from the typed controller snapshot ($AGCTL_SRC)"
     soft=${soft:-$psoft}
     hard=${hard:-$phard}
   fi
@@ -2727,7 +2737,7 @@ check_mode_claimed_name_reread() {
   src_dir=$(dirname -- "$SRC")
   for sibling in lib.sh .env.controller opendesign-accounts.py continue-empty-completion.md \
     implementer-prompt-rules.md implementer-yield-block.md review-prompt-rules.md series-review-prompt-rules.md pi-review-argv \
-    pi-pidns-bash pi-pidns-extension.js pi-ctx-extension.js controller-config-projection.mjs context-policy.json; do
+    pi-pidns-bash pi-pidns-extension.js pi-ctx-extension.js controller-config-projection.mjs; do
     cp -- "$src_dir/$sibling" "$race_dir/$sibling"
   done
   cp -a -- "$src_dir/pi-shims" "$race_dir/pi-shims"
@@ -3270,8 +3280,8 @@ check_yield_block_prompt() {
   # The announced thresholds are the SHIPPED ones, so this reads them from the
   # policy rather than pinning a number that moves with the policy.
   local policy_soft policy_hard
-  policy_soft=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["soft_tokens"])' "$SCRIPT_DIR/../context-policy.json")
-  policy_hard=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["hard_tokens"])' "$SCRIPT_DIR/../context-policy.json")
+  policy_soft=$(policy_worker_threshold soft_tokens)
+  policy_hard=$(policy_worker_threshold hard_tokens)
   contains "$ROOT/yield-block-first.launch.log" \
     "carries the E-021 yield block for yield-block-first (soft $policy_soft, hard $policy_hard)" \
     'the launch announces the block it appended and its two thresholds'
@@ -3415,10 +3425,10 @@ check_yield_block_own_run_dedupe() {
   # The hand-rendered block must name the paths the WRAPPER would render, or the
   # dedupe would (correctly) see a different run's block.
   runs=$(resolved_runs)
-  # The shipped thresholds, not literals: the wrapper renders the block from
-  # context-policy.json, so a hand-rendered copy must use the same numbers.
-  hand_soft=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["soft_tokens"])' "$SCRIPT_DIR/../context-policy.json")
-  hand_hard=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["hard_tokens"])' "$SCRIPT_DIR/../context-policy.json")
+  # The shipped thresholds, not literals: the wrapper renders the block from the
+  # typed controller snapshot, so a hand-rendered copy must use the same numbers.
+  hand_soft=$(policy_worker_threshold soft_tokens)
+  hand_hard=$(policy_worker_threshold hard_tokens)
   while IFS= read -r line; do
     line=${line//@E021_RUN@/yield-block-hand}
     line=${line//@E021_PRIME@/"$runs/yield-block-hand.prime.md"}
@@ -3920,17 +3930,15 @@ check_pidns_preflight_refused() {
   [[ ! -e $runs/session-modes/pidns-extension-missing-session ]] \
     || fail 'a missing PID namespace extension wrote a session mode'
 
-  local ctx_file
-  for ctx_file in pi-ctx-extension.js context-policy.json; do
-    mv -- "$TEST_CONTROLLER/$ctx_file" "$TEST_CONTROLLER/$ctx_file.saved"
-    expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
-      FAKE_PI_SESSION_ID=ctx-missing-session "$SRC" "$WORKTREE" "$PROMPT" ctx-missing
-    mv -- "$TEST_CONTROLLER/$ctx_file.saved" "$TEST_CONTROLLER/$ctx_file"
-    contains "$ROOT/focused-command.out" 'pi context extension or its policy is missing or unreadable' \
-      "an absent $ctx_file refuses before claim"
-    [[ $(pi_invocations) == "$before" ]] || fail "pi started while $ctx_file was missing"
-    [[ ! -e $runs/ctx-missing.lock ]] || fail "a missing $ctx_file claimed a run name"
-  done
+  local ctx_file=pi-ctx-extension.js
+  mv -- "$TEST_CONTROLLER/$ctx_file" "$TEST_CONTROLLER/$ctx_file.saved"
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    FAKE_PI_SESSION_ID=ctx-missing-session "$SRC" "$WORKTREE" "$PROMPT" ctx-missing
+  mv -- "$TEST_CONTROLLER/$ctx_file.saved" "$TEST_CONTROLLER/$ctx_file"
+  contains "$ROOT/focused-command.out" 'pi context extension is missing or unreadable' \
+    "an absent $ctx_file refuses before claim"
+  [[ $(pi_invocations) == "$before" ]] || fail "pi started while $ctx_file was missing"
+  [[ ! -e $runs/ctx-missing.lock ]] || fail "a missing $ctx_file claimed a run name"
 }
 
 check_pidns_extension_args_refused() {

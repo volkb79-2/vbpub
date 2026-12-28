@@ -181,7 +181,7 @@ shutil.copy2(repo / "scripts/controller/resume-lib.sh", controller / "resume-lib
 # context policy travel WITH the scripts. A variant without them would be judged
 # on a missing configuration instead of on the change it carries -- the wrapper
 # would refuse at launch rather than run with the value under test.
-CONFIG_SIBLINGS = (".env.controller", "context-policy.json")
+CONFIG_SIBLINGS = (".env.controller",)
 
 
 def copy_config(destination: Path) -> None:
@@ -288,7 +288,7 @@ def mutant(source: str, name: str, before: str, after: str, destination: Path = 
     if count != 1:
         raise SystemExit(f"{source}: expected one mutation target, found {count}: {before!r}")
     # A hook mutant must keep the hook's own directory: ctx-hooks.py resolves
-    # context-policy.json relative to __file__, and a mutant staged one directory
+    # its controller source relative to __file__, and a mutant staged one directory
     # shallower died at import -- a "kill" that proved nothing.
     if "/hooks/" in source:
         destination = controller / "hooks"
@@ -1307,7 +1307,7 @@ mutant("scripts/controller/build-readback.py", "build-readback-budget-minimum.py
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-since-marker.py",
        '    if marker:\n        command += ["--since", marker]',
        '    if False:\n        command += ["--since", marker]')
-# The readback budgets must be DERIVATIONS of context-policy.json, not literals:
+# The readback budgets must be DERIVATIONS of the typed controller configuration, not literals:
 # a hook that went back to its own numbers would silently ignore the policy edit.
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-readback-budget-literal.py",
        'READBACK_BUDGET_TOKENS = _controller_value("readback_budget_tokens")',
@@ -1625,7 +1625,7 @@ def pi_wrapper_with_config_mutant(name: str, before: str, after: str) -> Path:
     for sibling in ("pi-impl.sh", "lib.sh", "ctl-templates.py", "continue-empty-completion.md",
                     "opendesign-accounts.py", "pi-live.py",
                     "implementer-prompt-rules.md", "implementer-yield-block.md",
-                    "review-prompt-rules.md", "pi-review-argv", "context-policy.json"):
+                    "review-prompt-rules.md", "pi-review-argv"):
         shutil.copy2(repo / "scripts/controller" / sibling, variant / sibling)
     mutant("scripts/controller/.env.controller", ".env.controller", before, after, variant, record=False)
     return variant / "pi-impl.sh"
@@ -1892,7 +1892,7 @@ mutant("scripts/controller/pi-impl.sh", "pi-yield-block-file-refusal-dropped.sh"
 mutant("scripts/controller/pi-impl.sh", "pi-yield-block-threshold-guard-dropped.sh",
        "    if [[ ! $e021_threshold =~ ^[0-9]{1,9}$ ]] || (( 10#$e021_threshold <= 0 )); then",
        '    if false; then')
-# M4: the two thresholds the prompt renders come from context-policy.json when
+# M4: the two thresholds the prompt renders come from the typed controller snapshot when
 # E021_SOFT/E021_HARD are unset, so a launch must not fall back to a literal.
 mutant("scripts/controller/pi-impl.sh", "pi-yield-block-policy-ignored.sh",
        '      if ! e021_value=$(policy_threshold "$e021_key"); then',

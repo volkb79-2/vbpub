@@ -1,0 +1,47 @@
+# Mutation-ownership exclusions for tests/test-config-centralized.sh (Step 7C C2).
+#
+# Format, one per line, TAB separated: <path> <reason> <owner>
+# <path> is relative to scripts/controller/ and names a production file (not a
+# test). A production file under scripts/controller with no row in the manifest
+# mutate-sources.py writes is a FAIL unless it is listed here with a reason.
+# A stale entry (a path that is no longer a production file) is a FAIL too.
+#
+# Each entry records a tool file that legitimately owns no mutant row YET: it is
+# either a launcher/symlink target covered through another file, a helper that
+# has no single mutation seam, or a file awaiting its first mutation row. Keep
+# this list shrinking: adding a mutant row and removing the row here is the
+# goal.
+#
+# The rows below were measured at Step 7C C2 (mutate-sources.py manifest: 70
+# sources with rows, 30 production files without).
+
+account-home.py	route/account home resolver; its callers are covered by route mutants and it has no single mutation seam yet	controller-suite
+build-deploy-tree.sh	build-time deploy tool; exercised by test-build-deploy-tree.sh (not a lane mutant target)	controller-suite
+cli-extended-drift.sh	diagnostic wrapper; no lane mutant row yet	controller-suite
+codex-models.sh	model catalogue lookup used by wrappers; no lane mutant row yet	controller-suite
+codex-tmux.sh	codex pane launcher; exercised via wrappers but no lane mutant row yet	controller-suite
+controller-config-projection.mjs	Node projection reader; exercised by test-controller-config-diff.mjs; no lane mutant row yet	controller-suite
+ctl-decisions.py	decisions disposition verb; exercised by pytest test-ctl-decisions.py; no lane mutant row yet	controller-suite
+ctl-handoff.py	handoff slicing verb; exercised by pytest test-ctl-handoff.py; no lane mutant row yet	controller-suite
+ctl-hop-off.py	hop-off marker verb; exercised by pytest test-ctl-hop-off.py; no lane mutant row yet	controller-suite
+ctl-keepalive.sh	keepalive loop; exercised by test-ctl-keepalive.sh; no lane mutant row yet	controller-suite
+ctl-limits.sh	limits reader; exercised by test-ctl-limits.sh; no lane mutant row yet	controller-suite
+ctl-pane.sh	pane helper; exercised by test-ctl-pane.sh; no lane mutant row yet	controller-suite
+ctl-pick.py	deterministic picker; exercised by test-ctl-pick.sh; no lane mutant row yet	controller-suite
+ctl-prime.py	prime reader; exercised by test-ctl-prime.sh; no lane mutant row yet	controller-suite
+ctl-state-prune.py	state prune verb; exercised by test-ctl-state-prune.sh; no lane mutant row yet	controller-suite
+h-claude-new.sh	clear-resume/pi helper; exercised by test-clear-resume.sh; no lane mutant row yet	controller-suite
+h-claude-review.sh	review launcher alias target; no lane mutant row yet	controller-suite
+lab.sh	manual lab harness; no lane mutant row yet	controller-suite
+migration-inventory.sh	inventory generator; no lane mutant row yet	controller-suite
+pi-auth-reseed.py	auth reseed helper; needs a live auth file; no lane mutant row yet	controller-suite
+pi-compact-resume.sh	pi compact-resume helper; exercised by test-pi-resume-helpers.sh; no lane mutant row yet	controller-suite
+pi-ctl/extension.mjs	pi controller extension entry; exercised via test-pi-ctl.sh; no lane mutant row yet	controller-suite
+pi-ctx-extension.js	worker context extension; exercised by test-pi-ctx.mjs; no lane mutant row yet	controller-suite
+pi-ctx-note-extension.js	note extension; exercised by test-pi-ctx-note.mjs; no lane mutant row yet	controller-suite
+pi-ctx.sh	ctx helper; no lane mutant row yet	controller-suite
+pi-new-resume.sh	pi new-resume helper; exercised by test-resume-read.sh; no lane mutant row yet	controller-suite
+pi-pidns-extension.js	PID namespace extension; exercised by test-pi-pidns.sh; no lane mutant row yet	controller-suite
+pi-resume-lib.sh	pi resume lib; exercised by test-pi-resume-helpers.sh; no lane mutant row yet	controller-suite
+pi-rpc-driver.py	RPC driver; exercised by test-pi-rpc.sh; no lane mutant row yet	controller-suite
+pi-run-ctl.sh	run control channel; exercised by test-pi-rpc.sh; no lane mutant row yet	controller-suite

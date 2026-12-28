@@ -8,9 +8,16 @@ import { spawnSync } from "node:child_process";
 const { acknowledge, ackTimeoutMs, watchOnce } = await import(process.env.PI_CTL_BRIDGE_MODULE ?? "./bridge.mjs");
 
 const { createController, verifySessionLockDescriptor, tmuxGuardReason } = await import(process.env.PI_CTL_CORE_MODULE ?? "./core.mjs");
+const { controllerConfigProjection, projectionFieldValue } = await import("../controller-config-projection.mjs");
 // Tests are not mutant targets (mutate-sources.py): read THIS checkout's policy and controller dir.
 const CONTROLLER_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
-const CONTROLLER_POLICY = JSON.parse(fs.readFileSync(path.join(CONTROLLER_DIR, "context-policy.json"), "utf8")).controller;
+// The thresholds come from the typed controller snapshot through the shared Node projection
+// (the ONE evaluator, agctl.controller_config: wheel controller.defaults.toml < host
+// controller.toml < caller env), never a literal here, so a policy change moves this check.
+const CONTROLLER_POLICY = {
+	force_tokens: projectionFieldValue(controllerConfigProjection().doc, "context.controller.force_tokens"),
+	force_grace_calls: projectionFieldValue(controllerConfigProjection().doc, "context.controller.force_grace_calls"),
+};
 
 function fixture(envExtra = {}, options = {}) {
 	const temp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ctl-core-"));
@@ -1441,7 +1448,7 @@ test("self-compaction backs off after failures and sends one notice to main afte
 
 test("self-compaction trigger follows the controller force line by default (DEC-015)", (t) => {
 	// DEC-015 ("One policy: disable native, pi-ctl at force"): with no PI_CTL_COMPACT_AT override the
-	// agent_end threshold is context-policy.json's force_tokens (300k), not the old 150k
+	// agent_end threshold is the typed controller configuration's force_tokens (300k), not the old 150k
 	// compact_at_tokens. Asserted at the policy's own value so a policy change moves it, not a literal.
 	// REVIEW FINDING 6: the trigger, the forced-yield guard AND the note resolve through ONE
 	// derivation -- PI_CTL_COMPACT_AT overrides all three, else force_tokens.

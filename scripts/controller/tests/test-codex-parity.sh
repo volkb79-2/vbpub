@@ -100,14 +100,28 @@ contains "$ROOT/rules.stdin" 'YIELD run=rules gauge=' \
 contains "$ROOT/rules.stdin" '## 1 Position' \
   'the yield block does not ask for the 8-heading priming brief'
 
-# --- 2b. the thresholds the block renders are context-policy.json's -----------
+# --- 2b. the thresholds the block renders are the typed controller snapshot's ---
 # The Codex route used to render `120000`/`250000` inline while the policy -- the
 # file pi-ctx-extension.js ENFORCES -- said `220000`/`252000`, so a Codex
 # implementer was told to yield at sizes the harness disagreed with. Both routes
-# now read the policy through the one accessor (lib.sh controller_policy_threshold),
-# so this check binds the RENDERED number to the ENFORCED one.
-policy_soft=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["soft_tokens"])' "$SCRIPT_DIR/../context-policy.json")
-policy_hard=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["hard_tokens"])' "$SCRIPT_DIR/../context-policy.json")
+# now read the policy through one accessor (lib.sh controller_policy_threshold ->
+# agctl.controller_config snapshot), so this check binds the RENDERED number to the
+# ENFORCED one. The oracle is the clean snapshot (wheel defaults), never a literal.
+AGCTL_SRC_CODEX=$(cd -- "$SCRIPT_DIR/../../../agctl/src" && pwd -P)
+policy_soft=$(python3 -I - "$AGCTL_SRC_CODEX" context.worker.soft_tokens <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from agctl import controller_config as cc
+print(cc.snapshot(env={}, host_path="/nonexistent-controller-host.toml", warn=lambda _m: None).value(sys.argv[2]))
+PY
+)
+policy_hard=$(python3 -I - "$AGCTL_SRC_CODEX" context.worker.hard_tokens <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from agctl import controller_config as cc
+print(cc.snapshot(env={}, host_path="/nonexistent-controller-host.toml", warn=lambda _m: None).value(sys.argv[2]))
+PY
+)
 soft_line=$(grep -m1 '@E021_SOFT@' "$YIELD_BLOCK")
 hard_line=$(grep -m1 '@E021_HARD@' "$YIELD_BLOCK")
 contains "$ROOT/rules.stdin" "${soft_line//@E021_SOFT@/$policy_soft}" \

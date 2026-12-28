@@ -2,7 +2,7 @@
 // (`agctl-controller-config/1`, produced by `agctl.controller_config_main`).
 //
 // One evaluator: agctl's `controller_config.snapshot` (wheel `controller.defaults.toml` < one
-// host `controller.toml` < caller env). Node never re-reads `.env.controller` or
+// host `controller.toml` < caller env). Node never re-reads `.env.controller` or the retired
 // `context-policy.json`: it spawns the stdlib-only projection entry with `python3 -I` and the
 // checkout's `agctl/src` on sys.path (the bootstrap one-liner keeps `-I` isolation), checks the
 // producer's exit status FIRST, and asserts the schema string and version before any consumer

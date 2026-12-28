@@ -22,7 +22,7 @@ const BLOCKED_PREFIX = "[context] Blocked";
 const FIELDS = ["used", "window", "soft", "hard", "left", "run", "prime", "how"];
 const READ_ONLY_BASH = /^[ \t]*(?:git[ \t]+(?:status|log|diff|rev-parse)(?:[ \t][^\n\r;&|`$<>()]*)?|wc[ \t]+-c[ \t][^\n\r;&|`$<>()]*)[ \t]*$/;
 
-// The worker policy object (the same JSON shape as the retired context-policy.json) built from
+// The worker policy object (a JSON-shaped view of the retired context-policy.json) built from
 // the typed projection. Holds no defaults of its own: an absent or wrongly typed field refuses.
 export function snapshotPolicy(projection = controllerConfigProjection()) {
   const { doc, origin } = projection;

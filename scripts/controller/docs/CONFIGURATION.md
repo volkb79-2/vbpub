@@ -35,29 +35,29 @@ test disagreeing with the code.
 
 Two checks read the code for it. `tests/test-controller-config.sh` states the
 rule NARROWLY (five entrypoints, a fixed key list);
-`tests/test-config-centralized.sh` states it for EVERY executable under
-`scripts/controller/` (tests excluded). A literal fallback on an environment name
-is a finding in all three shapes the kit writes:
-`KEY=${KEY:-literal}` / `${KEY:=...}` / `${KEY-...}`,
-`os.environ.get("KEY", "literal")`, and `env.KEY ?? "literal"`.
-`${KEY:?message}` (a loud refusal) and `${KEY:-$derived}` (a DERIVATION) are not
-findings — which is how a value whose owner is elsewhere (a route table, the
-gate profile, `context-policy.json`) stays out of this file.
+`tests/test-config-centralized.sh` (Step 7C C2) replaces the old shell-key regex
+scanner with three checks over the typed controller configuration:
 
-Two classes are allowlisted BY CLASS rather than by exception, because they are
-not configuration: **platform** variables (`TMPDIR`, `TMUX_TMPDIR`, `TERM`), whose
-absence has a defined meaning and whose committed value would be exported into
-every child of every controller command, and **test seams** (the fake `/proc` and
-clock paths), whose literal is only the value of a hand run because every test
-sets the key itself. A small-letter shell LOCAL is not a finding either: no config
-layer can set one, so moving it into this file would be a lie.
+- **schema**: every key declared in `.env.controller` is classified in
+  `agctl/src/agctl/controller-key-map.toml` (setting / derivation / external), every
+  setting binds a valid leaf of `agctl/src/agctl/controller.defaults.toml`, no env
+  binding is duplicated, and the wheel defaults validate against the closed schema.
+  It calls the ONE evaluator (`agctl.controller_config`: `load_key_map`, `import_preview`,
+  `snapshot`); no TOML parser is re-implemented in the check.
+- **live consumer**: every declared `.env.controller` key must be named by a non-test
+  controller code file (comment-masked text), unless it carries a `# @external <why>`
+  marker — dead configuration fails.
+- **mutation ownership**: every production file under `scripts/controller` must own
+  `>= 1` row in the manifest `tests/mutate-sources.py` writes, or be named in
+  `tests/mutation-ownership-exclusions.txt` (path, reason, owner; a stale exclusion is
+  a failure). `tests/test-suite-coverage.sh` additionally requires each CHANGED
+  production file to own a mutant when `CONTROLLER_MUTATION_SCOPE=auto`.
 
-The check also fails in the other direction: a key declared here that NO
-controller file names is dead configuration (a knob that does nothing but reads as
-policy), unless the key carries a `# @external <why>` comment line saying its
-consumer lives outside these scripts. And an entry in
-`tests/config-centralized-exceptions.txt` (path, reason, owner) that matches no
-finding is a failure too: a stale exception must not become a permanent loophole.
+Each check ships a RED-FIRST positive control. What the old regex rule protected
+(no script invents an inline default) is now covered by the schema binding and the
+key-map classification of every declared key, plus the existing narrow checks that
+no unknown environment name carries a literal default in the controller entrypoints
+(`tests/test-controller-config.sh`).
 
 **What is deliberately NOT in `.env.controller`**, because each one has an owner
 that derives it or validates it elsewhere:

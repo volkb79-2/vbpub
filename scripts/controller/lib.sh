@@ -687,7 +687,7 @@ controller_load_config() {
 #     and `ctl-doctor.sh` must still be able to report that nobody configured it.
 #     Both readers take the shipped value from here, so they cannot drift.
 #   E021_SOFT / E021_HARD -- the implementer yield thresholds. Their default is
-#     `context-policy.json`, because TWO readers must agree: the bash launchers
+#     the typed controller configuration (`context.worker.*`), because TWO readers must agree: the bash launchers
 #     (`codex-impl.sh` and `pi-impl.sh`) render the thresholds the agent is TOLD,
 #     and `pi-ctx-extension.js` ENFORCES them. A number in this file or in a
 #     script would recreate exactly the second source of truth this kit exists
@@ -776,7 +776,7 @@ controller_yield_block_text() {
 }
 
 controller_policy_threshold() {
-  # $1 = a policy key (the legacy `context-policy.json` dotted path, soft_tokens /
+  # $1 = a policy key (the legacy flat dotted path, soft_tokens /
   # hard_tokens / controller.compact_at_tokens / texts.soft / readback.budget_tokens, or
   # the controller.toml dotted key itself). Prints the value from the typed controller
   # snapshot (agctl.controller_config; caller env > host controller.toml > wheel
