@@ -111,6 +111,13 @@
 #                                  boundary -> the harness's OWN exit verb -> pane_dead ->
 #                                  respawn with the marker's route). Launch it with
 #                                  setsid nohup, never from the session it is about.
+#   pick                           the ONE deterministic, probe-free route picker (CTL-238):
+#                                  `ctl pick --role R [--account A --model M --effort E --hint H
+#                                  --harness H --route R --json]` prints the chosen tuple, its
+#                                  source/reason and every candidate's fate. Explicit flags
+#                                  override and are explained; limits come from a caller's
+#                                  document (AGCTL_LIMITS_JSON seam) or the read-only readers,
+#                                  never a probe. Launchers call it when no override is given.
 #   send                           queue one peer message into a pi inbox
 #   steer  <pane> <file>           deliver text into a RUNNING pane, on ANY harness
 #                                  (AGC-19: the mechanism is the pane, not the harness)
@@ -346,6 +353,9 @@ case $verb in
     # --home LABEL) is passed through unchanged, like every other verb.
     if (($#)); then exec python3 "$SELF_DIR/account-home.py" "$@"; fi
     exec python3 "$SELF_DIR/account-home.py" --list ;;
+  # CTL-238: the ONE deterministic, probe-free route picker (a launcher may call it when it
+  # has no explicit route/account override). Read-only: it prints the chosen tuple + receipt.
+  pick) run ctl-pick.py "$@" ;;
   config)
     default=$SELF_DIR/.env.controller
     home=${CONTROLLER_HOME:-${HOME:-}/controller}

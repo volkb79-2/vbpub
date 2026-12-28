@@ -195,6 +195,13 @@ owner = "accounts.toml (account label; e.g. anthropic:subscription)"
 source = "claude-window.sh"
 
 [[key]]
+env = "CTL_PICK"
+class = "derivation"
+owner = "routes.toml + selection policy (the limit-aware picker ctl-pick.py owns the account/model/effort choice)"
+note = "on = the picker names the account for a FRESH start; off = the static account default wins"
+source = "claude-window.sh"
+
+[[key]]
 env = "CTL_CLAUDE_WINDOW_READY_SECONDS"
 toml = "pane.claude_ready_seconds"
 class = "setting"

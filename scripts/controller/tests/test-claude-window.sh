@@ -131,6 +131,7 @@ run() { # rest = verb argv; CW_ACCOUNT overrides the default label for one call
   : > "$CW_ARGV"; : > "$CW_SETOPT"; rm -f "$ROOT"/claude*.argv "$ROOT"/claudod.account "$ROOT"/captures
   env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" \
     CTL_ACCOUNT_WINDOW_CLAUDE="${CW_ACCOUNT:-anthropic:subscription}" CTL_CLAUDE_WINDOW_READY_SECONDS="${CW_TIMEOUT:-5}" \
+    CTL_PICK="${CW_PICK:-off}" \
     CTL_SOURCE_FILES="$ROOT/home/.env.ai" CW_ARGV="$CW_ARGV" CW_SETOPT="$CW_SETOPT" \
     CW_CLAUDE_ARGV="$CW_CLAUDE_ARGV" CW_CLAUDOD_ARGV="$CW_CLAUDOD_ARGV" \
     CW_CLAUDOD_ACCOUNT="$CW_CLAUDOD_ACCOUNT" CW_CAPTURES="$ROOT/captures" \
@@ -358,4 +359,82 @@ contains paste-buffer "${pa[@]}"
 contains load-buffer "${pa[@]}"
 grep -aq "$POS_SEED" "$CW_ARGV" || fail 'the paste buffer did not name the prose artifact'
 
-echo "PASS claude-window: detached window + remain-on-exit, resume vs new, account route, role forwarded, name-derived role, death reported, busy/placeholder/no-box/logged-out timeout reasons, delayed box ready, NBSP and ASCII-space prompt rows"
+# 16. CTL-238: the limit-aware picker chooses the account for a FRESH controller start when
+#     neither --account nor CTL_PICK=off names one; an explicit --account wins and is explained;
+#     a picker that cannot decide falls back to the static CTL_ACCOUNT_WINDOW_CLAUDE default.
+#     The picker's own observation seam (AGCTL_LIMITS_JSON) supplies a fixture where the
+#     volker account is EXHAUSTED and github2 is usable, so the chosen label is github2.
+mkdir -p "$ROOT/home/.codex-opendesign-volker"
+OD_WIN='{"observations":[
+ {"account":"opendesign:volker","source":"test","observed_at":1000.0,"used_percent":100.0,
+  "primary":{"used_percent":100.0,"window_minutes":300,"resets_at":1100.0},"secondary":null,"detail":null},
+ {"account":"opendesign:github2","source":"test","observed_at":1000.0,"used_percent":20.0,
+  "primary":{"used_percent":20.0,"window_minutes":300,"resets_at":2000.0},"secondary":null,"detail":null}]}'
+pick_root=$ROOT/pick
+mkdir -p "$pick_root"
+cat > "$pick_root/ctl-pick.py" <<'PICK'
+#!/usr/bin/env python3
+# The test seam: the launcher calls its own ctl-pick.py; this fixture files that role so the
+# picker's account/model/effort reach the pane without a live agctl or a provider RPC.
+import json, os, sys
+args = sys.argv[1:]
+role = os.environ.get("AGENT_ROLE") or "controller"
+if "--role" in args:
+    role = args[args.index("--role") + 1]
+doc = {"role": role, "route": "od-eco-github2", "account": "opendesign:github2",
+       "model": "picked-model", "effort": "high", "source": "policy", "reason": None}
+print(json.dumps(doc) if "--json" in args else "receipt: pick role=%s route=od-eco-github2 account=opendesign:github2 model=picked-model effort=high source=policy reason=none" % role)
+PICK
+chmod +x "$pick_root/ctl-pick.py"
+# The launcher resolves ctl-pick.py beside ITSELF, so stage a copy of claude-window.sh and the
+# sibling helpers it sources in a directory whose ctl-pick.py is the fixture (a real launcher
+# always finds the real picker; the seam is the launcher ITSELF).
+pick_dir=$ROOT/pick-kit
+mkdir -p "$pick_dir"
+cp -- "$CONTROLLER_DIR/claude-window.sh" "$CONTROLLER_DIR/lib.sh" "$CONTROLLER_DIR/account-home.py" \
+  "$CONTROLLER_DIR/ctl-start.py" "$CONTROLLER_DIR/model-defaults.json" "$CONTROLLER_DIR/.env.controller" "$pick_dir/"
+cp -- "$pick_root/ctl-pick.py" "$pick_dir/ctl-pick.py"
+# The static default points at anthropic:subscription so a fallback is distinguishable from a pick.
+export CW_PICK_SCRIPT=$pick_dir/claude-window.sh
+# A copied .env.controller might lack CTL_PICK (older staged trees), so the fixture pins it on
+# explicitly rather than relying on the copy; the production file carries it (CTL_PICK=on).
+run_pick() {
+  : > "$CW_ARGV"; : > "$CW_SETOPT"; rm -f "$ROOT"/claude*.argv "$ROOT"/claudod.account
+  env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" \
+    CTL_ACCOUNT_WINDOW_CLAUDE=anthropic:subscription CTL_CLAUDE_WINDOW_READY_SECONDS=5 \
+    CTL_PICK=on \
+    CTL_SOURCE_FILES="$ROOT/home/.env.ai" CW_ARGV="$CW_ARGV" CW_SETOPT="$CW_SETOPT" \
+    CW_CLAUDE_ARGV="$CW_CLAUDE_ARGV" CW_CLAUDOD_ARGV="$CW_CLAUDOD_ARGV" \
+    CW_CLAUDOD_ACCOUNT="$CW_CLAUDOD_ACCOUNT" CW_SESSION_RC=0 CW_DEAD=0 CW_READY=1 \
+    AGCTL_LIMITS_JSON="$OD_WIN" \
+    bash "$CW_PICK_SCRIPT" --cwd "$ROOT/cwd" --new-window \
+      --state-dir "$ROOT/state" --repo-root "$ROOT/repo" "$@"
+}
+out=$(run_pick --name picked 2>"$ROOT/err20"); rc=$?
+[[ $rc -eq 0 ]] || fail "picker launch exited $rc: $(cat "$ROOT/err20")"
+cmd=$(pane_command)
+[[ $cmd == *claude-od* ]] || fail "the picker's opendesign:github2 did not select claude-od: $cmd"
+[[ $cmd == *"CLAUDE_OD_ACCOUNT=github2"* ]] || fail "the picker's account did not reach the pane: $cmd"
+grep -q '^receipt: pick role=controller route=od-eco-github2 account=opendesign:github2 ' "$ROOT/err20" \
+  || fail "the picker receipt line is missing from the launcher output: $(cat "$ROOT/err20")"
+# An explicit --account WINS over the picker and is explained as an override.
+out=$(run_pick --account opendesign:volker --name explicit 2>"$ROOT/err21"); rc=$?
+[[ $rc -eq 0 ]] || fail "explicit-account launch exited $rc: $(cat "$ROOT/err21")"
+cmd=$(pane_command)
+[[ $cmd == *"CLAUDE_OD_ACCOUNT=volker"* ]] || fail "the explicit --account did not win over the picker: $cmd"
+grep -q '^receipt: pick .*source=override reason=.*explicit --account opendesign:volker' "$ROOT/err21" \
+  || fail "the explicit --account override was not explained: $(cat "$ROOT/err21")"
+# Picker unavailable: CTL_PICK=off keeps the static default (plain claude for the subscription).
+: > "$CW_ARGV"
+env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" \
+  CTL_ACCOUNT_WINDOW_CLAUDE=anthropic:subscription CTL_CLAUDE_WINDOW_READY_SECONDS=5 CTL_PICK=off \
+  CTL_SOURCE_FILES="$ROOT/home/.env.ai" CW_ARGV="$CW_ARGV" CW_SETOPT="$CW_SETOPT" \
+  CW_CLAUDE_ARGV="$CW_CLAUDE_ARGV" CW_CLAUDOD_ARGV="$CW_CLAUDOD_ARGV" \
+  CW_CLAUDOD_ACCOUNT="$CW_CLAUDOD_ACCOUNT" \
+  bash "$CW_SCRIPT" --cwd "$ROOT/cwd" --new-window \
+    --state-dir "$ROOT/state" --repo-root "$ROOT/repo" --name noPick >/dev/null 2>"$ROOT/err23" \
+  || fail "CTL_PICK=off launch failed: $(cat "$ROOT/err23")"
+cmd=$(pane_command)
+[[ $cmd == *"'claude'"* ]] || fail "CTL_PICK=off did not keep the static subscription default: $cmd"
+
+echo "PASS claude-window: detached window + remain-on-exit, resume vs new, account route, role forwarded, name-derived role, death reported, busy/placeholder/no-box/logged-out timeout reasons, delayed box ready, NBSP and ASCII-space prompt rows, picker account/override/fallback"

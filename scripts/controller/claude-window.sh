@@ -79,6 +79,12 @@ controller_load_config || exit 2
 account=${CTL_ACCOUNT_WINDOW_CLAUDE:?CTL_ACCOUNT_WINDOW_CLAUDE is not configured (see .env.controller)}
 shell_commands=${CTL_PANE_SHELL_COMMANDS:?CTL_PANE_SHELL_COMMANDS is not configured (see .env.controller)}
 exit_shell=${CTL_PANE_EXIT_SHELL:?CTL_PANE_EXIT_SHELL is not configured (see .env.controller)}
+# CTL-238: explicit picker overrides (a caller value always wins and is explained).
+account_explicit=0
+pick_hint=''
+pick_route=''
+pick_effort=''
+pick_model=''
 resume_id=
 mode=start
 explicit_topic=0
@@ -105,8 +111,18 @@ harness_args=()
 positionals=()
 while (($#)); do
   case $1 in
-    --account) (($# >= 2)) || { echo 'ERROR: --account needs a label' >&2; exit 2; }; account=$2; shift ;;
-    --account=*) account=${1#--account=} ;;
+    --account) (($# >= 2)) || { echo 'ERROR: --account needs a label' >&2; exit 2; }; account=$2; account_explicit=1; shift ;;
+    --account=*) account=${1#--account=}; account_explicit=1 ;;
+    # CTL-238 picker overrides: --hint/--route feed the picker; --model is ALSO forwarded
+    # to the harness (claude accepts it); --effort is recorded/explained only.
+    --hint) (($# >= 2)) || { echo 'ERROR: --hint needs a route' >&2; exit 2; }; pick_hint=$2; shift ;;
+    --hint=*) pick_hint=${1#*=} ;;
+    --route) (($# >= 2)) || { echo 'ERROR: --route needs a route' >&2; exit 2; }; pick_route=$2; shift ;;
+    --route=*) pick_route=${1#*=} ;;
+    --effort) (($# >= 2)) || { echo 'ERROR: --effort needs a value' >&2; exit 2; }; pick_effort=$2; shift ;;
+    --effort=*) pick_effort=${1#*=} ;;
+    --model) (($# >= 2)) || { echo 'ERROR: --model needs a value' >&2; exit 2; }; pick_model=$2; harness_args+=(--model "$2"); shift ;;
+    --model=*) pick_model=${1#*=}; harness_args+=("$1") ;;
     --topic) (($# >= 2)) || { echo 'ERROR: --topic needs a topic name' >&2; exit 2; }; topic=$2; explicit_topic=1; shift ;;
     --topic=*) topic=${1#*=}; explicit_topic=1 ;;
     --resume)
@@ -350,6 +366,54 @@ if [[ -n $prose_from && -z $topic ]]; then
   exit 2
 fi
 
+# CTL-238: the limit-aware picker. On a FRESH start with no explicit --account the picker
+# (ctl-pick.py, probe-free) chooses the account; the static CTL_ACCOUNT_WINDOW_CLAUDE default
+# is the LAST fallback when the picker refuses (no agctl, no eligible route, CTL_PICK=off).
+# A resume never re-picks: the session keeps the account it was launched on.
+pick_enabled=${CTL_PICK:?CTL_PICK is not configured (see .env.controller)}
+case $pick_enabled in on|off) ;; *) printf 'ERROR: CTL_PICK=%s; use on or off\n' "$pick_enabled" >&2; exit 2 ;; esac
+# A claude-window start is a CONTROLLER conversation (the worker path is h-claude-job.sh), so
+# the pick role follows the policy role `controller`; an explicit --role flag is not added
+# because `-r` on this launcher targets worker roles through AGENT_ROLE, which the policy
+# names `implementer/reviewer` and which a controller start must not inherit from .env.
+pick_role=controller
+pick_receipt=''
+if [[ $pick_enabled == on && $mode == start && $account_explicit == 0 ]]; then
+  pick_args=(--role "$pick_role" --json)
+  [[ -n $pick_model ]] && pick_args+=(--model "$pick_model")
+  [[ -n $pick_effort ]] && pick_args+=(--effort "$pick_effort")
+  [[ -n $pick_hint ]] && pick_args+=(--hint "$pick_hint")
+  [[ -n $pick_route ]] && pick_args+=(--route "$pick_route")
+  pick_json=''
+  if pick_json=$(python3 "$SCRIPT_DIR/ctl-pick.py" "${pick_args[@]}" 2>/dev/null) && [[ -n $pick_json ]]; then
+    pick_account=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("account",""))' "$pick_json" 2>/dev/null) || pick_account=''
+    case $pick_account in
+      opendesign:*|anthropic:*)
+        account=$pick_account
+        pick_receipt=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print("receipt: pick role={} route={} account={} model={} effort={} source={} reason={}".format(d.get("role",""),d.get("route",""),d.get("account",""),d.get("model",""),d.get("effort",""),d.get("source",""),d.get("reason") or "none"))' "$pick_json" 2>/dev/null) || pick_receipt='' ;;
+      '') : ;; # picker answered without an account: keep the static default
+      *) printf 'claude-window: picker chose account %s, which is not a Claude route; keeping the configured default %s\n' "$pick_account" "$account" >&2 ;;
+    esac
+  fi
+fi
+if [[ -n $pick_receipt ]]; then printf '%s\n' "$pick_receipt" >&2; fi
+if [[ $pick_enabled == off && ( -n $pick_hint || -n $pick_route ) ]]; then
+  printf 'claude-window: CTL_PICK=off; --hint/--route are not applied (account is the configured default)\n' >&2
+fi
+# An explicit --account/--model/--effort override is honoured and explained.
+if [[ $account_explicit == 1 || -n $pick_effort || -n $pick_model || -n $pick_hint || -n $pick_route ]]; then
+  ov_reason=''
+  [[ $account_explicit == 1 ]] && ov_reason="${ov_reason:+$ov_reason; }explicit --account $account"
+  [[ -n $pick_model ]] && ov_reason="${ov_reason:+$ov_reason; }explicit --model $pick_model"
+  [[ -n $pick_effort ]] && ov_reason="${ov_reason:+$ov_reason; }explicit --effort $pick_effort"
+  [[ -n $pick_hint ]] && ov_reason="${ov_reason:+$ov_reason; }hint $pick_hint"
+  [[ -n $pick_route ]] && ov_reason="${ov_reason:+$ov_reason; }explicit --route $pick_route"
+  [[ -n $pick_model ]] && pick_receipt_line=override || pick_receipt_line=override
+  if [[ -n $ov_reason && -z $pick_receipt ]]; then
+    printf 'receipt: pick role=%s route=%s account=%s model=%s effort=%s source=override reason=%s\n' \
+      "$pick_role" "${pick_route:--}" "$account" "${pick_model:--}" "${pick_effort:--}" "$ov_reason" >&2
+  fi
+fi
 # The account is a PROVIDER account label (record §12.1: the label is cross-harness), so the
 # harness is derived from its provider half, never guessed.
 registry_labels=$(python3 "$SCRIPT_DIR/account-home.py" --list 2>/dev/null) || {
