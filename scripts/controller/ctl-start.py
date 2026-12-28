@@ -227,8 +227,13 @@ def ensure_session_dir(root: Path, session_id: str, topic: str | None, *, create
     return session_dir
 
 
-def register_session_for_topic(root: Path, topic: str, session_id: str) -> dict:
-    """Register an existing session directory for `topic` (the COMMIT step)."""
+def register_session_for_topic(root: Path, topic: str, session_id: str,
+                               *, operation_id: str | None = None) -> dict:
+    """Register an existing session directory for `topic` (the COMMIT step).
+
+    `operation_id` is passed through to the ONE writer (`ctl-compact.py:register_session`), which
+    echoes it in the result as a diagnostic; the retry guard is the row comparison."""
+    normalized_operation_id = (operation_id or "").strip() or None
     if not SESSION_ID_RE.fullmatch(session_id) or session_id in {".", ".."}:
         raise Refusal(f"invalid session id {session_id!r}; use a plain directory name")
     if not PROJECT_RE.fullmatch(topic) or topic in {".", ".."}:
@@ -242,11 +247,15 @@ def register_session_for_topic(root: Path, topic: str, session_id: str) -> dict:
             f"session directory does not exist for {session_id!r}: {session_dir}; run prepare first"
         )
     module = load_compact()
-    result = module.register_session(root, topic, session_dir)
+    result = module.register_session(root, topic, session_dir, operation_id=normalized_operation_id)
     if not result.get("ok"):
         raise Refusal(
             f"could not register session {session_id} for topic {topic}: {result.get('reason')}"
         )
+    # The unchanged-row path returns early without echoing the id; the commit still carries the
+    # caller's operation id so a retrying launch can confirm which operation it was.
+    if normalized_operation_id is not None and result.get("operation_id") is None:
+        result = {**result, "operation_id": normalized_operation_id}
     return result
 
 
@@ -511,6 +520,8 @@ def run(argv: list[str] | None = None) -> int:
     commit = sub.add_parser("commit", help="register a prepared session in sessions/index.tsv")
     commit.add_argument("--topic", dest="topic", required=True)
     commit.add_argument("--session-id", required=True)
+    commit.add_argument("--operation-id", default="", metavar="ID",
+                        help="optional caller-chosen operation id echoed in the commit result")
     commit.add_argument("--state-dir")
     commit.add_argument("--repo-root")
 
@@ -527,10 +538,12 @@ def run(argv: list[str] | None = None) -> int:
             print(resolve_recorded_id(root, args.topic))
             return 0
         if args.command == "commit":
-            register_session_for_topic(root, args.topic, args.session_id)
+            commit_result = register_session_for_topic(root, args.topic, args.session_id,
+                                                       operation_id=args.operation_id)
             session_dir = root / "sessions" / args.session_id
             print(f"session registered: {args.topic}\t{session_dir.name}", file=sys.stderr)
-            emit(topic=args.topic, session_id=args.session_id, session_dir=session_dir, registered=True)
+            emit(topic=args.topic, session_id=args.session_id, session_dir=session_dir, registered=True,
+                 operation_id=commit_result.get("operation_id"))
             return 0
         if args.command == "prepare":
             if not PROJECT_RE.fullmatch(args.topic or "") or args.topic in {".", ".."}:
