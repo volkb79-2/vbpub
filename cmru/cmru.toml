@@ -37,6 +37,18 @@ artifact_dirs = ["dist"]
 # temporary coverage.json in the caller's project tree.
 evidence_paths = [".assay"]
 
+# Post-transaction rollout (KI-248 Decision A; the implementation landed in
+# KI-241/242 and this is the missing per-project declaration). `after_release`
+# installs the tagged wheel into the estate venv through the digest-verified
+# rollout._install_local path. `after_build` is DELIBERATELY EMPTY: a dev cmru
+# build landing in the shared cockpit venv would drift the tooling a gate is
+# reading under it; dev builds stay on the explicit per-host internal path
+# (KI-242). The remote dc-rollout hook is added once the hook files are
+# deployed to /home/vscode/controller/bin/.
+[project.auto_install]
+after_build = []
+after_release = ["venv:/opt/mdt/venv"]
+
 [steps.run-tests]
 quiet = true
 # KI-253: the assay lane captures its command with stdout=subprocess.PIPE
