@@ -34,6 +34,9 @@ JSON
 mkdir -p "$ROOT/repo/agctl/src/agctl/templates"
 cp -- "$CONTROLLER_DIR/../../agctl/src/agctl/templates/controller-state.md" "$CONTROLLER_DIR/../../agctl/src/agctl/templates/controller-prime.md" "$ROOT/repo/agctl/src/agctl/templates/"
 : > "$ROOT/repo/agctl/src/agctl/__init__.py"
+mkdir -p "$ROOT/repo/agctl/src/agctl/controller"
+cp -- "$CONTROLLER_DIR/../../agctl/src/agctl/__init__.py" "$ROOT/repo/agctl/src/agctl/__init__.py"
+cp -- "$CONTROLLER_DIR/../../agctl/src/agctl/controller/__init__.py" "$CONTROLLER_DIR/../../agctl/src/agctl/controller/persistence.py" "$ROOT/repo/agctl/src/agctl/controller/"
 
 # Fake claude + tmux recording argv; fake extract emits prose with a triple-backtick fence.
 cat > "$BIN/tmux" <<'TMUX'
