@@ -3182,3 +3182,121 @@ def test_no_resume_writes_the_prepared_publication_receipt_bound_to_the_session(
     result2 = compact.compact(compact.build_parser().parse_args(argv2))
     assert result2["prepared_receipt"] is None
     assert not (other / "compact-prepared").exists(), "a receipt without a session id was written"
+
+
+# ── Step 7B: ctl compact executes through agctl.controller.compaction (cohort B) ────────────────
+# Executor gate: `compaction` (default) runs ONE agctl.controller.compaction operation and emits
+# this verb's agctl-compact/1 receipt from it; `legacy` is the rollback to the inline flow; a typo
+# refuses exit 2. Parity: the same payload on two fresh state dirs leaves the same HANDOFF/STATE/
+# prompt/guidance bytes and the same reader-facing report fields, while only the compaction path
+# writes the per-operation receipt.
+
+def _executor_payload(dirpath: Path) -> None:
+    (dirpath / "spec.txt").write_text(
+        "=== HANDOVER ===\n## RESUME HERE #4 (x) SUPERSEDES #3\n\nnew body.\n"
+        "=== GUIDANCE ===\nKEEP the ids\n=== PROMPT ===\n"
+        f"FIRST ACTION: read {COMPACT}\n=== STATE ===\n## newest\n\nnew section.\n",
+        encoding="utf-8")
+
+
+def _executor_argv(dirpath: Path) -> list[str]:
+    return ["--pane", "%test", "--state-dir", str(dirpath),
+            "--guidance", "out-guidance.txt", "--prompt", "out-prompt.txt", "--log", "out-log.txt",
+            "--spec", str(dirpath / "spec.txt"), "--defaults", str(DEFAULTS)]
+
+
+def test_compaction_executor_is_the_default_and_legacy_is_the_rollback_parity(tmp_path, monkeypatch):
+    import shutil
+    compact = self_module()
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    monkeypatch.setattr(compact, "subprocess", _launch_shim(4242))
+    reports = {}
+    for mode in ("compaction", "legacy"):
+        dirpath = self_state(tmp_path / mode)
+        _executor_payload(dirpath)
+        if mode == "compaction":
+            monkeypatch.delenv("AGCTL_COMPACT_EXECUTOR", raising=False)
+        else:
+            monkeypatch.setenv("AGCTL_COMPACT_EXECUTOR", "legacy")
+        reports[mode] = compact.compact(compact.build_parser().parse_args(_executor_argv(dirpath)))
+        reports[mode]["_dir"] = dirpath
+    comp, legacy = reports["compaction"], reports["legacy"]
+    for key in ("schema", "guidance_mode", "write_base_source", "no_resume", "next", "pane"):
+        assert comp[key] == legacy.get(key), (key, comp.get(key), legacy.get(key))
+    assert comp["decision_dispositions"]["entries"] == legacy["decision_dispositions"]["entries"]
+    assert sorted(comp["elements"]) == sorted(legacy["elements"])
+    assert comp["elements"]["guidance"]["bytes"] == legacy["elements"]["guidance"]["bytes"]
+    assert comp["read_geometry"]["files"].keys() == legacy["read_geometry"]["files"].keys()
+    assert comp["read_geometry"]["over_effective_cap"] == legacy["read_geometry"]["over_effective_cap"]
+    assert comp["caller_state_dir"] == str(comp["_dir"]) and legacy["caller_state_dir"] == str(legacy["_dir"])
+    assert comp["handover"]["written"] == legacy["handover"]["written"] == 4
+    assert comp["state"]["bytes"] == legacy["state"]["bytes"]
+    assert comp["receipts"]["launch"]["pid"] == legacy["receipts"]["launch"]["pid"] == 4242
+    assert comp["receipts"]["restart"]["confirmed"] is None
+    assert comp["receipts"]["prompt"]["submitted"] is None
+    for name in ("HANDOFF.md", "STATE.md", "out-prompt.txt", "out-guidance.txt"):
+        assert (comp["_dir"] / name).read_bytes() == (legacy["_dir"] / name).read_bytes(), name
+    # The shared operation's per-session receipt and operation id exist ONLY on the compaction path.
+    assert comp["operation"]["schema"] == "agctl-compact-operation/1"
+    assert comp["operation_id"].startswith("random-hex-")
+    assert comp["operation"]["native"]["kind"] == "launched-detached"
+    assert comp["operation"]["landed_steps"] == ["handover", "state", "guidance", "prompt", "receipt"]
+    op_receipt = Path(comp["write_base"]) / "receipts" / f"{comp['operation_id']}.json"
+    assert op_receipt.is_file(), op_receipt
+    assert json.loads(op_receipt.read_text(encoding="utf-8"))["operation_id"] == comp["operation_id"]
+    assert not (Path(legacy["write_base"]) / "receipts").exists()
+    assert legacy["operation_id"].startswith("random-hex-")
+
+
+def test_a_typo_in_the_executor_gate_refuses_exit_2(tmp_path, monkeypatch):
+    compact = load_module()
+    directory = tmp_path / "state"
+    directory.mkdir()
+    _executor_payload(directory)
+    monkeypatch.setenv("AGCTL_COMPACT_EXECUTOR", "compactions")
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    code = compact.main(_executor_argv(directory))
+    assert code == 2
+    assert not (directory / "HANDOFF.md").exists()
+    monkeypatch.setenv("AGCTL_COMPACT_EXECUTOR", "")
+    assert compact.compact_executor() == "compaction"
+    assert compact.compact_executor("legacy") == "legacy"
+    monkeypatch.setenv("AGCTL_COMPACT_EXECUTOR", "legacy")
+    assert compact.compact_executor() == "legacy"
+
+
+def test_operation_id_is_echoed_and_replay_does_not_relaunch(tmp_path, monkeypatch):
+    compact = self_module()
+    directory = self_state(tmp_path / "state")
+    _executor_payload(directory)
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    launched = []
+    monkeypatch.setattr(compact, "subprocess", _launch_rec(launched, 4242))
+    argv = _executor_argv(directory) + ["--operation-id", "op-step7b-1"]
+    first = compact.compact(compact.build_parser().parse_args(argv))
+    assert first["operation_id"] == "op-step7b-1"
+    assert len(launched) == 1
+    # second run with the SAME operation id REPLAYS (the receipt is complete, the same session is
+    # bound) or refuses ALREADY APPLIED at plan: either way it never launches a second helper.
+    try:
+        second = compact.compact(compact.build_parser().parse_args(argv))
+    except compact.Refusal as raised:
+        assert "ALREADY APPLIED" in str(raised)
+    else:
+        assert second["operation"]["native"]["kind"] in ("replayed", "launched-detached")
+        assert second["operation"]["receipt_path"] == first["operation"]["receipt_path"]
+    assert len(launched) == 1
+
+
+def _launch_rec(launched: list, pid: int):
+    import types
+    class _P:
+        def __init__(self, *a, **kw):
+            launched.append(a)
+            self.pid = pid
+    return types.SimpleNamespace(
+        Popen=lambda *a, **kw: _P(*a, **kw),
+        DEVNULL=subprocess.DEVNULL, SubprocessError=subprocess.SubprocessError,
+        run=subprocess.run, TimeoutExpired=subprocess.TimeoutExpired,
+        CalledProcessError=subprocess.CalledProcessError,
+    )
