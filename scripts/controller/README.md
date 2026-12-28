@@ -70,8 +70,11 @@ caller environment > `.env.controller.local` > `.env.controller` (the legacy
 including the keys that deliberately live elsewhere (per-route Codex values, the
 gate profile, the gate slots, the gate host pool, the context-policy thresholds),
 is in `docs/CONFIGURATION.md`. `tests/test-config-centralized.sh` fails the suite
-when a script invents an inline default again, and when a key in
-`.env.controller` is named by no script and marked `# @external` by nobody.
+when a key in `.env.controller` is not classified/schema-bound in
+`controller-key-map.toml` and `controller.defaults.toml`, when a key is named by
+no script and marked `# @external` by nobody (live consumer), or when a production
+file under `scripts/controller/` has no mutant row and no documented exclusion
+(mutation ownership).
 remote guard, and queue lane assignments. These local files are ignored by
 Git. Never put a credential value in a command line, report, or tracked file.
 Set `CONTROLLER_REPO` in the local environment file before installing the
