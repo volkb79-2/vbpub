@@ -17,8 +17,10 @@ filed_date: "2026-12-14"
 ## Problem
 
 Compaction in this estate is triggered by coarse, model-blind thresholds —
-`scripts/controller/context-policy.json` (`inform 200000 / urge 250000 /
-force 300000`) applied by `scripts/controller/hooks/ctx-hooks.py`. None of
+the typed `context.controller.inform_tokens` / `urge_tokens` / `force_tokens` in
+`agctl/src/agctl/controller.defaults.toml` (`200000 / 250000 / 300000`; the
+`context-policy.json` that used to hold them is RETIRED, Step 7C C1) applied by
+`scripts/controller/hooks/ctx-hooks.py`. None of
 them measures the session that is running. The operator's framing
 (2026-12-13): *"if we want some analysis (and we do, e.g. for estimating the
 optimal compaction point, so we can dynamically inform on compaction pressure
@@ -61,7 +63,7 @@ absolute ladder had no way to know which one was real.
    fingerprints; the pressure reader should share that shape.
 4. The reader is **harness-generic** (Claude `.jsonl`, pi session, codex
    rollout) and reports `unknown` when a harness's file cannot be read; the
-   coarse `context-policy.json` thresholds remain the declared fallback.
+   coarse typed `context.controller.*` thresholds remain the declared fallback.
 
 ## Why it belongs here and not in `scripts/controller`
 

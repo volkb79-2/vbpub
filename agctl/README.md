@@ -321,7 +321,9 @@ Two shared modules carry prompt assembly and compaction execution; neither is ex
   Native execution goes through `agctl.harnesses.compact_adapter`: Claude and Pi own a `compact`
   operation (helper argv, idle-pane preflight, session-bound receipt or footer-drop confirmation),
   Codex refuses `compact` with its named obstacle, and the capability table stays capability-only.
-  See DESIGN §15 for the full contract.
+  Step 7B wired `ctl compact`'s main flow through this module: default executor `compaction`,
+  rollback `AGCTL_COMPACT_EXECUTOR=legacy`, detached launch via `spawn_helper` /
+  `launched-detached`. See DESIGN §15 for the full contract.
 
 ### Rows: what the key is, and what a row is not
 

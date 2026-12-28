@@ -72,8 +72,10 @@ that derives it or validates it elsewhere:
 - `CONTROLLER_REMOTE_GATE_HOSTS` — owned by the host table, which `ctl-doctor.sh`
   validates it against
 - `E021_SOFT` / `E021_HARD` — caller overrides of the implementer context thresholds;
-  their default is `context-policy.json`, read through `controller_policy_threshold`
-  (`lib.sh`) by BOTH bash launchers and directly by `pi-ctx-extension.js`
+  their default is `context.worker.soft_tokens` / `context.worker.hard_tokens` in the
+  typed controller configuration (`controller.defaults.toml` < host `controller.toml` <
+  caller env), read through `controller_policy_threshold` (`lib.sh`) by the bash
+  launchers and through the JSON projection by `pi-ctx-extension.js`
 - platform variables and test seams — the two classes above
 
 ## Controller configuration in `controller.toml` — SHADOW (step 1, not yet read by launchers)
@@ -132,7 +134,9 @@ consumers and the host flip are steps 2–3 of the migration review
 The ONE evaluator is `agctl.controller_config.snapshot` (wheel `controller.defaults.toml`
 < one host `controller.toml` < caller env < selected CLI overrides). Three projection shapes
 serve the three consumer runtimes; each is read by its own documented route and none
-re-reads the legacy shell layer or `context-policy.json`:
+re-reads the legacy shell layer. `context-policy.json` is RETIRED (deleted by Step 7C C1,
+`0f6fdd866`): the typed configuration is the ONE source of the context/worker thresholds
+and texts:
 
 | consumer | projection | entry |
 |---|---|---|
@@ -176,17 +180,18 @@ this is the documented limit. `AGCTL_CONTROLLER_CONFIG_JSON` overrides a deploye
 projection; a host that needs Node thresholds different from the wheel defaults pins a
 projection file.
 
-**`context-policy.json` readers — converted vs unconverted.** `context-policy.json` stays
-committed until every reader is converted (do not delete it yet):
+**`context-policy.json` — RETIRED (Step 7C C1, deleted in `0f6fdd866`).** Every reader is
+CONVERTED to the typed snapshot/projection; the file is no longer committed and no
+loader or deploy list names it:
 
 | reader | status |
 |---|---|
 | Bash `lib.sh` `controller_policy_threshold` / `controller_policy_keepalive_window` | CONVERTED to the snapshot |
 | `ctl-compact.py` caps, `ctl-resume-prose.py`, `hooks/ctx-hooks.py`, `agctl estate` | CONVERTED to `snapshot` |
 | Node `pi-ctl/core.mjs`, `pi-ctx-extension.js`, `pi-ctx-note-extension.js` | CONVERTED to the JSON projection |
-| `h-pi-job.sh` / `pi-impl.sh` `ctx_policy=$SCRIPT_DIR/context-policy.json` presence check (`[[ -r ]]` before the claim) | UNCONVERTED (still checks the file is readable beside the script, although the threshold VALUE comes from the snapshot) |
-| tests-as-oracle: `pi-ctl/test-core.mjs`, `test-pi-ctx.mjs`, `test-pi-ctx-note.mjs`, `test-codex-parity.sh`, `test-pi-impl.sh` policy_dir arms | UNCONVERTED (fixture oracle; the shipped values agree with the wheel defaults) |
-| `build-deploy-tree.sh` `runtime_required_files` + `LAYOUT_REFS` `hooks/ctx-hooks.py parent.parent/context-policy.json` | UNCONVERTED (ctx-hooks.py still resolves the JSON path for its fallback/legacy fixture; keep until converted) |
+| `h-pi-job.sh` / `pi-impl.sh` | CONVERTED (the `context-policy.json` presence check is dropped; a refusal names `context.worker.soft_tokens`/`hard_tokens`) |
+| tests-as-oracle: `pi-ctl/test-core.mjs`, `test-pi-ctx.mjs`, `test-pi-ctx-note.mjs`, `test-codex-parity.sh`, `test-pi-impl.sh` | CONVERTED to the typed snapshot/projection |
+| `build-deploy-tree.sh` `runtime_required_files` + `LAYOUT_REFS` | CONVERTED (no `context-policy.json`) |
 
 **Rollback.** Set `AGCTL_CONTROLLER_CONFIG_LEGACY=1` to force the legacy shell layers
 regardless of `AGCTL_CONTROLLER_CONFIG_SOURCE`; Node readers revert by unsetting
@@ -284,7 +289,7 @@ Useful settings:
 | `PI_THINKING` | Optional Pi thinking level; the DeepSeek Pi routes default to `high`, from `.env.controller` (the single source: `PI_CTL_THINKING` and `PI_THINKING` are both set there, so controller and implementer launchers cannot drift). Pi records no thinking level in its `.done` marker. |
 | `PI_CODING_AGENT_DIR` | pi's own agent dir (credentials, settings, sessions). A readiness probe MUST set it: `PI_CODING_AGENT_DIR=~/.pi-codex-<account> pi auth check --provider openai-codex`. A probe with `HOME=` answers `credentials_not_configured` for a healthy account, which reads exactly like a dead route. `pi-impl.sh` sets it per subscription route; `pi-review.sh` selects the account. A stale copy after `codex login` is re-seeded with `scripts/controller/pi-auth-reseed.py --from-codex-home <codex-home> --pi-account <account>` (dry-run first; it prints no token). |
 | `PI_CTL_PIDNS` | `on` or `off`: whether a model-facing bash runs under `pi-pidns-bash`'s bwrap (`--unshare-pid`, ephemeral /tmp, masked Docker socket). **Defaults to `off`** in `.env.controller` (operator 2026-12-05): the sandbox is right for a model shell and wrong for a controller that must reach a tmux pane it owns. The one value decides the controller pane AND the implementer path (`pi-impl.sh`); only `on`/`off` are accepted and anything else refuses the launch, so a typo cannot move the boundary. The pi-ctl **monitor** path still carries its own wrapper (`pi-ctl/core.mjs` `PI_CTL_PIDNS_WRAPPER`); whether it joins this switch is an open operator question (CTL-109). |
-| `E021_SOFT` / `E021_HARD` | The implementer's yield thresholds. Their DEFAULT is `context-policy.json`'s `soft_tokens`/`hard_tokens` (read by BOTH `pi-impl.sh` and `pi-ctx-extension.js`, so what the agent is TOLD and what the harness ENFORCES cannot disagree). Currently `220000`/`252000`: the soft threshold moved from 120000 (operator 2026-12-05) because an early yield is a LOSS for deepseek — measured, `agctl/docs/CONTEXT-ECONOMICS.md`. A caller may override both; they are validated at launch. |
+| `E021_SOFT` / `E021_HARD` | The implementer's yield thresholds. Their DEFAULT is `context.worker.soft_tokens`/`context.worker.hard_tokens` in the typed controller configuration — shipped in `agctl/src/agctl/controller.defaults.toml` as `220000`/`252000`; override per host in `controller.toml` (read by BOTH the bash launchers and `pi-ctx-extension.js` through the projection, so what the agent is TOLD and what the harness ENFORCES cannot disagree). The soft threshold moved from 120000 (operator 2026-12-05) because an early yield is a LOSS for deepseek — measured, `agctl/docs/CONTEXT-ECONOMICS.md`. A caller may override both; they are validated at launch. The `context-policy.json` that used to hold them is RETIRED (Step 7C C1). |
 | `PI_TRANSPORT` | `rpc` (**the estate default**, set in `.env.controller`) or `print`. Two different defaults must not be confused: **unset or empty still means `print`** in `pi-impl.sh` (a checkout that has no `pi-rpc-driver.py` must still launch), while **this estate ships `rpc`** explicitly. `rpc` starts `pi-rpc-driver.py` instead of `pi -p --mode json -- <prompt>`: only the start of the argv changes, and a live run then accepts `state`, `steer`, `abort` and `compact` through `pi-run-ctl.sh`. `print` is DEPRECATED for dispatches and must be named explicitly: the run it starts cannot be steered at all, so a dispatch needing one mid-flight correction has to be abandoned and re-run (AGC-50). A non-empty caller value beats `controller.local.env`, restored exactly like `PI_THINKING`; any other value is refused with exit 2 before the run name is claimed, and so is a missing or unreadable `pi-rpc-driver.py` beside the script. |
 | `PI_RUN_CTL_FROM` | Default sender recorded in a command queued by `pi-run-ctl.sh`; defaults to `controller` and is overridden per call by `--from <name>`. The name must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. |
 | `PI_RUN_MODE` | `implementer` (default) or `review`. Implementer bash and user `!`/`!!` commands run through the fixed PID namespace extension; extension discovery is disabled and worktree settings cannot replace it. Review mode puts the read-only set from `pi-review-argv` in the wrapper's own argv, refuses a `PI_EXTRA_ARGS` that would widen it, appends `review-prompt-rules.md` to every prompt and records `<runs-dir>/<run>.mode` plus `<runs-dir>/session-modes/<session-id>` (before pi on resume, after pi returns on a first launch). A resume requires an exact id in a session-mode record, `.thread`, or the bounded 64 KiB head of a run `.jsonl`; matching review mode or review material remains sticky across run names, including while a first review is running. Forced name reuse persists the old session mode before retiring its `.thread` and `.jsonl`, and refuses if that mode cannot be established. A caller implementer request on a recorded review is refused. Session records are monotonic. A value supplied only by `controller.local.env` is a default for launches that name none, never a request against a record. **One-release alias of `AGENT_ROLE`** (AGC-10): `agent_role` reads it, so `PI_RUN_MODE=review` and `AGENT_ROLE=reviewer` are the same launch. The review argv it selects is `--no-extensions --no-mcp` only — the tool narrowing is reversed (2026-12-13). |
@@ -328,15 +333,15 @@ Useful settings:
 | `CTX_REPO_ROOT` | The checkout whose `git log` lists the merges since the last HANDOFF.md write (PreCompact note); defaults to the state directory's parent. |
 | `CTX_HANDOFF_FILE` | The controller handover file (stale-state warning, read order, PreCompact note); defaults to `<state dir>/HANDOFF.md`. |
 | `CTX_INFORM_AT`, `CTX_URGE_AT`, `CTX_FORCE_AT` | Controller thresholds in tokens; defaults `200000`, `250000`, `300000`. Below INFORM the controller persists and plans a voluntary stop; from INFORM (stronger from URGE) it is asked to write the handover and launch `compact-resume.sh` detached; from FORCE `pre-tool-use` denies all but the handover writes and that launch, after the grace, and the Stop hook emits `{"decision":"block",...}` when a top-level controller's turn ends above FORCE (once per fill band; suppressed by `stop_hook_active`). An invalid or non-positive value uses the default. `CTX_SOFT_CONTROLLER` / `CTX_CONTROLLER_SOFT` are gone. |
-| `CTX_FORCE_GRACE` | Tool calls that still pass once FORCE is reached; default `15` (`controller.force_grace_calls` in `context-policy.json`, raised 2026-12-25, DEC-015); `0` denies at once. |
+| `CTX_FORCE_GRACE` | Tool calls that still pass once FORCE is reached; default `15` (`context.controller.force_grace_calls` in `controller.defaults.toml`, raised 2026-12-25, DEC-015; legacy field `controller.force_grace_calls`, the JSON file is RETIRED); `0` denies at once. |
 | `RESUME_READ_TOTAL` (`resume-read.sh`) | Output budget in bytes the per-slice caps are scaled to fit; default `28000` (the Bash tool persists output above about 30,000 chars). `0` disables the scaling. |
 | `RESUME_READ_CAP_<SLICE>` (`resume-read.sh`) | Per-slice byte caps (`PRIME`, `BLOCK`, `UPDATES`, `SECTION8`, `DECISIONS`, `GIT`, `STATE`, `SUCCESSOR`, `HEADINGS`); defaults sum to the budget for each role. |
 | `CTX_SOFT_AGENT` | Agent soft threshold in tokens; default `200000`. Below it an agent gets only the context marker; from it, finish or return PARTIAL with a handoff report. |
 | `CTX_HOOK_ROLE` | `agent` or `controller`: the live hook's name for the session-kind override (`--session-kind` and `CTX_SESSION_KIND` win). |
 | `CTX_EXTRACT_CMD` | The extract command `hooks/ctx-hooks.py` runs; defaults to `nyxloom-harness` on `PATH`. |
-| `CTX_READBACK_BUDGET_TOKENS` | Readback budget for a controller session. Its DEFAULT is `context-policy.json`'s `controller.readback_budget_tokens` (`30000`), so an override is only the env var; a spawned session's controller passes a smaller flag or this variable. |
-| `CTX_READBACK_TAIL_PROSE_TOKENS` | Recent-prose tail of the readback; its default is `context-policy.json`'s `controller.readback_tail_prose_tokens` (`10000`). Passed as `--tail-prose-tokens` only when the INSTALLED extract's `--help` lists that option (the 0.13.0 does not); otherwise it is left out and named in the record's `dropped` list. |
-| `CTX_ESTATE_BATCH_SECONDS` | The estate digest's batch bucket, in seconds. Its DEFAULT is `context-policy.json`'s `controller.estate_batch_seconds` (`180`), read by `hooks/ctx-hooks.py` through `_controller_value`; the variable is the caller's override. The bucket is also the collector's refresh slice, so the digest's detection latency is at most one bucket. |
+| `CTX_READBACK_BUDGET_TOKENS` | Readback budget for a controller session. Its DEFAULT is the typed `readback.budget_tokens` (`30000` in `controller.defaults.toml`), so an override is only the env var; a spawned session's controller passes a smaller flag or this variable. |
+| `CTX_READBACK_TAIL_PROSE_TOKENS` | Recent-prose tail of the readback; its default is the typed `readback.tail_prose_tokens` (`10000`). Passed as `--tail-prose-tokens` only when the INSTALLED extract's `--help` lists that option (the 0.13.0 does not); otherwise it is left out and named in the record's `dropped` list. |
+| `CTX_ESTATE_BATCH_SECONDS` | The estate digest's batch bucket, in seconds. Its DEFAULT is the typed `context.controller.estate_batch_seconds` (`180`), read by `hooks/ctx-hooks.py` through `_controller_value`; the variable is the caller's override. The bucket is also the collector's refresh slice, so the digest's detection latency is at most one bucket. |
 | `CTX_ESTATE_CMD` | The collector argv the PostToolUse hook runs (AGC-52). Its DEFAULT is DERIVED: `agctl estate --digest` from `PATH`. A hook test or a wrapper points it elsewhere; an absent collector is reported as `ESTATE FAILED`, never as silence. |
 | `CTX_READBACK_GOAL_FILE` | Optional file pinning the readback's goal anchor instead of the session's first prompt. Same probe rule as the tail: `--goal-file` is passed only when the installed extract lists it, else it is `dropped`. |
 | `CTX_READBACK_GOAL_PROMPT` | `1` adds the session's first prompt as the goal anchor (`--goal-prompt`); implied by `CTX_SESSION_KIND=spawned`; a controller does not get it unless set. `CTX_READBACK_GOAL_FILE` wins. `--goal-prompt` follows the same probe rule as the other two. |
@@ -376,34 +381,44 @@ full old-literal → key → line mapping.
 | `CONTROLLER_OD_PREFER_EXPIRING` | `0` | `opendesign-accounts.py` |
 
 Two of those totals were not a plain move. `codex-impl.sh` rendered
-`E021_SOFT=120000`/`E021_HARD=250000` inline while `context-policy.json` had already
+`E021_SOFT=120000`/`E021_HARD=250000` inline while the context policy had already
 moved to `220000`/`252000`, i.e. the Codex route yielded at sizes the pi harness
-did not agree with; it now reads the policy through `controller_policy_threshold`.
+did not agree with; it now reads the policy through `controller_policy_threshold`
+(the `context-policy.json` it used to read is RETIRED, Step 7C C1).
 And `CONTROLLER_GATE_SLOTS`/`RUN_GATE_PROFILE` stay OUT of this file, as the list
 above says: both are read through a named accessor in `lib.sh` instead.
 
-## `context-policy.json` (controller and pi policy — TEMPORARY; typed readers read `controller.defaults.toml`)
+## `context-policy.json` — RETIRED (Step 7C C1; the typed controller configuration is the only source)
 
-Committed beside `pi-impl.sh`, not under `$CONTROLLER_HOME`. The extension
-reads it at every implementer launch. A missing or unreadable file refuses the
-launch. `pi-impl.sh` validates the two THRESHOLDS (`soft_tokens`/`hard_tokens`
-when `E021_SOFT`/`E021_HARD` are unset) before the claim, and its rendered
-block uses those values; pi-only fields are checked inside pi: an
-invalid pi field or bad variable fails that run there, it ends `ERROR`, the
-reason is in `<run>.err`, and the run name is used up (`CONTROLLER_RUN_FORCE=1`
-retires its records). No text in `texts.how` may name `{how}`.
+`scripts/controller/context-policy.json` was DELETED in `0f6fdd866` (Step 7C C1). The
+ONE source of the worker/controller context thresholds and texts is now the typed
+controller configuration: `agctl/src/agctl/controller.defaults.toml` (wheel defaults) <
+host `~/.config/agctl/controller.toml` < caller env, read through
+`agctl.controller_config.snapshot` (Bash `controller_policy_threshold`, Python readers),
+the `controller-config-projection.mjs` JSON projection `agctl-controller-config/1` (Node
+readers), or the `# @external`-checked key map (`controller-key-map.toml`). The table
+below maps every legacy field to its typed key; the values are the shipped defaults
+(read them from `controller.defaults.toml`, never from a literal here).
 
-| Field or variable | Meaning |
-|---|---|
-| `soft_tokens` / `E021_SOFT` | From this context size the agent is told to yield at the next subtask boundary; `220000` here (moved from `120000` on 2026-12-05: an early yield is a loss for deepseek, see `agctl/docs/CONTEXT-ECONOMICS.md`); a positive integer of at most 9 digits. `pi-impl.sh` renders it into the yield block, so it is validated before the run name is claimed. The variable, set on the launch, wins. |
-| `hard_tokens` / `E021_HARD` | At this size the yield is forced; `250000` here; a positive integer of at most 9 digits and not below the soft value. Same pre-claim validation. The variable, set on the launch, wins. |
-| `step_tokens` | Growth between two status notes; default `20000`. |
-| `window_reserve_tokens` | The hard limit is also kept this far below the model's window (but never below half of it); default `40000`. |
-| `hard_grace_calls` | Tool calls that still run after the forced yield begins; default `8`. |
-| `hard_max_blocked` | Blocked calls tolerated after the grace before the run is ended; default `8`. |
-| `texts` | The note texts. Fields: `{used} {window} {soft} {hard} {left} {run} {prime} {how}`. `blocked` and `blocked_repeat` must start with `[context] Blocked`, which `pi-impl.sh` reads to classify `CONTEXT-BLOCKED`. |
+Validation is unchanged in shape: `pi-impl.sh` validates the two thresholds
+(`context.worker.soft_tokens`/`hard_tokens`, when `E021_SOFT`/`E021_HARD` are unset)
+before the claim, and its rendered block uses those values; the pi-only fields are
+checked inside pi: an invalid field or bad variable fails that run there, it ends
+`ERROR`, the reason is in `<run>.err`, and the run name is used up
+(`CONTROLLER_RUN_FORCE=1` retires its records). No text in `context.texts.how` may name
+`{how}`.
 
-`controller.keepalive.observed` is keyed by exact provider and `requestedModel`.
+| Legacy field / variable | Typed key (`controller.defaults.toml`) | Meaning |
+|---|---|---|
+| `soft_tokens` / `E021_SOFT` | `context.worker.soft_tokens` | From this context size the agent is told to yield at the next subtask boundary; shipped `220000` (moved from `120000` on 2026-12-05: an early yield is a loss for deepseek, see `agctl/docs/CONTEXT-ECONOMICS.md`); a positive integer of at most 9 digits. `pi-impl.sh` renders it into the yield block, so it is validated before the run name is claimed. The variable, set on the launch, wins. |
+| `hard_tokens` / `E021_HARD` | `context.worker.hard_tokens` | At this size the yield is forced; shipped `252000`; a positive integer of at most 9 digits and not below the soft value. Same pre-claim validation. The variable, set on the launch, wins. |
+| `step_tokens` | `context.worker.step_tokens` | Growth between two status notes; shipped `20000`. |
+| `window_reserve_tokens` | `context.worker.window_reserve_tokens` | The hard limit is also kept this far below the model's window (but never below half of it); shipped `40000`. |
+| `hard_grace_calls` | `context.worker.hard_grace_calls` | Tool calls that still run after the forced yield begins; shipped `8`. |
+| `hard_max_blocked` | `context.worker.hard_max_blocked` | Blocked calls tolerated after the grace before the run is ended; shipped `8`. |
+| `texts` | `context.texts.*` | The note texts (`status`, `soft`, `soft_repeat`, `hard`, `compacted`, `blocked`, `blocked_repeat`, `how`). Fields: `{used} {window} {soft} {hard} {left} {run} {prime} {how}`. `blocked` and `blocked_repeat` must start with `[context] Blocked`, which `pi-impl.sh` reads to classify `CONTEXT-BLOCKED`. |
+
+`context.keepalive.observed` (legacy `controller.keepalive.observed`) is keyed by exact provider and `requestedModel`.
 Each entry supplies `observed_safe_ping_age_seconds`,
 `response_anchor_margin_seconds` and `window_seconds`; eligible response ages
 are `[observed age - margin - window, observed age - margin)`. A real assistant

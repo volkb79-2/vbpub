@@ -108,8 +108,8 @@ template already sets it for `claude-od`).
 
 **Behaviour on reaching limits (auto-compact off):** the controller pressure ladder is the only
 stop in Claude Code: 200k INFORM (advisory: reach a voluntary stop for compaction), 250k URGE,
-300k FORCE (a `PreToolUse` deny after a 15-call grace, `context-policy.json`'s
-`controller.force_grace_calls`), plus the Stop hook's `decision:block` backstop when a turn ends
+300k FORCE (a `PreToolUse` deny after a 15-call grace, the typed
+`context.controller.force_grace_calls` in `controller.defaults.toml`), plus the Stop hook's `decision:block` backstop when a turn ends
 at >= 300k (once per fill band; `stop_hook_active` suppresses it). A session that ignores the
 ladder hits the provider's context-limit error at the 328k window. **Claude Code reads its
 settings at process START**, so a changed settings file only affects sessions started afterwards

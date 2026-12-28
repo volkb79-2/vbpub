@@ -6,6 +6,25 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Step 7 (7A/7B/7C): template wiring, compaction executor, context-policy.json retired (2026-12-28)
+- **7A** (`a7ba43d2e`): `h-claude-job.sh`/`h-codex-job.sh`/`h-pi-job.sh` compose rule paragraphs
+  and the E-021 yield block through `scripts/controller/ctl-templates.py` ->
+  `agctl.controller.templates`; flat `.md` files stay as the no-agctl fallback.
+- **7B** (`df3df63f7`): `ctl compact` executes through `agctl.controller.compaction.compact()`
+  (env gate `AGCTL_COMPACT_EXECUTOR`: default `compaction`, rollback `legacy`, any other value
+  refuses exit 2; detached launch via `_executor_spawn` -> `launched-detached` with
+  `launched_pid`/`argv`; operation id `--operation-id` else `random-hex-<session>`; `--self`
+  fold and `--no-resume` preserved; receipt `agctl-compact/1` with an `operation` block).
+- **7C** (`0f6fdd866`, `a8ffe2be9`): `scripts/controller/context-policy.json` RETIRED (deleted);
+  the typed controller configuration (`agctl/src/agctl/controller.defaults.toml` < host
+  `controller.toml` < caller env, `agctl.controller_config.snapshot` / the `agctl-controller-config/1`
+  JSON projection / `lib.sh` accessors) is the one source. `tests/test-config-centralized.sh`
+  replaces the shell-key regex scanner with (1) schema, (2) live-consumer and (3)
+  mutation-ownership checks, each with a red-first positive control; old fixtures
+  `tests/fixtures/config-scan/` and `tests/config-centralized-exceptions.txt` deleted.
+- **7D** (docs only): living docs mark `context-policy.json` RETIRED and name the typed keys;
+  DESIGN §15 documents the 7B executor.
+
 ### CTL-238: the limit-aware, probe-free route picker (2026-12-28)
 - Slices 1–4 merged (`57d0de69c`, `c7fa0a75f`, `049f5d545`, `2e88f8035`, `460d61046`); slice 5 is
   docs only (this entry, `docs/design/agctl/DESIGN.md` §16, `scripts/controller/README.md`,

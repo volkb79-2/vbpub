@@ -4,6 +4,15 @@ All notable changes to `agctl` are recorded here.
 
 ## [Unreleased]
 
+- Step 7 (7A/7B/7C): `agctl.controller.templates` is composed by the `h-*-job.sh` wrappers via
+  `scripts/controller/ctl-templates.py` (7A, `a7ba43d2e`); `ctl compact` executes through
+  `agctl.controller.compaction.compact()` with detached `spawn_helper`/`launched-detached`
+  launch and `AGCTL_COMPACT_EXECUTOR` rollback (7B, `df3df63f7`); `scripts/controller/context-policy.json`
+  is retired (deleted in `0f6fdd866`), the typed `agctl/src/agctl/controller.defaults.toml` /
+  host `controller.toml` snapshot is the one source of the context/worker thresholds and
+  texts, and `tests/test-config-centralized.sh` checks schema / live consumers / mutation
+  ownership (7C, `a8ffe2be9`).
+
 - CTL-238: `agctl/src/agctl/selection.defaults.toml` ships the `[[selection]]` policies a fresh
   install runs on when `agctl.toml` declares none (`controller` → `od-eco`, `od-eco-github2`;
   `implementer` → `impl-github2-luna`, `impl-volker-luna`; `reviewer`/`series-reviewer` →

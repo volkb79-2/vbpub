@@ -137,7 +137,8 @@ Constants: `KEEPALIVE_POLL=60` s; `KEEPALIVE_MAX=3` (open question for the opera
 `KEEPALIVE_CTX_MAX=300000`; `KEEPALIVE_NAMES` = `vbpub-main-controller vbpub-platform vbpub-core vbpub-assay
 vbpub-hostobs vbpub-edge vbpub-rollback` (other sessions are never pinged). The operator's DeepSeek/Open Design
 110/100-minute values remain named provenance in `ctl-keepalive.sh`; the effective window is provider/model policy in
-`context-policy.json`, checked against that provenance by the keepalive test.
+the typed `context.keepalive.observed` configuration (`agctl/src/agctl/controller.defaults.toml`;
+the legacy `context-policy.json` is RETIRED, Step 7C C1), checked against that provenance by the keepalive test.
 
 Pane -> session mapping (do NOT use `#{pane_title}`):
 - Mechanism: `~/.claude/sessions/<pid>.json`, one file per running Claude Code process, with the fields `pid`,

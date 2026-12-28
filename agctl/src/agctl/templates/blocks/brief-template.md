@@ -251,11 +251,14 @@ name `<runs-dir>/<name>.live`: the agent reads its context size from the
 harness's `[context]` notes appended to its tool results, never from a run file.
 
 `E021_SOFT` is the subtask-boundary yield point and `E021_HARD` is the
-unconditional cap. Neither default is a literal here: both come from
-`soft_tokens`/`hard_tokens` in `context-policy.json`, and a variable exported
-for the launch wins over the policy. Each value must be a positive integer of at
-most 9 digits, soft must not exceed hard, and a bad value, a missing or unusable
-policy file or a missing block file refuses the launch (exit 2) before the run
+unconditional cap. Neither default is a literal here: both come from the typed
+`context.worker.soft_tokens`/`context.worker.hard_tokens` in
+`agctl/src/agctl/controller.defaults.toml` (host `controller.toml` < caller env),
+and a variable exported
+for the launch wins over the policy. The `context-policy.json` that used to hold
+them is RETIRED (Step 7C C1). Each value must be a positive integer of at
+most 9 digits, soft must not exceed hard, and a bad value, an unusable typed
+configuration or a missing block file refuses the launch (exit 2) before the run
 name is claimed. A controller that renders a block by hand for the same run
 leaves exactly one copy: the wrapper appends nothing when the prompt already
 says `Your run name is <name>, your priming-brief path is <runs-dir>/<name>.prime.md`.

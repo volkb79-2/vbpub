@@ -69,7 +69,8 @@ leaves it for a retry).
   (`EMERGENCY COMPACTION: no prepared publication receipt`, `[Resume after EMERGENCY compaction]`); it is the
   operator-authorized bypass, never the default.
 - One threshold derivation: `compactAt`, `forceAt` and the note all read `PI_CTL_COMPACT_AT` else
-  `context-policy.json` `force_tokens`.
+  `context.controller.force_tokens` in `controller.defaults.toml` (the legacy
+  `context-policy.json` `force_tokens` field is RETIRED, Step 7C C1).
 
 ## Per harness
 - claude: the call above is all. The helper types `/compact`, waits for the session's compact receipt, then

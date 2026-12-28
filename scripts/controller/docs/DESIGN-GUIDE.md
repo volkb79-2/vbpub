@@ -199,7 +199,8 @@ invented default). `PI_CTL_EMERGENCY_COMPACT=1` is the explicit, operator-author
 post-reset fill was measured AND is `< compactAt`; an unknown fill or fill still at/above the
 threshold records a failure with backoff and injects `[Compaction INEFFECTIVE]`. `compactAt`,
 `forceAt` and the Pi note extension `pi-ctx-note-extension.js` share ONE derivation: the
-`PI_CTL_COMPACT_AT` override else `context-policy.json` `force_tokens` — a per-session override
+`PI_CTL_COMPACT_AT` override else the typed `context.controller.force_tokens` in
+`controller.defaults.toml` (the retired `context-policy.json` field) — a per-session override
 moves all three, never only the trigger.
 
 **Deferred ownership (`CTL_REGISTER_DEFERRED=1`).** The launch path commits registration only
@@ -500,7 +501,8 @@ rather than an oversight:
 - **Owner-derived values are DERIVATIONS, not defaults.** `RUN_GATE_PROFILE`
   (`controller_run_gate_profile_default`), `CONTROLLER_GATE_SLOTS`
   (`controller_gate_slots_default`) and the two E-021 thresholds
-  (`controller_policy_threshold`) live in `lib.sh`/`context-policy.json` behind a
+  (`controller_policy_threshold`) live in `lib.sh` and the typed controller
+  configuration behind a
   named accessor. Rejected: committing `export RUN_GATE_PROFILE=off`, which
   would export `off` into every child of every controller command and turn
   "nobody set it" into "off was set" for a lane (test-chain-run.sh refuses that),
@@ -737,11 +739,12 @@ A headless pi agent cannot see its context size. Reading a gauge file cost tool
 calls (about one in 25), some runs never read it, and a run briefed without the
 instruction heard nothing. An extension that appends notes to tool results
 costs no call, needs nothing in the brief and no controller watching. Its
-defaults come from `context-policy.json` (`soft_tokens`, `hard_tokens` and the
+defaults come from the typed `context.worker.*` keys in `controller.defaults.toml`
+(`soft_tokens`, `hard_tokens` and the
 window reserve that keeps a small model's limits below its end) and leave room
-to finish a subtask and write the priming brief. That file is also where
+to finish a subtask and write the priming brief. That configuration is also where
 `pi-impl.sh` takes the two thresholds it renders into the yield block when
-`E021_SOFT`/`E021_HARD` are unset, so one policy file describes what the agent
+`E021_SOFT`/`E021_HARD` are unset, so one policy source describes what the agent
 is told and what the harness enforces.
 
 After the forced yield and a short grace, only the brief and a few read-only git
@@ -1362,7 +1365,7 @@ narrow:
 
 `promptCacheRequested` records what the caller asked for and is only a lower bound on cache lifetime. It is not a safe
 ping age: a `5m` request can still be cached hours later. The keepalive therefore keeps the transcript's requested
-value separate from `context-policy.json`'s empirical `observed_safe_ping_age_seconds`, keyed by provider and
+value separate from the typed `context.keepalive.observed` policy's empirical `observed_safe_ping_age_seconds`, keyed by provider and
 `requestedModel`.
 
 **A real assistant record carries no `provider` field**, and that is a measured fact, not a guess: across 65 transcripts

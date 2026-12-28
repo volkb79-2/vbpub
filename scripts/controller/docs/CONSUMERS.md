@@ -68,7 +68,7 @@ uses their newest assistant record to select the route policy:
 setsid nohup scripts/controller/ctl-keepalive.sh >/dev/null 2>&1 &
 ```
 
-The watcher only pings inside the observed safe-age window in `scripts/controller/context-policy.json` and still
+The watcher only pings inside the observed safe-age window in the typed controller configuration (`context.keepalive.observed` in `agctl/src/agctl/controller.defaults.toml`; the JSON file it used to live in is RETIRED, Step 7C C1) and still
 requires the pane to be idle with an empty input box. `promptCacheRequested` is a requested lower bound, not a
 lifetime. A real assistant record carries no `provider` field, so the route is matched by `requestedModel` and arms
 only when exactly one provider claims that model; an explicit provider is looked up exactly, and two claimants are
@@ -351,9 +351,10 @@ is left unchanged, so the next launch resumes the same conversation.
 The prompt of every `deepseek-pi` implementer already carries the voluntary-yield
 rule: `pi-impl.sh` appends the tracked `implementer-yield-block.md` (experiment
 E-021), rendered for that run, and applies the two thresholds `E021_SOFT` and
-`E021_HARD`, whose default is `soft_tokens`/`hard_tokens` in
-`context-policy.json` (an exported variable wins). Nothing needs to be pasted,
-and a launch with a missing block file, an unusable policy file or an unusable
+`E021_HARD`, whose default is the typed `context.worker.soft_tokens`/`context.worker.hard_tokens`
+in `agctl/src/agctl/controller.defaults.toml` (an exported variable wins; the `context-policy.json`
+that used to hold them is RETIRED, Step 7C C1). Nothing needs to be pasted,
+and a launch with a missing block file, an unusable typed configuration or an unusable
 threshold pair is refused
 with exit 2. When a run yields, `.done` reads `OUTCOME=NO-REPORT` or
 `UNCOMMITTED` and the last line of `<run>.last.txt` starts `YIELD run=`: that is
