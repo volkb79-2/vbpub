@@ -3,33 +3,36 @@ import pathModule from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { spawn as spawnProcess, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { controllerConfigProjection, projectionFieldValue } from "../controller-config-projection.mjs";
 
 export const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
-// Thresholds are NOT literals here: context-policy.json's `controller` block is the ONE owner
-// (hooks/ctx-hooks.py and pi-ctx-note-extension.js read the same keys), so a second copy cannot
-// drift from what the agent is told. Resolved once at module load; a missing/invalid value is a
-// refusal, never a silent fallback.
+// Thresholds are NOT literals here: the typed controller snapshot (`controller.defaults.toml` <
+// host `controller.toml` < caller env) is the ONE owner (hooks/ctx-hooks.py,
+// pi-ctx-note-extension.js and the worker extension read the same keys), so a second copy cannot
+// drift from what the agent is told. Read once through the shared Node projection
+// (`controller-config-projection.mjs`: python3 -I + the checkout's agctl/src, or the deployed
+// bin/controller-config.json); a missing/invalid value is a refusal, never a silent fallback.
 function controllerPolicyValue(key) {
-	const path = pathModule.join(pathModule.dirname(new URL(import.meta.url).pathname), "..", "context-policy.json");
-	const value = JSON.parse(fsModule.readFileSync(path, "utf8"))?.controller?.[key];
+	const origin = controllerConfigProjection().origin;
+	const value = projectionFieldValue(controllerConfigProjection().doc, `context.controller.${key}`);
 	if (!Number.isInteger(value) || value <= 0) {
-		throw new Error(`context policy: controller.${key} must be a positive integer (${path})`);
+		throw new Error(`context policy: controller.${key} must be a positive integer (${origin})`);
 	}
 	return value;
 }
 
-// CTL-224: a controller-policy STRING, read from the SAME file as the numeric keys above. The
+// CTL-224: a controller-policy STRING, read from the SAME snapshot as the numeric keys above. The
 // compaction readback requirement is the one thing both harnesses must say IDENTICALLY (goal clause
 // i). It used to be two hand-written sentences, and CTL-214 corrected only this file's copy, leaving
 // claude designating four in-flight categories to pi's seven -- so the fix is not a corrected second
-// copy: the sentence lives in context-policy.json and both harnesses READ it. REFUSES on absence,
+// copy: the sentence lives in the controller snapshot and both harnesses READ it. REFUSES on absence,
 // like `controllerPolicyValue`: a stale literal fallback is exactly the silent drift this prevents.
 function controllerText(key) {
-	const path = pathModule.join(pathModule.dirname(new URL(import.meta.url).pathname), "..", "context-policy.json");
-	const value = JSON.parse(fsModule.readFileSync(path, "utf8"))?.controller?.[key];
+	const origin = controllerConfigProjection().origin;
+	const value = projectionFieldValue(controllerConfigProjection().doc, `context.controller.${key}`);
 	if (typeof value !== "string" || value.trim().length === 0) {
-		throw new Error(`context policy: controller.${key} must be a non-empty string (${path})`);
+		throw new Error(`context policy: controller.${key} must be a non-empty string (${origin})`);
 	}
 	return value;
 }

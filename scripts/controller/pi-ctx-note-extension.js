@@ -20,26 +20,21 @@
 // Loaded from ~/.pi/agent/extensions/ (global, one level deep, discovered at session start).
 // Install: ln -sf <repo>/scripts/controller/pi-ctx-note-extension.js ~/.pi/agent/extensions/
 //
-// The numbers come from context-policy.json's `controller` block (the ONE owner), NOT from literals
-// here: this file is reached through a SYMLINK, so the module's REAL path is resolved first or the
-// sibling JSON is looked for under ~/.pi/agent/extensions/ and found missing.
-import { readFileSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+// The numbers come from the typed controller snapshot (the ONE owner), NOT from literals or text
+// here: this file is reached through a SYMLINK, and the shared projection module resolves the
+// checkout's agctl/src from its own REAL path (or the deployed bin/controller-config.json).
+import { controllerConfigProjection, projectionFieldValue } from "./controller-config-projection.mjs";
 
 function controllerPolicy() {
-  let policyPath;
-  try {
-    policyPath = join(dirname(realpathSync(fileURLToPath(import.meta.url))), "context-policy.json");
-  } catch {
-    policyPath = join(dirname(fileURLToPath(import.meta.url)), "context-policy.json");
-  }
-  const policy = JSON.parse(readFileSync(policyPath, "utf8")).controller;
+  const { doc, origin } = controllerConfigProjection();
+  const policy = {};
   for (const key of ["note_every_calls", "note_step_tokens", "compact_hint_percent",
     "inform_tokens", "urge_tokens", "force_tokens", "force_grace_calls"]) {
-    if (!Number.isInteger(policy[key]) || policy[key] <= 0) {
-      throw new Error(`context policy: controller.${key} must be a positive integer`);
+    const value = projectionFieldValue(doc, `context.controller.${key}`);
+    if (!Number.isInteger(value) || value <= 0) {
+      throw new Error(`context policy: controller.${key} must be a positive integer (${origin})`);
     }
+    policy[key] = value;
   }
   return policy;
 }
