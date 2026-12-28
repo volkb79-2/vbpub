@@ -3023,3 +3023,114 @@ def test_front_matter_R1_R2_block_emitted_seq_matches_max_heading(compact, state
                    "## s\n\nbody\n", encoding="utf-8")
     with pytest.raises(compact.Refusal, match="ascending.*descending"):
         compact.append_state_section(bad, "## n\n\nb\n", state_dir / "STATE-archive.md")
+
+
+# ── Review finding 3 (2026-12-28b): register_session decides UNDER the lock, fails loudly ───────
+def _reg_root(tmp_path: Path) -> Path:
+    root = tmp_path / "state"
+    (root / "sessions").mkdir(parents=True)
+    return root
+
+
+def _seed_row(root: Path, role: str, leaf: str, files: dict[str, str] | None = None) -> Path:
+    directory = root / "sessions" / leaf
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, body in (files or {}).items():
+        (directory / name).write_text(body, encoding="utf-8")
+    with open(root / "sessions" / "index.tsv", "a", encoding="utf-8") as handle:
+        handle.write(f"{role}\t{leaf}\n")
+    return directory
+
+
+def test_register_session_seeds_from_the_prior_base_and_publishes_one_row(compact, tmp_path):
+    root = _reg_root(tmp_path)
+    _seed_row(root, "role", "old", {"STATE.md": "OLD-STATE\n", "HANDOFF.md": "## RESUME HERE #1\nH\n"})
+    new = root / "sessions" / "new"
+    new.mkdir()
+    result = compact.register_session(root, "role", new)
+    assert result["ok"] and result["changed"] and result["replaced"], result
+    assert (new / "STATE.md").read_text(encoding="utf-8") == "OLD-STATE\n"
+    assert (new / "HANDOFF.md").read_text(encoding="utf-8") == "## RESUME HERE #1\nH\n"
+    assert (root / "sessions" / "index.tsv").read_text(encoding="utf-8").splitlines() == ["role\tnew"]
+    again = compact.register_session(root, "role", new)
+    assert again["ok"] and again["changed"] is False, again
+
+
+def test_register_session_resolves_the_prior_base_UNDER_the_lock(compact, tmp_path, monkeypatch):
+    """The barrier is AT the lock: while writer A waits to acquire it, a newer writer B has landed
+    a registration whose STATE.md is the one the reader now serves. A must seed from B's directory
+    (the rows as they stand after acquiring the lock), never from the pre-lock snapshot."""
+    root = _reg_root(tmp_path)
+    _seed_row(root, "role", "older", {"STATE.md": "STALE-STATE\n"})
+    first = root / "sessions" / "first"
+    first.mkdir()
+    newer = root / "sessions" / "newer"
+    newer.mkdir()
+    (newer / "STATE.md").write_text("NEWER-STATE\n", encoding="utf-8")
+    real_flock = compact.fcntl.flock
+    barrier = {"fired": False}
+
+    def flock_with_barrier(fd, operation):
+        if not barrier["fired"]:
+            barrier["fired"] = True
+            # Writer B won the lock first: it registered `newer` as the role's row.
+            index = root / "sessions" / "index.tsv"
+            index.write_text(f"role\tnewer\n", encoding="utf-8")
+        return real_flock(fd, operation)
+
+    monkeypatch.setattr(compact.fcntl, "flock", flock_with_barrier)
+    result = compact.register_session(root, "role", first)
+    assert result["ok"], result
+    assert (first / "STATE.md").read_text(encoding="utf-8") == "NEWER-STATE\n", \
+        "writer A seeded from the stale pre-lock base instead of the row registered under the lock"
+    assert (root / "sessions" / "index.tsv").read_text(encoding="utf-8").splitlines() == ["role\tfirst"]
+
+
+def test_register_session_failed_seed_copy_reports_error_and_leaves_index_unchanged(compact, tmp_path):
+    """An unreadable seed source is an ERROR (absent vs unreadable distinguished), the index is NOT
+    published, and the prior row/state stay valid."""
+    root = _reg_root(tmp_path)
+    old = root / "sessions" / "old"
+    old.mkdir()
+    (old / "STATE.md").mkdir()          # exists, but reading it raises IsADirectoryError
+    index = root / "sessions" / "index.tsv"
+    index.write_text("role\told\n", encoding="utf-8")
+    before = index.read_bytes()
+    new = root / "sessions" / "new"
+    new.mkdir()
+    result = compact.register_session(root, "role", new)
+    assert result["ok"] is False, result
+    assert "cannot read seed source" in result["reason"], result
+    assert index.read_bytes() == before, "the index was published after a failed seed copy"
+    assert not (new / "STATE.md").exists(), "a partial seed landed"
+    assert not list(new.glob(".*.seed")), "a temp seed file was left behind"
+
+
+def test_register_session_unreadable_index_is_an_error_not_an_empty_index(compact, tmp_path):
+    root = _reg_root(tmp_path)
+    (root / "sessions" / "index.tsv").mkdir()   # a directory: exists, unreadable as a file
+    new = root / "sessions" / "new"
+    new.mkdir()
+    result = compact.register_session(root, "role", new)
+    assert result["ok"] is False, result
+    assert "cannot read" in result["reason"], result
+    assert not (new / "STATE.md").exists()
+
+
+def test_register_session_expected_prior_blocks_a_stale_retry_from_displacing_a_newer_row(compact, tmp_path):
+    root = _reg_root(tmp_path)
+    _seed_row(root, "role", "a", {"STATE.md": "A-STATE\n"})
+    b = root / "sessions" / "b"
+    b.mkdir()
+    assert compact.register_session(root, "role", b, expected_prior="a")["ok"]
+    c = root / "sessions" / "c"
+    c.mkdir()
+    # A retry of the old launch receipt still says it expected `a`; the row is now `b`.
+    stale = compact.register_session(root, "role", c, expected_prior="a", operation_id="op-old")
+    assert stale["ok"] is False and "stale registration" in stale["reason"], stale
+    assert (root / "sessions" / "index.tsv").read_text(encoding="utf-8").splitlines() == ["role\tb"]
+    assert not (c / "STATE.md").exists()
+    # The current expectation succeeds and echoes the operation id.
+    fresh = compact.register_session(root, "role", c, expected_prior="b", operation_id="op-new")
+    assert fresh["ok"] and fresh["operation_id"] == "op-new", fresh
+    assert (root / "sessions" / "index.tsv").read_text(encoding="utf-8").splitlines() == ["role\tc"]

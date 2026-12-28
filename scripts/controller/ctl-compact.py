@@ -529,27 +529,84 @@ def _registered_row_dir(root: Path, role: str, directory: Path) -> Path:
 SESSION_FILES = ("STATE.md", "HANDOFF.md", "DECISIONS.md")
 
 
-def register_session(state_dir: Path, role: str, session_dir: Path) -> dict[str, Any]:
+def _index_rows(root: Path) -> tuple[list[str] | None, str | None]:
+    """(lines of `sessions/index.tsv`, error). (None, error) ONLY when the file exists but
+    cannot be read; an ABSENT index is ([], None) -- absence is not unreadability (review finding 3)."""
+    index = root / "sessions" / "index.tsv"
+    try:
+        return index.read_text(encoding="utf-8").splitlines(), None
+    except FileNotFoundError:
+        return [], None
+    except OSError as error:
+        return None, f"cannot read {index}: {error}"
+
+
+def _prior_bases_from_rows(root: Path, role: str, lines: list[str], leaf: str) -> tuple[Path, Path]:
+    """(STATE base, HANDOFF base) computed from `lines` ALONE -- never from a pre-lock read.
+
+    The selection is the reader's own rule (`role_base`: a registered row holding STATE.md, else
+    `<root>/<role>`; `handoff_base`: the FIRST registered row holding HANDOFF.md, else
+    `<root>/<role>`), evaluated while the old rows still stand and under the index lock.
+    """
+    rows: list[Path] = []
+    for line in lines:
+        row_role, sep, directory = line.partition("\t")
+        if sep and row_role.strip() == role and directory.strip():
+            rows.append(_registered_row_dir(root, role, Path(directory.strip())))
+    state_base = root / role
+    # session_dirs: last-row-wins; role_base serves that dir only when it holds STATE.md.
+    for row in reversed(rows):
+        if (row / "STATE.md").exists():
+            state_base = row
+            break
+    handoff_base_dir = root / role
+    for row in rows:
+        if (row / "HANDOFF.md").exists():
+            handoff_base_dir = row
+            break
+    return state_base, handoff_base_dir
+
+
+def _prior_snapshot(lines: list[str], role: str) -> str | None:
+    """The row currently registered for `role` ('' when none), compared against `expected_prior`."""
+    rows = [line.partition("\t")[2].strip() for line in lines
+            if line.partition("\t")[0].strip() == role and line.partition("\t")[1]]
+    return rows[-1] if rows else ""
+
+
+def register_session(state_dir: Path, role: str, session_dir: Path, *,
+                     expected_prior: str | None = None,
+                     operation_id: str | None = None) -> dict[str, Any]:
     """Register a NEW session directory for `role` in `<root>/sessions/index.tsv` (CTL-227).
 
     THE ONE WRITER of the ownership table (readers: session_dirs/role_base/handoff_base/_owns here,
     resume-read.sh, ctx-hooks.py, ctl-session.py, core.mjs). The row is `role<TAB><leaf>` (relative
     under `<root>/sessions/`, the shape every existing row uses).
 
-    THE ORDERING RULE: ONE ROW PER ROLE, NEWEST REGISTRATION WINS. `session_dirs` is last-row-wins
-    while `handoff_base` and resume-read take the FIRST row that holds the gated file -- with two
-    rows for one role those two rules split STATE and HANDOVER across two directories (the CTL-205
-    divergence). So a new registration REPLACES every existing row for the role with its own: all
-    readers then agree on ONE directory. Ownership only bites when the new directory holds the gated
-    file (role_base: STATE.md; handoff_base: HANDOFF.md), so the state the reader served BEFORE the
-    replacement (role_base / handoff_base) is SEEDED into the new directory when it holds nothing
-    yet; a directory that is not seeded stays unowned and falls back exactly as before (CTL-206).
+    THE ORDERING RULE: ONE ROW PER ROLE, NEWEST REGISTRATION WINS. A new registration REPLACES every
+    existing row for the role with its own; the state the reader served BEFORE the replacement
+    (role_base / handoff_base) is SEEDED into the new directory when it holds nothing yet.
+
+    REVIEW FINDING 3 (2026-12-28b) -- ALL OF THE FOLLOWING ARE NOW DECIDED UNDER THE LOCK:
+      1. The prior STATE/HANDOFF bases are computed from the index rows read AFTER `flock`, never
+         from a pre-lock snapshot: a second writer that acquired the lock after a newer registration
+         seeds from the NEWER base, not the stale one it saw before waiting.
+      2. Absence and unreadability are distinct: a missing index is fine; an index or a source file
+         that exists but cannot be read/written is an ERROR (`ok=False`, reason), and NO row is
+         published (the old code swallowed an index-read error as an empty list and continued).
+      3. The index is published (temp + os.replace) only AFTER every required seed has landed. A
+         failed seed copy leaves the index untouched and reports the error; prior state stays valid.
+      4. `expected_prior` / `operation_id`: a retrying caller passes the row it EXPECTED (the leaf
+         string, or '' for "no row") and/or its operation id. If another writer registered a
+         different row in between, the retry REFUSES (`ok=False`, "stale registration ...") rather
+         than displacing the newer row. `operation_id` is stored on the row only as a diagnostic
+         echo in the result; the guard is the row comparison.
 
     Conditions (anything else is a no-op returning ok=False): a plain role name; an absolute
     `session_dir` resolving to a DIRECT child of `<root>/sessions` (not the root, not deeper, not
     through a symlink out). Atomic: temp file in `sessions/` + `os.replace`, serialized by an flock
-    on `sessions/.index.lock`. Idempotent: a second call for the same (role, leaf) rewrites nothing.
-    Never raises: fail-open with the reason on return, caller decides whether to log.
+    on `sessions/.index.lock`. Idempotent: a second call for the same (role, leaf) rewrites nothing
+    and does not re-seed. Never raises: fail-open with the reason on return.
     """
     root = state_root(state_dir)
     sessions = root / "sessions"
@@ -564,19 +621,22 @@ def register_session(state_dir: Path, role: str, session_dir: Path) -> dict[str,
             return {"ok": False, "reason": f"{resolved} is not a direct child directory of {sessions}"}
         leaf = resolved.name
         index = sessions / "index.tsv"
-        # WHAT THE READER SERVES BEFORE THE REPLACEMENT, resolved while the old rows still stand.
-        old_state, _ = role_base(root, role)
-        old_handoff, _ = handoff_base(root, role)
         seeded: list[str] = []
-        with open(sessions / ".index.lock", "a", encoding="utf-8") as lock:
+        lock_path = sessions / ".index.lock"
+        with open(lock_path, "a", encoding="utf-8") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-            except OSError:
-                pass
-            try:
-                lines = index.read_text(encoding="utf-8").splitlines() if index.is_file() else []
-            except OSError:
-                lines = []
+            except OSError as error:
+                return {"ok": False, "reason": f"cannot lock {lock_path}: {error}"}
+            lines, read_error = _index_rows(root)
+            if lines is None:
+                return {"ok": False, "reason": read_error}
+            prior_row = _prior_snapshot(lines, role)
+            if expected_prior is not None and prior_row != expected_prior:
+                return {"ok": False,
+                        "reason": f"stale registration: expected prior row {expected_prior!r} for "
+                                  f"{role!r}, index holds {prior_row!r}; refusing to displace a newer "
+                                  "registration"}
             kept: list[str] = []
             had_row = False
             changed = False
@@ -588,31 +648,60 @@ def register_session(state_dir: Path, role: str, session_dir: Path) -> dict[str,
                         changed = True
                     continue
                 kept.append(line)
+            old_state, old_handoff = _prior_bases_from_rows(root, role, lines, leaf)
             sources = {"STATE.md": old_state, "HANDOFF.md": old_handoff, "DECISIONS.md": old_state}
             for name in SESSION_FILES:
                 target = resolved / name
                 source = sources[name] / name
-                if target.exists() or source.resolve() == target.resolve():
+                if target.exists():
                     continue
                 try:
-                    if source.is_file():
-                        temporary = resolved / f".{name}.{os.getpid()}.seed"
-                        temporary.write_bytes(source.read_bytes())
-                        os.replace(temporary, target)
-                        seeded.append(name)
+                    if source.resolve() == target.resolve():
+                        continue
                 except OSError:
                     pass
+                try:
+                    source_exists = source.exists()
+                except OSError as error:
+                    return {"ok": False, "reason": f"cannot stat seed source {source}: {error}"}
+                if not source_exists:
+                    continue
+                try:
+                    data = source.read_bytes()
+                except OSError as error:
+                    return {"ok": False, "reason": f"cannot read seed source {source}: {error}"}
+                temporary = resolved / f".{name}.{os.getpid()}.seed"
+                try:
+                    temporary.write_bytes(data)
+                    os.replace(temporary, target)
+                except OSError as error:
+                    try:
+                        temporary.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    return {"ok": False, "reason": f"cannot seed {target} from {source}: {error}"}
+                seeded.append(name)
             new_lines = kept + [f"{role}\t{leaf}"]
             if changed and not seeded and new_lines == lines:
-                return {"ok": True, "changed": False, "role": role, "dir": leaf, "seeded": seeded}
-            temporary = sessions / f".index.{os.getpid()}.tmp"
-            temporary.write_text("".join(line + "\n" for line in new_lines), encoding="utf-8")
-            os.replace(temporary, index)
-        return {"ok": True, "changed": True, "role": role, "dir": leaf, "seeded": seeded,
-                "replaced": had_row}
+                return {"ok": True, "changed": False, "role": role, "dir": leaf, "seeded": seeded,
+                        "replaced": had_row}
+            try:
+                temporary = sessions / f".index.{os.getpid()}.tmp"
+                temporary.write_text("".join(line + "\n" for line in new_lines), encoding="utf-8")
+                os.replace(temporary, index)
+            except OSError as error:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return {"ok": False, "reason": f"cannot publish {index}: {error}"}
+        result = {"ok": True, "changed": True, "role": role, "dir": leaf, "seeded": seeded,
+                  "replaced": had_row, "prior_row": prior_row}
+        if operation_id is not None:
+            result["operation_id"] = operation_id
+        return result
     except Exception as error:  # noqa: BLE001 - a registration is fail-open, never a session failure
         return {"ok": False, "reason": f"{type(error).__name__}: {error}"}
-
 
 def _owns(root: Path, directory: Path, role: str) -> bool:
     """TRUE iff `directory` IS one of `role`'s registered `sessions/index.tsv` rows -- OWNERSHIP BY
