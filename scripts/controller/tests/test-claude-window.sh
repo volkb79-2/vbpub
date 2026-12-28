@@ -376,8 +376,8 @@ hook_argv="${opt[*]:$hook_at:7}"
 for want in '-p' '%7' '@vbpub_harness_exited 1' 'remain-on-exit off' 'respawn-pane' 'bash -l'; do
   [[ $hook_argv == *"$want"* ]] || fail "set-hook argv lacks '$want': $hook_argv"
 done
-# The hook is registered AFTER remain-on-exit is set on the pane (both are recorded in order in
-# CW_SETOPT; the option is a window option, so it precedes the pane-scoped hook).
+# The hook is registered AFTER remain-on-exit is set on the pane; both are recorded in order
+# in CW_SETOPT (the window option precedes the pane-scoped hook).
 roe_at=''
 for ((i = 0; i < ${#opt[@]}; i++)); do
   [[ ${opt[i]} == remain-on-exit ]] && { roe_at=$i; break; }
@@ -391,4 +391,4 @@ CW_TOPIC="" CW_DEAD=0 CW_MARKER=1 CW_READY=1 CW_NOT_LOGGED_IN=0 CW_BUSY=0 CW_BOX
 [[ $rc -eq 3 ]] || fail "a pane with @vbpub_harness_exited=1 was not exit 3 (got $rc): $(cat "$ROOT/err21")"
 grep -Fq 'exited before showing its prompt box' "$ROOT/err21" || fail 'a returned shell (marker=1) was not reported as a harness exit'
 
-echo "PASS claude-window: detached window + remain-on-exit, resume vs new, account route, role forwarded, name-derived role, death reported, busy/placeholder/no-box/logged-out timeout reasons, delayed box ready, NBSP and ASCII-space prompt rows; CTL-239 pane-died exit hook registered and marker=1 reported as a death"
+echo "PASS claude-window: detached window + remain-on-exit, resume vs new, account route, role forwarded, name-derived role, death reported, busy/placeholder/no-box/logged-out timeout reasons, delayed box ready, NBSP and ASCII-space prompt rows, CTL-239 pane-died exit hook registered after remain-on-exit and marker=1 reported as a death"
