@@ -98,9 +98,21 @@ out=$(python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" prepare --topic wp
 [[ -d $STATE/sessions/11111111-1111-1111-1111-111111111111 ]] || fail 'prepare did not create session dir'
 [[ ! -e $STATE/sessions/index.tsv ]] || fail 'prepare wrote sessions/index.tsv before the launch was confirmed'
 [[ $(cat "$STATE/sessions/11111111-1111-1111-1111-111111111111/topic") == wp-aio ]] || fail 'prepare did not write topic marker'
+[[ ! -e $STATE/sessions/11111111-1111-1111-1111-111111111111/binding.json ]] || fail 'prepare wrote binding.json before the launch was confirmed'
 if ! grep -qF 'topic_created' <<<"$out" || ! grep -qF 'session_created' <<<"$out"; then fail 'prepare TSV lacks topic_created/session_created fields'; fi
 python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" commit --topic wp-aio --session-id 11111111-1111-1111-1111-111111111111 --state-dir "$STATE" --repo-root "$ROOT/repo" >/dev/null 2>"$ROOT/commit.err" || fail "commit failed: $(cat "$ROOT/commit.err")"
 grep -qxF $'wp-aio\t11111111-1111-1111-1111-111111111111' "$STATE/sessions/index.tsv" || fail 'commit did not register the session row'
+# AGC-84: commit writes the versioned per-session binding (schema agctl-session-binding/1).
+python3 - "$STATE/sessions/11111111-1111-1111-1111-111111111111/binding.json" "$STATE" <<'PYB' || fail 'commit did not write a valid binding.json'
+import json, sys
+record = json.load(open(sys.argv[1], encoding="utf-8"))
+assert record["schema"] == "agctl-session-binding/1", record
+assert record["session_id"] == "11111111-1111-1111-1111-111111111111", record
+assert record["topic"] == "wp-aio", record
+assert record["role"] == "controller", record
+assert record["state_root"] == sys.argv[2], record
+assert "harness" in record and "account" in record and "created" in record, record
+PYB
 # A SECOND commit for the same topic REPLACES the row (ONE row per topic, newest registration wins).
 mkdir -p "$STATE/sessions/44444444-4444-4444-4444-444444444444"
 python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" commit --topic wp-aio --session-id 44444444-4444-4444-4444-444444444444 --state-dir "$STATE" --repo-root "$ROOT/repo" >/dev/null 2>"$ROOT/commit2.err" || fail "second commit failed: $(cat "$ROOT/commit2.err")"
@@ -277,6 +289,11 @@ rc=$(run_cw START_NOT_READY=1 bash "$ROOT/repo/scripts/controller/claude-window.
 [[ $rc -eq 3 ]] || fail "readiness failure rc was $rc (want 3)"
 assert_index_same 'readiness failure'
 grep -q $'^refuse-ready\t' "$STATE/sessions/index.tsv" && fail 'readiness failure registered the topic'
+# AGC-84: a never-ready launch never reaches commit, so no binding.json is written either.
+for ready_dir in "$STATE"/sessions/*; do
+  [[ $(cat "$ready_dir/topic" 2>/dev/null) == refuse-ready ]] || continue
+  [[ ! -e $ready_dir/binding.json ]] || fail 'a never-ready launch wrote binding.json'
+done
 grep -q 'kill-pane' <(tr '\0' '\n' < "$START_TMUX_ARGV") && fail 'readiness failure killed the pane (must stay open and readable)'
 # (g) a SUCCESSFUL start on a NEW topic creates the topic dir + session marker and registers the
 #     row in sessions/index.tsv (after readiness confirmed).

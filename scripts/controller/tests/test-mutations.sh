@@ -874,11 +874,16 @@ for ctl_mutant in review-not-canonical py-backend-via-bash harness-row-codex-res
   expect_killed "topic-ctl-$ctl_mutant" \
     env CTL_SCRIPT="$ROOT/mutants/scripts/controller/topic-ctl-$ctl_mutant/ctl" bash "$SCRIPT_DIR/test-ctl.sh"
 done
-for compact_mutant in register-keeps-old-row seq-restarts rotates-newest rotates-descending; do
+for compact_mutant in seq-restarts rotates-newest rotates-descending; do
   expect_killed "ctl-compact-$compact_mutant" \
     env CTL_COMPACT_SCRIPT="$ROOT/mutants/scripts/controller/ctl-compact-$compact_mutant.py" \
       "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-compact.py"
 done
+# AGC-84: register-keeps-old-row moved with register_session into agctl/controller/persistence.py
+# (staged as mutants-persist-<name>/ with its own mutated agctl/src beside the controller set).
+expect_killed "ctl-compact-register-keeps-old-row" \
+  env CTL_COMPACT_SCRIPT="$ROOT/mutants-persist-ctl-compact-register-keeps-old-row/scripts/controller/ctl-compact.py" \
+    "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-compact.py"
 for persistence_mutant in plan-pointer-dropped state-pointer-dropped release-unprovable state-fm-dropped; do
   expect_killed "ctl-persistence-$persistence_mutant" \
     env CTL_PERSISTENCE_SCRIPT="$ROOT/mutants/scripts/controller/ctl-persistence-$persistence_mutant.py" \
@@ -913,10 +918,23 @@ done
 # Brief I (Step 0/1 follow-ups): register_session guards, prepared publication receipt, pi-ctl
 # validation/confirmation/emergency/derivation, CTL_REGISTER_DEFERRED guard and launcher exports,
 # and the waiter's composer probe / receipt file.
-for compact_mutant in expected-prior-ignored unreadable-index-as-empty prior-bases-pre-lock prepared-receipt-schema prepared-receipt-no-opid; do
+for compact_mutant in prepared-receipt-schema prepared-receipt-no-opid; do
   expect_killed "ctl-compact-$compact_mutant" \
     env CTL_COMPACT_SCRIPT="$ROOT/mutants/scripts/controller/ctl-compact-$compact_mutant.py" \
       "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-compact.py"
+done
+# AGC-84: moved into agctl/controller/persistence.py -> variant tree with mutated agctl/src.
+for compact_mutant in expected-prior-ignored unreadable-index-as-empty prior-bases-pre-lock; do
+  expect_killed "ctl-compact-$compact_mutant" \
+    env CTL_COMPACT_SCRIPT="$ROOT/mutants-persist-ctl-compact-$compact_mutant/scripts/controller/ctl-compact.py" \
+      "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-compact.py"
+done
+# AGC-84: persistence.py's own mutants, judged through the agctl suite (test_persistence.py) with
+# PYTHONPATH pointing the import of `agctl.controller.persistence` at the mutated copied package.
+for persistence_mutant in write-binding-symlink-allowed binding-schema-drift contiguity-duplicates-ignored resolve-conflict-not-reported; do
+  expect_killed "ctl-persistence-$persistence_mutant" \
+    env PYTHONPATH="$ROOT/mutants-persist-ctl-persistence-$persistence_mutant/agctl/src:$REPO_ROOT/libraries/cli-extended/src" \
+      "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$REPO_ROOT/agctl/tests/test_persistence.py"
 done
 for pi_ctl_mutant in no-receipt-compaction-allowed prepared-session-bind-ignored emergency-flag-ignored confirmation-without-threshold force-line-ignores-override; do
   expect_assertion_killed_with_address_space_limit "pi-ctl-$pi_ctl_mutant" 2147483648 \

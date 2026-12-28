@@ -3045,6 +3045,47 @@ def topic_python_mutant(source: str, name: str, before: str, after: str) -> Path
     return target
 
 
+def topic_persistence_mutant(name: str, before: str, after: str) -> Path:
+    """A mutant of a function that MOVED into `agctl/src/agctl/controller/persistence.py`.
+
+    `ctl-compact.py` keeps every moved function as an alias (`register_session = _persist.register_session`),
+    so the witness still drives it through `CTL_COMPACT_SCRIPT`. The staged tree is a variant
+    `<root>/mutants-persist-<slug>/` carrying the controller sibling set AND its own `agctl/src`
+    (the layout `ctl-compact.py` loads persistence from: `SCRIPT_DIR.parents[1] / "agctl/src"`).
+    Each persistence mutant gets its own tree (the `resume_socket_variant` layout): the shared
+    `mutants/agctl/src` copy is one tree for every mutant and cannot carry per-mutant mutations.
+    """
+    source = "agctl/src/agctl/controller/persistence.py"
+    slug = name.removesuffix(".py")
+    tree = root / f"mutants-persist-{slug}"
+    variant = tree / "scripts" / "controller"
+    if not claim_mutant(source, variant, directory=True):
+        return variant / "ctl-compact.py"
+    variant.mkdir(parents=True)
+    for entry in sorted((repo / "scripts/controller").iterdir()):
+        if entry.is_dir():
+            continue
+        if entry.name.endswith((".sh", ".py", ".md", ".json", ".toml")) or entry.name in (
+                "ctl", "dev", "pi-pidns-bash", "pi-review-argv", ".env.controller",
+                "remote-gate-weights.tsv.example"):
+            shutil.copy2(entry, variant / entry.name)
+    copy_config(variant)
+    agctl_tree = tree / "agctl" / "src"
+    shutil.copytree(repo / "agctl/src", agctl_tree)
+    target = agctl_tree / "agctl/controller/persistence.py"
+    original = target.read_text(encoding="utf-8")
+    count = original.count(before)
+    if count != 1:
+        raise SystemExit(f"{source}: expected one mutation target, found {count}: {before!r}")
+    target.write_text(original.replace(before, after, 1), encoding="utf-8")
+    loaded = subprocess.run([sys.executable, str(variant / "ctl-compact.py"), "--help"],
+                            capture_output=True, text=True)
+    if loaded.returncode != 0:
+        raise SystemExit(f"{name}: the staged mutant cannot load: "
+                         f"exit {loaded.returncode}: {loaded.stderr.strip()[:400]}")
+    return variant / "ctl-compact.py"
+
+
 def topic_shell_mutant(source: str, name: str, before: str, after: str) -> Path:
     target = mutant(source, name, before, after)
     if not target.exists():
@@ -3111,11 +3152,8 @@ topic_variant_mutant("scripts/controller/ctl", "ctl-role-vocab-drops-series",
     "    implementer | reviewer | review | series-reviewer) ;;",
     "    implementer | reviewer | review) ;;")
 
-# ctl-compact.py: one row per topic (replaces), seq continues past the existing max, newest never
-# rotates, declared-descending refuses rotation.
-topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-register-keeps-old-row.py",
-    '                if sep and row_role.strip() == role:',
-    '                if sep and row_role.strip() == role and False:')
+# ctl-compact.py: seq continues past the existing max, newest never rotates,
+# declared-descending refuses rotation.
 topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-seq-restarts.py",
     '        next_seq = highest_state_seq(current) + 1',
     '        next_seq = highest_state_seq(current)')
@@ -3218,19 +3256,40 @@ topic_shell_mutant("scripts/controller/pi-ctl-wait.sh", "pi-ctl-wait-commit-skip
 # Brief I (Step 0/1 follow-ups, review #2 findings 3-6): mutants for the register_session guards,
 # the prepared publication receipt, the pi-ctl validation/confirmation/emergency/threshold
 # derivations, the CTL_REGISTER_DEFERRED guard/export and the launcher/waiter receipt surfaces.
-topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-expected-prior-ignored.py",
+# AGC-84: these register_session anchors MOVED into agctl/controller/persistence.py (ctl-compact.py
+# keeps the name as an alias); staged through topic_persistence_mutant so the witness still drives
+# them through `ctl-compact.py` against a mutated persistence.py.
+topic_persistence_mutant("ctl-compact-register-keeps-old-row.py",
+    '                if sep and row_role.strip() == role:',
+    '                if sep and row_role.strip() == role and False:')
+topic_persistence_mutant("ctl-compact-expected-prior-ignored.py",
     '            if expected_prior is not None and prior_row != expected_prior:',
     '            if False:')
-topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-unreadable-index-as-empty.py",
+topic_persistence_mutant("ctl-compact-unreadable-index-as-empty.py",
     '            lines, read_error = _index_rows(root)\n'
     '            if lines is None:\n'
     '                return {"ok": False, "reason": read_error}',
     '            lines, read_error = _index_rows(root)\n'
     '            if lines is None:\n'
     '                lines = []')
-topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-prior-bases-pre-lock.py",
+topic_persistence_mutant("ctl-compact-prior-bases-pre-lock.py",
     '            old_state, old_handoff = _prior_bases_from_rows(root, role, lines, leaf)',
     '            old_state, old_handoff = _prior_bases_from_rows(root, role, [], leaf)')
+# AGC-84 persistence.py own mutants (the module is outside the suite-coverage auto scope, which only
+# inspects scripts/controller/*, so these are staged explicitly): write_binding symlink refusal,
+# write_binding schema, contiguity_gaps duplicates, resolve_session conflict class.
+topic_persistence_mutant("ctl-persistence-write-binding-symlink-allowed.py",
+    '    if directory.is_symlink():\n        raise Refusal(f"session dir is a symlink: {directory}")',
+    '    if False:\n        raise Refusal(f"session dir is a symlink: {directory}")')
+topic_persistence_mutant("ctl-persistence-binding-schema-drift.py",
+    '        "schema": BINDING_SCHEMA,',
+    '        "schema": "agctl-session-binding/0",')
+topic_persistence_mutant("ctl-persistence-contiguity-duplicates-ignored.py",
+    '    duplicates = sorted(n for n, count in seen.items() if count > 1)',
+    '    duplicates = []')
+topic_persistence_mutant("ctl-persistence-resolve-conflict-not-reported.py",
+    '    if len(topics) > 1:\n        result["evidence"] = "conflict"',
+    '    if False:\n        result["evidence"] = "conflict"')
 topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-prepared-receipt-schema.py",
     '                "schema": "agctl-compact-prepared/1",\n'
     '                "operation_id": operation_id or None,',

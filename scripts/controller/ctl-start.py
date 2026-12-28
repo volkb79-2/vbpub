@@ -227,12 +227,46 @@ def ensure_session_dir(root: Path, session_id: str, topic: str | None, *, create
     return session_dir
 
 
+# The operational role a ctl-start launch binds: this verb is the controller launcher (`ctl start`
+# / `ctl resume`); the agctl lifecycle vocabulary calls that role `controller`.
+OPERATIONAL_ROLE = "controller"
+
+
+def write_launch_binding(root: Path, topic: str, session_id: str, session_dir: Path,
+                         module) -> str | None:
+    """Write the versioned per-session `binding.json` at COMMIT (AGC-84).
+
+    Called only after the readiness-confirmed commit and only after `register_session` accepted the
+    row: the record (`agctl-session-binding/1`) names the conversation, topic, operational role
+    (`controller`), harness and account markers, and the state root. A binding already naming
+    THIS topic stands (a resumed conversation keeps its original creation time); one naming
+    another topic is rewritten for the topic just committed. Returns the record written, or None
+    when a binding already stood; a failure is reported as a WARN message (never raised) -- the
+    registration already committed is the durable fact.
+    """
+    persistence = module._persist
+    existing, _error = persistence.read_binding(session_dir)
+    if existing is not None and existing.get("topic") == topic:
+        return None
+    try:
+        return persistence.write_binding(
+            session_dir, session_id=session_id, topic=topic, role=OPERATIONAL_ROLE,
+            harness=session_harness(root, session_id), account=session_account(root, session_dir),
+            state_root_path=root,
+        )
+    except Exception as issue:  # noqa: BLE001 - fail-open: registration already committed
+        print(f"WARN: could not write binding.json for {session_id!r}: {issue}", file=sys.stderr)
+        return None
+
+
 def register_session_for_topic(root: Path, topic: str, session_id: str,
                                *, operation_id: str | None = None) -> dict:
     """Register an existing session directory for `topic` (the COMMIT step).
 
     `operation_id` is passed through to the ONE writer (`ctl-compact.py:register_session`), which
-    echoes it in the result as a diagnostic; the retry guard is the row comparison."""
+    echoes it in the result as a diagnostic; the retry guard is the row comparison. After the
+    index row is accepted, the versioned per-session `binding.json` is ensured (fail-open with a
+    WARN on stderr; a binding failure never turns an accepted registration into a failure)."""
     normalized_operation_id = (operation_id or "").strip() or None
     if not SESSION_ID_RE.fullmatch(session_id) or session_id in {".", ".."}:
         raise Refusal(f"invalid session id {session_id!r}; use a plain directory name")
@@ -252,6 +286,9 @@ def register_session_for_topic(root: Path, topic: str, session_id: str,
         raise Refusal(
             f"could not register session {session_id} for topic {topic}: {result.get('reason')}"
         )
+    binding_record = write_launch_binding(root, topic, session_id, session_dir, module)
+    if binding_record is not None:
+        result = {**result, "binding": str(module._persist.binding_path(session_dir))}
     # The unchanged-row path returns early without echoing the id; the commit still carries the
     # caller's operation id so a retrying launch can confirm which operation it was.
     if normalized_operation_id is not None and result.get("operation_id") is None:
@@ -543,7 +580,8 @@ def run(argv: list[str] | None = None) -> int:
             session_dir = root / "sessions" / args.session_id
             print(f"session registered: {args.topic}\t{session_dir.name}", file=sys.stderr)
             emit(topic=args.topic, session_id=args.session_id, session_dir=session_dir, registered=True,
-                 operation_id=commit_result.get("operation_id"))
+                 operation_id=commit_result.get("operation_id"),
+                 binding=commit_result.get("binding") or "")
             return 0
         if args.command == "prepare":
             if not PROJECT_RE.fullmatch(args.topic or "") or args.topic in {".", ".."}:
