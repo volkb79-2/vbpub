@@ -6,6 +6,14 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: release history -->
 
+## [0.2.6] - 2026-12-28
+<!-- cmru: generated -->
+<!-- cmru: source-end=302bd4afc122fa8770e71f0ac0686c6946ad77f4 -->
+
+### Fixed
+- fix(tls-edge): DEC-033 round-4 CSP scanner parity fixes (849f18400)
+
+
 ## [0.2.5] - 2026-12-27
 <!-- cmru: generated -->
 <!-- cmru: source-end=67870a6e0286cd76da75b3ba1f9aa08def792ef6 -->
