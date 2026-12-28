@@ -39,6 +39,10 @@ default_effort = "xhigh"
 id = "github2"
 auth_home = "{auth_home}"
 
+[[provider.account]]
+id = "volker"
+auth_home = "{auth_home}"
+
 [[provider]]
 id = "opendesign"
 kind = "openai-compatible"

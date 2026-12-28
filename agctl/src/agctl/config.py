@@ -55,6 +55,8 @@ TOML_VAR = "AGCTL_TOML"
 # The gate result directory override of `remote-gate.sh:225` (`${CONTROLLER_REMOTE_OUT:-...}`).
 REMOTE_OUT_VAR = "CONTROLLER_REMOTE_OUT"
 TOML_NAME = "agctl.toml"
+SELECTION_NAME = "selection.toml"
+SELECTION_SCHEMA_VERSION = 1
 REPO_STATE_DIR = ".controller-state"
 # The gate lock directory of `remote-gate.sh:184` (`$CONTROLLER_HOME/remote-gate-locks`).
 GATE_LOCK_DIR = "remote-gate-locks"
@@ -264,6 +266,15 @@ class Config:
     # The layer `toml_path` came from (`config` | `legacy` | `default` | `explicit` | `none`).
     # Reported so a caller can tell a shipped default from an operator's own file.
     toml_layer: str = LAYER_NONE
+    # Where the selection policies in `selection` came from (CTL-238): a `Path` when they were
+    # read from `~/.config/agctl/selection.toml`, the legacy `$CONTROLLER_HOME/selection.toml`
+    # or the shipped `selection.defaults.toml`, or None when `agctl.toml` declared them.
+    selection_path: Path | None = None
+    selection_layer: str = LAYER_NONE
+    # The legacy/shipped-default warning for `selection_path`, EMITTED only when a selector
+    # actually consults the policies (CTL-238): every other verb loads the config and would
+    # otherwise print a WARN about a file it never read. `None` for a live or explicit file.
+    selection_warning: str | None = None
 
 
 def expand(value: str, base: Path) -> Path:
@@ -849,6 +860,56 @@ def _read_toml(
     return legacy, context, profiles, selections, models, used_table_price
 
 
+def _read_selection_file(path: Path) -> tuple[object, ...]:
+    """Read one resolved `selection.toml`: `[[selection]]` policies, strictly.
+
+    The roles must be unique here for the same reason `_read_toml` refuses a duplicate: a
+    role with two policies would force the selector to guess which one the controller meant.
+    """
+
+    try:
+        document = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise ConfigError(f"{path}: cannot be read as TOML ({error})") from None
+    unknown_top = sorted(set(document) - {"schema_version", "selection"})
+    if unknown_top:
+        raise ConfigError(f"{path}: top level names unknown key(s): {', '.join(unknown_top)}")
+    version = document.get("schema_version")
+    if isinstance(version, bool) or not isinstance(version, int) or version != SELECTION_SCHEMA_VERSION:
+        raise ConfigError(
+            f"{path}: schema_version must be {SELECTION_SCHEMA_VERSION}, found {version!r}"
+        )
+    selection_raw = document.get("selection", [])
+    if not isinstance(selection_raw, list):
+        raise ConfigError(f"{path}: [[selection]] must be an array of tables")
+    selections = tuple(
+        _selection_table(item, index, path) for index, item in enumerate(selection_raw, 1)
+    )
+    roles = [getattr(policy, "role") for policy in selections]
+    if len(roles) != len(set(roles)):
+        duplicate_role = next(role for role in roles if roles.count(role) > 1)
+        raise ConfigError(
+            f"{path}: [[selection]].role duplicates the policy role {duplicate_role!r}"
+        )
+    if not selections:
+        raise ConfigError(f"{path}: declares no [[selection]] policy")
+    return selections
+
+
+def selection_policies(config: Config) -> tuple[object, ...]:
+    """The `[[selection]]` policies a selector will rank, WARNing when a default supplied them.
+
+    `load()` RESOLVES the selection file (so a malformed one refuses every verb), but its
+    legacy/shipped-default warning is emitted HERE, when a selector actually consults the
+    policies: every other verb loads the config and would otherwise complain about a file it
+    never read (CTL-238).
+    """
+
+    if config.selection_warning is not None:
+        warn_to_stderr(config.selection_warning)
+    return config.selection
+
+
 def load(env: Mapping[str, str] | None = None, *, cwd: Path | None = None) -> Config:
     """Resolve the read inputs from ``env`` (default ``os.environ``) and the caller's cwd."""
 
@@ -902,6 +963,27 @@ def load(env: Mapping[str, str] | None = None, *, cwd: Path | None = None) -> Co
     legacy, context, profiles, selections, models, used_table_price = _read_toml(
         toml_path, get_models
     )
+    # CTL-238: a fresh install carries no `agctl.toml`, and `agctl select --role <role>` still
+    # must resolve a policy. The policies therefore live in their own resolved defaults file
+    # (`selection.defaults.toml`, read through the ONE resolver: live > legacy > shipped, each
+    # non-live layer WARNed), and ANY `[[selection]]` in `agctl.toml` replaces the file whole.
+    selection_path: Path | None = None
+    selection_layer = LAYER_NONE
+    selection_warning: str | None = None
+    if not selections:
+        selection_warnings: list[str] = []
+        selection_source = resolve(
+            SELECTION_NAME,
+            env=environment,
+            base=base,
+            home=home,
+            live=config_home,
+            warn=selection_warnings.append,
+        )
+        selections = _read_selection_file(selection_source.path)
+        selection_path = selection_source.path
+        selection_layer = selection_source.layer
+        selection_warning = selection_warnings[0] if selection_warnings else None
     if used_table_price:
         for warning in model_warnings:
             warn_to_stderr(warning)
@@ -933,4 +1015,7 @@ def load(env: Mapping[str, str] | None = None, *, cwd: Path | None = None) -> Co
         selection=selections,
         live_config_dir=config_home,
         toml_layer=toml_source.layer,
+        selection_path=selection_path,
+        selection_layer=selection_layer,
+        selection_warning=selection_warning,
     )

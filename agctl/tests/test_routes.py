@@ -409,7 +409,10 @@ DEFAULTS_ROUTES = pathlib.Path(ag_routes.__file__).parent / "routes.defaults.tom
 def test_the_committed_route_defaults_load_against_the_committed_provider_defaults():
     registry = ag_routes.load(DEFAULTS_ROUTES, ag_providers.load(DEFAULTS_PROVIDERS))
 
-    assert sorted(registry.routes) == ["impl-github2-luna", "od-eco", "review-sol"]
+    # CTL-238 added the second-account routes the default selection policies rank.
+    assert sorted(registry.routes) == [
+        "impl-github2-luna", "impl-volker-luna", "od-eco", "od-eco-github2", "review-sol",
+    ]
     # §5.4: each route's resolved effort is its own stated value, never the provider's
     # documented default (`xhigh` here, which the OD route deliberately does not use).
     assert registry.routes["impl-github2-luna"].effort == "xhigh"

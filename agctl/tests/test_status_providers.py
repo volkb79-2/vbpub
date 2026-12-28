@@ -199,7 +199,7 @@ def test_no_live_file_anywhere_reads_the_shipped_default_and_WARNS_naming_it(
     assert status == 0
     document = json.loads(text.strip().splitlines()[0])
     assert [row["route"] for row in document["routes"]] == [
-        "impl-github2-luna", "review-sol", "od-eco",
+        "impl-github2-luna", "review-sol", "od-eco", "od-eco-github2", "impl-volker-luna",
     ]
     err = capsys.readouterr().err
     shipped_routes = pathlib.Path(ag_cli.__file__).parent / "routes.defaults.toml"
@@ -223,5 +223,5 @@ def test_the_shipped_defaults_load_as_live_files_when_copied(tmp_path, monkeypat
         tmp_path / "routes.toml", tmp_path / "providers.toml", {}
     )
     assert [row["route"] for row in payload["routes"]] == [
-        "impl-github2-luna", "review-sol", "od-eco",
+        "impl-github2-luna", "review-sol", "od-eco", "od-eco-github2", "impl-volker-luna",
     ]

@@ -166,7 +166,9 @@ def _validate(request: LaunchRequest) -> None:
 
 
 def _policy(inputs: Inputs, request: LaunchRequest) -> selection.Policy:
-    policies = {policy.role: policy for policy in inputs.config.selection}
+    from .. import config as ag_config
+
+    policies = {policy.role: policy for policy in ag_config.selection_policies(inputs.config)}
     role = request.policy_role or request.role
     policy = policies.get(role)
     if policy is None:
