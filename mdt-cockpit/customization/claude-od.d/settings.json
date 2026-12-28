@@ -4,5 +4,18 @@
     "ANTHROPIC_SMALL_FAST_MODEL": "deepseek-v4-flash",
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
   },
-  "autoCompactEnabled": false
+  "autoCompactEnabled": false,
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /workspaces/vbpub/scripts/controller/hooks/ctx-hooks.py session-start"
+          }
+        ]
+      }
+    ]
+  }
 }
