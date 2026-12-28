@@ -44,10 +44,10 @@ from pathlib import Path
 
 ROLE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 STATE_ROOT_NAME = ".controller-state"
-# `ctx-hooks.py:PLAN_MAIN_NAMES` -- the spellings that mean the main role. `vbpub-main` is NOT one
-# of them (it is an ordinary role name there), so it is not one here either: two tools must not
-# disagree about which directory a role's files are in.
-MAIN_NAMES = ("main", os.environ.get("CTX_MAIN_CONTROLLER") or "vbpub-main-controller")
+# The spellings that mean the main role are the shared `persistence.PLAN_MAIN_NAMES` ("main",
+# "vbpub-main-controller"), NOT an env-invented default here: `ctx-hooks.py` resolves the same
+# fixed pair, so an ambient `CTX_MAIN_CONTROLLER` must not make this report disagree with the
+# reader about which directory a role's files are in. `vbpub-main` is not a main spelling.
 MAIN_PRIME = "PRIME-main-controller.md"
 # Directories under the state root that are the ESTATE's, not a role's. `project_roles` skips them
 # when listing candidates, so `--apply` must refuse them: writing a role into `sessions/` would
@@ -162,12 +162,11 @@ def project_roles(root: Path) -> list[str]:
 
 def normalise(name: str, source: str) -> str:
     """The role a carrier NAMES, or "" -- the same mapping `ctx-hooks.resolve_plan_role` applies.
-    Main-name mapping and the `vbpub-` PI alias are the shared persistence implementation."""
+    Main-name mapping (`persistence.PLAN_MAIN_NAMES`) and the `vbpub-` PI alias are the shared
+    persistence implementation."""
     name = (name or "").strip()
     if not name:
         return ""
-    if name in MAIN_NAMES:
-        return "main"
     persistence = persistence_module()
     if persistence.main_name(name) != name:
         return "main"
