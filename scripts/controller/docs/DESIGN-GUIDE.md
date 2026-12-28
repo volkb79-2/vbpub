@@ -106,11 +106,10 @@ Alternatives rejected:
 - **One shared plan file for every controller**: it is the file that collides — two
   controllers writing one YAML struct is the incident, not an alternative to it.
 
-The topic/role itself comes from `CTX_TOPIC`, legacy `CTX_ROLE`, or a managed pane's
-`PI_CTL_NAME` (`vbpub-<role>` alias), else the recorded `<session>/topic` (legacy `role`)
-marker: the hook input carries no role (the session name a model reads is not in the hook
+The topic itself comes from `CTX_TOPIC` or a managed pane's `PI_CTL_NAME` (`vbpub-<topic>`
+alias), else the recorded `<session>/topic` marker: the hook input carries no role (the session name a model reads is not in the hook
 JSON), so a carrier is the only signal. `ctl start --topic` auto-creates the topic and
-`claude-window.sh` forwards `CTX_TOPIC` (and the legacy `CTX_ROLE` alias) beside the two
+`claude-window.sh` forwards `CTX_TOPIC` beside the two
 state values (CTL-127): the topic is decided by the verb that launches the pane, never
 inferred from a window name.
 

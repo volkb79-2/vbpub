@@ -147,7 +147,7 @@ naming them: the real state lives in the main checkout. What is state and what i
 
 ## Restart read (`resume-read.sh`)
 
-`resume-read.sh [<topic>]`: ONE read-only call that prints exactly the state-file slices a restarted session needs (each under `== <path> [<slice>] (<bytes> B, cap <cap> B) ==`, cut at its cap with a visible marker, `MISSING` for an absent file, exit 2 for an unknown role). With NO argument the topic is derived, first match: env carriers `CTX_TOPIC` → legacy `CTX_ROLE` → `PI_CTL_NAME`, then the session's recorded `<state-root>/sessions/<session-id>/topic` (legacy `role`) keyed by `CTL_SESSION_ID`/`CLAUDE_CODE_SESSION_ID`, then a working directory inside `<state-root>/<topic>`. An explicit argument always wins and never falls back (`main` selects the distinguished coordinator slices; a project role is derived from a readable regular `<state-root>/<role>/STATE.md`, symlinks refused). The output has a budget (`RESUME_READ_TOTAL`, default 28000 B) that the per-slice caps (`RESUME_READ_CAP_<SLICE>`) are scaled to fit, because the Bash tool turns anything above about 30,000 characters into a persisted file; a STATE.md over its share prints one `WARN STATE.md is N B, cap C: shorten it` line. The SessionStart hook names it as the first command; slices and settings: the script header and AGENTS.md "Long-running controllers"; test: `tests/test-resume-read.sh`.
+`resume-read.sh [<topic>]`: ONE read-only call that prints exactly the state-file slices a restarted session needs (each under `== <path> [<slice>] (<bytes> B, cap <cap> B) ==`, cut at its cap with a visible marker, `MISSING` for an absent file, exit 2 for an unknown role). With NO argument the topic is derived, first match: env carriers `CTX_TOPIC` → `PI_CTL_NAME`, then the session's recorded `<state-root>/sessions/<session-id>/topic` keyed by `CTL_SESSION_ID`/`CLAUDE_CODE_SESSION_ID`, then a working directory inside `<state-root>/<topic>`. An explicit argument always wins and never falls back (`main` selects the distinguished coordinator slices; a project role is derived from a readable regular `<state-root>/<role>/STATE.md`, symlinks refused). The output has a budget (`RESUME_READ_TOTAL`, default 28000 B) that the per-slice caps (`RESUME_READ_CAP_<SLICE>`) are scaled to fit, because the Bash tool turns anything above about 30,000 characters into a persisted file; a STATE.md over its share prints one `WARN STATE.md is N B, cap C: shorten it` line. The SessionStart hook names it as the first command; slices and settings: the script header and AGENTS.md "Long-running controllers"; test: `tests/test-resume-read.sh`.
 
 ## Prune selected STATE sections
 
@@ -180,7 +180,7 @@ project role.
 conversation bound to a controller topic: it auto-creates the topic persistence
 (STATE from the packaged skeleton, PRIME from the generic template when absent),
 registers a new session id and launches `claude --session-id <uuid>`. The pane
-carries `CTX_TOPIC=<topic>` (and the legacy `CTX_ROLE` alias), its state root and
+carries `CTX_TOPIC=<topic>`, its state root and
 session id, so the SessionStart/forced-yield hook permits that topic's own
 `<state>/<topic>/plan.yaml` rather than main's. `--prose-from <old-session-id>`
 renders bounded prose with `ctl resume-prose`'s extractor, saves it as

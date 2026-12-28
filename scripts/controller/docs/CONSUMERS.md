@@ -50,7 +50,7 @@ refused. Open Design gateway labels show `login: unknown` and are refused: the
 local account/key readers do not prove the gateway accepts a session now. Use
 an Anthropic label only when the status output says `login: logged in`. Copy the
 final launch line to start the Claude pane. It carries the state root into both
-the reader and SessionStart hook, and the role (`CTX_ROLE=<project>`) into the
+the reader and SessionStart hook, and the topic (`CTX_TOPIC=<project>`) into the
 pane, so the hook permits this role's own `<state>/<project>/plan.yaml` instead
 of main's. If you pass `--state-dir`, use the printed launch environment when
 reading from another working directory.

@@ -6,6 +6,22 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Topic-only controller namespace: legacy `role` compatibility removed (2026-12-28)
+- The 2026-12-27 `role` -> `topic` rename shipped with temporary compatibility; it is now removed
+  at the operator's direction ("remove legacy compat `role` things, only `topic` now, also in
+  tests, parameters, docs"). Only `topic` exists for the controller namespace:
+  - CLI: `ctl-start.py`, `ctl-session.py`, `ctl-compact.py`, `ctl-persistence.py`,
+    `ctl-state-edit.py`, `ctl-state-rotate.py`, `claude-window.sh`, `pi-ctl-launch.sh` accept
+    `--topic` only; the former controller-namespace `--role` flags are REFUSED (argparse exit 2).
+    `-r|--role implementer|reviewer|series-reviewer` (`AGENT_ROLE`) is untouched.
+  - Carriers: `CTX_TOPIC` and `PI_CTL_NAME` only; `CTX_ROLE` is exported by nothing and read by
+    nothing. Session record: `<state>/sessions/<id>/topic` only (writers write `topic` only;
+    readers ignore a legacy `role` marker). `sessions/index.tsv` format unchanged.
+  - `resume-read.sh`, `ctl-session-dir.sh`, `hooks/ctx-hooks.py`, `pi-ctl/core.mjs` (pi
+    deriveRole/recordRoleForSession) follow the same rule.
+  - Tests updated with witnesses proving the removed compat (legacy `role` marker ignored,
+    `CTX_ROLE` ignored, controller-namespace `--role` refused); docs and skills updated.
+
 ### `ctl start` / `ctl resume` semantics, `--topic`, pane targeting, prose seeding; `ctl new` removed (2026-12-27)
 - `ctl start` is a FRESH conversation bound to a controller topic; with `--topic` it auto-creates
   STATE.md/PRIME.md and registers a fresh session id (`claude --session-id`), using `ctl-start.py`

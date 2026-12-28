@@ -122,8 +122,9 @@ Operator, verbatim:
 - **A topic** is the controller persistence namespace: `.controller-state/<topic>/` (STATE/plan/
   HANDOFF/DECISIONS/PRIME) plus the session registry; several controllers may work on parts of one
   project, each with its own topic directory.
-- `ctl start`/`ctl resume` take `--topic NAME`; the former controller-namespace `--role` is a legacy
-  CLI alias only.
+- `ctl start`/`ctl resume` take `--topic NAME`; the former controller-namespace `--role` was a
+  temporary CLI alias, REMOVED 2026-12-28 (topic-only: `--role` for the controller namespace is
+  now refused; `-r|--role implementer|reviewer|series-reviewer` at the ctl level stays).
 
 ## 6. Unknown topic auto-creates; `ctl new` is removed (operator answer 8, round 2)
 
@@ -152,10 +153,15 @@ Operator, verbatim:
 > we also have older migration pending for state file syntax change (introducing frontmatter i
 > think), lets migrate everything later together.
 
-- **Env:** launchers export `CTX_TOPIC` (new preferred; `CTX_ROLE` stays a legacy carrier for
-  transitional readers — readers try `CTX_TOPIC` first).
-- **Session marker:** writers write `<state>/sessions/<id>/topic`; readers read `topic` first, then
-  the legacy `role` marker (live dirs still carry `role`). Ownership remains by `sessions/index.tsv`
+> UPDATE 2026-12-28 (topic-only): the transitional compatibility described in this section is
+> REMOVED at the operator's direction ("remove legacy compat `role` things, only `topic` now, also
+> in tests, parameters, docs"). Launchers export `CTX_TOPIC` only; readers read `CTX_TOPIC`,
+> `PI_CTL_NAME` and the recorded `<state>/sessions/<id>/topic` only. The legacy `CTX_ROLE` env
+> carrier and `<session>/role` marker are ignored (witnessed by tests), and the controller-namespace
+> `--role` flags are refused. The recorded decision above is unchanged history.
+- **Env:** launchers export `CTX_TOPIC` only (`CTX_ROLE` removed 2026-12-28).
+- **Session marker:** writers write `<state>/sessions/<id>/topic`; readers read `topic` only (the
+  legacy `role` marker is ignored, removed 2026-12-28). Ownership remains by `sessions/index.tsv`
   REGISTRATION, never by the marker (CTL-206).
 - **`sessions/index.tsv` format is unchanged** (`topic<TAB>dir`), one row per topic newest wins.
 - **`PI_CTL_NAME`** stays the managed-pane alias.
@@ -185,7 +191,8 @@ Operator, verbatim:
   aligned fresh/resume, pane contract, `--prose-from`, `CTX_TOPIC`/`topic` marker.
 - `scripts/controller/ctl-resume-prose.py` — `--session-id` explicit-id mode, codex store lookup,
   reusable bounded render.
-- `scripts/controller/hooks/ctx-hooks.py` — `CTX_TOPIC` then `CTX_ROLE`; marker `topic` then `role`.
+- `scripts/controller/hooks/ctx-hooks.py` — `CTX_TOPIC` then `PI_CTL_NAME`; marker `topic` only
+  (topic-only, 2026-12-28: `CTX_ROLE` and the `role` marker removed).
 - `scripts/controller/.env.controller` — `CTL_PANE_SHELL_COMMANDS` (no inline defaults in scripts).
 - `ctl-session.py`, `ctl-session-dir.sh`, `ctl-compact.py`, `ctl-persistence.py`, `ctl-state-*.py`,
   `resume-read.sh`, `pi-ctl/core.mjs`, README/docs/skills/tests updated in the same change.
