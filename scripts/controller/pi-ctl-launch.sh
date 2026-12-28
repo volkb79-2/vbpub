@@ -635,9 +635,64 @@ commit_registration() { # $1 pane description for errors
 }
 
 if (( ignore_tmux )); then
-  if (( need_commit )); then commit_registration ignore-tmux || exit 2; fi
-  for assignment in "${controller_env[@]}"; do export "${assignment?}"; done
-  exec "$pi_bin" "${pi_args[@]}"
+  # DIRECT LAUNCH (review #2 BLOCKING 1). The harness used to be `exec`ed after the registration
+  # had ALREADY been committed and WITHOUT the pane script's lifetime flock / credential
+  # projection. Now the SAME tmux-independent process setup runs as a CHILD (pi-ctl-pane.sh holds
+  # the role flock and projects the credentials), the launcher waits for the extension's
+  # session_start readiness token, and ONLY THEN commits the registration, updates the pointer and
+  # waits for the harness to exit (propagating its status). A child that fails before readiness
+  # leaves sessions/index.tsv and the session pointer byte-for-byte unchanged.
+  rm -f -- "$ready_file"
+  env "${controller_env[@]}" "PI_CTL_READY_FILE=$ready_file" "PI_CTL_READY_TOKEN=$ready_token" \
+    "$pane_script" "$role" "$provider" "$model" "$thinking" \
+    "$session_id" "$root" "$prime" "$pi_bin" "$session_dir" "$pidns_extension" \
+    "$controller_extension" "$pidns_wrapper" "$session_name" &
+  child_pid=$!
+  ready=0
+  for ((tick = 0; tick < ready_timeout * 10; tick++)); do
+    if [[ -f $ready_file && ! -L $ready_file ]]; then
+      IFS= read -r observed_token < "$ready_file" || :
+      if [[ $observed_token == "$ready_token" ]]; then ready=1; break; fi
+    fi
+    kill -0 "$child_pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if (( ! ready )); then
+    if kill -0 "$child_pid" 2>/dev/null; then
+      kill "$child_pid" 2>/dev/null || true
+      wait "$child_pid" 2>/dev/null || true
+      printf 'ERROR: direct pi launch for role %s did not signal extension session_start within %s seconds; registration not committed and saved session id was not changed\n' \
+        "$role" "$ready_timeout" >&2
+    else
+      wait "$child_pid" 2>/dev/null || true
+      printf 'ERROR: direct pi launch for role %s exited before signalling extension session_start; registration not committed and saved session id was not changed\n' \
+        "$role" >&2
+    fi
+    rm -f -- "$ready_file"
+    exit 2
+  fi
+  if ! kill -0 "$child_pid" 2>/dev/null; then
+    wait "$child_pid" 2>/dev/null || true
+    rm -f -- "$ready_file"
+    printf 'ERROR: direct pi launch for role %s signalled extension session_start but the harness is no longer running; registration not committed and saved session id was not changed\n' \
+      "$role" >&2
+    exit 2
+  fi
+  rm -f -- "$ready_file"
+  if (( need_commit )); then
+    if ! commit_registration direct; then
+      kill "$child_pid" 2>/dev/null || true
+      wait "$child_pid" 2>/dev/null || true
+      exit 2
+    fi
+  fi
+  session_tmp=$session_file.tmp.$BASHPID
+  printf '%s\n' "$session_id" > "$session_tmp"
+  chmod 0600 -- "$session_tmp"
+  mv -f -- "$session_tmp" "$session_file"
+  child_status=0
+  wait "$child_pid" || child_status=$?
+  exit "$child_status"
 fi
 
 # --- 5. Launch -----------------------------------------------------------------------------
