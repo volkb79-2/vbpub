@@ -231,7 +231,7 @@ def test_update_preamble_repoints_the_role_line_and_archives_it(tmp_path):
 def test_role_resolves_the_base_the_READER_serves(tmp_path):
     """THE OPERATOR'S EXCLUSIVITY RULE made mechanical: a role applies its own edit from its own
     seat, without knowing whether its STATE lives in its role directory or a registered session
-    directory. `--role` asks `ctl-compact.compact_write_base`, THE authority -- it does not restate
+    directory. `--topic` asks `ctl-compact.compact_write_base`, THE authority -- it does not restate
     the rule (CTL-170's lesson), so it cannot drift from the reader."""
     module = load_module("t10")
     root = tmp_path / "state"
@@ -257,7 +257,7 @@ def test_role_resolves_the_base_the_READER_serves(tmp_path):
     import io
     buffer = io.StringIO()
     with contextlib.redirect_stdout(buffer):
-        code = module.main(["--state-dir", str(root), "--role", "hostobs", "--plan",
+        code = module.main(["--state-dir", str(root), "--topic", "hostobs", "--plan",
                             "--update", "heading-ts:2026-12-16T04:20Z", "main is dead", str(new)])
     out = buffer.getvalue()
     assert code == 0, out

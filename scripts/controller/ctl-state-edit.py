@@ -507,13 +507,13 @@ def build_parser() -> argparse.ArgumentParser:
                      "chooses an edit, never invents content and never runs a mechanical pass."),
     )
     parser.add_argument("--state-dir", metavar="DIR",
-                        help="controller state directory containing STATE.md (the ROLE directory)")
-    # A ROLE APPLIES ITS OWN EDIT FROM ITS OWN SEAT (the operator's exclusivity rule). `--role` asks
-    # the reader's own authority (`ctl-compact.role_base`) for the base it SERVES, so a controller
-    # never has to know, or guess, whether its STATE lives in its role directory or a session
-    # directory -- and a peer editing another role's STATE has to say so explicitly instead of
-    # defaulting into it.
-    parser.add_argument("--topic", "--role", dest="role", metavar="TOPIC",
+                        help="controller state directory containing STATE.md (the topic directory)")
+    # A TOPIC APPLIES ITS OWN EDIT FROM ITS OWN SEAT (the operator's exclusivity rule). `--topic`
+    # asks the reader's own authority (`ctl-compact.role_base`) for the base it SERVES, so a
+    # controller never has to know, or guess, whether its STATE lives in its topic directory or a
+    # session directory -- and a peer editing another topic's STATE has to say so explicitly
+    # instead of defaulting into it.
+    parser.add_argument("--topic", dest="role", metavar="TOPIC",
                         help=("resolve the state directory from the reader's rule for this topic "
                               "(session dir when registered, else the topic directory); preferred "
                               "over --state-dir when the topic is running its own edit"))
@@ -577,7 +577,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if not args.state_dir and not args.role:
-        print("ctl state edit: one of --state-dir (a role directory) or --role is required",
+        print("ctl state edit: one of --state-dir (a topic directory) or --topic is required",
               file=sys.stderr)
         return 2
     if args.role:

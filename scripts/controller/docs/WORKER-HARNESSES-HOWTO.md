@@ -86,8 +86,8 @@ them for a finished task, a pane when you want to steer.
 - Controller: `opendesign:github2`. Children: `opendesign:volker` (DEC-021).
 - `claude-window.sh --account <label>` / `pi-ctl-launch.sh --agent-dir <path>` pick the account;
   the harness HOME encodes the (provider, account) pair (memory `harness-home-encodes-provider-account`).
-- A worker launched from a controller pane inherits that pane's exported `CTX_TOPIC` / legacy
-  `CTX_ROLE` (an explicit carrier always wins over a `--name vbpub-<topic>` derived name). Put
+- A worker launched from a controller pane inherits that pane's exported `CTX_TOPIC` (an explicit
+  carrier always wins over a `--name vbpub-<topic>` derived name). Put
   the child in its own `--name`
   (`agent-<label>`) so its window is recognisable, and note that its hook notes/state paths will
-  follow the inherited `CTX_ROLE` unless the launch env unsets or overrides it.
+  follow the inherited `CTX_TOPIC` unless the launch env unsets or overrides it.

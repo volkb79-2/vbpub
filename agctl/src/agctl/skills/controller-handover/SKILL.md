@@ -99,7 +99,7 @@ Every number, hash and status in the block comes from this pass; a fact from a p
 After the block is drafted and the reality pass is done: choose a clean boundary, then hand every element to the tool in **ONE call** — a single `--spec` payload on STDIN carrying all four sections. This is the ONLY form to use, and the reason is atomicity, not convenience: the four-file form below cannot be interrupted-proof, because auto-compaction can fire between two tool calls and then the session compacts having written NO handover, NO guidance and NO resume prompt (AGC-37, measured twice by the operator). One call has no window to be interrupted in. It is also the ONE call the forced-yield hook lets through at 300k+.
 
 ```
-scripts/controller/ctl compact --self --pane %N --state-dir <dir> --topic <role> \
+scripts/controller/ctl compact --self --pane %N --state-dir <dir> --topic <topic> \
   --keep 'marker-prefix:## <heading>' \
   --guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC'
 === HANDOVER ===

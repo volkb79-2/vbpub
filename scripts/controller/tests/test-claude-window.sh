@@ -102,10 +102,10 @@ export CW_ARGV=$ROOT/argv CW_SETOPT=$ROOT/setopt
 export CW_CLAUDE_ARGV=$ROOT/claude.argv CW_CLAUDOD_ARGV=$ROOT/claudod.argv CW_CLAUDOD_ACCOUNT=$ROOT/claudod.account
 
 run() { # rest = verb argv; CW_ACCOUNT overrides the default label for one call
-  # CTL-127: the ROLE the caller was given must reach the pane beside the state values. An
-  # UNSET role passes NOTHING (never `CTX_ROLE=`, which the hook would read as no role at all).
+  # CTL-127: the TOPIC the caller was given must reach the pane beside the state values. An
+  # UNSET topic passes NOTHING (never `CTX_TOPIC=`, which the hook would read as no topic at all).
   local -a role_env=()
-  [[ -n ${CW_ROLE-} ]] && role_env=("CTX_ROLE=$CW_ROLE")
+  [[ -n ${CW_TOPIC-} ]] && role_env=("CTX_TOPIC=$CW_TOPIC")
   : > "$CW_ARGV"; : > "$CW_SETOPT"; rm -f "$ROOT"/claude*.argv "$ROOT"/claudod.account "$ROOT"/captures
   env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" \
     CTL_ACCOUNT_WINDOW_CLAUDE="${CW_ACCOUNT:-anthropic:subscription}" CTL_CLAUDE_WINDOW_READY_SECONDS="${CW_TIMEOUT:-5}" \
@@ -154,7 +154,7 @@ cmd=$(pane_command)
 [[ $cmd != *"'--new'"* ]] || fail "claude was started with a flag it does not have: $cmd"
 [[ $cmd != *claude-od* ]] || fail 'claude-od ran for the subscription account'
 [[ $cmd == *'-u CLAUDE_CODE_SESSION_ID'* ]] || fail 'the caller session id was not stripped from the new window'
-[[ $cmd != *CTX_ROLE=* ]] || fail 'a pane launched with no role was still handed CTX_ROLE'
+[[ $cmd != *CTX_TOPIC=* ]] || fail 'a pane launched with no topic was still handed CTX_TOPIC'
 
 # 2. Resume an id: claude --resume <id>, and no --new either.
 out=$(run --resume 1b51f133-6891-457d-a531-323b611404ef 2>"$ROOT/err2"); rc=$?
@@ -191,40 +191,40 @@ if env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" \
 fi
 has new-window "$(tr '\0' '\n' < "$CW_ARGV")" && fail 'a window was created although not inside tmux'
 
-# 6. CTL-127: `ctl new` prints CTX_ROLE=<project>; this launcher must FORWARD it into the pane
+# 6. CTL-127: the caller's CTX_TOPIC=<topic> carrier must be FORWARDED into the pane
 #    env, so the SessionStart/forced-yield hook derives the role's OWN plan path (AGC-43).
 # (CW_DEAD=0: a prefix assignment on a FUNCTION call persists in this shell, so case 4's
 # CW_DEAD=1 would otherwise leak into this case and read a healthy pane as a death.)
-CW_ROLE=agctl CW_DEAD=0 out=$(run --name agctl 2>"$ROOT/err6"); rc=$?
+CW_TOPIC=agctl CW_DEAD=0 out=$(run --name agctl 2>"$ROOT/err6"); rc=$?
 [[ $rc -eq 0 ]] || fail "role launch exited $rc: $(cat "$ROOT/err6")"
 cmd=$(pane_command)
-[[ $cmd == *"CTX_ROLE=agctl"* ]] || fail "the role did not reach the pane env: $cmd"
+[[ $cmd == *"CTX_TOPIC=agctl"* ]] || fail "the topic did not reach the pane env: $cmd"
 
-# 7. AGC-36 item 1: `--name vbpub-<role>` IS the operator stating a role by hand. Case 6 shows an
-#    UNSET role passing nothing; the gap was that a name with the role's own documented shape still
-#    carried no role, so a Claude pane could not derive it (measured: that pane refused, while the
-#    pi path resolved). `vbpub-` is exactly the spelling `ctl new` pairs with CTX_ROLE.
-CW_ROLE="" CW_DEAD=0 out=$(run --name vbpub-wp-aio 2>"$ROOT/err7"); rc=$?
+# 7. AGC-36 item 1: `--name vbpub-<topic>` IS the operator stating a topic by hand. Case 6 shows an
+#    UNSET topic passing nothing; the gap was that a name with the topic's own documented shape still
+#    carried no topic, so a Claude pane could not derive it (measured: that pane refused, while the
+#    pi path resolved). `vbpub-` is exactly the spelling `ctl start` pairs with CTX_TOPIC.
+CW_TOPIC="" CW_DEAD=0 out=$(run --name vbpub-wp-aio 2>"$ROOT/err7"); rc=$?
 [[ $rc -eq 0 ]] || fail "vbpub-name launch exited $rc: $(cat "$ROOT/err7")"
 cmd=$(pane_command)
-[[ $cmd == *"CTX_ROLE=wp-aio"* ]] || fail "a --name vbpub-<role> carried no role into the pane: $cmd"
+[[ $cmd == *"CTX_TOPIC=wp-aio"* ]] || fail "a --name vbpub-<topic> carried no topic into the pane: $cmd"
 # NEGATIVE half, and the one that keeps this narrow: a name WITHOUT the documented prefix must
 # still carry NO role. Otherwise every pane ever named would silently claim to be a project
 # controller -- which is the misdirection AGC-41 layer 2 removed, arriving by another door.
-CW_ROLE="" CW_DEAD=0 out=$(run --name plain-window 2>"$ROOT/err8"); rc=$?
+CW_TOPIC="" CW_DEAD=0 out=$(run --name plain-window 2>"$ROOT/err8"); rc=$?
 [[ $rc -eq 0 ]] || fail "plain-name launch exited $rc: $(cat "$ROOT/err8")"
 cmd=$(pane_command)
-[[ $cmd != *"CTX_ROLE="* ]] || fail "a plain window name invented a role: $cmd"
-# And the PRECEDENCE half: an explicit CTX_ROLE always WINS over the name, so a launcher that
+[[ $cmd != *"CTX_TOPIC="* ]] || fail "a plain window name invented a topic: $cmd"
+# And the PRECEDENCE half: an explicit CTX_TOPIC always WINS over the name, so a launcher that
 # already decided is never overridden by a --name someone happened to pass.
-CW_ROLE=agctl CW_DEAD=0 out=$(run --name vbpub-something-else 2>"$ROOT/err9"); rc=$?
+CW_TOPIC=agctl CW_DEAD=0 out=$(run --name vbpub-something-else 2>"$ROOT/err9"); rc=$?
 [[ $rc -eq 0 ]] || fail "precedence launch exited $rc: $(cat "$ROOT/err9")"
 cmd=$(pane_command)
-[[ $cmd == *"CTX_ROLE=agctl"* ]] || fail "the --name overrode an explicit CTX_ROLE: $cmd"
+[[ $cmd == *"CTX_TOPIC=agctl"* ]] || fail "the --name overrode an explicit CTX_TOPIC: $cmd"
 
 # 8. CTL-232: timeout with a BUSY frame (box drawn, `esc to interrupt` on the mode line) must stay
 #    exit 3 and name the busy marker, not claim the prompt box was never shown.
-CW_ROLE="" CW_DEAD=0 CW_READY=1 CW_NOT_LOGGED_IN=0 CW_BUSY=1 CW_BOX_TEXT=0 CW_DELAY_TICKS=0 CW_TIMEOUT=2 \
+CW_TOPIC="" CW_DEAD=0 CW_READY=1 CW_NOT_LOGGED_IN=0 CW_BUSY=1 CW_BOX_TEXT=0 CW_DELAY_TICKS=0 CW_TIMEOUT=2 \
   out=$(run --name busy 2>"$ROOT/err10"); rc=$?
 [[ $rc -eq 3 ]] || fail "a busy pane was not exit 3 (got $rc)"
 grep -Fq 'esc to interrupt' "$ROOT/err10" || fail "the busy timeout did not name the busy marker: $(cat "$ROOT/err10")"
@@ -233,7 +233,7 @@ grep -Fq 'did not show its prompt box' "$ROOT/err10" && fail 'a busy box was rep
 
 # 9. CTL-232: timeout with the box drawn but a placeholder/tip in the input row: exit 3 and say
 #    the prompt box is visible but not idle, not that it was never shown.
-CW_ROLE="" CW_DEAD=0 CW_READY=1 CW_NOT_LOGGED_IN=0 CW_BUSY=0 CW_BOX_TEXT=1 CW_DELAY_TICKS=0 CW_TIMEOUT=2 \
+CW_TOPIC="" CW_DEAD=0 CW_READY=1 CW_NOT_LOGGED_IN=0 CW_BUSY=0 CW_BOX_TEXT=1 CW_DELAY_TICKS=0 CW_TIMEOUT=2 \
   out=$(run --name placeholder 2>"$ROOT/err11"); rc=$?
 [[ $rc -eq 3 ]] || fail "a placeholder-row pane was not exit 3 (got $rc)"
 grep -Fq 'shows its prompt box but NOT an idle one' "$ROOT/err11" || fail "the placeholder timeout did not say the box is visible but not idle: $(cat "$ROOT/err11")"
@@ -241,7 +241,7 @@ grep -Fq 'did not show its prompt box' "$ROOT/err11" && fail 'a visible box with
 
 # 10. CTL-232: delayed paint. The box is absent for the first 2 captures and then appears: the
 #     probe waits through the startup output and succeeds when the box arrives.
-CW_ROLE="" CW_DEAD=0 CW_READY=1 CW_NOT_LOGGED_IN=0 CW_BUSY=0 CW_BOX_TEXT=0 CW_DELAY_TICKS=2 CW_TIMEOUT=5 \
+CW_TOPIC="" CW_DEAD=0 CW_READY=1 CW_NOT_LOGGED_IN=0 CW_BUSY=0 CW_BOX_TEXT=0 CW_DELAY_TICKS=2 CW_TIMEOUT=5 \
   out=$(run --name delayed 2>"$ROOT/err12"); rc=$?
 [[ $rc -eq 0 ]] || fail "a delayed-box launch exited $rc: $(cat "$ROOT/err12")"
 [[ $out == '%7' ]] || fail "delayed-box pane id not printed on stdout (got: $out)"
@@ -249,18 +249,18 @@ grep -Fq 'launched:' "$ROOT/err12" || fail 'a delayed-box launch did not report 
 
 # 11. The unchanged branches stay truthful: a frame with NO box shape still gets the old wording
 #     and exit 3; a `Not logged in` frame still gets its own branch and exit 3.
-CW_ROLE="" CW_DEAD=0 CW_READY=0 CW_NOT_LOGGED_IN=0 CW_BUSY=0 CW_BOX_TEXT=0 CW_DELAY_TICKS=0 CW_TIMEOUT=1 \
+CW_TOPIC="" CW_DEAD=0 CW_READY=0 CW_NOT_LOGGED_IN=0 CW_BUSY=0 CW_BOX_TEXT=0 CW_DELAY_TICKS=0 CW_TIMEOUT=1 \
   out=$(run --name nobox 2>"$ROOT/err13"); rc=$?
 [[ $rc -eq 3 ]] || fail "a no-box pane was not exit 3 (got $rc)"
 grep -Fq 'did not show its prompt box' "$ROOT/err13" || fail "a no-box timeout lost its wording: $(cat "$ROOT/err13")"
-CW_ROLE="" CW_DEAD=0 CW_READY=1 CW_NOT_LOGGED_IN=1 CW_BUSY=0 CW_BOX_TEXT=0 CW_DELAY_TICKS=0 CW_TIMEOUT=1 \
+CW_TOPIC="" CW_DEAD=0 CW_READY=1 CW_NOT_LOGGED_IN=1 CW_BUSY=0 CW_BOX_TEXT=0 CW_DELAY_TICKS=0 CW_TIMEOUT=1 \
   out=$(run --name nologin 2>"$ROOT/err14"); rc=$?
 [[ $rc -eq 3 ]] || fail "a logged-out pane was not exit 3 (got $rc)"
 grep -Fq 'NOT LOGGED IN' "$ROOT/err14" || fail "a logged-out pane lost its own branch: $(cat "$ROOT/err14")"
 
 # 12. The ASCII-space prompt row (`❯ `) keeps working alongside the real NBSP row: the probe
 #     must accept both the NBSP idle row (the default fake frame) and the ASCII-space form.
-CW_ROLE="" CW_DEAD=0 CW_READY=1 CW_NOT_LOGGED_IN=0 CW_BUSY=0 CW_BOX_TEXT=0 CW_DELAY_TICKS=0 \
+CW_TOPIC="" CW_DEAD=0 CW_READY=1 CW_NOT_LOGGED_IN=0 CW_BUSY=0 CW_BOX_TEXT=0 CW_DELAY_TICKS=0 \
   CW_ASCII_SPACE=1 CW_TIMEOUT=2 out=$(run --name ascii 2>"$ROOT/err15"); rc=$?
 [[ $rc -eq 0 ]] || fail "the ASCII-space prompt row was not accepted (exit $rc): $(cat "$ROOT/err15")"
 

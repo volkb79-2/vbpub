@@ -492,7 +492,7 @@ WEIGH = (
 
 COMPACT_ONE_CALL = (
     "compact in ONE call: `scripts/controller/ctl compact --self --pane \"$TMUX_PANE\" "
-    "--state-dir .controller-state/<role> --role <role> --keep 'marker-prefix:## <heading>' "
+    "--state-dir .controller-state/<topic> --topic <topic> --keep 'marker-prefix:## <heading>' "
     "--guidance compact-guidance.txt --prompt compact-prompt.txt --spec -`, with ONE payload on "
     "STDIN (`=== HANDOVER ===`, `=== GUIDANCE ===` (EMPTY is normal), `=== PROMPT ===`, "
     "`=== STATE ===`, optional `=== DECISIONS ===`) -- the verb validates the payload FIRST, then "
@@ -677,9 +677,9 @@ def register_session_dir(state: Path, role: str, session_dir: Path) -> None:
 
 def resolve_plan_role(hook: dict | None = None, state: Path | None = None) -> tuple[str, str]:
     """(<role>, <source>) for the plan derivation. Carriers, in the order they may decide:
-    `CTX_TOPIC`, then legacy `CTX_ROLE`, a managed pane's `PI_CTL_NAME` (`vbpub-<role>` alias),
-    then the RECORDED TOPIC (`<state>/sessions/<session_id>/topic`, legacy `role`). If none is
-    present the answer is `("", "default")` -- NO ROLE -- and never `main`.
+    `CTX_TOPIC`, then a managed pane's `PI_CTL_NAME` (`vbpub-<topic>` alias), then the RECORDED
+    TOPIC (`<state>/sessions/<session_id>/topic`). If none is present the answer is
+    `("", "default")` -- NO TOPIC -- and never `main`.
 
     WHY ABSENT IS NOT MAIN (CTL-163, item 1; the half CTL-161 could only DETECT). It used to end
     with `return "main", "default"`, so every carrier-less pane silently BECAME the main
@@ -690,21 +690,20 @@ def resolve_plan_role(hook: dict | None = None, state: Path | None = None) -> tu
     is a silent cross-role read.
 
     THE RECORDED ROLE is the durable carrier, and it is what actually covers this estate: measured
-    2026-12-23, **6 of 6 live panes carry only `TMUX_PANE`** -- no `CTX_ROLE`, no `PI_CTL_NAME` --
-    because they were all started by hand, so CTL-127's "export CTX_ROLE on every launch path" has
-    no launch path to export on. `<session_id>/topic` (legacy `role`) is the record `ctl-session-dir.sh` already
+    2026-12-23, **6 of 6 live panes carry only `TMUX_PANE`** -- no `CTX_TOPIC`, no `PI_CTL_NAME` --
+    because they were all started by hand, so CTL-127's "export the topic on every launch path" has
+    no launch path to export on. `<session_id>/topic` is the record `ctl-session-dir.sh` already
     creates per session, and the hook JSON DOES carry `session_id` -- unlike the session NAME, which
     a hook cannot read. `ctl-session-dir.sh <topic>` therefore writes the record for a hand-started
     pane, and it survives the compactions that are exactly when the wrong file gets quoted.
 
-    A CARRIER THAT DECIDED WINS OVER THE RECORD: an explicit `CTX_ROLE` is a launcher stating a
-    fact, and a stale record must not override it. A value that is not a plain role name (a path,
+    A CARRIER THAT DECIDED WINS OVER THE RECORD: an explicit `CTX_TOPIC` is a launcher stating a
+    fact, and a stale record must not override it. A value that is not a plain topic name (a path,
     `..`) is SKIPPED, not repaired, for the same reason in every source: a malformed record must
     not name a plan outside the state tree.
     """
-    # CTX_TOPIC is the preferred controller-namespace carrier; CTX_ROLE is the legacy alias
-    # (same value when both are set). PI_CTL_NAME is the managed-pane alias.
-    for source in ("CTX_TOPIC", "CTX_ROLE", "PI_CTL_NAME"):
+    # CTX_TOPIC is the controller-namespace carrier; PI_CTL_NAME is the managed-pane alias.
+    for source in ("CTX_TOPIC", "PI_CTL_NAME"):
         name = (os.environ.get(source) or "").strip()
         if not name:
             continue
@@ -716,14 +715,10 @@ def resolve_plan_role(hook: dict | None = None, state: Path | None = None) -> tu
             return name, source
     session = str((hook or {}).get("session_id") or "")
     if state is not None and session and ROLE_NAME_RE.fullmatch(session):
-        recorded = ""
-        for marker in ("topic", "role"):
-            try:
-                recorded = (state / "sessions" / session / marker).read_text(encoding="utf-8").strip()
-            except (OSError, UnicodeDecodeError):
-                recorded = ""
-            if recorded:
-                break
+        try:
+            recorded = (state / "sessions" / session / "topic").read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            recorded = ""
         if recorded in PLAN_MAIN_NAMES:
             return "main", "session-record"
         if recorded and ROLE_NAME_RE.fullmatch(recorded):
@@ -785,9 +780,9 @@ def registered_session_dirs(state: Path, role: str) -> list[Path]:
 
 def dir_belongs_to_role(directory: Path, role: str, state: Path) -> bool:
     """TRUE iff `directory` IS one of `role`'s registered `sessions/index.tsv` rows -- OWNERSHIP BY
-    REGISTRATION, never by a `<dir>/role` marker and never by an export.
+    REGISTRATION, never by a `<dir>/topic` marker and never by an export.
 
-    The marker names a SESSION's recorded role, and pi's `recordRoleForSession()` writes it into
+    The marker names a SESSION's recorded topic, and pi's `recordRoleForSession()` writes it into
     WHATEVER `CTL_SESSION_DIR` was exported. So a foreign or stale export gets THIS role's marker
     stamped into it at session start, and a marker-based check then trusts the very directory it
     must refuse (MEASURED 2026-12-25: the pi CTL-206 arm named the foreign dir until this marker
@@ -873,7 +868,7 @@ def resolve_handoff(args: argparse.Namespace, state: Path | None, role: str | No
     #
     # ONE HANDOVER RULE, KEYED BY ROLE, WITH AN OWNERSHIP CHECK (CTL-200 + CTL-205 + CTL-206). A
     # directory owns THIS role's handover iff (a) it BELONGS to this role -- it IS one of the role's
-    # registered `sessions/index.tsv` rows (NOT a `<dir>/role` marker: pi stamps that into the exported
+    # registered `sessions/index.tsv` rows (NOT a `<dir>/topic` marker: pi stamps that into the exported
     # dir, so a marker check trusts a foreign export) -- AND (b) it HOLDS a HANDOFF.md. The
     # ownership check is what makes the launcher's export safe: pi exports `CTL_SESSION_DIR` on EVERY
     # pane, and the old code trusted it unconditionally, so a stale/misdirected export could supply
@@ -1438,7 +1433,7 @@ def pressure_note(
     )
     age = handoff_age(handoff) if fill >= STALE_FROM else None
     if age and age[1] >= STALE_MIN:
-        # Naming the FILE, not a bare "HANDOFF.md" (CTL-161): when the pane carries no CTX_ROLE the
+        # Naming the FILE, not a bare "HANDOFF.md" (CTL-161): when the pane carries no topic carrier the
         # hook resolves to main, so this line can measure MAIN's frozen handover while the session's
         # own file is fresh. A path makes that a fact the controller can check instead of a number
         # it trusts -- it is the same class of fix as the pre-compact note's. (`handoff` is never
@@ -1749,7 +1744,7 @@ def handoff_note(handoff: Path | None, repo: Path | None, role: str = "main",
     because everything after its last write exists only in the conversation.
 
     Naming the path and the role is not decoration (CTL-161). `resolve_plan_role()` returns "main"
-    whenever the pane carries no `CTX_ROLE`/`PI_CTL_NAME`, so a controller launched without the
+    whenever the pane carries no `CTX_TOPIC`/`PI_CTL_NAME`, so a controller launched without the
     carrier is handed MAIN's handover by this very hook: on 2026-12-22 a project controller whose
     own handoff was two minutes fresh was told `HANDOFF.md was last written at 05:31Z (15391 min
     before this compaction)`, and 05:31Z was main's file, frozen ten days earlier. The wrong file
@@ -1771,8 +1766,8 @@ def handoff_note(handoff: Path | None, repo: Path | None, role: str = "main",
         if role_source != "default":
             return ""
         return (
-            " ROLE NOT CONFIGURED: no topic carrier (CTX_TOPIC/CTX_ROLE/PI_CTL_NAME, or the recorded "
-            "<state>/sessions/<session>/topic, legacy role) was set, so THIS SESSION HAS NO ROLE and NO handover "
+            " ROLE NOT CONFIGURED: no topic carrier (CTX_TOPIC/PI_CTL_NAME, or the recorded "
+            "<state>/sessions/<session>/topic) was set, so THIS SESSION HAS NO ROLE and NO handover "
             "was read on its behalf -- nothing from another role's material was substituted. The "
             "summary must carry this fact explicitly: set the topic before relying on any handover "
             "(`CTX_TOPIC` on the launch line, or `ctl-session-dir.sh <topic>`, which RECORDS it for "
@@ -1787,8 +1782,8 @@ def handoff_note(handoff: Path | None, repo: Path | None, role: str = "main",
     # ASSUMPTION ("`main` was ASSUMED"); the derivation no longer assumes anything, so the mark now
     # reports that NO role was resolved at all and there is no handover it can honestly name.
     assumed = (
-        " ROLE NOT CONFIGURED: no topic carrier (CTX_TOPIC/CTX_ROLE/PI_CTL_NAME, or the recorded "
-        "<state>/sessions/<session>/topic, legacy role) was set, so THIS SESSION HAS NO ROLE and no handover was "
+        " ROLE NOT CONFIGURED: no topic carrier (CTX_TOPIC/PI_CTL_NAME, or the recorded "
+        "<state>/sessions/<session>/topic) was set, so THIS SESSION HAS NO ROLE and no handover was "
         "read on its behalf. Nothing below is another role's material: set the topic before relying "
         "on any handover -- `CTX_TOPIC` on the launch line, or `ctl-session-dir.sh <topic>`, which "
         "RECORDS it for this session and survives every later compaction."
@@ -1915,7 +1910,7 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None,
     # not be shown main's list, and it has no handover of its own to substitute.
     #
     # `session` is threaded through because the RECORDED-TOPIC carrier lives at
-    # `<state>/sessions/<session>/topic` (legacy `role`): resolving this line WITHOUT the hook JSON while the caller
+    # `<state>/sessions/<session>/topic`: resolving this line WITHOUT the hook JSON while the caller
     # resolved WITH it would let the two disagree, and a disagreement here is exactly how an
     # unconfigured pane ends up reading main's list after the other half of the code stopped
     # guessing. One derivation, one answer.
@@ -1932,7 +1927,7 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None,
                 "NO ROLE CARRIER, so this session has NO handover to read and none may be substituted. "
                 "Set one before relying on anything here: `CTX_TOPIC` on the launch line, or run "
                 f"`{(repo or state.parent) / 'scripts' / 'controller' / 'ctl-session-dir.sh'} <topic>`, "
-                f"which RECORDS the topic for this session at {state}/sessions/<session>/topic (legacy role) so it "
+                f"which RECORDS the topic for this session at {state}/sessions/<session>/topic so it "
                 "survives every later compaction. Find the topic in your STATE.md or your plan; do NOT "
                 "read the main controller's list."
             )
@@ -2477,7 +2472,7 @@ def plan_refusal_note(hook: dict, state: Path, role: str, source: str) -> str:
         resolved = os.path.realpath(os.path.join(base, target))
         if resolved != os.path.realpath(str(own)):
             named = f" This call named {resolved}, which is NOT your plan file. "
-    return f"{named}Your own plan file is {own} (role {role}, from {source})."
+    return f"{named}Your own plan file is {own} (topic {role}, from {source})."
 
 
 def force_decision(
@@ -2539,7 +2534,7 @@ def force_decision(
         "Optional '=== DECISIONS ===' lists decision ids to archive (one per line). Start from this "
         "line, append your payload, then a line that is only SPEC:\n"
         f"{controller_dir()}/ctl compact --self --pane \"$TMUX_PANE\" --state-dir {state} "
-        f"{'--role ' + role + ' ' if role else ''}"
+        f"{'--topic ' + role + ' ' if role else ''}"
         "--keep 'marker-prefix:## <heading>' "
         "--guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC'\n"
         "(3) end the turn. Every other tool call is denied until the context is below the limit again. "
@@ -2595,11 +2590,11 @@ def run(mode: str, args: argparse.Namespace) -> int:
         # realpath to `<state>/plan.yaml`, a file no role owns any more; printing it would be a
         # path the caller cannot justify. The reader (`resume-read.sh plan-path <role>`) always
         # names a role, so this branch is the FORCED-YIELD line's own case: it names `--state-dir`
-        # and no `--role`, and used to be resolved to `main` by `derive_role`'s old identity rule.
+        # and no topic name, and used to be resolved to `main` by `derive_role`'s old identity rule.
         role = name or resolve_plan_role(hook, state)[0]
         if not role:
-            print("plan-path: no role carrier (CTX_TOPIC/CTX_ROLE/PI_CTL_NAME/<session>/topic|role) was set and no "
-                  "topic was named, so a topic's plan path cannot be derived; pass --role", file=sys.stderr)
+            print("plan-path: no topic carrier (CTX_TOPIC/PI_CTL_NAME/<session>/topic) was set and no "
+                  "topic was named, so a topic's plan path cannot be derived; pass --topic", file=sys.stderr)
             return 2
         print(plan_path(state, role))
         return 0

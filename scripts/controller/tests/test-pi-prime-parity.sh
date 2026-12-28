@@ -163,8 +163,8 @@ echo "$reader_out" | grep -qF "$HSTATE/sessions/regdir/HANDOFF.md" \
 
 # 6b. CTL-206: A FOREIGN, UNREGISTERED likely-role export must NEVER supply this role's handover. The
 # launcher exports CTL_SESSION_DIR on EVERY pane, so a stale/misdirected export that happens to hold a
-# HANDOFF.md (another role's) must not be served as regrole's. Ownership (an index row, or a `<dir>/role`
-# marker naming the role) is the guard. This arm FAILS on the old code, which trusted the export on
+# HANDOFF.md (another role's) must not be served as regrole's. Ownership (an index row, or a `<dir>/topic`
+# marker naming the topic) is the guard. This arm FAILS on the old code, which trusted the export on
 # is_file() alone -- MEASURED: it served the foreign dir. All THREE consumers must ignore it.
 mkdir -p "$HSTATE/sessions/foreignh"
 printf '## RESUME HERE #9\nFOREIGN-HANDOVER-MARKER\n' > "$HSTATE/sessions/foreignh/HANDOFF.md"

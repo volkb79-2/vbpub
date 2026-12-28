@@ -27,7 +27,7 @@
 #   --ignore-tmux is given, which prints a WARN and execs the harness in this shell.
 #
 # Options:
-#   --topic NAME | --role NAME   controller topic (legacy --role alias)
+#   --topic NAME                 controller topic
 #   --account LABEL              account-home.py label, default $CTL_ACCOUNT_WINDOW_CLAUDE
 #   --resume [ID]                resume mode; ID optional when --topic names the session
 #   --pane %N|NAME               replace this existing tmux pane (dead or shell only)
@@ -78,8 +78,8 @@ while (($#)); do
   case $1 in
     --account) (($# >= 2)) || { echo 'ERROR: --account needs a label' >&2; exit 2; }; account=$2; shift ;;
     --account=*) account=${1#--account=} ;;
-    --topic|--role) (($# >= 2)) || { echo "ERROR: $1 needs a topic name" >&2; exit 2; }; topic=$2; explicit_topic=1; shift ;;
-    --topic=*|--role=*) topic=${1#*=}; explicit_topic=1 ;;
+    --topic) (($# >= 2)) || { echo 'ERROR: --topic needs a topic name' >&2; exit 2; }; topic=$2; explicit_topic=1; shift ;;
+    --topic=*) topic=${1#*=}; explicit_topic=1 ;;
     --resume)
       mode=resume
       if (($# >= 2)) && [[ $2 != -* ]]; then resume_id=$2; shift; fi ;;
@@ -184,7 +184,7 @@ if (( ignore_tmux )) && [[ -n $prose_from ]]; then
   echo 'REFUSED: --prose-from cannot be combined with --ignore-tmux: prose seeding needs the tmux pane composer (it is never silently dropped or re-routed into a system prompt)' >&2
   exit 2
 fi
-if [[ $mode == resume && -z $resume_id && -z $topic && -z ${CTX_TOPIC:-} && -z ${CTX_ROLE:-} ]]; then
+if [[ $mode == resume && -z $resume_id && -z $topic && -z ${CTX_TOPIC:-} ]]; then
   echo 'ERROR: resume needs a session id or --topic NAME' >&2; exit 2
 fi
 if [[ $mode == start && $explicit_topic == 1 && -z $topic ]]; then
@@ -192,15 +192,12 @@ if [[ $mode == start && $explicit_topic == 1 && -z $topic ]]; then
 fi
 
 # A topic named by an env carrier (or the documented --name vbpub-<topic> shape) is used for the
-# pane env, but ONLY an explicit --topic creates/registers persistence here. --role is the legacy
-# alias of --topic.
+# pane env, but ONLY an explicit --topic creates/registers persistence here.
 carrier_topic=''
 if [[ $explicit_topic == 1 ]]; then
   carrier_topic=$topic
 elif [[ -n ${CTX_TOPIC:-} ]]; then
   carrier_topic=${CTX_TOPIC}
-elif [[ -n ${CTX_ROLE:-} ]]; then
-  carrier_topic=${CTX_ROLE}
 elif [[ $name == vbpub-[A-Za-z0-9]* ]]; then
   _n=${name#vbpub-}
   [[ ! $_n =~ [^A-Za-z0-9._-] ]] && carrier_topic=$_n
@@ -290,8 +287,7 @@ pane_env=()
 [[ -n $state_root_out ]] && pane_env+=("RESUME_READ_STATE=$state_root_out" "CTX_STATE_DIR=$state_root_out")
 [[ -n $session_dir_out ]] && pane_env+=("CTL_SESSION_DIR=$session_dir_out" "CTL_SESSION_ID=${session_id_use:-${resume_id:-}}")
 if [[ -n $topic_use ]]; then
-  # CTX_TOPIC is the preferred carrier; legacy CTX_ROLE is exported with the SAME value.
-  pane_env+=("CTX_TOPIC=$topic_use" "CTX_ROLE=$topic_use")
+  pane_env+=("CTX_TOPIC=$topic_use")
 fi
 env_unset='-u CLAUDE_CODE_SESSION_ID -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SSE_PORT'
 

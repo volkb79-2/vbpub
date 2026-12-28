@@ -192,4 +192,32 @@ rc=0
 bash "$CONTROLLER_DIR/ctl" new demo >/dev/null 2>&1 || rc=$?
 [[ $rc -eq 2 ]] || fail "removed ctl new did not exit 2 (rc=$rc)"
 
+# 6. TOPIC-ONLY RENAME (2026-12-28): a LEGACY `<session>/role` marker is IGNORED (resume
+#    derives the topic from `topic` / index row only, never the old marker), the removed
+#    controller-namespace `--role` flag is REFUSED, and prepare never writes a legacy role marker.
+SROOT=$ROOT/state-legacy
+mkdir -p "$SROOT/sessions/sid-legacy" "$SROOT/sessions/sid-nodx"
+printf 'oldtopic\n' > "$SROOT/sessions/sid-legacy/role"
+out=$(python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" resume --session-id sid-legacy --state-dir "$SROOT" --repo-root "$ROOT/repo" 2>&1) || true
+if <<<"$out" grep -q $'^topic\toldtopic$'; then
+  fail "legacy <session>/role marker still derived a topic: $out"
+fi
+<<<"$out" grep -q $'^topic\t$' || fail "resume with only a legacy role marker did not leave the topic empty: $out"
+for verb_args in "prepare --topic demo --session-id 99999999-9999-9999-9999-999999999999 --role demo" \
+                 "resume --role demo" "recorded-id --topic demo --role demo"; do
+  # shellcheck disable=SC2086 # the fixture words are split on purpose
+  rc=0; out=$(python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" $verb_args --state-dir "$SROOT" --repo-root "$ROOT/repo" 2>&1) || rc=$?
+  [[ $rc -eq 2 ]] || fail "removed --role flag was accepted by '$verb_args' (rc=$rc): $out"
+  <<<"$out" grep -q 'unrecognized arguments' || fail "'$verb_args --role' was not refused by the parser: $out"
+done
+# A VALID prepare writes `topic` and NEVER a legacy `role` marker; sid-legacy's `role` file above
+# is OUR fixture, so the new session id is the one inspected.
+python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" prepare --topic demo \
+  --session-id 99999999-9999-9999-9999-999999999999 --state-dir "$SROOT" --repo-root "$ROOT/repo" >/dev/null 2>&1 \
+  || fail 'a valid prepare failed'
+if [[ ! -f $SROOT/sessions/99999999-9999-9999-9999-999999999999/topic \
+      || -e $SROOT/sessions/99999999-9999-9999-9999-999999999999/role ]]; then
+  fail "ctl-start.py prepare did not write only the topic marker"
+fi
+
 echo 'PASS ctl-start: auto-create STATE/PRIME/registration, fresh --session-id vs resume --resume, prose artifact+fence+paste unsent no Enter, live pane refused, dead/shell allowed, ignore-tmux WARN/refuses prose, ctl new removed'

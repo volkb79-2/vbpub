@@ -462,18 +462,18 @@ def derive_role(state_dir: Path) -> tuple[str, str]:
 
     The role decides the CAPS (main prints seven slices, a topic nine, and only a topic spends
     budget on DECISIONS.md), so the derivation is named in every receipt and a caller can override
-    it with `--role`. Sources, most specific first: a session index row naming this directory, then
+    it with `--topic`. Sources, most specific first: a session index row naming this directory, then
     the directory's own name.
 
     THE STATE ROOT IS NOT A ROLE (CTL-163). It used to answer `("main", "state-root")`, which made
     "being the root" mean "being main" -- inventory item B'. That was safe only while main's files
     lived AT the root; CTL-163 moved them to `<root>/main`, so the identity now selects a role the
     caller never named. It is not a cosmetic default: `refresh_allowlist` prints the forced-yield
-    line as `ctl compact --state-dir {state}` with NO `--role`, and `{state}` is the root for every
+    line as `ctl compact --state-dir {state}` with NO `--topic`, and `{state}` is the root for every
     controller, so `root == main` sent EVERY role's compaction to `<root>/main/` -- main's home --
     which is precisely the cross-role contamination AGC-43/CTL-163 exist to end. The honest answer
     for the root is "no role named": `role_base(state_dir, "")` returns the caller's directory
-    verbatim, and a caller that wants a role's home says so with `--role`.
+    verbatim, and a caller that wants a topic's home says so with `--topic`.
     """
     resolved = state_dir.resolve()
     root = state_root(state_dir)
@@ -618,7 +618,7 @@ def _owns(root: Path, directory: Path, role: str) -> bool:
     """TRUE iff `directory` IS one of `role`'s registered `sessions/index.tsv` rows -- OWNERSHIP BY
     REGISTRATION, the reader's `_owns` (resume-read.sh:196), ported so the export gate is one rule.
 
-    A `<dir>/role` marker is deliberately NOT ownership: pi's `recordRoleForSession` stamps the marker
+    A `<dir>/topic` marker is deliberately NOT ownership: pi's `recordRoleForSession` stamps the marker
     into WHATEVER `CTL_SESSION_DIR` was exported, so a marker check would trust a foreign export
     (CTL-206). `sessions/index.tsv` is the authoritative row (CTL-187's precedent)."""
     try:
@@ -648,7 +648,7 @@ def handoff_base(state_dir: Path, role: str, *, honour_exports: bool = False) ->
     HANDOFF.md-gated and falls back to `<state>/<role>`. On the estate they COINCIDE for every role
     whose registered row is `STATE=Y HANDOFF=Y` -- but NOT for a role whose row holds a HANDOFF and no
     STATE (main's OWN live shape: `sessions/01a264ab` is `STATE=N HANDOFF=Y`). Writing a HANDOVER to
-    `role_base` while the reader serves `handoff_base` is the CTL-215 defect: `ctl compact --role main`
+    `role_base` while the reader serves `handoff_base` is the CTL-215 defect: `ctl compact --topic main`
     read an ABSENT `.controller-state/main/HANDOFF.md`, numbered its block from #1, and wrote a
     handover the successor -- which the reader points at `sessions/01a264ab/HANDOFF.md` #95 -- never
     opens.
@@ -2181,7 +2181,7 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     # ("session-index"), so the caller's choice is the answer by construction. A `write_base_source
     # == "state-dir"` answer only exists for an EMPTY role, where `role_base` already returns
     # `state_dir` verbatim -- which is why an explicit fallback here was dead code.
-    write_role, write_role_source = (args.role, "--role") if args.role else derive_role(state_dir)
+    write_role, write_role_source = (args.role, "--topic") if args.role else derive_role(state_dir)
     write_base, write_base_source = compact_write_base(state_dir, write_role)
     if not os.access(write_base, os.W_OK):
         raise Refusal(f"the directory holding this role's files is not writable: {write_base}")
@@ -2353,7 +2353,7 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     check_texts(texts, prompt_text, bases=referenced_path_bases(state_dir))
 
     # WHICH ROLE'S READ will print these files decides every EFFECTIVE cap (AGC-71/T1): `main`
-    # prints seven slices, a topic nine plus the decision file when it exists. `--role` wins;
+    # prints seven slices, a topic nine plus the decision file when it exists. `--topic` wins;
     # otherwise `derive_role` names its source in the receipt, so a caller can see whether the
     # geometry it is reading describes the reader that will actually open these files.
     # ONE DERIVATION, ONE SPELLING (CTL-164): the role and its base were resolved together above,
@@ -2763,7 +2763,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--state-text", metavar="PATH",
                         help="a file whose text becomes the new STATE section "
                              "(four-file form; refused together with --spec)")
-    parser.add_argument("--topic", "--role", dest="role", default="", metavar="NAME",
+    parser.add_argument("--topic", dest="role", default="", metavar="NAME",
                         help="the topic whose READ will print these files (default: derived - a "
                              "session-index row naming this directory, the state root itself as "
                              "main, else the directory's own name; the receipt names the source). "
