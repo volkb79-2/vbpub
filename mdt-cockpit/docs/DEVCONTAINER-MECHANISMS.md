@@ -217,6 +217,14 @@ rollout is recorded in `/opt/mdt/venv/.cockpit-tool-rollouts.json`; the image's 
 it describes what the image built. **Recreating the container reverts every rollout** — re-run it
 after a recreate, until an image build carries the newer wheels.
 
+The installer is baked into the image as `rollout-cockpit-tools.sh` on `PATH` (`/usr/local/bin`),
+so `cmru`'s post-transaction `[project.auto_install]` finds it without `CMRU_ROLLOUT_INSTALLER`.
+That path runs a staged copy of this script against the retained wheel's `file://` bytes; a dev
+(setuptools-scm) version such as `0.1.dev19893+gd627d9315` is a valid `--tag` (PEP 440 grammar),
+so `cmru build agctl` deploys the built wheel into `/opt/mdt/venv` and confirms the installed
+metadata version. A container built before this line can use the one-time copy in
+`cmru/docs/CONSUMERS.md` § "Opt in post-transaction rollout".
+
 ## 8. Shell selection and startup
 
 ### Shell selection
