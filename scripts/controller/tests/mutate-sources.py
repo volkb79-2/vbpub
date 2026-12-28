@@ -3086,6 +3086,46 @@ def topic_persistence_mutant(name: str, before: str, after: str) -> Path:
     return variant / "ctl-compact.py"
 
 
+def topic_transcripts_mutant(name: str, before: str, after: str) -> Path:
+    """A mutant of a function that MOVED from `ctl-resume-prose.py` into
+    `agctl/src/agctl/controller/transcripts.py` (AGC-84, review row 4).
+
+    The witness still drives `ctl-resume-prose.py` through `CTL_RESUME_PROSE_SCRIPT`, so the
+    staged tree is the `topic_persistence_mutant` layout: `<root>/mutants-transcripts-<slug>/`
+    carrying a copy of `scripts/controller` AND its own `agctl/src` (`ctl-resume-prose.py` loads
+    `transcripts.py` from `SCRIPT_DIR.parents[1] / "agctl/src"`).
+    """
+    source = "agctl/src/agctl/controller/transcripts.py"
+    slug = name.removesuffix(".py")
+    tree = root / f"mutants-transcripts-{slug}"
+    variant = tree / "scripts" / "controller"
+    if not claim_mutant(source, variant, directory=True):
+        return variant / "ctl-resume-prose.py"
+    variant.mkdir(parents=True)
+    for entry in sorted((repo / "scripts/controller").iterdir()):
+        if entry.is_dir():
+            continue
+        if entry.name.endswith((".sh", ".py", ".md", ".json", ".toml")) or entry.name in (
+                "ctl", "dev", "pi-pidns-bash", "pi-review-argv", ".env.controller",
+                "remote-gate-weights.tsv.example"):
+            shutil.copy2(entry, variant / entry.name)
+    copy_config(variant)
+    agctl_tree = tree / "agctl" / "src"
+    shutil.copytree(repo / "agctl/src", agctl_tree)
+    target = agctl_tree / "agctl/controller/transcripts.py"
+    original = target.read_text(encoding="utf-8")
+    count = original.count(before)
+    if count != 1:
+        raise SystemExit(f"{source}: expected one mutation target, found {count}: {before!r}")
+    target.write_text(original.replace(before, after, 1), encoding="utf-8")
+    loaded = subprocess.run([sys.executable, str(variant / "ctl-resume-prose.py"), "--help"],
+                            capture_output=True, text=True)
+    if loaded.returncode != 0:
+        raise SystemExit(f"{name}: the staged mutant cannot load: "
+                         f"exit {loaded.returncode}: {loaded.stderr.strip()[:400]}")
+    return variant / "ctl-resume-prose.py"
+
+
 def topic_shell_mutant(source: str, name: str, before: str, after: str) -> Path:
     target = mutant(source, name, before, after)
     if not target.exists():
@@ -3179,11 +3219,12 @@ topic_python_mutant("scripts/controller/ctl-persistence.py", "ctl-persistence-st
     '    return new_body, moved, pointer')
 
 # ctl-resume-prose.py: newest-by-mtime, namespaced pi fallback, missing extract key refusal,
-# --format mismatch refusal on an explicit id.
-topic_python_mutant("scripts/controller/ctl-resume-prose.py", "ctl-resume-prose-oldest-wins.py",
+# --format mismatch refusal on an explicit id. AGC-84: the first two moved into
+# agctl/src/agctl/controller/transcripts.py and are staged through topic_transcripts_mutant.
+topic_transcripts_mutant("ctl-resume-prose-oldest-wins.py",
     '    return max(hits, key=lambda path: path.stat().st_mtime) if hits else None',
     '    return min(hits, key=lambda path: path.stat().st_mtime) if hits else None')
-topic_python_mutant("scripts/controller/ctl-resume-prose.py", "ctl-resume-prose-pi-fallback-empty.py",
+topic_transcripts_mutant("ctl-resume-prose-pi-fallback-empty.py",
     '    uuid = uuid_match.group(0).lower() if uuid_match else session_id.strip()',
     '    uuid = uuid_match.group(0).lower() if uuid_match else ""')
 topic_python_mutant("scripts/controller/ctl-resume-prose.py", "ctl-resume-prose-extract-key-invented.py",

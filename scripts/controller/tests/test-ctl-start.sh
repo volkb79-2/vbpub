@@ -36,7 +36,9 @@ cp -- "$CONTROLLER_DIR/../../agctl/src/agctl/templates/controller-state.md" "$CO
 : > "$ROOT/repo/agctl/src/agctl/__init__.py"
 mkdir -p "$ROOT/repo/agctl/src/agctl/controller"
 cp -- "$CONTROLLER_DIR/../../agctl/src/agctl/__init__.py" "$ROOT/repo/agctl/src/agctl/__init__.py"
-cp -- "$CONTROLLER_DIR/../../agctl/src/agctl/controller/__init__.py" "$CONTROLLER_DIR/../../agctl/src/agctl/controller/persistence.py" "$ROOT/repo/agctl/src/agctl/controller/"
+cp -- "$CONTROLLER_DIR/../../agctl/src/agctl/controller/__init__.py" "$CONTROLLER_DIR/../../agctl/src/agctl/controller/persistence.py" "$CONTROLLER_DIR/../../agctl/src/agctl/controller/transcripts.py" "$ROOT/repo/agctl/src/agctl/controller/"
+# ctl-resume-prose.py's transcripts module imports agctl.config/agctl.accounts (stdlib only).
+cp -- "$CONTROLLER_DIR/../../agctl/src/agctl/config.py" "$CONTROLLER_DIR/../../agctl/src/agctl/accounts.py" "$CONTROLLER_DIR/../../agctl/src/agctl/accounts.defaults.toml" "$ROOT/repo/agctl/src/agctl/"
 
 # Fake claude + tmux recording argv; fake extract emits prose with a triple-backtick fence.
 cat > "$BIN/tmux" <<'TMUX'

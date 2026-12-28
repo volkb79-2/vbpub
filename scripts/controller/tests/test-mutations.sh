@@ -889,9 +889,17 @@ for persistence_mutant in plan-pointer-dropped state-pointer-dropped release-unp
     env CTL_PERSISTENCE_SCRIPT="$ROOT/mutants/scripts/controller/ctl-persistence-$persistence_mutant.py" \
       "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-persistence.py"
 done
-for resume_prose_mutant in oldest-wins pi-fallback-empty extract-key-invented format-mismatch-allowed; do
+for resume_prose_mutant in extract-key-invented format-mismatch-allowed; do
   expect_killed "ctl-resume-prose-$resume_prose_mutant" \
     env CTL_RESUME_PROSE_SCRIPT="$ROOT/mutants/scripts/controller/ctl-resume-prose-$resume_prose_mutant.py" \
+      "${TESTER_VENV:?}/bin/python" -I "$SCRIPT_DIR/test-ctl-resume-prose.py"
+done
+# AGC-84: oldest-wins and pi-fallback-empty moved with their functions into
+# agctl/src/agctl/controller/transcripts.py (staged as mutants-transcripts-<name>/ with its own
+# mutated agctl/src beside the controller set; the verb still loads it from SCRIPT_DIR.parents[1]).
+for transcripts_mutant in oldest-wins pi-fallback-empty; do
+  expect_killed "ctl-resume-prose-$transcripts_mutant" \
+    env CTL_RESUME_PROSE_SCRIPT="$ROOT/mutants-transcripts-ctl-resume-prose-$transcripts_mutant/scripts/controller/ctl-resume-prose.py" \
       "${TESTER_VENV:?}/bin/python" -I "$SCRIPT_DIR/test-ctl-resume-prose.py"
 done
 for state_edit_mutant in stale-plan-applied removes-newest archive-skipped ambiguous-first-wins seq-not-bumped; do
