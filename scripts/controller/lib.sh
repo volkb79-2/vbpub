@@ -156,7 +156,7 @@ controller_apply_config_file() {
   # already names. It may only replace keys whose value CAME from the default
   # set, which is tracked in `CONTROLLER_CONFIG_DEFAULT_KEYS`; a key the caller
   # exported is still never touched.
-  local file=$1 may_replace_defaults=${2:-0} line key value line_no=0 first_token
+  local file=$1 may_replace_defaults=${2:-0} only_keys=${3-} line key value line_no=0 first_token
   local expanded='' ansi_c=0 single_quoted=0 expansion_rc=0
   local config_re_single="^'([^']*)'\$" config_re_double='^"([^"]*)"$'
   local config_re_ansi="^[$]'([^'\\\\]|\\\\.)*'\$"
@@ -188,6 +188,9 @@ controller_apply_config_file() {
     fi
     key=$CONTROLLER_CONFIG_LINE_KEY
     value=$CONTROLLER_CONFIG_LINE_VALUE
+    # An optional key filter (the TOML loader's derivation-class compatibility pass):
+    # only the named keys are read; nothing else in the file is interpreted.
+    if [[ -n $only_keys && " $only_keys " != *" $key "* ]]; then continue; fi
     # A value that references an EARLIER key in this same file must see it
     # (`CONTROLLER_LOGS_DIR=$CONTROLLER_PROGRAM_DIR/logs` is the real shape), so
     # the expansion below happens line by line as the file is read. Replacing a
@@ -390,6 +393,155 @@ controller_source_env_files() {
   done
 }
 
+controller_config_source() {
+  # The staged switch for the host configuration source. Prints `legacy` or `toml`.
+  # Default `legacy` (NOT flipped yet: the shell launchers keep reading
+  # .env.controller/.env.controller.local until the controller flips it after the
+  # canary). `AGCTL_CONTROLLER_CONFIG_SOURCE` selects explicitly; the rollback
+  # override `AGCTL_CONTROLLER_CONFIG_LEGACY=1` forces `legacy` regardless (a host
+  # can always step back without editing anything else). An unknown value is a
+  # REFUSAL (return 2), never a silent choice.
+  local source=${AGCTL_CONTROLLER_CONFIG_SOURCE-}
+  if [[ ${AGCTL_CONTROLLER_CONFIG_LEGACY-} == 1 ]]; then
+    source=legacy
+  fi
+  if [[ -z $source ]]; then
+    source=legacy
+  fi
+  case $source in
+    legacy|toml) printf '%s\n' "$source" ;;
+    *) printf 'controller: ERROR: AGCTL_CONTROLLER_CONFIG_SOURCE must be legacy or toml (got %s)\n' "$source" >&2; return 2 ;;
+  esac
+}
+
+controller_config_live_dir() {
+  # The live-config home: $XDG_CONFIG_HOME/agctl, else ~/.config/agctl (the same
+  # rule agctl.config.live_config_dir applies).
+  local xdg=${XDG_CONFIG_HOME:-}
+  if [[ -n $xdg ]]; then printf '%s/agctl\n' "${xdg%/}"; else printf '%s/.config/agctl\n' "$HOME"; fi
+}
+
+controller_config_host_toml_path() {
+  # The ONE host override controller.toml: explicit AGCTL_CONTROLLER_TOML, else the
+  # live-config home's controller.toml. Never $CONTROLLER_HOME/controller.toml.
+  local live
+  if [[ -n ${AGCTL_CONTROLLER_TOML:-} ]]; then printf '%s\n' "$AGCTL_CONTROLLER_TOML"; return 0; fi
+  live=$(controller_config_live_dir)
+  printf '%s/controller.toml\n' "$live"
+}
+
+controller_config_derivation_keys() {
+  # Names the derivation-class keys the committed .env.controller still supplies in
+  # TOML mode: they are NOT controller.toml settings (their owners are the route,
+  # provider and account registries), so the typed projection does not carry them
+  # and the launchers must keep the committed labels/homes until AGC-84 replaces
+  # launcher decisions (REVIEW-2026-12-28b trap: 22 derivation keys). Emitted from
+  # the key map so the list cannot drift from the map.
+  local lib_dir agctl_src
+  lib_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 1
+  agctl_src=$lib_dir/../../agctl/src
+  python3 -I - "$agctl_src" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from agctl import controller_config as cc
+
+km = cc.load_key_map()
+print(" ".join(e.env for e in km.entries if e.klass == cc.CLASS_DERIVATION))
+PY
+}
+
+controller_config_load_projection() {
+  # Load the TOML-source configuration as shell variables. Runs the stdlib-only
+  # projection (`python3 -m agctl.controller_config projection --format nul --layers`)
+  # from THIS checkout's agctl/src (the cockpit's installed agctl resolves the main
+  # checkout, so the path is pinned like `ctl config`). The producer's TEMP-FILE
+  # output is consumed ONLY after its exit status is checked: command substitution
+  # would drop NUL bytes, and a failed producer must refuse BEFORE anything is read.
+  #   * Records are `KEY=value` NUL-terminated; a value may contain newlines, so the
+  #     split is at the FIRST `=`.
+  #   * `@layer=KEY:<wheel|host|env>` records follow the values and supply the
+  #     provenance (`CONTROLLER_CONFIG_DEFAULT_KEYS` / `CONTROLLER_CONFIG_HOST_KEYS`).
+  #   * Caller precedence is preserved: a set-and-non-empty caller value wins.
+  local lib_dir agctl_src out tmp rc key value layer only_keys
+  lib_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 1
+  agctl_src=$lib_dir/../../agctl/src
+  if [[ ! -f $agctl_src/agctl/controller_config.py ]]; then
+    printf 'controller: ERROR: controller.toml requires the agctl source beside this kit (%s is missing)\n' "$agctl_src/agctl/controller_config.py" >&2
+    return 2
+  fi
+  tmp=$(mktemp "${TMPDIR:-/tmp}/controller-config-projection.XXXXXX") || {
+    printf 'controller: ERROR: cannot create a temporary file for the configuration projection\n' >&2
+    return 2
+  }
+  python3 -I - "$agctl_src" >"$tmp" 2>"$tmp.err" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from agctl import config as ag_config
+from agctl import controller_config as cc
+from agctl.config import ConfigError
+
+try:
+    snap = cc.snapshot(warn=lambda _message: None)
+    km = cc.load_key_map()
+    chunks = [cc.null_projection(snap, km)]
+    for item in snap.fields:
+        if item.env is None:
+            continue
+        entry = km.by_env(item.env)
+        if entry is None or entry.klass != cc.CLASS_SETTING or entry.toml != item.key:
+            continue
+        if item.value is None:
+            continue
+        chunks.append(f"@layer={item.env}:{item.layer}".encode("utf-8") + b"\x00")
+    sys.stdout.buffer.write(b"".join(chunks))
+    sys.stdout.buffer.flush()
+except ConfigError as error:
+    print(f"controller: ERROR: controller configuration refused: {error}", file=sys.stderr)
+    raise SystemExit(2)
+PY
+  rc=$?
+  if (( rc != 0 )); then
+    sed 's/^/controller: ERROR: /' "$tmp.err" >&2
+    rm -f -- "$tmp" "$tmp.err"
+    return 2
+  fi
+  rm -f -- "$tmp.err"
+  local -A layers=()
+  while IFS= read -r -d '' out; do
+    [[ $out == @layer=* ]] || continue
+    out=${out#@layer=}
+    layers[${out%%:*}]=${out#*:}
+  done < "$tmp"
+  # The derivation-class keys still come from the committed .env.controller; the
+  # caller wins over them and they count as the committed default layer.
+  only_keys=$(controller_config_derivation_keys) || { rm -f -- "$tmp"; return 2; }
+  if [[ -r $lib_dir/.env.controller && -n $only_keys ]]; then
+    controller_apply_config_file "$lib_dir/.env.controller" 0 "$only_keys" || { rm -f -- "$tmp"; return 2; }
+  fi
+  while IFS= read -r -d '' out; do
+    [[ $out == @layer=* ]] && continue
+    key=${out%%=*}
+    value=${out#*=}
+    [[ $key =~ ^[A-Z][A-Z0-9_]*$ ]] || continue
+    # Caller wins: a set-and-non-empty caller value is never replaced. An explicitly
+    # EMPTY caller value does not win (L8): the snapshot's env layer already applied
+    # its empty=inherit/clear rule, and the projection carries that effective value.
+    if [[ -v $key && -n ${!key-} && ${layers[$key]-} != env ]]; then continue; fi
+    layer=${layers[$key]-wheel}
+    printf -v "$key" '%s' "$value"
+    export "$key"
+    if [[ $layer == host ]]; then
+      CONTROLLER_CONFIG_HOST_KEYS="${CONTROLLER_CONFIG_HOST_KEYS-} $key"
+    else
+      CONTROLLER_CONFIG_DEFAULT_KEYS="${CONTROLLER_CONFIG_DEFAULT_KEYS-} $key"
+    fi
+  done < "$tmp"
+  rm -f -- "$tmp"
+  return 0
+}
+
 controller_load_config() {
   # Load the controller's configuration, centralised and layered. Precedence,
   # lowest first:
@@ -404,6 +556,19 @@ controller_load_config() {
   #      `CONTROLLER_CONFIG_HOST_FILE` replaces the search entirely.
   #   3. The caller's real environment, which always wins.
   #
+  # STAGED SWITCH (REVIEW-2026-28b row 3): `AGCTL_CONTROLLER_CONFIG_SOURCE=toml`
+  # switches the host layer to the ONE typed host override `~/.config/agctl/controller.toml`
+  # (or explicit `AGCTL_CONTROLLER_TOML`), read through agctl's typed snapshot
+  # projection. In that mode:
+  #   * a host TOML SHADOWS any legacy host file with a WARNING naming both; the two
+  #     are NEVER merged (one key, two files would be ambiguous);
+  #   * a host carrying ONLY a legacy `.env.controller.local` / `controller.local.env`
+  #     / explicit legacy file is REFUSED (return 2) naming the old path, the
+  #     destination and `agctl config import-preview`; bootstrap/external keys come
+  #     from the caller environment;
+  #   * `AGCTL_CONTROLLER_CONFIG_LEGACY=1` rolls back to this legacy path.
+  # The default stays `legacy` until the controller flips it after the canary.
+  #
   # A missing default set is reported, not tolerated silently: without it a script
   # would fall back to whatever literal it still carries, which is the sprawl this
   # replaced.
@@ -412,11 +577,39 @@ controller_load_config() {
   # Entrypoints exit 2; report-oriented callers may capture the status and
   # diagnostic. Skipping it would let the caller continue on defaults after
   # only partly reading the file.
-  local lib_dir defaults_file host_file legacy_file
+  local lib_dir defaults_file host_file legacy_file source toml_host
   lib_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 0
   defaults_file=$lib_dir/.env.controller
   host_file=${CONTROLLER_CONFIG_HOST_FILE:-"${CONTROLLER_HOME:-$HOME/controller}/.env.controller.local"}
   legacy_file=${CONTROLLER_HOME:-$HOME/controller}/controller.local.env
+  source=$(controller_config_source) || return 2
+  if [[ $source == toml ]]; then
+    toml_host=$(controller_config_host_toml_path)
+    # Which legacy host file exists, if any: an explicit CONTROLLER_CONFIG_HOST_FILE
+    # wins the search exactly as the legacy loader does.
+    local legacy_present=''
+    if [[ -n ${CONTROLLER_CONFIG_HOST_FILE:-} ]]; then
+      [[ -e $host_file ]] && legacy_present=$host_file
+    elif [[ -e $host_file ]]; then
+      legacy_present=$host_file
+    elif [[ -e $legacy_file ]]; then
+      legacy_present=$legacy_file
+    fi
+    if [[ -e $toml_host ]]; then
+      if [[ -n $legacy_present ]]; then
+        printf 'controller: WARNING: %s SHADOWS the legacy host file %s; the legacy file is ignored and the two are never merged (remove it, or set AGCTL_CONTROLLER_CONFIG_LEGACY=1 to roll back)\n' "$toml_host" "$legacy_present" >&2
+      fi
+      controller_config_load_projection || return 2
+      return 0
+    fi
+    if [[ -n $legacy_present ]]; then
+      printf 'controller: ERROR: this host carries ONLY the legacy host file %s; the TOML configuration source requires ~/.config/agctl/controller.toml (or AGCTL_CONTROLLER_TOML)\n' "$legacy_present" >&2
+      printf 'controller: ERROR: export it to the caller environment, import the setting keys with `agctl config import-preview` (read-only) and write ~/.config/agctl/controller.toml; bootstrap/external keys (CONTROLLER_HOME/REPO/PROGRAM_DIR, CONTROLLER_HOSTS_FILE, CONTROLLER_REMOTE_GATE_HOSTS, CODEX_HOME_*, ...) come from the caller environment, never from controller.toml; rollback: AGCTL_CONTROLLER_CONFIG_LEGACY=1\n' >&2
+      return 2
+    fi
+    controller_config_load_projection || return 2
+    return 0
+  fi
   if [[ -r $defaults_file ]]; then
     controller_apply_config_file "$defaults_file" 0 || return 2
   else
