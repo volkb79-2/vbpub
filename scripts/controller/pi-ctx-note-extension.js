@@ -61,6 +61,15 @@ export default function (pi) {
     10,
     policy.compact_hint_percent,
   );
+  // ONE derivation of the force line with pi-ctl/core.mjs's guard and trigger (review finding 6):
+  // PI_CTL_COMPACT_AT moves the note's FORCE threshold together with the guard and trigger, else
+  // context-policy.json's controller.force_tokens. The same variable, same validation.
+  const forceAt = process.env.PI_CTL_COMPACT_AT === undefined || process.env.PI_CTL_COMPACT_AT === ""
+    ? policy.force_tokens
+    : Number(process.env.PI_CTL_COMPACT_AT);
+  if (!Number.isSafeInteger(forceAt) || forceAt <= 0 || forceAt > 2000000) {
+    throw new Error(`PI_CTL_COMPACT_AT must be an integer from 1 to 2000000 (got ${process.env.PI_CTL_COMPACT_AT})`);
+  }
   const pane = process.env.TMUX_PANE || null;
   const run = process.env.PI_CTX_RUN || null;
   let calls = 0;
@@ -95,20 +104,20 @@ export default function (pi) {
     // advisory here (the mechanical stop is pi-ctl's tool_call guard and its agent_end compaction).
     // Below inform_tokens the note keeps its percent hint; from inform_tokens on it carries the
     // ladder text derived from context-policy.json's controller block.
-    if (tokens !== null && tokens >= policy.force_tokens) {
+    if (tokens !== null && tokens >= forceAt) {
       parts.push(
-        `FORCE at ${policy.force_tokens / 1000}k: self-compact now: write the handover and end the turn; ` +
+        `FORCE at ${forceAt / 1000}k: self-compact now: write the handover and end the turn; ` +
         `the compaction runs at agent_end (native auto-compaction is disabled; ${policy.force_grace_calls} grace tool calls, then pi-ctl blocks every call except the handover and the ctl compact call)`,
       );
     } else if (tokens !== null && tokens >= policy.urge_tokens) {
       parts.push(
         `urgent (${policy.urge_tokens / 1000}k): at the next semantic boundary STOP voluntarily and compact: ` +
-        `write the handover (controller-handover skill) and finish-up; force at ${policy.force_tokens / 1000}k`,
+        `write the handover (controller-handover skill) and finish-up; force at ${forceAt / 1000}k`,
       );
     } else if (tokens !== null && tokens >= policy.inform_tokens) {
       parts.push(
         `advisory (${policy.inform_tokens / 1000}k): plan a voluntary stop for compaction at the next semantic boundary and ` +
-        `write the handover (controller-handover skill); urge at ${policy.urge_tokens / 1000}k, force at ${policy.force_tokens / 1000}k`,
+        `write the handover (controller-handover skill); urge at ${policy.urge_tokens / 1000}k, force at ${forceAt / 1000}k`,
       );
     } else if (pct !== "?" && Number(pct) >= hintAt) {
       parts.push("consider /compact");

@@ -260,6 +260,26 @@ else
   fail 'CTL-227: the session dir was not seeded with STATE'
 fi
 
+# REVIEW FINDING 5: CTL_REGISTER_DEFERRED=1 (exported by a managed launch, e.g. the Claude pane
+# env) means the launch waiter owns registration: SessionStart must write NO sessions/index.tsv
+# row and seed nothing, for every source (startup, resume, compact).
+IDX_DEFER=$ROOT/state-index-defer
+mkdir -p "$IDX_DEFER/idxrole" "$IDX_DEFER/sessions/idx-sid"
+printf 'ROLE-DIR-STATE-DEFER
+' > "$IDX_DEFER/idxrole/STATE.md"
+for source in startup resume compact; do
+  CTL_REGISTER_DEFERRED=1 CTX_TOPIC=idxrole PI_CTL_NAME='' run "$ROOT/idxdefer-$source.out" session-start \
+    '{"session_id":"idx-sid","transcript_path":"'"$TRANSCRIPT"'","source":"'"$source"'","cwd":"'"$ROOT"'"}' \
+    --state-dir "$IDX_DEFER" --extract "$BIN/fake-extract"
+  if [[ -e $IDX_DEFER/sessions/index.tsv ]]; then
+    fail "CTL_REGISTER_DEFERRED=1 ($source): SessionStart wrote sessions/index.tsv"
+  fi
+  if [[ -f $IDX_DEFER/sessions/idx-sid/STATE.md ]]; then
+    fail "CTL_REGISTER_DEFERRED=1 ($source): SessionStart seeded the prepared session dir"
+  fi
+done
+pass 'CTL_REGISTER_DEFERRED=1: SessionStart writes no index row and seeds nothing (startup/resume/compact)'
+
 printf 'blocked\n' > "$ROOT/controller-home-file"
 before_output=$ROOT/receipt-unwritable.out
 CONTROLLER_HOME=$ROOT/controller-home-file hook session-start "$MAIN_JSON" --state-dir "$STATE" --extract "$BIN/fake-extract" \

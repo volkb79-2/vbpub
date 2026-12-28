@@ -588,8 +588,13 @@ export function createController(pi, injected = {}, overrides = {}) {
 		sendLimit: envInteger(env, "PI_CTL_SEND_LIMIT", CONFIG_DEFAULTS.sendLimit, { min: 1, max: 1000 }),
 		inboundLimit: envInteger(env, "PI_CTL_INBOUND_LIMIT", CONFIG_DEFAULTS.inboundLimit, { min: 1, max: 1000 }),
 		loopWindowMs: envInteger(env, "PI_CTL_LOOP_WINDOW_SECONDS", CONFIG_DEFAULTS.loopWindowMs / 1000, { min: 1, max: 86_400 }) * 1000,
+		// ONE derivation for the force line (review finding 6): the trigger (compactAt), the
+		// forced-yield guard (forceAt) and the note (pi-ctx-note-extension.js, same variable) all
+		// read PI_CTL_COMPACT_AT else context-policy.json's force_tokens. A per-session override
+		// therefore moves the guard and the note with the trigger instead of leaving them behind.
 		compactAt: envInteger(env, "PI_CTL_COMPACT_AT", controllerPolicyValue("force_tokens"), { min: 1, max: 2_000_000 }),
-		forceAt: controllerPolicyValue("force_tokens"),
+		forceAt: envInteger(env, "PI_CTL_COMPACT_AT", controllerPolicyValue("force_tokens"), { min: 1, max: 2_000_000 }),
+		emergencyCompaction: env.PI_CTL_EMERGENCY_COMPACT === "1",
 		forceGraceCalls: controllerPolicyValue("force_grace_calls"),
 		compactBackoffMs: envInteger(env, "PI_CTL_COMPACT_BACKOFF_SECONDS", CONFIG_DEFAULTS.compactBackoffMs / 1000, { min: 1, max: 3600 }) * 1000,
 		eventLimit: CONFIG_DEFAULTS.eventLimit,
@@ -2571,12 +2576,12 @@ export function createController(pi, injected = {}, overrides = {}) {
 		if (state.alertPending) attemptCompactionAlert();
 	}
 
-	function recordCompactionSuccess(tokens) {
+	function recordCompactionSuccess(tokens, outcome = {}) {
 		const state = readCompactionState();
 		state.failures = 0;
 		state.backoffUntil = now() + config.compactBackoffMs;
 		writeCompactionState(state);
-		log("compaction_complete", { tokens: tokens ?? null, backoffUntil: state.backoffUntil });
+		log("compaction_complete", { tokens: tokens ?? null, backoffUntil: state.backoffUntil, outcome: outcome.outcome ?? null, operationId: outcome.operationId ?? null });
 	}
 
 	// DEC-015 forced-yield guard (mirror of ctx-hooks.py pre-tool-use). In-process counter: resets on
@@ -2587,6 +2592,7 @@ export function createController(pi, injected = {}, overrides = {}) {
 	function resetForceBand() {
 		forceBandCalls = 0;
 		forceBandLogged = false;
+		compactionRefusedLogged = false;
 	}
 
 	function forceStateRoot() {
@@ -2695,6 +2701,58 @@ export function createController(pi, injected = {}, overrides = {}) {
 		}
 	}
 
+	// REVIEW FINDING 6 (2026-12-28b): the normal `agent_end` compaction CONSUMES a prepared
+	// publication receipt written by `ctl compact --self --no-resume` (ctl-compact.py's
+	// compact-prepared/<session_id>.json, in the role base dirs `forceRoleDirs` enumerates). The
+	// receipt must be bound to THIS session (session_id) and carry the operation id the
+	// publication was run with; it is consumed (unlinked) only when the post-compaction
+	// confirmation passes. Without one, the normal path does not compact; an authorized emergency
+	// reset (PI_CTL_EMERGENCY_COMPACT=1) gets its own explicit outcome.
+	let compactionRefusedLogged = false;
+
+	function readPreparedOperation() {
+		const sid = typeof env.CTL_SESSION_ID === "string" && env.CTL_SESSION_ID.length > 0 ? env.CTL_SESSION_ID : "";
+		if (!sid || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(sid)) return { ok: false, reason: "no session id (CTL_SESSION_ID)" };
+		// The prepared receipt is written by `ctl compact --no-resume` into the role's write base
+		// (normally the registered session dir `<state>/sessions/<sid>`); the candidate dirs are
+		// the role dirs, CTL_SESSION_DIR and the session's own registered directory.
+		const candidates = [...forceRoleDirs(forceStateRoot()), pathModule.join(forceStateRoot(), "sessions", sid)];
+		for (const dir of candidates) {
+			const candidate = pathModule.join(dir, "compact-prepared", `${sid}.json`);
+			let record;
+			try {
+				record = JSON.parse(readRegularFileNoFollow(fs, candidate).text);
+			} catch (error) {
+				if (error?.code === "ENOENT") continue;
+				return { ok: false, reason: `unreadable prepared receipt ${candidate}: ${String(error?.message ?? error)}` };
+			}
+			if (!record || typeof record !== "object" || Array.isArray(record)) return { ok: false, reason: `malformed prepared receipt ${candidate}` };
+			if (record.session_id !== sid) return { ok: false, reason: `prepared receipt ${candidate} is bound to another session` };
+			if (typeof record.operation_id !== "string" || record.operation_id.length === 0) return { ok: false, reason: `prepared receipt ${candidate} has no operation id` };
+			if (!Number.isSafeInteger(record.handover_number) || record.handover_number <= 0) return { ok: false, reason: `prepared receipt ${candidate} has no handover number` };
+			if (typeof record.handover_path !== "string" || record.handover_path.length === 0) return { ok: false, reason: `prepared receipt ${candidate} has no handover path` };
+			let handoverText;
+			try {
+				handoverText = fs.readFileSync(record.handover_path, "utf8");
+			} catch (error) {
+				return { ok: false, reason: `prepared handover ${record.handover_path} is unreadable: ${String(error?.message ?? error)}` };
+			}
+			const header = `## RESUME HERE #${record.handover_number}`;
+			if (!handoverText.includes(header)) return { ok: false, reason: `prepared handover ${record.handover_path} lacks block ${header}` };
+			return { ok: true, path: candidate, operationId: record.operation_id, handoverNumber: record.handover_number };
+		}
+		return { ok: false, reason: "no prepared publication receipt for this session" };
+	}
+
+	function consumePreparedOperation(path) {
+		try {
+			fs.unlinkSync(path);
+			log("compaction_prepared_consumed", { path });
+		} catch (error) {
+			log("compaction_prepared_consume_error", { path, reason: String(error?.message ?? error) });
+		}
+	}
+
 	function triggerSelfCompaction(ctx) {
 		if (stopped) return;
 		const tokens = ctx?.getContextUsage?.()?.tokens ?? null;
@@ -2704,6 +2762,29 @@ export function createController(pi, injected = {}, overrides = {}) {
 		if (now() < state.backoffUntil || state.failures >= CONFIG_DEFAULTS.compactMaxFailures) {
 			if (state.alertPending) attemptCompactionAlert();
 			log("compaction_backoff", { tokens, failures: state.failures, backoffUntil: state.backoffUntil });
+			return;
+		}
+		let prepared = null;
+		let outcome;
+		try {
+			prepared = readPreparedOperation();
+		} catch (error) {
+			prepared = { ok: false, reason: String(error?.message ?? error) };
+		}
+		if (prepared.ok) {
+			outcome = { kind: "prepared", operationId: prepared.operationId, receiptPath: prepared.path, reason: null };
+		} else if (config.emergencyCompaction) {
+			outcome = { kind: "emergency", operationId: null, receiptPath: null, reason: prepared.reason };
+		} else {
+			log("compaction_refused", { tokens, threshold: config.compactAt, reason: prepared.reason });
+			if (!compactionRefusedLogged) {
+				compactionRefusedLogged = true;
+				try {
+					inject("pi-ctl-compact-refused", `compact-refused-${name}-${makeId()}`, `[Self-compaction withheld] Context is ${Math.floor(tokens / 1000)}k (threshold ${Math.floor(config.compactAt / 1000)}k) but ${prepared.reason}. Persist the handover first with ONE bare ctl compact --self --no-resume call (sections HANDOVER, GUIDANCE, PROMPT, STATE on STDIN) passing --session-id ${typeof env.CTL_SESSION_ID === "string" ? env.CTL_SESSION_ID : "<session-id>"} and a fresh --operation-id, then end the turn; the agent_end compaction consumes that prepared receipt.`);
+				} catch {
+					log("compaction_refused_inject_error", {});
+				}
+			}
 			return;
 		}
 		const attempt = { settled: false };
@@ -2716,20 +2797,46 @@ export function createController(pi, injected = {}, overrides = {}) {
 			recordCompactionFailure(reason, ctx?.getContextUsage?.()?.tokens ?? tokens);
 		};
 		attempt.fail = fail;
-		log("compaction_start", { tokens, threshold: config.compactAt });
+		log("compaction_start", { tokens, threshold: config.compactAt, outcome: outcome.kind, operationId: outcome.operationId });
+		const operationLine = outcome.kind === "prepared"
+			? `OPERATION ID (prepared publication consumed by this compaction): ${outcome.operationId}`
+			: `EMERGENCY COMPACTION: no prepared publication receipt (${outcome.reason}); no handover was published for this boundary.`;
 		try {
 			ctx.compact({
-				customInstructions: compactionInstructions(ctx),
+				customInstructions: `${compactionInstructions(ctx)}\n\n${operationLine}`,
 				onComplete: async () => {
 					if (attempt.settled) return;
 					attempt.settled = true;
 					compactionAttempt = null;
 					if (stopped) return;
 					const afterTokens = ctx?.getContextUsage?.()?.tokens ?? null;
-					if (afterTokens !== null && afterTokens >= config.compactAt) recordCompactionFailure("context remained above the threshold", afterTokens);
-					else recordCompactionSuccess(afterTokens);
+					// THE POST-COMPACTION CONFIRMATION (finding 6): success is declared ONLY when
+					// the fill was measured after the reset and is below the threshold. Unknown
+					// fill is NOT confirmation; an ineffective reset is reported as a failure and
+					// NEVER followed by "Compaction completed".
+					const confirmed = afterTokens !== null && afterTokens < config.compactAt;
+					if (!confirmed) {
+						const reason = afterTokens === null
+							? "post-compaction context fill could not be confirmed"
+							: "context remained above the threshold";
+						recordCompactionFailure(reason, afterTokens);
+						log("compaction_ineffective", { tokens: afterTokens, threshold: config.compactAt, outcome: outcome.kind, operationId: outcome.operationId });
+						try {
+							const shown = afterTokens === null ? "unknown" : `${Math.floor(afterTokens / 1000)}k`;
+							inject("pi-ctl-compact-failed", `compact-failed-${name}-${makeId()}`, `[Compaction INEFFECTIVE] ${reason}: context is ${shown} after the reset (threshold ${Math.floor(config.compactAt / 1000)}k). This is NOT a completed reset; the attempt was recorded as a failure and a backoff applies. Do not treat the earlier context as summarised.`);
+						} catch {
+							log("compaction_failed_inject_error", {});
+						}
+						return;
+					}
+					recordCompactionSuccess(afterTokens, { outcome: outcome.kind, operationId: outcome.operationId });
+					if (outcome.kind === "prepared") consumePreparedOperation(outcome.receiptPath);
 					try {
-						inject("pi-ctl-resume", `compact-resume-${name}-${makeId()}`, `[Resume after compaction] Compaction completed. Run scripts/controller/resume-read.sh ${name}, then continue the original goal and the in-flight work.`);
+						if (outcome.kind === "emergency") {
+							inject("pi-ctl-resume", `compact-resume-${name}-${makeId()}`, `[Resume after EMERGENCY compaction] The reset ran WITHOUT a prepared handover publication (${outcome.reason}). Run scripts/controller/resume-read.sh ${name}, then check that the role's HANDOFF.md/STATE.md contain this boundary's handover; if they do not, write them now before continuing.`);
+						} else {
+							inject("pi-ctl-resume", `compact-resume-${name}-${makeId()}`, `[Resume after compaction] Compaction completed (operation ${outcome.operationId}). Run scripts/controller/resume-read.sh ${name}, then continue the original goal and the in-flight work.`);
+						}
 					} catch {
 						log("compaction_resume_inject_error", {});
 					}

@@ -2731,8 +2731,19 @@ def run(mode: str, args: argparse.Namespace) -> int:
         # CTL-227: the launch path unsets CLAUDE_CODE_SESSION_ID, so this hook is where the
         # harness session_id and the role meet -- refresh the session's sessions/index.tsv row
         # (via ctl-compact.register_session, fail-open) when its directory exists under sessions/.
-        if role_name and ROLE_NAME_RE.fullmatch(safe_id(hook.get("session_id"))):
+        # REVIEW FINDING 5: a managed launch (claude-window.sh, the Pi launcher) owns the
+        # registration and commits it only after confirmed readiness; its panes export
+        # CTL_REGISTER_DEFERRED=1, the SAME deferred ownership contract Pi's recordRoleForSession
+        # honours (core.mjs). With it set this hook must NOT write sessions/index.tsv: a startup or
+        # resume hook firing before the launch waiter commits would publish a prepared session the
+        # launch has not confirmed. Direct/legacy wiring (variable unset) keeps the refresh.
+        deferred = (os.environ.get("CTL_REGISTER_DEFERRED") or "").strip() == "1"
+        if (not deferred and role_name
+                and ROLE_NAME_RE.fullmatch(safe_id(hook.get("session_id")))):
             register_session_dir(state, role_name, state / "sessions" / safe_id(hook.get("session_id")))
+        if deferred:
+            log(log_path, {"ev": "session-index", "deferred": True, "topic": role_name,
+                           "session": safe_id(hook.get("session_id"))})
         # Every source (compact, resume, startup) gets the same text: a resumed
         # session needs the artifact as much as an automatically compacted one.
         # The settings matcher (`compact`) decides which events fire at all.
