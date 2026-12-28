@@ -1187,6 +1187,18 @@ N3_DOMAIN_BOUND_ROWS = [
         "n3_style_embedded",
         '<style>/* \'<link rel="canonical" href="https://old.example/canon">\' */</style>\n',
     ),
+    (
+        "n3_canon_escaped",
+        '<script>var s = "<link rel=\\"canonical\\" href=\\"https://old.example/canon\\">";</script>\n',
+    ),
+    (
+        "n3_style_embedded_escaped",
+        '<style>/* "<link rel=\\"canonical\\" href=\\"https://old.example/canon\\">" */</style>\n',
+    ),
+    (
+        "n3_canon_escaped_single",
+        "<script>var s = '<link rel=\\'canonical\\' href=\\'https://old.example/canon\\'>';</script>\n",
+    ),
 ]
 
 
@@ -1252,6 +1264,106 @@ def test_raw_text_embedded_domain_bound_mixed_plain_url(tmp_path, capsys, new_do
     entries = _file_manual(report)
     assert [e["category"] for e in entries] == ["domain-bound"]
     assert entries[0]["text"] == "https://old.example/canon"
+
+
+@pytest.mark.parametrize(
+    "new_domain", [None, "new.example"], ids=["no-new", "with-new"]
+)
+def test_raw_text_escaped_embedded_domain_bound_mixed_plain_url(
+    tmp_path, capsys, new_domain
+):
+    html = (
+        '<script>var s = "<link rel=\\"canonical\\" href=\\"https://old.example/canon\\">"; '
+        'var t = "https://old.example/x";</script>\n'
+    )
+    expected = html.replace("https://old.example/x", "/x")
+    root, out = _apply_fixture(
+        tmp_path, capsys, f"mixed-escaped-{new_domain or 'none'}", html, new_domain
+    )
+    assert (root / "index.html").read_text(encoding="utf-8") == expected
+    report = read_json(out)
+    findings = report["findings"]["index.html"]
+    assert len(findings) == 1
+    assert findings[0]["category"] == "content"
+    assert findings[0]["old"] == "https://old.example/x"
+    assert findings[0]["new"] == "/x"
+    entries = _file_manual(report)
+    assert [e["category"] for e in entries] == ["domain-bound"]
+    assert entries[0]["text"] == "https://old.example/canon"
+    assert entries[0]["hint"] == relink.RAW_TEXT_DOMAIN_BOUND_HINT
+
+
+JS_DOMAIN_BOUND_ROWS = [
+    (
+        "js_canon_unescaped",
+        "var s = '<link rel=\"canonical\" href=\"https://old.example/canon\">';\n",
+    ),
+    (
+        "js_canon_escaped",
+        'var s = "<link rel=\\"canonical\\" href=\\"https://old.example/canon\\">";\n',
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "new_domain", [None, "new.example"], ids=["no-new", "with-new"]
+)
+@pytest.mark.parametrize(
+    "name,js", JS_DOMAIN_BOUND_ROWS, ids=[row[0] for row in JS_DOMAIN_BOUND_ROWS]
+)
+def test_js_string_literal_embedded_domain_bound_is_manual_both_modes(
+    tmp_path, capsys, name, js, new_domain
+):
+    base = tmp_path / f"{name}-{new_domain or 'none'}"
+    base.mkdir()
+    root, out = make_root(base, {"app.js": js})
+    args = [
+        "--root", str(root), "--old-host", "old.example", "--apply",
+        "--report-dir", str(out),
+    ]
+    if new_domain:
+        args += ["--new-domain", new_domain]
+    code, _, stderr = run(args, capsys)
+    assert code == 0, stderr
+    assert (root / "app.js").read_text(encoding="utf-8") == js
+    report = read_json(out)
+    assert report["findings"] == {}
+    entries = _file_manual(report, "app.js")
+    assert len(entries) == 1
+    assert entries[0]["category"] == "domain-bound"
+    assert entries[0]["text"] == "https://old.example/canon"
+    assert entries[0]["hint"] == relink.JS_DOMAIN_BOUND_HINT
+
+
+def test_js_domain_bound_hint_wording():
+    assert relink.JS_DOMAIN_BOUND_HINT == (
+        "markup-shaped domain-bound reference inside a JS string literal "
+        "(runtime-emitted markup); left untouched — review manually"
+    )
+    assert "raw-text" not in relink.JS_DOMAIN_BOUND_HINT
+
+
+@pytest.mark.parametrize(
+    "new_domain", [None, "new.example"], ids=["no-new", "with-new"]
+)
+def test_js_plain_url_literal_remains_content_rewrite(tmp_path, capsys, new_domain):
+    js = 'var u = "https://old.example/x";\n'
+    base = tmp_path / f"js-plain-{new_domain or 'none'}"
+    base.mkdir()
+    root, out = make_root(base, {"app.js": js})
+    args = [
+        "--root", str(root), "--old-host", "old.example", "--apply",
+        "--report-dir", str(out),
+    ]
+    if new_domain:
+        args += ["--new-domain", new_domain]
+    code, _, stderr = run(args, capsys)
+    assert code == 0, stderr
+    assert (root / "app.js").read_text(encoding="utf-8") == 'var u = "/x";\n'
+    report = read_json(out)
+    findings = report["findings"]["app.js"]
+    assert [f["category"] for f in findings] == ["content"]
+    assert not _file_manual(report, "app.js")
 
 
 @pytest.mark.parametrize(
@@ -1336,3 +1448,85 @@ def test_raw_text_slash_close_following_anchor_is_content(tmp_path, capsys, new_
     findings = report["findings"]["index.html"]
     assert [f["category"] for f in findings] == ["content"]
     assert not _file_manual(report)
+
+
+@pytest.mark.parametrize(
+    "new_domain", [None, "new.example"], ids=["no-new", "with-new"]
+)
+def test_ld_json_slash_close_restores_following_raw_text_domain_bound(
+    tmp_path, capsys, new_domain
+):
+    html = (
+        '<script type="application/ld+json">{"x":1}</script/>'
+        '<script>var s=\'<link rel="canonical" href="https://old.example/canon">\';</script>\n'
+    )
+    root, out = _apply_fixture(
+        tmp_path, capsys, f"ld-slash-{new_domain or 'none'}", html, new_domain
+    )
+    assert (root / "index.html").read_text(encoding="utf-8") == html
+    report = read_json(out)
+    assert report["findings"] == {}
+    entries = _file_manual(report)
+    assert len(entries) == 1
+    assert entries[0]["category"] == "domain-bound"
+    assert entries[0]["text"] == "https://old.example/canon"
+    assert entries[0]["hint"] == relink.RAW_TEXT_DOMAIN_BOUND_HINT
+
+
+@pytest.mark.parametrize(
+    "new_domain", [None, "new.example"], ids=["no-new", "with-new"]
+)
+def test_ld_json_url_remains_domain_bound_guard(tmp_path, capsys, new_domain):
+    html = '<script type="application/ld+json">{"url": "https://old.example/x"}</script>\n'
+    converted = '<script type="application/ld+json">{"url": "https://new.example/x"}</script>\n'
+    root, out = _apply_fixture(
+        tmp_path, capsys, f"ld-guard-{new_domain or 'none'}", html, new_domain
+    )
+    report = read_json(out)
+    if new_domain:
+        assert (root / "index.html").read_text(encoding="utf-8") == converted
+        findings = report["findings"]["index.html"]
+        assert [f["category"] for f in findings] == ["domain-bound"]
+        assert not _file_manual(report)
+    else:
+        assert (root / "index.html").read_text(encoding="utf-8") == html
+        assert report["findings"] == {}
+        entries = _file_manual(report)
+        assert [e["category"] for e in entries] == ["domain-bound"]
+
+
+@pytest.mark.parametrize(
+    "new_domain", [None, "new.example"], ids=["no-new", "with-new"]
+)
+def test_ld_json_slash_close_following_domain_bound_markup_guard(
+    tmp_path, capsys, new_domain
+):
+    html = (
+        '<script type="application/ld+json">{"x":1}</script/>'
+        '<link rel="canonical" href="https://old.example/canon">\n'
+    )
+    converted = (
+        '<script type="application/ld+json">{"x":1}</script/>'
+        '<link rel="canonical" href="https://new.example/canon">\n'
+    )
+    root, out = _apply_fixture(
+        tmp_path, capsys, f"ld-slash-markup-{new_domain or 'none'}", html, new_domain
+    )
+    report = read_json(out)
+    if new_domain:
+        assert (root / "index.html").read_text(encoding="utf-8") == converted
+        findings = report["findings"]["index.html"]
+        assert [f["category"] for f in findings] == ["domain-bound"]
+        assert not _file_manual(report)
+    else:
+        assert (root / "index.html").read_text(encoding="utf-8") == html
+        assert report["findings"] == {}
+        entries = _file_manual(report)
+        assert [e["category"] for e in entries] == ["domain-bound"]
+
+
+def test_version_is_0_1_5(capsys):
+    assert relink.VERSION == "0.1.5"
+    code, stdout, _ = run(["--version"], capsys)
+    assert code == 0
+    assert stdout.strip() == "httpdocs-relink 0.1.5"
