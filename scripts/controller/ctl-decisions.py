@@ -399,7 +399,16 @@ def classify(entry: Entry, tracked: Callable[[str], bool]) -> tuple[str, str]:
 
 
 def read_decision_cap(config: Path) -> int:
-    """`RESUME_READ_CAP_DECISION_FILE`, read from the committed defaults; never guessed."""
+    """`RESUME_READ_CAP_DECISION_FILE`, read from the committed defaults (or a controller.toml
+    through the typed controller snapshot) ; never guessed."""
+    if _ctl_compact._uses_snapshot(config):
+        snap = _ctl_compact._snapshot(config)
+        value = _ctl_compact._snapshot_value(snap, _ctl_compact.CAP_TOML[DECISION_CAP_KEY])
+        if value is None:
+            raise Refusal(f"{config} does not define {DECISION_CAP_KEY}; the decision cap cannot be guessed")
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise Refusal(f"{config}: {DECISION_CAP_KEY} must be a non-negative integer (got {value!r})")
+        return value
     try:
         lines = config.read_text(encoding="utf-8").splitlines()
     except OSError as error:

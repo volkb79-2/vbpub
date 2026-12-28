@@ -898,39 +898,16 @@ ctx_policy=$SCRIPT_DIR/context-policy.json
 # refused by the validation below instead of silently becoming the default,
 # which is the masking shape that cannot fail loudly.
 # The threshold a UNSET variable takes is not a literal here: it is
-# `soft_tokens`/`hard_tokens` from context-policy.json beside this script, the
-# one file pi-ctx-extension.js also reads, so what the agent is told and what
-# the harness enforces cannot disagree. `python3 -I` keeps the caller's
-# PYTHONPATH and user site out of the read, like the other reads in this script.
-# A missing, unparsable or unusable policy refuses the launch HERE, before the
-# run name is claimed, instead of being discovered inside pi after the claim.
+# `soft_tokens`/`hard_tokens` from the typed controller snapshot (agctl's
+# `context.worker.*`: caller env > host controller.toml > wheel defaults), the
+# same owner pi-ctx-extension.js / the snapshot projection reads, so what the
+# agent is told and what the harness enforces cannot disagree. The read lives in
+# lib.sh `controller_policy_threshold` (sourced above at :86) so the kit has ONE
+# policy reader. A missing, invalid or unusable policy refuses the launch HERE,
+# before the run name is claimed, instead of being discovered inside pi after
+# the claim.
 policy_threshold() {
-  local key=$1 policy_file=$SCRIPT_DIR/context-policy.json value
-  value=$(python3 -I - "$policy_file" "$key" <<'PY'
-import json
-import sys
-
-path, key = sys.argv[1], sys.argv[2]
-try:
-    with open(path, encoding="utf-8") as source:
-        policy = json.load(source)
-except OSError as error:
-    raise SystemExit(f"cannot read {path}: {error}")
-except json.JSONDecodeError as error:
-    raise SystemExit(f"{path} is not valid JSON: {error}")
-value = policy.get(key) if isinstance(policy, dict) else None
-if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-    raise SystemExit(f"{path}: {key} must be a positive integer (got {value!r})")
-if value > 999999999:
-    raise SystemExit(f"{path}: {key} must be at most 9 digits (got {value})")
-print(value)
-PY
-) || return 1
-  [[ $value =~ ^[0-9]{1,9}$ ]] || {
-    echo "$policy_file: $key is not a 1-9 digit positive integer (got '$value')" >&2
-    return 1
-  }
-  printf '%s\n' "$value"
+  controller_policy_threshold "$1"
 }
 if [[ $run_mode == implementer ]]; then
   yield_block_enabled=1

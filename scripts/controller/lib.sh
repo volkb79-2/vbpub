@@ -437,9 +437,8 @@ controller_config_derivation_keys() {
   # and the launchers must keep the committed labels/homes until AGC-84 replaces
   # launcher decisions (REVIEW-2026-12-28b trap: 22 derivation keys). Emitted from
   # the key map so the list cannot drift from the map.
-  local lib_dir agctl_src
-  lib_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 1
-  agctl_src=$lib_dir/../../agctl/src
+  local agctl_src
+  agctl_src=$(controller_agctl_src) || return 1
   python3 -I - "$agctl_src" <<'PY'
 import sys
 
@@ -465,7 +464,7 @@ controller_config_load_projection() {
   #   * Caller precedence is preserved: a set-and-non-empty caller value wins.
   local lib_dir agctl_src out tmp rc key value layer only_keys
   lib_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 1
-  agctl_src=$lib_dir/../../agctl/src
+  agctl_src=$(controller_agctl_src) || return 1
   if [[ ! -f $agctl_src/agctl/controller_config.py ]]; then
     printf 'controller: ERROR: controller.toml requires the agctl source beside this kit (%s is missing)\n' "$agctl_src/agctl/controller_config.py" >&2
     return 2
@@ -665,38 +664,78 @@ controller_gate_slots_default() {
   printf '2\n'
 }
 
+controller_agctl_src() {
+  # The agctl source root for typed controller-config reads. `readlink -f` resolves a
+  # symlinked lib.sh (a copied-dir fixture symlinking it) to the checkout kit; a host
+  # `AGCTL_SRC` overrides for a copied kit directory that has no agctl/src beside it.
+  local lib_file
+  if [[ -n ${AGCTL_SRC:-} ]]; then printf '%s\n' "$AGCTL_SRC"; return 0; fi
+  lib_file=$(readlink -f -- "${BASH_SOURCE[0]}") || return 1
+  printf '%s\n' "$(dirname -- "$lib_file")/../../agctl/src"
+}
+
 controller_policy_threshold() {
-  # $1 = the key in `context-policy.json` beside this file (soft_tokens, hard_tokens).
-  # Prints the value, or fails with a reason on stderr. `python3 -I` keeps the
-  # caller's PYTHONPATH and user site out of the read, like the other reads in
-  # the kit. A missing, unparsable or unusable policy is a REFUSAL, not a silent
-  # zero: the caller turns the failure into a launch refusal.
-  local key=${1:?controller_policy_threshold needs a key} policy_file value
-  policy_file=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/context-policy.json
-  value=$(python3 -I - "$policy_file" "$key" <<'PY'
-import json
+  # $1 = a policy key (the legacy `context-policy.json` dotted path, soft_tokens /
+  # hard_tokens / controller.compact_at_tokens / texts.soft / readback.budget_tokens, or
+  # the controller.toml dotted key itself). Prints the value from the typed controller
+  # snapshot (agctl.controller_config; caller env > host controller.toml > wheel
+  # defaults), or fails with a reason on stderr. `python3 -I` keeps the caller's
+  # PYTHONPATH and user site out of the read, like the other reads in the kit. A
+  # missing, invalid or unusable policy is a REFUSAL, not a silent zero: the caller
+  # turns the failure into a launch refusal.
+  local key=${1:?controller_policy_threshold needs a key} agctl_src value
+  agctl_src=$(controller_agctl_src) || return 1
+  if [[ ! -f $agctl_src/agctl/controller_config.py ]]; then
+    printf 'controller: ERROR: controller policy requires the agctl source beside this kit (%s is missing; set AGCTL_SRC for a copied kit)\n' "$agctl_src/agctl/controller_config.py" >&2
+    return 1
+  fi
+  value=$(python3 -I - "$agctl_src" "$key" <<'PY'
 import sys
 
-path, key = sys.argv[1], sys.argv[2]
+sys.path.insert(0, sys.argv[1])
+key = sys.argv[2]
 try:
-    with open(path, encoding="utf-8") as source:
-        policy = json.load(source)
-except OSError as error:
-    raise SystemExit(f"cannot read {path}: {error}")
-except json.JSONDecodeError as error:
-    raise SystemExit(f"{path} is not valid JSON: {error}")
-value = policy
-for part in key.split("."):
-    value = value.get(part) if isinstance(value, dict) else None
+    from agctl import controller_config as cc
+    from agctl.config import ConfigError
+except Exception as error:  # noqa: BLE001 - any import failure is the same refusal
+    raise SystemExit(f"cannot import agctl.controller_config: {error}")
+try:
+    snap = cc.snapshot(warn=lambda _message: None)
+except ConfigError as error:
+    raise SystemExit(f"controller configuration refused: {error}")
+
+WORKER = ("soft_tokens", "hard_tokens", "step_tokens", "window_reserve_tokens",
+          "hard_grace_calls", "hard_max_blocked")
+
+
+def translate(name):
+    if name in WORKER:
+        return "context.worker." + name
+    if name.startswith("controller.") or name.startswith("texts."):
+        return "context." + name
+    if name in ("readback_budget_tokens", "readback_tail_prose_tokens"):
+        return "readback." + name[len("readback_"):]
+    if name.startswith("readback.") or name.startswith("context.") or name.startswith("relaunch."):
+        return name
+    return None
+
+
+dotted = translate(key)
+if dotted is None:
+    raise SystemExit(f"unknown controller policy key {key!r}")
+try:
+    value = snap.value(dotted)
+except KeyError:
+    raise SystemExit(f"controller policy key {dotted!r} is not in the schema")
 if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-    raise SystemExit(f"{path}: {key} must be a positive integer (got {value!r})")
+    raise SystemExit(f"controller.{key}: {dotted} must be a positive integer (got {value!r})")
 if value > 999999999:
-    raise SystemExit(f"{path}: {key} must be at most 9 digits (got {value})")
+    raise SystemExit(f"controller.{key}: {dotted} must be at most 9 digits (got {value})")
 print(value)
 PY
 ) || return 1
   [[ $value =~ ^[0-9]{1,9}$ ]] || {
-    printf '%s: %s is not a 1-9 digit positive integer (got %s)\n' "$policy_file" "$key" "$value" >&2
+    printf '%s is not a 1-9 digit positive integer (got %s)\n' "$key" "$value" >&2
     return 1
   }
   printf '%s\n' "$value"
@@ -705,70 +744,80 @@ PY
 controller_policy_keepalive_window() {
   # $1/$2 = provider and requestedModel from the same assistant record.
   # Returns `<first eligible age> <last eligible age>`, or `unknown` when the
-  # route has no empirical policy. A REAL assistant record carries NO `provider`
-  # field (measured: 65 transcripts, 24,117 assistant records, provider on none),
-  # so an absent provider (`unknown` or empty) is the production shape and does
-  # not refuse the route: the model then resolves ONLY when exactly one provider
-  # claims it, and an unclaimed or multiply-claimed model stays `unknown`. A
-  # provider that IS present is looked up exactly and never falls back to the
+  # route has no empirical policy. The observations are the typed snapshot's
+  # `context.keepalive.observed.<provider>.<model>.<leaf>` leaves (caller env >
+  # host controller.toml > wheel defaults). A REAL assistant record carries NO
+  # `provider` field (measured: 65 transcripts, 24,117 assistant records, provider
+  # on none), so an absent provider (`unknown` or empty) is the production shape and
+  # does not refuse the route: the model then resolves ONLY when exactly one
+  # provider claims it, and an unclaimed or multiply-claimed model stays `unknown`.
+  # A provider that IS present is looked up exactly and never falls back to the
   # model-only rule. Malformed policy is an error, never a guessed default. The
   # response timestamp margin is deducted from the observed safe age before
   # deriving the window.
-  local provider=${1-} model=${2-} policy_file window
+  local provider=${1-} model=${2-} agctl_src window
   if [[ -z $model ]]; then printf 'unknown\n'; return 0; fi
-  policy_file=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/context-policy.json
-  window=$(python3 -I - "$policy_file" "$provider" "$model" <<'PY'
-import json
+  agctl_src=$(controller_agctl_src) || return 1
+  if [[ ! -f $agctl_src/agctl/controller_config.py ]]; then
+    printf 'controller: ERROR: keepalive policy requires the agctl source beside this kit (%s is missing; set AGCTL_SRC for a copied kit)\n' "$agctl_src/agctl/controller_config.py" >&2
+    return 1
+  fi
+  window=$(python3 -I - "$agctl_src" "$provider" "$model" <<'PY'
 import sys
 
-path, provider, model = sys.argv[1:4]
+sys.path.insert(0, sys.argv[1])
+provider, model = sys.argv[2:4]
 try:
-    with open(path, encoding="utf-8") as source:
-        policy = json.load(source)
-except OSError as error:
-    raise SystemExit(f"cannot read {path}: {error}")
-except json.JSONDecodeError as error:
-    raise SystemExit(f"{path} is not valid JSON: {error}")
-controller = policy.get("controller")
-keepalive = controller.get("keepalive") if isinstance(controller, dict) else None
-observed = keepalive.get("observed") if isinstance(keepalive, dict) else None
-if not isinstance(observed, dict):
-    raise SystemExit(f"{path}: controller.keepalive.observed must be an object")
-for name, rows in observed.items():
-    if not isinstance(rows, dict):
-        raise SystemExit(f"{path}: controller.keepalive.observed.{name} must be an object")
+    from agctl import controller_config as cc
+    from agctl.config import ConfigError
+except Exception as error:  # noqa: BLE001 - any import failure is the same refusal
+    raise SystemExit(f"cannot import agctl.controller_config: {error}")
+try:
+    snap = cc.snapshot(warn=lambda _message: None)
+except ConfigError as error:
+    raise SystemExit(f"controller configuration refused: {error}")
+prefix = "context.keepalive.observed."
+LEAVES = ("observed_safe_ping_age_seconds", "response_anchor_margin_seconds", "window_seconds")
+entries = {}
+for item in snap.fields:
+    if not item.key.startswith(prefix):
+        continue
+    rest = item.key[len(prefix):]
+    leaf = rest.rsplit(".", 1)[-1]
+    if leaf not in LEAVES or "." not in rest:
+        continue
+    owner = rest[: -(len(leaf) + 1)]
+    provider_name, _, model_name = owner.partition(".")
+    rows = entries.setdefault(provider_name, {}).setdefault(model_name, {})
+    rows[leaf] = item.value
 if provider not in ("", "unknown"):
     # An exact route: a provider the record names is never widened to a model-only guess.
-    entry = observed[provider].get(model) if provider in observed else None
+    entry = entries.get(provider, {}).get(model)
 else:
     # The production shape: no provider on the record. Accept the model only when ONE provider
     # claims it; zero claimants or a second claimant is unknown, never a guessed window.
-    claimants = [name for name in observed if observed[name].get(model) is not None]
+    claimants = [name for name, rows in entries.items() if model in rows]
     if len(claimants) != 1:
         print("unknown")
         raise SystemExit(0)
     provider = claimants[0]
-    entry = observed[provider][model]
+    entry = entries[provider][model]
 if entry is None:
     print("unknown")
     raise SystemExit(0)
-if not isinstance(entry, dict):
-    raise SystemExit(f"{path}: controller.keepalive.observed.{provider}.{model} must be an object")
-values = (entry.get("observed_safe_ping_age_seconds"),
-          entry.get("response_anchor_margin_seconds"),
-          entry.get("window_seconds"))
+values = tuple(entry.get(leaf) for leaf in LEAVES)
 if any(type(value) is not int or value < 0 or value > 999999999 for value in values):
-    raise SystemExit(f"{path}: controller.keepalive.observed.{provider}.{model} has invalid age values")
+    raise SystemExit(f"controller.keepalive.observed.{provider}.{model} has invalid age values")
 safe_age, response_margin, width = values
 last_age = safe_age - response_margin
 first_age = last_age - width
 if safe_age <= 0 or response_margin >= safe_age or width <= 0 or first_age <= 0:
-    raise SystemExit(f"{path}: controller.keepalive.observed.{provider}.{model} has an unusable ping window")
+    raise SystemExit(f"controller.keepalive.observed.{provider}.{model} has an unusable ping window")
 print(first_age, last_age)
 PY
 ) || return 1
   [[ $window == unknown || $window =~ ^[0-9]{1,9}[[:space:]][0-9]{1,9}$ ]] || {
-    printf '%s: invalid keepalive policy result for %s/%s: %s\n' "$policy_file" "$provider" "$model" "$window" >&2
+    printf 'invalid keepalive policy result for %s/%s: %s\n' "$provider" "$model" "$window" >&2
     return 1
   }
   printf '%s\n' "$window"
