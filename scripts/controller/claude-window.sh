@@ -390,8 +390,14 @@ env_unset='-u CLAUDE_CODE_SESSION_ID -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u 
 
 if (( ignore_tmux )); then
   printf 'WARN: --ignore-tmux: running the harness directly in this shell; unavailable without a tmux pane: prose seeding into the composer, remain-on-exit/pane survival, pane read/steer/restart/compact --self\n' >&2
+  # DIRECT LAUNCH (review #2 BLOCKING 1): a direct launch cannot observe the harness's idle prompt
+  # box in-process (the harness replaces this shell via exec), so ownership is NOT published
+  # before the harness has started. The prepared session is kept and the commit command is
+  # printed; run it once the harness shows its prompt box, or start inside a tmux pane.
   if (( need_commit )); then
-    commit_registration "$topic_use" "$session_id_use" "$state_root_out" "$prep_repo" || exit 2
+    printf 'WARN: --ignore-tmux: registration NOT committed (a direct launch cannot confirm harness readiness); prepared session: %s\n' "$session_dir_out" >&2
+    printf 'WARN: after the harness shows its prompt box, register with: python3 -I %s/ctl-start.py commit --topic %s --session-id %s --state-dir %s --repo-root %s\n' \
+      "$SCRIPT_DIR" "$topic_use" "$session_id_use" "$state_root_out" "$prep_repo" >&2
   fi
   for assignment in "${pane_env[@]}"; do export "${assignment?}"; done
   # shellcheck disable=SC2086 # the unset words are literal env flags

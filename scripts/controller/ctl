@@ -205,6 +205,17 @@ case $verb in
   # and names the candidates, because a wrong guess writes another controller's files (CTL-163).
   session) run ctl-session.py "$@" ;;
   start)
+    # The PUBLIC verb owns the mode. The backend launchers still accept `--resume` (and
+    # claude's `--new`) for direct compatibility, so forwarding `start --resume` to Pi used to
+    # let the launcher's later `--resume` OVERRIDE the `--fresh` `ctl` prepended (review #2
+    # MINOR 8). A contradictory selector is refused HERE, at the operator entry point.
+    for arg in "$@"; do
+      case $arg in
+        --resume|--resume=*)
+          refuse "start was given $arg; start is a FRESH conversation and resume is a different verb" \
+            "use: ctl -H $harness resume [--topic NAME]" ;;
+      esac
+    done
     case $harness in
       pi) run pi-ctl-launch.sh --fresh "$@" ;;
       codex) run codex-tmux.sh "$@" ;;
@@ -212,14 +223,21 @@ case $verb in
       # registers a new session id); pane targeting is the current pane by default, --pane %N|NAME,
       # --new-window, or --ignore-tmux (see `claude-window.sh --help`).
       claude) run claude-window.sh "$@" ;;
-      opencode) refuse 'there is no pane starter for opencode' 'use: ctl job -H opencode …' ;;
+      opencode) refuse 'there is no pane starter for opencode' 'use: ctl -H opencode job …' ;;
       *) refuse "unknown harness: $harness" 'use pi, codex, claude or opencode' ;;
     esac ;;
   resume)
+    for arg in "$@"; do
+      case $arg in
+        --fresh|--new)
+          refuse "resume was given $arg; resume continues the SAME conversation and $arg starts a new one" \
+            "use: ctl -H $harness start [--topic NAME]" ;;
+      esac
+    done
     case $harness in
       pi) run pi-ctl-launch.sh --resume "$@" ;;
       claude) run claude-window.sh --resume "$@" ;;
-      *) refuse "resume is implemented for pi (a recorded topic) and claude (--resume <session id>)" 'use: ctl start -H codex …' ;;
+      *) refuse "resume is implemented for pi (a recorded topic) and claude (--resume <session id>)" 'use: ctl -H codex start …' ;;
     esac ;;
   restart)
     mode='' args=()
@@ -246,7 +264,7 @@ case $verb in
       esac
     done
     [[ -n $mode ]] || refuse 'restart needs --compact (keep background jobs) or --new (clean slate)' \
-      'pi: ctl restart -H pi --compact <pane> <guidance> <prompt> <log>'
+      'pi: ctl -H pi restart --compact <pane> <guidance> <prompt> <log>'
     case $harness in
       pi)
         if [[ $mode == compact ]]; then run pi-compact-resume.sh "${args[@]}"; else run pi-new-resume.sh "${args[@]}"; fi ;;
@@ -263,7 +281,7 @@ case $verb in
       # `harness` table BELOW derived from these arms so table and code agreed while both
       # were wrong. The refusal names what DOES work. The launcher files stay on disk: the
       # decision is dated and reversible, and deleting them would erase the record of it.
-      opencode) refuse 'opencode support is REMOVED in this milestone' 'use: ctl job -H pi|codex|claude …' ;;
+      opencode) refuse 'opencode support is REMOVED in this milestone' 'use: ctl -H pi|codex|claude job …' ;;
       claude) run h-claude-job.sh "$@" ;;
       *) refuse "unknown harness: $harness" 'use pi, codex, opencode or claude' ;;
     esac ;;
@@ -272,7 +290,7 @@ case $verb in
       pi) run pi-review.sh "$@" ;;
       codex) run codex-review.sh "$@" ;;
       claude) run h-claude-review.sh "$@" ;;
-      *) refuse "review is implemented for pi, codex and claude" 'use: ctl review -H pi …' ;;
+      *) refuse "review is implemented for pi, codex and claude" 'use: ctl -H pi review …' ;;
     esac ;;
   compact) run ctl-compact.py "$@" ;;
   hop-off) run ctl-hop-off.py "$@" ;;

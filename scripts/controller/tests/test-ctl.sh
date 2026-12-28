@@ -63,7 +63,7 @@ bash "$CTL" -H opencode start >/dev/null 2>&1; [[ $? -eq 2 ]] || fail 'opencode 
 rc=0; out=$(bash "$CTL" -H opencode job /tmp/x /tmp/y zz 2>&1) || rc=$?
 [[ $rc -eq 2 ]] || fail "opencode job exited $rc, not the refusal's 2"
 grep -qi 'REMOVED' <<<"$out" || fail "opencode job was refused without saying it is REMOVED: $out"
-grep -q 'ctl job -H pi' <<<"$out" || fail 'the opencode refusal does not name what works instead'
+grep -q 'ctl -H pi' <<<"$out" || fail 'the opencode refusal does not name what works instead'
 bash "$CTL" -H pi restart >/dev/null 2>&1; [[ $? -eq 2 ]] || fail 'restart without --compact/--new was not refused with 2'
 # AGC-80: BOTH modes together must be refused FOR THAT REASON, not merely exit 2. The old defect
 # also exited 2 here (it ran the helper, which then refused a missing operand), so an assertion
@@ -78,6 +78,22 @@ out=$(bash "$CTL" -H pi restart --new --new 2>&1); rc=$?
 grep -q 'mutually exclusive' <<<"$out" && fail "a REPEATED --new was refused as a conflict: $out"
 [[ $rc -eq 2 ]] || fail "restart --new --new exited $rc, not the operand refusal's 2"
 bash "$CTL" -H slack job >/dev/null 2>&1; [[ $? -eq 2 ]] || fail 'an unknown harness was not refused with 2'
+# MINOR 8: the PUBLIC verb owns the mode. A selector that contradicts the verb is refused HERE
+# (nothing started), for pi and claude alike, in both directions; the direct scripts keep their
+# own argument handling for compatibility.
+for pair in "-H pi start --resume --print-command vbpub-assay" \
+            "-H claude start --resume --print-command" \
+            "-H pi resume --fresh --print-command vbpub-assay" \
+            "-H claude resume --fresh --print-command" \
+            "-H claude resume --new --print-command"; do
+  # shellcheck disable=SC2086 # the fixture words are split on purpose
+  rc=0; out=$(bash "$CTL" $pair 2>&1) || rc=$?
+  [[ $rc -eq 2 ]] || fail "contradictory mode '$pair' was not refused with 2 (rc=$rc): $out"
+  grep -qi 'start was given\|resume was given' <<<"$out" \
+    || fail "contradictory mode '$pair' did not name the contradiction: $out"
+done
+# The correct spelling still works and reaches the fresh launch (a --print-command, no side effects).
+bash "$CTL" -H pi start --print-command vbpub-assay >/dev/null 2>&1 || fail 'ctl -H pi start --print-command broke'
 
 # 4b. The cross-harness ROLE (AGC-10). `-r` must reach the launcher as
 # `AGENT_ROLE`, the one name `agent_role` resolves, and an unusable role must be

@@ -345,25 +345,91 @@ pane_script=$SCRIPT_DIR/pi-ctl-pane.sh
 session_name=vbpub-$role
 session_file=$root/sessions/$role.session
 
-if (( fresh )); then
-  printf -v stamp '%(%Y%m%dT%H%M%SZ)T' -1
-  session_id=vbpub-$role-$stamp-$$
-elif [[ -e $session_file || -L $session_file ]]; then
+pointer_id=''
+if [[ -e $session_file || -L $session_file ]]; then
   [[ -f $session_file && ! -L $session_file && -r $session_file ]] || {
     printf 'ERROR: invalid active session record: %s\n' "$session_file" >&2
     exit 2
   }
-  IFS= read -r session_id < "$session_file" || :
-  [[ $session_id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9]$ ]] || {
+  IFS= read -r pointer_id < "$session_file" || :
+  [[ $pointer_id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9]$ ]] || {
     printf 'ERROR: invalid active session id for role %s\n' "$role" >&2
     exit 2
   }
-  case $session_id in
+  case $pointer_id in
     "vbpub-$role"|"vbpub-$role-"*) ;;
     *) printf 'ERROR: active session id does not belong to role %s\n' "$role" >&2; exit 2 ;;
   esac
+fi
+
+# MODE. `--fresh` mints a NEW id. `--resume` resolves the TOPIC through the SHARED INDEX
+# (`sessions/index.tsv`, the authoritative ownership table): the private `.session` pointer is a
+# LEGACY fallback that may only DIAGNOSE or EXPLICITLY ADOPT an unindexed session -- it never
+# overrides a newer index row (review #2 BLOCKING 2: a stale pointer re-registering an older id
+# as newest). A conversation recorded for another HARNESS is refused (a fresh start with
+# --prose-from seeds its prose); a different ACCOUNT is announced by the helper.
+index_id=''
+need_commit=0
+if (( fresh )); then
+  printf -v stamp '%(%Y%m%dT%H%M%SZ)T' -1
+  session_id=vbpub-$role-$stamp-$$
 else
-  session_id=vbpub-$role
+  have_topic_state=0
+  [[ -f $ctl_state_root/$role/STATE.md ]] && have_topic_state=1
+  if (( print_command )); then
+    # --print-command is strictly READ-ONLY and resolves the SAME choice a real resume would:
+    # the index row when the index exists (read as plain TSV; no helper, no write).
+    if [[ -f $ctl_state_root/sessions/index.tsv ]]; then
+      index_id=$(awk -F '\t' -v t="$role" '$1 == t && $2 != "" { leaf = $2; sub(/.*\//, "", leaf); id = leaf } END { print id }' "$ctl_state_root/sessions/index.tsv")
+    fi
+    if [[ -n $index_id ]]; then
+      session_id=$index_id
+    elif [[ -n $pointer_id ]]; then
+      session_id=$pointer_id
+    else
+      session_id=vbpub-$role
+    fi
+  elif (( have_topic_state )); then
+    resolve_err=$(mktemp "${TMPDIR:-/tmp}/pi-ctl-resolve.XXXXXX") || { echo 'ERROR: cannot create a temporary file for the resume resolution' >&2; exit 2; }
+    resolve_args=(resolve --topic "$role" --harness pi --state-dir "$ctl_state_root" --repo-root "$REPO_ROOT")
+    resolve_out=''
+    if ! resolve_out=$(python3 -I "$SCRIPT_DIR/ctl-start.py" "${resolve_args[@]}" 2>"$resolve_err"); then
+      [[ -s $resolve_err ]] && cat -- "$resolve_err" >&2
+      rm -f -- "$resolve_err"
+      printf 'ERROR: resume resolution failed for topic %s; nothing started\n' "$role" >&2
+      exit 2
+    fi
+    [[ -s $resolve_err ]] && cat -- "$resolve_err" >&2
+    rm -f -- "$resolve_err"
+    recorded_harness='' index_session=''
+    while IFS=$'\t' read -r _k _v; do
+      case $_k in
+        harness) recorded_harness=$_v ;;
+        session_id) index_session=$_v ;;
+      esac
+    done <<<"$resolve_out"
+    if [[ -n $recorded_harness && $recorded_harness != pi ]]; then
+      printf 'ERROR: topic %s is recorded on harness %s: a pi resume cannot continue that conversation; start a fresh one seeded from its prose: ctl -H pi start --topic %s --prose-from %s\n' \
+        "$role" "$recorded_harness" "$role" "$index_session" >&2
+      exit 2
+    fi
+    if [[ -n $index_session ]]; then
+      session_id=$index_session
+    elif [[ -n $pointer_id ]]; then
+      # No index row: the legacy pointer is EXPLICITLY ADOPTED, announced loudly and registered
+      # only after the launch is confirmed (need_commit below).
+      session_id=$pointer_id
+      printf 'WARN: topic %s has no index row; adopting the legacy pi pointer %s as its conversation (announced; registered only after launch confirmation)\n' "$role" "$session_id" >&2
+      need_commit=1
+    else
+      session_id=vbpub-$role
+    fi
+  elif [[ -n $pointer_id ]]; then
+    # No topic STATE: this is a plain worker/legacy launch that resumes its own pointer record.
+    session_id=$pointer_id
+  else
+    session_id=vbpub-$role
+  fi
 fi
 
 # The role's own launch (the non-pane path, `--print-command` and the direct
@@ -403,7 +469,6 @@ done
 # launch is confirmed (readiness + pane alive). Resume never seeds prose.
 ctl_session_dir=$ctl_state_root/sessions/$session_id
 prose_path=''
-need_commit=0
 prep_out=''
 
 # --- 1. ALL non-destructive preflight BEFORE any topic/session creation ---------------------
@@ -486,7 +551,7 @@ fi
 # --- 2. Topic preparation through the LOCAL ctl-start.py (the ONE topic + PRIME creator) -----
 if (( ! print_command )); then
   if (( fresh )); then
-    prep_args=(prepare --topic "$role" --session-id "$session_id" --state-dir "$ctl_state_root" --repo-root "$REPO_ROOT")
+    prep_args=(prepare --topic "$role" --session-id "$session_id" --harness pi --account "$provider" --state-dir "$ctl_state_root" --repo-root "$REPO_ROOT")
     if [[ -n $prose_from ]]; then prep_args+=(--prose-from "$prose_from"); fi
     prep_out=$(python3 -I "$SCRIPT_DIR/ctl-start.py" "${prep_args[@]}") || {
       printf 'ERROR: topic preparation failed for %s; nothing started\n' "$role" >&2
@@ -500,7 +565,8 @@ if (( ! print_command )); then
     done <<<"$prep_out"
     need_commit=1
   elif (( resume_mode )) && [[ -f $ctl_state_root/$role/STATE.md ]]; then
-    prep_args=(resume --topic "$role" --session-id "$session_id" --state-dir "$ctl_state_root" --repo-root "$REPO_ROOT")
+    prep_args=(resume --topic "$role" --harness pi --account "$provider" --state-dir "$ctl_state_root" --repo-root "$REPO_ROOT")
+    prep_args+=(--session-id "$session_id" --adopt)
     prep_out=$(python3 -I "$SCRIPT_DIR/ctl-start.py" "${prep_args[@]}") || {
       printf 'ERROR: resume preparation failed for %s; nothing started\n' "$role" >&2
       exit 2
@@ -566,9 +632,64 @@ commit_registration() { # $1 pane description for errors
 }
 
 if (( ignore_tmux )); then
-  if (( need_commit )); then commit_registration ignore-tmux || exit 2; fi
-  for assignment in "${controller_env[@]}"; do export "${assignment?}"; done
-  exec "$pi_bin" "${pi_args[@]}"
+  # DIRECT LAUNCH (review #2 BLOCKING 1). The harness used to be `exec`ed after the registration
+  # had ALREADY been committed and WITHOUT the pane script's lifetime flock / credential
+  # projection. Now the SAME tmux-independent process setup runs as a CHILD (pi-ctl-pane.sh holds
+  # the role flock and projects the credentials), the launcher waits for the extension's
+  # session_start readiness token, and ONLY THEN commits the registration, updates the pointer and
+  # waits for the harness to exit (propagating its status). A child that fails before readiness
+  # leaves sessions/index.tsv and the session pointer byte-for-byte unchanged.
+  rm -f -- "$ready_file"
+  env "${controller_env[@]}" "PI_CTL_READY_FILE=$ready_file" "PI_CTL_READY_TOKEN=$ready_token" \
+    "$pane_script" "$role" "$provider" "$model" "$thinking" \
+    "$session_id" "$root" "$prime" "$pi_bin" "$session_dir" "$pidns_extension" \
+    "$controller_extension" "$pidns_wrapper" "$session_name" &
+  child_pid=$!
+  ready=0
+  for ((tick = 0; tick < ready_timeout * 10; tick++)); do
+    if [[ -f $ready_file && ! -L $ready_file ]]; then
+      IFS= read -r observed_token < "$ready_file" || :
+      if [[ $observed_token == "$ready_token" ]]; then ready=1; break; fi
+    fi
+    kill -0 "$child_pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if (( ! ready )); then
+    if kill -0 "$child_pid" 2>/dev/null; then
+      kill "$child_pid" 2>/dev/null || true
+      wait "$child_pid" 2>/dev/null || true
+      printf 'ERROR: direct pi launch for role %s did not signal extension session_start within %s seconds; registration not committed and saved session id was not changed\n' \
+        "$role" "$ready_timeout" >&2
+    else
+      wait "$child_pid" 2>/dev/null || true
+      printf 'ERROR: direct pi launch for role %s exited before signalling extension session_start; registration not committed and saved session id was not changed\n' \
+        "$role" >&2
+    fi
+    rm -f -- "$ready_file"
+    exit 2
+  fi
+  if ! kill -0 "$child_pid" 2>/dev/null; then
+    wait "$child_pid" 2>/dev/null || true
+    rm -f -- "$ready_file"
+    printf 'ERROR: direct pi launch for role %s signalled extension session_start but the harness is no longer running; registration not committed and saved session id was not changed\n' \
+      "$role" >&2
+    exit 2
+  fi
+  rm -f -- "$ready_file"
+  if (( need_commit )); then
+    if ! commit_registration direct; then
+      kill "$child_pid" 2>/dev/null || true
+      wait "$child_pid" 2>/dev/null || true
+      exit 2
+    fi
+  fi
+  session_tmp=$session_file.tmp.$BASHPID
+  printf '%s\n' "$session_id" > "$session_tmp"
+  chmod 0600 -- "$session_tmp"
+  mv -f -- "$session_tmp" "$session_file"
+  child_status=0
+  wait "$child_pid" || child_status=$?
+  exit "$child_status"
 fi
 
 # --- 5. Launch -----------------------------------------------------------------------------

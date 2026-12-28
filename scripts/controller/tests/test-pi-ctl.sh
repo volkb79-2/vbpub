@@ -178,6 +178,13 @@ printf '%s\0' "$@" > "$PI_CTL_TEST_PI_ARGV"
   if [[ -v OPENDESIGN_API_KEY_VOLKER ]]; then printf 'VOLKER=present\n'; else printf 'VOLKER=unset\n'; fi
   if [[ -v OPENDESIGN_API_KEY_GITHUB2 ]]; then printf 'GITHUB2=present\n'; else printf 'GITHUB2=unset\n'; fi
 } > "$PI_CTL_TEST_PI_KEYS"
+# Direct-launch readiness fixture: the harness child either signals the extension's session_start
+# token (then stays alive briefly so the launcher can observe it) or dies before readiness.
+if [[ -n ${PI_CTL_READY_FILE:-} && ${PI_CTL_TEST_PI_READY:-ready} == ready ]]; then
+  printf '%s\n' "${PI_CTL_READY_TOKEN:-}" > "$PI_CTL_READY_FILE"
+fi
+sleep 0.4
+exit 0
 PI
 chmod 0700 "$BIN/tmux" "$BIN/pi"
 PATH_VALUE=$BIN:/usr/bin:/bin
@@ -643,5 +650,37 @@ run_pane opendesign_github2 > "$ROOT/pane.out" 2>&1
 if grep -aFq 'test-volker-secret-marker' "$PI_ARGV" "$ROOT/pane.out"; then fail 'volker key appeared in github2 pi argv or output'; fi
 if grep -aFq 'test-github2-secret-marker' "$PI_ARGV" "$ROOT/pane.out"; then fail 'github2 key appeared in pi argv or output'; fi
 
+# BLOCKING 1 (review #2): a DIRECT (--ignore-tmux) launch must NOT publish ownership before the
+# harness starts. Existing registration row + Pi pointer are snapshotted; a child that dies before
+# readiness leaves both byte-for-byte unchanged and exits 2; a child that acknowledges readiness
+# DOES register the new session and update the pointer, after the ack.
+DIR_ROOT=$ROOT/state-direct
+mkdir -p "$DIR_ROOT/sessions/vbpub-direct" "$DIR_ROOT/sessions/direct" "$DIR_ROOT/direct" "$DIR_ROOT/locks"
+printf 'state\n' > "$DIR_ROOT/direct/STATE.md"
+printf 'direct\told-direct\n' > "$DIR_ROOT/sessions/index.tsv"
+mkdir -p "$ROOT/sessions"
+printf 'vbpub-direct-old\n' > "$DIR_ROOT/sessions/direct.session"
+cp "$DIR_ROOT/sessions/index.tsv" "$ROOT/index.direct.before"
+cp "$DIR_ROOT/sessions/direct.session" "$ROOT/pointer.direct.before"
+run_direct() {
+  env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_ROOT="$DIR_ROOT" \
+    PI_CTL_STATE_ROOT="$DIR_ROOT" PI_CTL_CWD="$WORK_DIR" PI_CTL_PRIME="$prime_missing_ok" \
+    PI_CTL_BIN="$BIN/pi" PI_CTL_SESSION_DIR="$ROOT/sessions" \
+    PI_CTL_STARTUP_TIMEOUT_SECONDS=1 PI_CTL_PIDNS=off PI_CTL_TEST_PI_ARGV="$PI_ARGV" \
+    PI_CTL_TEST_PI_KEYS="$PI_KEYS" PI_CTL_TEST_LOCK_PATH="$DIR_ROOT/locks/direct.lock" \
+    PI_CTL_TEST_PI_READY="$1" bash "$LAUNCHER" --fresh --ignore-tmux direct
+}
+prime_missing_ok=$DIR_ROOT/direct/PRIME.md
+printf 'DIRECT-PRIME\n' > "$prime_missing_ok"
+: > "$DIR_ROOT/direct/STATE.md"
+rc=0; out=$(run_direct fail 2>&1) || rc=$?
+[[ $rc -eq 2 ]] || fail "direct launch whose child failed before readiness exited $rc (want 2): $out"
+grep -q 'registration not committed' <<<"$out" || fail "direct never-ready launch did not say it withheld registration: $out"
+cmp -s "$ROOT/index.direct.before" "$DIR_ROOT/sessions/index.tsv" || fail 'direct never-ready launch changed sessions/index.tsv (ownership published before harness start)'
+cmp -s "$ROOT/pointer.direct.before" "$DIR_ROOT/sessions/direct.session" || fail 'direct never-ready launch changed the Pi .session pointer'
+rc=0; out=$(run_direct ready 2>&1) || rc=$?
+[[ $rc -eq 0 ]] || fail "direct ready launch exited $rc (want 0): $out"
+grep -q $'^direct\tvbpub-direct-' "$DIR_ROOT/sessions/index.tsv" || fail 'direct launch that acknowledged readiness did not register: '"$(cat "$DIR_ROOT/sessions/index.tsv")"
+grep -q '^vbpub-direct-' "$DIR_ROOT/sessions/direct.session" || fail 'direct ready launch did not update the Pi pointer'
 node --test --test-timeout=180000 --test-force-exit --test-reporter=tap "$CONTROLLER_DIR/pi-ctl/test-core.mjs"
 echo 'PASS pi controller harness tests'
