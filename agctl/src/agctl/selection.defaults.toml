@@ -1,0 +1,31 @@
+# agctl selection policy defaults — SHIPPED DEFAULTS (CTL-238).
+#
+# These are the `[[selection]]` policies a fresh install uses when `agctl.toml` declares
+# none. They are read through the ONE resolver (`config.resolve("selection.toml")`):
+#
+#   1. ~/.config/agctl/selection.toml  <-- the operator's live-config home
+#   2. $CONTROLLER_HOME/selection.toml   (LEGACY: read with a WARNING naming it)
+#   3. this file          (WARN: a shipped default was used, naming it)
+#
+# A user `agctl.toml` carrying ANY `[[selection]]` replaces these defaults entirely; the
+# roles are the placement roles `controller/lifecycle.py` declares (`ROLES`).
+schema_version = 1
+
+# The controller conversation: the two Open Design accounts of the eco route.
+[[selection]]
+role = "controller"
+routes = ["od-eco", "od-eco-github2"]
+
+# Implementers: the luna subscription accounts (github2 full catalog, volker free plan).
+[[selection]]
+role = "implementer"
+routes = ["impl-github2-luna", "impl-volker-luna"]
+
+# Reviewers and series reviewers: the independent second-opinion route.
+[[selection]]
+role = "reviewer"
+routes = ["review-sol"]
+
+[[selection]]
+role = "series-reviewer"
+routes = ["review-sol"]

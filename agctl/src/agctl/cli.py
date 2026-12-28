@@ -836,7 +836,7 @@ def select_view(
 
     resolved = ag_config.load(env) if config is None else config
     environment = os.environ if env is None else env
-    roles = {policy.role: policy for policy in resolved.selection}
+    roles = {policy.role: policy for policy in ag_config.selection_policies(resolved)}
     policy = roles.get(args.role)
     if policy is None:
         declared = ", ".join(sorted(roles)) or "(none)"

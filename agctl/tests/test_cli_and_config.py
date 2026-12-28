@@ -237,6 +237,92 @@ def test_a_selection_that_is_not_an_array_of_tables_is_refused(tmp_path):
     assert "[[selection]] must be an array of tables" in str(raised.value)
 
 
+# --- CTL-238: the selection policies resolve from their own defaults file --------------------
+
+
+def test_with_no_agctl_toml_the_shipped_selection_defaults_supply_the_policies(tmp_path):
+    # A fresh install has no `agctl.toml`; `agctl select --role <role>` still resolves the
+    # placement roles the shipped `selection.defaults.toml` declares.
+    resolved = ag_config.load({}, cwd=tmp_path)
+
+    roles = {policy.role: policy for policy in resolved.selection}
+    assert sorted(roles) == ["controller", "implementer", "reviewer", "series-reviewer"]
+    assert roles["implementer"].routes == ("impl-github2-luna", "impl-volker-luna")
+    assert resolved.selection_layer == ag_config.LAYER_DEFAULT
+    assert resolved.selection_path.name == "selection.defaults.toml"
+    # The warning is HELD, not printed at load: a verb that never selects stays silent.
+    assert "SHIPPED DEFAULT" in resolved.selection_warning
+
+
+def test_agctl_toml_selection_replaces_the_defaults_file_whole(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ag_config.TOML_NAME).write_text(
+        '[[selection]]\nrole = "impl"\nroutes = ["a"]\n', encoding="utf-8"
+    )
+
+    resolved = ag_config.load({"CONTROLLER_HOME": str(home)}, cwd=tmp_path)
+
+    assert [policy.role for policy in resolved.selection] == ["impl"]
+    assert resolved.selection_path is None
+    assert resolved.selection_layer == ag_config.LAYER_NONE
+
+
+def test_a_live_selection_file_wins_over_legacy_and_defaults(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    live = tmp_path / "xdg" / ag_config.CONFIG_DIR_NAME
+    live.mkdir(parents=True)
+    (live / "selection.toml").write_text(
+        'schema_version = 1\n[[selection]]\nrole = "impl"\nroutes = ["a"]\n', encoding="utf-8"
+    )
+
+    resolved = ag_config.load(
+        {"CONTROLLER_HOME": str(home), "XDG_CONFIG_HOME": str(tmp_path / "xdg")}, cwd=tmp_path
+    )
+
+    assert [policy.role for policy in resolved.selection] == ["impl"]
+    assert resolved.selection_layer == ag_config.LAYER_CONFIG
+    assert resolved.selection_warning is None
+
+
+def test_selection_policies_warns_only_when_the_policies_are_consulted(tmp_path, monkeypatch):
+    resolved = ag_config.load({}, cwd=tmp_path)
+    printed: list[str] = []
+    monkeypatch.setattr(ag_config, "warn_to_stderr", printed.append)
+
+    assert ag_config.selection_policies(resolved) == resolved.selection
+    assert len(printed) == 1 and printed[0] == resolved.selection_warning
+
+
+@pytest.mark.parametrize(
+    ("text", "needle"),
+    (
+        ('schema_version = 1\nextra = true\n[[selection]]\nrole = "a"\nroutes = ["r"]\n',
+         "unknown key(s): extra"),
+        ('schema_version = 2\n[[selection]]\nrole = "a"\nroutes = ["r"]\n',
+         "schema_version must be 1"),
+        ('schema_version = true\n[[selection]]\nrole = "a"\nroutes = ["r"]\n',
+         "schema_version must be 1"),
+        ('schema_version = 1\nselection = 3\n', "[[selection]] must be an array of tables"),
+        ('schema_version = 1\n[[selection]]\nrole = "a"\nroutes = ["r"]\n'
+         '[[selection]]\nrole = "a"\nroutes = ["s"]\n', "duplicates the policy role 'a'"),
+        ('schema_version = 1\n', "declares no [[selection]] policy"),
+        ('schema_version = 1\nnot toml', "cannot be read as TOML"),
+    ),
+)
+def test_a_malformed_selection_file_refuses_naming_it(tmp_path, text, needle):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "selection.toml").write_text(text, encoding="utf-8")
+
+    with pytest.raises(ag_config.ConfigError) as raised:
+        ag_config.load({"CONTROLLER_HOME": str(home)}, cwd=tmp_path)
+
+    assert needle in str(raised.value)
+    assert str(home / "selection.toml") in str(raised.value)
+
+
 # --- the live-config resolver: `~/.config/agctl/` first, then legacy, then the shipped default
 
 

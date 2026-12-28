@@ -42,3 +42,22 @@ account = "volker"
 model = "deepseek-v4.1-flash-eco-1214"
 effort = "high"
 harnesses = ["pi"]
+
+# The same Open Design eco route on the second account (CTL-238 selection: the controller
+# policy ranks both accounts so the next-expiring usable one is chosen without --account).
+[[route]]
+id = "od-eco-github2"
+provider = "opendesign"
+account = "github2"
+model = "deepseek-v4.1-flash-eco-1214"
+effort = "high"
+harnesses = ["pi"]
+
+# The free-plan luna subscription account (CTL-238 selection: a second implementer account).
+[[route]]
+id = "impl-volker-luna"
+provider = "openai-codex"
+account = "volker"
+model = "gpt-6-luna"
+effort = "xhigh"
+harnesses = ["pi"]
