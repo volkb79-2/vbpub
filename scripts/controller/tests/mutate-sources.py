@@ -212,6 +212,9 @@ if not (root / "mutants/agctl/src").exists():
     (root / "mutants/agctl").mkdir(parents=True, exist_ok=True)
     shutil.copytree(repo / "agctl/src", root / "mutants/agctl/src")
 
+# Step 7A: the template helper is resolved beside lib.sh / the wrappers; every mutant in
+# `controller/` needs it beside them or the helpers fall back to the flat md files.
+shutil.copy2(repo / "scripts/controller/ctl-templates.py", controller / "ctl-templates.py")
 # A mutant wrapper must be judged on the change it carries, not on a missing
 # sibling file: the continuation prompt and the run-mode rule files are read from
 # SCRIPT_DIR, and review mode reads the one read-only argv definition.
@@ -234,7 +237,7 @@ def account_helper_mutant(name: str, before: str, after: str) -> Path:
     if count != 1:
         raise SystemExit(f"{source}: expected one mutation target, found {count}: {before!r}")
     variant.mkdir(parents=True)
-    for filename in ("lib.sh", "codex-impl.sh", "pi-impl.sh", "resume-usage-limited.sh", "finisher-generic.md",
+    for filename in ("lib.sh", "ctl-templates.py", "codex-impl.sh", "pi-impl.sh", "resume-usage-limited.sh", "finisher-generic.md",
                      "continue-empty-completion.md", "implementer-prompt-rules.md",
                      "implementer-yield-block.md"):
         shutil.copy2(repo / "scripts/controller" / filename, variant / filename)
@@ -264,7 +267,7 @@ def wrapper_mutant(source: str, name: str, before: str, after: str) -> Path:
     # ctl-limits.sh is resolved as $SCRIPT_DIR/ctl-limits.sh by codex-impl.sh, so
     # a variant without it loses the weekly information line and the limits check
     # fails for a missing file rather than for the change under test.
-    for filename in ("lib.sh", "codex-impl.sh", "pi-impl.sh", "resume-usage-limited.sh",
+    for filename in ("lib.sh", "ctl-templates.py", "codex-impl.sh", "pi-impl.sh", "resume-usage-limited.sh",
                      "ctl-limits.sh", "continue-empty-completion.md", "implementer-prompt-rules.md",
                      "implementer-yield-block.md", "review-prompt-rules.md", "pi-review-argv"):
         shutil.copy2(repo / "scripts/controller" / filename, variant / filename)
@@ -424,7 +427,7 @@ def pi_review_mutant(name: str, before: str, after: str) -> Path:
     if original.count(before) != 1:
         raise SystemExit(f"{source}: expected one mutation target, found {original.count(before)}: {before!r}")
     variant.mkdir(parents=True)
-    for filename in ("lib.sh", "pi-impl.sh", "pi-live.py", "opendesign-accounts.py",
+    for filename in ("lib.sh", "ctl-templates.py", "pi-impl.sh", "pi-live.py", "opendesign-accounts.py",
                      "continue-empty-completion.md", "review-prompt-rules.md",
                      "implementer-prompt-rules.md", "implementer-yield-block.md", "pi-review-argv"):
         shutil.copy2(repo / "scripts/controller" / filename, variant / filename)
@@ -466,7 +469,7 @@ def pi_review_argv_mutant(name: str, before: str, after: str) -> Path:
     if not claim_mutant("scripts/controller/pi-review-argv", variant, directory=True):
         return variant / "pi-review.sh"
     variant.mkdir(parents=True)
-    for filename in ("lib.sh", "pi-impl.sh", "pi-live.py", "opendesign-accounts.py",
+    for filename in ("lib.sh", "ctl-templates.py", "pi-impl.sh", "pi-live.py", "opendesign-accounts.py",
                      "continue-empty-completion.md", "pi-review.sh",
                      "review-prompt-rules.md", "implementer-prompt-rules.md",
                      "implementer-yield-block.md"):
@@ -496,7 +499,7 @@ def pi_review_lib_mutant(name: str, before: str, after: str) -> Path:
     if not claim_mutant("scripts/controller/lib.sh", variant, directory=True):
         return variant / "pi-review.sh"
     variant.mkdir(parents=True)
-    for filename in ("pi-review.sh", "pi-impl.sh", "pi-live.py", "opendesign-accounts.py",
+    for filename in ("pi-review.sh", "lib.sh", "ctl-templates.py", "pi-impl.sh", "pi-live.py", "opendesign-accounts.py",
                      "continue-empty-completion.md", "review-prompt-rules.md",
                      "implementer-prompt-rules.md", "implementer-yield-block.md", "pi-review-argv"):
         shutil.copy2(repo / "scripts/controller" / filename, variant / filename)
@@ -904,7 +907,7 @@ def codex_wrapper_with_lib_mutant(name: str, before: str, after: str) -> Path:
     if not claim_mutant("scripts/controller/lib.sh", variant, directory=True):
         return variant / "codex-impl.sh"
     variant.mkdir(parents=True, exist_ok=True)
-    for sibling in ("codex-impl.sh", "opendesign-accounts.py", "opendesign-models.py"):
+    for sibling in ("codex-impl.sh", "lib.sh", "ctl-templates.py", "opendesign-accounts.py", "opendesign-models.py"):
         source = repo / "scripts/controller" / sibling
         if source.is_file():
             shutil.copy2(source, variant / sibling)
@@ -1619,7 +1622,7 @@ def pi_wrapper_with_config_mutant(name: str, before: str, after: str) -> Path:
     if not claim_mutant("scripts/controller/.env.controller", variant, directory=True):
         return variant / "pi-impl.sh"
     variant.mkdir(parents=True, exist_ok=True)
-    for sibling in ("pi-impl.sh", "lib.sh", "continue-empty-completion.md",
+    for sibling in ("pi-impl.sh", "lib.sh", "ctl-templates.py", "continue-empty-completion.md",
                     "opendesign-accounts.py", "pi-live.py",
                     "implementer-prompt-rules.md", "implementer-yield-block.md",
                     "review-prompt-rules.md", "pi-review-argv", "context-policy.json"):
@@ -1651,7 +1654,7 @@ def pi_wrapper_with_lib_mutant(name: str, before: str, after: str) -> Path:
     if not claim_mutant("scripts/controller/lib.sh", variant, directory=True):
         return variant / "pi-impl.sh"
     variant.mkdir(parents=True, exist_ok=True)
-    for sibling in ("pi-impl.sh", "continue-empty-completion.md", "opendesign-accounts.py", "pi-live.py",
+    for sibling in ("pi-impl.sh", "lib.sh", "ctl-templates.py", "continue-empty-completion.md", "opendesign-accounts.py", "pi-live.py",
                     "implementer-prompt-rules.md", "implementer-yield-block.md", "review-prompt-rules.md",
                     "pi-review-argv"):
         shutil.copy2(repo / "scripts/controller" / sibling, variant / sibling)
@@ -1908,6 +1911,19 @@ mutant("scripts/controller/pi-impl.sh", "pi-yield-block-own-run-dedupe-wrong-run
 mutant("scripts/controller/pi-impl.sh", "pi-yield-block-post-claim-mode-dropped.sh",
        'if (( yield_block_enabled == 1 )) && [[ $run_mode != implementer ]]; then',
        'if false; then')
+# Step 7A: the rule paragraph and the yield block now compose through the packaged blocks
+# (`ctl-templates.py`), with the flat md files as the no-agctl fallback. These mutants change the
+# fallback mappings in lib.sh (judged through the same `test-pi-impl.sh` cases, which copy the
+# helper and run in the fallback-less checkout, and through `test-ctl-templates.py`).
+mutant("scripts/controller/lib.sh", "ctl-templates-rules-fallback-wrong.sh",
+       '    implementer-prompt-rules.md) role=implementer workflow=implement ;;',
+       '    implementer-prompt-rules.md) role=reviewer workflow=review ;;')
+mutant("scripts/controller/lib.sh", "ctl-templates-yield-prime-dropped.sh",
+       '  out=${out//@E021_PRIME@/"$prime"}',
+       '  out=${out//@E021_PRIME@/""}')
+mutant("scripts/controller/h-claude-job.sh", "claude-job-rules-text-dropped.sh",
+       'controller_rules_text "$rule_file" rules_text',
+       'rules_text=""')
 # A host's controller.local.env may default a launch, never flip a caller's mode.
 mutant("scripts/controller/pi-impl.sh", "pi-mode-local-env-flip.sh",
        'if (( caller_pi_run_mode_set == 1 )); then PI_RUN_MODE=$caller_pi_run_mode; fi',
@@ -3175,6 +3191,12 @@ def topic_variant_mutant(source: str, name: str, before: str, after: str) -> Pat
     target.chmod(0o755)
     return variant
 
+
+# Step 7A: the wrapper template bridge helper (ctl-templates.py) must map the role/workflow
+# it is asked for to that role's packaged blocks (witnessed by test-ctl-templates.py).
+topic_python_mutant("scripts/controller/ctl-templates.py", "ctl-templates-rules-wrong-role.py",
+    '            text = templates.compose(argv[1], argv[2]).text()',
+    '            text = templates.compose("implementer", "implement").text()')
 
 # ctl-start.py: fence length, never overwrite an existing STATE, the commit registers the session.
 topic_python_mutant("scripts/controller/ctl-start.py", "ctl-start-fence-short.py",

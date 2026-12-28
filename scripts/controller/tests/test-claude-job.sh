@@ -23,7 +23,7 @@ set -uo pipefail
 # export is the highest layer and wins over the copied .env.controller's CTL_PICK=on).
 export CTL_PICK=off
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-WRAPPER=$SCRIPT_DIR/../h-claude-job.sh
+WRAPPER=${CLAUDE_JOB_SCRIPT:-$SCRIPT_DIR/../h-claude-job.sh}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/claude-job-test.XXXXXX")
 cleanup() { rm -rf -- "$ROOT"; }
 trap cleanup EXIT
