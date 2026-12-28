@@ -219,18 +219,18 @@ done
 # exactly that. Both halves are asserted: the marked text is ABSENT from STATE.md AND PRESENT in
 # STATE-archive.md, so "archive nothing" fails and "remove nothing" fails too.
 PRUNE_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/ctl-prune-archive.XXXXXX")
-mkdir -p "$PRUNE_ROOT/role"
+mkdir -p "$PRUNE_ROOT/topic"
 printf '## 2026-12-23T01:00Z -- old\nPRUNE-ARCHIVE-MARKER-OLD\n\n## 2026-12-23T02:00Z -- mid\nmid-body\n\n## 2026-12-23T03:00Z -- new\nnewest-body\n' \
-  > "$PRUNE_ROOT/role/STATE.md"
-prune_plan=$(bash "$CTL" state prune --state-dir "$PRUNE_ROOT/role" --plan heading-ts:2026-12-23T01:00Z) \
+  > "$PRUNE_ROOT/topic/STATE.md"
+prune_plan=$(bash "$CTL" state prune --state-dir "$PRUNE_ROOT/topic" --plan heading-ts:2026-12-23T01:00Z) \
   || { rm -rf -- "$PRUNE_ROOT"; fail 'ctl state prune --plan failed'; }
 prune_id=$(sed -n 's/^plan: /plan: /p' <<<"$prune_plan" | tail -1 | sed 's/plan: //')
 [[ -n $prune_id ]] || { rm -rf -- "$PRUNE_ROOT"; fail 'ctl state prune printed no plan id'; }
-bash "$CTL" state prune --state-dir "$PRUNE_ROOT/role" --apply "$prune_id" heading-ts:2026-12-23T01:00Z \
+bash "$CTL" state prune --state-dir "$PRUNE_ROOT/topic" --apply "$prune_id" heading-ts:2026-12-23T01:00Z \
   >/dev/null 2>&1 || { rm -rf -- "$PRUNE_ROOT"; fail 'ctl state prune --apply failed'; }
-[[ $(grep -c 'PRUNE-ARCHIVE-MARKER-OLD' "$PRUNE_ROOT/role/STATE.md") == 0 ]] \
+[[ $(grep -c 'PRUNE-ARCHIVE-MARKER-OLD' "$PRUNE_ROOT/topic/STATE.md") == 0 ]] \
   || { rm -rf -- "$PRUNE_ROOT"; fail 'prune did not remove the selected section (witness for the ARCHIVE half is meaningless)'; }
-[[ $(grep -c 'PRUNE-ARCHIVE-MARKER-OLD' "$PRUNE_ROOT/role/STATE-archive.md") == 1 ]] \
+[[ $(grep -c 'PRUNE-ARCHIVE-MARKER-OLD' "$PRUNE_ROOT/topic/STATE-archive.md") == 1 ]] \
   || { rm -rf -- "$PRUNE_ROOT"; fail 'CTL-133: ctl state prune DELETED the section and archived NOTHING (it must preserve the removed text in STATE-archive.md)'; }
 rm -rf -- "$PRUNE_ROOT"
 

@@ -155,7 +155,7 @@ def test_one_call_moves_a_named_plan_block_and_state_section_whole(tmp_path, cap
     assert moved_plan.startswith("later:") and moved_state.startswith("## " + STATE_HEADING)
 
     code, body, err = run(module, capsys, role,
-                          "--role", "agctl",
+                          "--topic", "agctl",
                           "--move", f"plan:{PLAN_KEY}",
                           "--move", f"state:{STATE_HEADING}")
     assert code == 0, (code, err)
@@ -199,7 +199,7 @@ def test_plan_only_previews_every_disposition_and_writes_nothing(tmp_path, capsy
              role / "STATE-archive.md", role / "HANDOFF.md", role / "DECISIONS.md"]
     before = tree_bytes(*paths)
     code, body, err = run(module, capsys, role,
-                          "--role", "agctl",
+                          "--topic", "agctl",
                           "--move", f"plan:{PLAN_KEY}",
                           "--move", f"state:{STATE_HEADING}",
                           "--plan-only")
@@ -217,7 +217,7 @@ def test_a_selector_that_names_nothing_refuses_and_changes_nothing(tmp_path, cap
     paths = [role / "plan.yaml", role / "STATE.md", role / "plan-archive.yaml",
              role / "STATE-archive.md", role / "HANDOFF.md", role / "DECISIONS.md"]
     before = tree_bytes(*paths)
-    code, body, err = run(module, capsys, role, "--role", "agctl",
+    code, body, err = run(module, capsys, role, "--topic", "agctl",
                           "--move", "plan:no_such_block")
     assert code == 2, (code, err)
     assert "matched no top-level block" in err, err
@@ -245,7 +245,7 @@ def test_a_seq_stamped_heading_is_still_selectable_by_its_bare_text(tmp_path, ca
     text = text.replace("## " + STATE_HEADING, stamped, 1)
     assert stamped != "## " + STATE_HEADING, "the fixture must actually carry a marker"
     state.write_text(text, encoding="utf-8")
-    code, body, err = run(module, capsys, role, "--role", "agctl",
+    code, body, err = run(module, capsys, role, "--topic", "agctl",
                           "--move", f"state:{STATE_HEADING}")
     assert code == 0, (code, err)
     assert len(body["moves"]) == 1, body["moves"]
@@ -267,7 +267,7 @@ def test_an_ambiguous_state_heading_refuses_and_changes_nothing(tmp_path, capsys
         "# state\n\n## dup\n\nfirst\n\n## dup\n\nsecond\n\n## now\n\nnewest\n", encoding="utf-8")
     paths = [role / "plan.yaml", state, role / "plan-archive.yaml", role / "STATE-archive.md"]
     before = tree_bytes(*paths)
-    code, body, err = run(module, capsys, role, "--role", "agctl",
+    code, body, err = run(module, capsys, role, "--topic", "agctl",
                           "--move", f"plan:{PLAN_KEY}", "--move", "state:dup")
     assert code == 2, (code, err)
     assert "matched 2 sections" in err, err
@@ -281,7 +281,7 @@ def test_the_cap_is_advisory_a_move_is_not_required_to_fit(tmp_path, capsys):
     role = make_role(tmp_path)
     before = tree_bytes(role / "plan.yaml", role / "STATE.md", role / "plan-archive.yaml")
     # No --move at all: a pure geometry report over files that are BOTH over their effective caps.
-    code, body, err = run(module, capsys, role, "--role", "agctl")
+    code, body, err = run(module, capsys, role, "--topic", "agctl")
     assert code == 0, err
     assert body["over_effective_cap"] == ["plan", "state"], body
     assert body["read_geometry"]["files"]["plan"]["omitted_bytes"] > 0, body
@@ -335,7 +335,7 @@ def released_state(role: Path, capsys) -> None:
         for index, heading in enumerate(MOVED_HEADINGS, start=1)), encoding="utf-8")
     for heading in MOVED_HEADINGS:
         code = module.main(["--state-dir", str(role), "--defaults", str(DEFAULTS),
-                            "--role", "agctl", "--move", f"state:{heading}"])
+                            "--topic", "agctl", "--move", f"state:{heading}"])
         assert code == 0, f"could not move {heading}: exit {code}"
     # The three `--move` receipts are stdout this fixture CONSUMED, not output under test: a caller
     # that left them in the capture would make the next `run()` parse three JSON documents as one.
@@ -358,7 +358,7 @@ def test_release_removes_provably_archived_stubs_and_keeps_every_body(tmp_path, 
         "the fixture must carry one pointer per moved section before the release"
     assert archive_bodies(archive.read_text(encoding="utf-8")) == list(MOVED_HEADINGS)
 
-    code, body, err = run(module, capsys, role, "--role", "agctl", "--release")
+    code, body, err = run(module, capsys, role, "--topic", "agctl", "--release")
     assert code == 0, (code, err)
     # (1) NO pointer lines remain, and the headings that framed them went with them — a stub whose
     # heading stayed would be a section with no body and no pointer, i.e. still a lie in the file.
@@ -375,11 +375,11 @@ def test_release_removes_provably_archived_stubs_and_keeps_every_body(tmp_path, 
     assert body["released"], body
     assert body["remaining_stubs"] == [], body
     assert body["after_files"]["state"]["bytes"] < len(before_state.encode()), body["after_files"]
-    code, plan_body, plan_err = run(module, capsys, role, "--role", "agctl", "--plan-only")
+    code, plan_body, plan_err = run(module, capsys, role, "--topic", "agctl", "--plan-only")
     assert code == 0, plan_err
     # --plan-only is a report; with no --move there is nothing to plan, and the file it reports on
     # is the released one. The CLEAN claim is that a second release finds nothing to do.
-    code, second, second_err = run(module, capsys, role, "--role", "agctl", "--release")
+    code, second, second_err = run(module, capsys, role, "--topic", "agctl", "--release")
     assert code == 0, second_err
     assert second["released"] == [], "a second release found stubs: the first release did not release"
 
@@ -404,7 +404,7 @@ def test_release_refuses_a_stub_whose_body_is_not_in_the_archive(tmp_path, capsy
                        "that archive - open it for this section)\n", encoding="utf-8")
     paths = [state, role / "STATE-archive.md", role / "plan.yaml"]
     before = tree_bytes(*paths)
-    code, body, err = run(module, capsys, role, "--role", "agctl", "--release")
+    code, body, err = run(module, capsys, role, "--topic", "agctl", "--release")
     assert code == 2, (code, err)
     assert broken in err, f"the refusal must NAME the section it could not prove: {err}"
     assert "archive" in err.lower(), f"the refusal must name the missing positive control: {err}"
@@ -419,7 +419,7 @@ def test_release_preview_writes_nothing(tmp_path, capsys):
     released_state(role, capsys)
     paths = [role / "STATE.md", role / "STATE-archive.md", role / "plan.yaml", role / "HANDOFF.md"]
     before = tree_bytes(*paths)
-    code, body, err = run(module, capsys, role, "--role", "agctl", "--release", "--plan-only")
+    code, body, err = run(module, capsys, role, "--topic", "agctl", "--release", "--plan-only")
     assert code == 0, err
     assert body["plan_only"] is True, body
     assert sorted(body["released"]) == sorted(MOVED_HEADINGS), \
