@@ -3036,6 +3036,8 @@ def topic_sibling_dir(variant: Path) -> None:
 
 def topic_python_mutant(source: str, name: str, before: str, after: str) -> Path:
     target = mutant(source, name, before, after)
+    if not target.exists():
+        return target  # out of scope: mutant() recorded the skipped row and staged nothing
     loaded = subprocess.run([sys.executable, str(target), "--help"], capture_output=True, text=True)
     if loaded.returncode != 0:
         raise SystemExit(f"{name}: the staged mutant cannot load: "
@@ -3045,6 +3047,8 @@ def topic_python_mutant(source: str, name: str, before: str, after: str) -> Path
 
 def topic_shell_mutant(source: str, name: str, before: str, after: str) -> Path:
     target = mutant(source, name, before, after)
+    if not target.exists():
+        return target  # out of scope: mutant() recorded the skipped row and staged nothing
     checked = subprocess.run(["bash", "-n", str(target)], capture_output=True, text=True)
     if checked.returncode != 0:
         raise SystemExit(f"{name}: the staged shell mutant has a syntax error: "
