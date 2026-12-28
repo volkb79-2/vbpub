@@ -13,7 +13,11 @@ usage: pi-ctl-launch.sh [--print-command] [--fresh|--resume]
 Start a NEW pi controller conversation for a TOPIC (`--fresh`, the default) or
 continue the recorded one (`--resume`). PI_CTL_PROVIDER accepts opendesign_volker
 (default) or opendesign_github2. With --fresh a topic without persistence is
-auto-created (STATE + generic PRIME + registered session) through ctl-start.py.
+auto-created (STATE + generic PRIME + session directory) through the local
+ctl-start.py; the session is REGISTERED in sessions/index.tsv only AFTER the
+launch is confirmed (readiness signalled and the pane still alive). A refused
+or never-ready launch leaves the topic files and the active registration
+untouched. --print-command prints the launch command and creates NOTHING.
 
 Pane targeting (controller pane contract): the default target is the CURRENT
 tmux pane ($TMUX_PANE); --pane %N|NAME targets an existing pane that must be DEAD
@@ -198,6 +202,10 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # `git -C ... rev-parse` ("not a git repository", measured 2026-12-15) instead of on the change it
 # carries, and a kill that proves nothing is worse than no mutant.
 REPO_ROOT=${PI_CTL_REPO_ROOT:-$(cd -- "$SCRIPT_DIR/../.." && pwd -P)}
+# ONE state root for BOTH the topic/PRIME resolution and ctl-start.py (worktree default):
+# `${PI_CTL_STATE_ROOT:-$REPO_ROOT/.controller-state}`. Never resolved from MAIN_ROOT: a
+# worktree launch and a main-checkout launch must agree on the root they were given.
+ctl_state_root=${PI_CTL_STATE_ROOT:-$REPO_ROOT/.controller-state}
 COMMON_GIT_DIR=$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir)
 MAIN_ROOT=$(dirname -- "$COMMON_GIT_DIR")
 : "${HOME:?HOME is required}"
@@ -280,32 +288,48 @@ done
 # `resume-read.sh <role>` as the first command -- so it needs NO rules FILE. This launcher has to
 # hand pi ONE file, and it defaulted to the dead main-era `PROGRAM-2026-11-24/PRIME-<role>.md`,
 # which is why that directory could never be deleted. The rules a role actually owns are its
-# ROLE-DIR PRIME.md, which `ctl prime` renders from the SAME generic template the claude side
-# points at (`agctl/src/agctl/templates/controller-prime.md`) -- ONE rule, ONE content source,
-# either harness. Resolution, in order:
+# TOPIC-DIR PRIME.md, rendered from the SAME generic template the claude side points at
+# (`agctl/src/agctl/templates/controller-prime.md`) -- ONE rule, ONE content source, either
+# harness. Resolution, in order:
 #   1. $PI_CTL_PRIME                      an explicit caller choice, honoured exactly.
-#   2. <state>/<role>/PRIME.md            the role's OWN prime (CTL-167: a role's own wins).
-#   3. render it from the generic template, if the template is reachable.
+#   2. <state>/<role>/PRIME.md            the topic's OWN prime (CTL-167: a topic's own wins).
+#   3. render it with the LOCAL ctl-start.py prepare (the SINGLE topic + PRIME creator; the
+#      PATH `ctl prime` call is gone -- it ignored the selected state root and hid failures).
 #   4. refuse, naming what to do -- never fall back to a retired PROGRAM file.
-# A role with no prime FILE is not an error on the claude side either, so the refusal here only
-# fires when pi is asked to start a role that has neither an explicit prime nor a renderable one.
+# A topic with no prime FILE is not an error on the claude side either, so the refusal here only
+# fires when pi is asked to start a topic that has neither an explicit prime nor a rendered one.
+# Validate the rules file BEFORE any tmux preflight or topic/session creation: a launch that
+# refuses for a missing PRIME must leave no STATE/session dir behind (and never write a live
+# checkout's `.controller-state/` just to fail on the next check).
+validate_prime() { # $1 prime path
+  local prime_path=$1
+  [[ -r $prime_path && -f $prime_path && ! -L $prime_path ]] || {
+    printf 'ERROR: role rules file is missing or not a regular file: %s\n' "$prime_path" >&2
+    case $role in
+      vbpub-*) printf "ERROR: '%s' is the tmux session name; the launcher prefixes it, so the ROLE is '%s'\n" "$role" "${role#vbpub-}" >&2 ;;
+    esac
+    prime_dir=${prime_path%/*}
+    roles=()
+    for f in "$prime_dir"/PRIME-*.md; do
+      [[ -f $f ]] || continue
+      name=${f##*/}
+      roles+=("${name#PRIME-}")
+    done
+    if (( ${#roles[@]} )); then
+      printf 'ERROR: roles with a default rules file in %s: %s\n' "$prime_dir" "${roles[*]}" >&2
+    fi
+    printf 'ERROR: to start a new role, name its rules file explicitly: PI_CTL_PRIME=/abs/path/PRIME-<role>.md %s --fresh <role>\n' "${0##*/}" >&2
+    exit 2
+  }
+}
 if [[ -n ${PI_CTL_PRIME:-} ]]; then
   prime=$PI_CTL_PRIME
-elif [[ -f ${PI_CTL_STATE_ROOT:-$MAIN_ROOT/.controller-state}/$role/PRIME.md ]]; then
-  prime=${PI_CTL_STATE_ROOT:-$MAIN_ROOT/.controller-state}/$role/PRIME.md
+  [[ $prime == /* ]] || { echo 'ERROR: PI_CTL_PRIME must be an absolute path' >&2; exit 2; }
+elif [[ -f $ctl_state_root/$role/PRIME.md ]]; then
+  prime=$ctl_state_root/$role/PRIME.md
 else
-  prime=
+  prime=$ctl_state_root/$role/PRIME.md
 fi
-if [[ -z $prime ]] && command -v ctl >/dev/null 2>&1; then
-  # Render from the generic template, so pi and claude start from the SAME rules. A render that
-  # refuses leaves `prime` empty and falls through to the named refusal below; it is never a
-  # silent PROGRAM fallback.
-  ctl prime "$role" >/dev/null 2>&1 || true
-  candidate=${PI_CTL_STATE_ROOT:-$MAIN_ROOT/.controller-state}/$role/PRIME.md
-  [[ -f $candidate ]] && prime=$candidate
-fi
-[[ -n $prime ]] || prime=${PI_CTL_STATE_ROOT:-$MAIN_ROOT/.controller-state}/$role/PRIME.md
-[[ $prime == /* ]] || { echo 'ERROR: PI_CTL_PRIME must be an absolute path' >&2; exit 2; }
 pi_bin=${PI_CTL_BIN:?PI_CTL_BIN is not set: it comes from scripts/controller/.env.controller (pi in the shipped default)}
 session_dir=${PI_CTL_SESSION_DIR:-$HOME/.pi/agent/sessions}
 [[ $session_dir == /* ]] || { echo 'ERROR: PI_CTL_SESSION_DIR must be an absolute path' >&2; exit 2; }
@@ -372,116 +396,20 @@ for env_name in PI_CTL_POLL_MS PI_CTL_MAX_MESSAGE_BYTES PI_CTL_MAX_SEND_BYTES \
 done
 # Zero-overlap: every launched pi session gets its own storage directory and the
 # pane environment names it, so prompts/compact files/briefs never share a path.
-# A fresh start with an existing topic auto-creates its persistence (STATE, PRIME,
-# registration) through ctl-start.py before the session dir is used; a plain
-# --fresh worker keeps the old lightweight directory. Resume never seeds prose.
-ctl_state_root=${PI_CTL_STATE_ROOT:-$REPO_ROOT/.controller-state}
+# A fresh start without an explicit PI_CTL_PRIME auto-creates the topic
+# persistence (STATE, PRIME, session dir + marker) through the LOCAL
+# ctl-start.py prepare; a plain --fresh worker keeps the old lightweight
+# directory. Registration in sessions/index.tsv is DEFERRED to commit after the
+# launch is confirmed (readiness + pane alive). Resume never seeds prose.
 ctl_session_dir=$ctl_state_root/sessions/$session_id
 prose_path=''
-# Validate the rules file BEFORE any topic/session creation: a launch that refuses for a
-# missing PRIME must leave no STATE/session dir behind (and never write a live checkout's
-# `.controller-state/` just to fail on the next check).
-if (( ! print_command )); then
-  [[ -r $prime && -f $prime && ! -L $prime ]] || {
-    printf 'ERROR: role rules file is missing or not a regular file: %s\n' "$prime" >&2
-    case $role in
-      vbpub-*) printf "ERROR: '%s' is the tmux session name; the launcher prefixes it, so the ROLE is '%s'\n" "$role" "${role#vbpub-}" >&2 ;;
-    esac
-    prime_dir=${prime%/*}
-    roles=()
-    for f in "$prime_dir"/PRIME-*.md; do
-      [[ -f $f ]] || continue
-      name=${f##*/}
-      roles+=("${name#PRIME-}")
-    done
-    if (( ${#roles[@]} )); then
-      printf 'ERROR: roles with a default rules file in %s: %s\n' "$prime_dir" "${roles[*]}" >&2
-    fi
-    printf 'ERROR: to start a new role, name its rules file explicitly: PI_CTL_PRIME=/abs/path/PRIME-<role>.md %s --fresh <role>\n' "${0##*/}" >&2
-    exit 2
-  }
-fi
-if (( ! print_command )) && (( fresh )) && [[ -z $prose_from ]]; then
-  [[ -f $ctl_state_root/$role/STATE.md ]] || {
-    python3 -I "$SCRIPT_DIR/ctl-start.py" prepare --topic "$role" --session-id "$session_id"       --state-dir "$ctl_state_root" --repo-root "$REPO_ROOT" >/dev/null 2>&1 || true
-  }
-fi
-if (( ! print_command )) && (( fresh )) && [[ -n $prose_from ]]; then
-  prep_out=$(python3 -I "$SCRIPT_DIR/ctl-start.py" prepare --topic "$role" --session-id "$session_id"     --prose-from "$prose_from" --state-dir "$ctl_state_root" --repo-root "$REPO_ROOT") || {
-    printf 'ERROR: topic preparation/prose extraction failed for %s; nothing started\n' "$role" >&2
-    exit 2
-  }
-  while IFS=$'\t' read -r _k _v; do
-    case $_k in
-      session_dir) ctl_session_dir=$_v ;;
-      prose_path) prose_path=$_v ;;
-    esac
-  done <<<"$prep_out"
-fi
-if (( ! print_command )) && (( resume_mode )) && [[ -f $ctl_state_root/$role/STATE.md ]]; then
-  python3 -I "$SCRIPT_DIR/ctl-start.py" resume --topic "$role" --session-id "$session_id"     --state-dir "$ctl_state_root" --repo-root "$REPO_ROOT" >/dev/null 2>&1 || true
-fi
-# --print-command is a read-only seam: it prints the argv the launch WOULD use and must create
-# NOTHING (no session dir, no prep), so a caller or a test running it from a checkout never
-# writes into that checkout's live `.controller-state/`.
-if (( ! print_command )); then
-  mkdir -p -- "$ctl_session_dir"/{compact,briefs,reviews,runs}
-fi
-# CTX_TOPIC is the controller-namespace carrier.
-controller_env+=("CTL_SESSION_DIR=$ctl_session_dir" "CTL_SESSION_ID=$session_id" "CTX_TOPIC=$role" "CTL_STATE_ROOT=$ctl_state_root")
-ready_token=$session_id-$$
-ready_file=$root/sessions/.ready-$role-$ready_token
-pane_args=(env "${controller_env[@]}" "PI_CTL_READY_FILE=$ready_file" "PI_CTL_READY_TOKEN=$ready_token" "$pane_script" "$role" "$provider" "$model" "$thinking" \
-  "$session_id" "$root" "$prime" "$pi_bin" "$session_dir" "$pidns_extension" \
-  "$controller_extension" "$pidns_wrapper" "$session_name")
-printf -v pane_command '%q ' "${pane_args[@]}"
-pane_command=${pane_command% }
+need_commit=0
+prep_out=''
 
-if (( print_command )); then
-  printf 'tmux session: %s\nworking directory: %q\nactive pi session id: %s\nsession lock: %s (flock held by the pane until pi exits)\n' \
-    "$session_name" "$cwd" "$session_id" "$root/locks/$role.lock"
-  echo 'lock requirement: util-linux flock must be available; pi started by hand without the pane lock is refused'
-  echo 'restart rule: the role flock, not the tmux session, says whether a pi is live; an existing session gets a new window'
-  printf 'pi command: %q' "$pi_bin"
-  for argument in "${pi_args[@]}"; do printf ' %q' "$argument"; done
-  printf '\npane command: %s\n' "$pane_command"
-  exit 0
-fi
-
-
-# A caller that sourced credentials earlier must not pass them into the tmux client.
-unset OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2
-
-command -v tmux >/dev/null 2>&1 || { echo 'ERROR: tmux is not available on PATH' >&2; exit 2; }
-umask 077
-mkdir -p -- "$root/locks" "$root/sessions"
-chmod 0700 -- "$root" "$root/locks" "$root/sessions"
-
-lock_file=$root/locks/$role.lock
-if [[ -L $lock_file || ( -e $lock_file && ! -f $lock_file ) ]]; then
-  printf 'ERROR: controller lock path is not a regular, non-symlink file: %s\n' "$lock_file" >&2
-  exit 2
-fi
-if ! flock -n "$lock_file" true; then
-  printf 'ERROR: controller %s already has a live session lock\n' "$role" >&2
-  exit 2
-fi
-
-rm -f -- "$ready_file"
-# AGC-22: the PANE is the persistent thing, the harness the transient one. Every
-# window created here is given `remain-on-exit`, so when the harness exits the
-# window and its id SURVIVE (tmux marks the pane dead and keeps its output
-# readable) instead of vanishing. Without it the pane id a controller recorded
-# resolves to nothing and there is no place to restart a harness (operator,
-# 2026-12-13: "the tmux pane should not close when the harness ends").
-#
-# An existing window for THIS role is REUSED by respawning its dead pane, which is
-# the operator's other half of the same request: "start a new controller (or
-# resume one) in an existing tmux pane". A live pane is never touched - the role
-# flock proven free above says no harness is running in it, and a LIVE pane with
-# no harness is someone's shell, so it is left alone and a new window is added.
-# Reuse is therefore gated on `#{pane_dead}`, which tmux sets only for a pane
-# whose child exited (nothing else can mark a running pane this way).
+# --- 1. ALL non-destructive preflight BEFORE any topic/session creation ---------------------
+# A refused start (live lock, missing tmux, unreplaceable pane, set-option failure, missing
+# explicit PI_CTL_PRIME) must leave STATE/PRIME/session dir/sessions/index.tsv untouched.
+# --print-command is strictly read-only and runs none of this (it creates NOTHING).
 shell_commands=${CTL_PANE_SHELL_COMMANDS:?CTL_PANE_SHELL_COMMANDS is not configured (see .env.controller)}
 pane_replaceable() { # $1 target; prints resolved pane id or fails
   local target=$1 resolved _pid dead cmd allow ok
@@ -501,23 +429,151 @@ pane_replaceable() { # $1 target; prints resolved pane id or fails
   fi
   printf '%s\n' "$_pid"
 }
+pane_window=
+existing=
+current_session=
+target_pane_mode=
+# An explicit PI_CTL_PRIME is validated BEFORE any tmux preflight or topic prep: a missing
+# explicit rules file refuses by name and creates NO STATE/session dir; the launcher never
+# renders for an explicit prime.
+explicit_prime=0
+if [[ -n ${PI_CTL_PRIME:-} ]]; then explicit_prime=1; fi
+if (( ! print_command )) && (( explicit_prime )); then
+  validate_prime "$prime"
+fi
+if (( print_command )); then
+  :
+else
+  # The controller lock FIRST: a live flock refuses the launch before any tmux call, any topic
+  # prep or any state write (the lock is the liveness fact, not the tmux session).
+  umask 077
+  mkdir -p -- "$root/locks" "$root/sessions"
+  chmod 0700 -- "$root" "$root/locks" "$root/sessions"
+  lock_file=$root/locks/$role.lock
+  if [[ -L $lock_file || ( -e $lock_file && ! -f $lock_file ) ]]; then
+    printf 'ERROR: controller lock path is not a regular, non-symlink file: %s\n' "$lock_file" >&2
+    exit 2
+  fi
+  if ! flock -n "$lock_file" true; then
+    printf 'ERROR: controller %s already has a live session lock\n' "$role" >&2
+    exit 2
+  fi
+  if (( ignore_tmux )); then
+    printf 'WARN: --ignore-tmux: running pi directly in this shell; unavailable without a tmux pane: prose seeding into the composer, remain-on-exit/pane survival, pane read/steer/restart/compact --self\n' >&2
+  else
+    command -v tmux >/dev/null 2>&1 || { echo 'ERROR: tmux is not available on PATH (use --ignore-tmux to run without tmux)' >&2; exit 2; }
+    if (( want_new_window == 0 )) && [[ -z $target_pane ]]; then
+      [[ -n ${TMUX_PANE:-} ]] || { echo 'ERROR: not inside a tmux pane (TMUX_PANE is empty); pass --pane %N|NAME, --new-window or --ignore-tmux' >&2; exit 2; }
+      target_pane=${TMUX_PANE}
+      target_pane_mode=current
+    elif (( want_new_window == 1 )); then
+      target_pane_mode=new-window
+    else
+      target_pane_mode=pane
+    fi
+    if [[ $target_pane_mode == new-window ]]; then
+      current_session=$(tmux display-message -p '#{session_name}' 2>/dev/null) || { echo 'ERROR: could not read the current tmux session name' >&2; exit 2; }
+    else
+      existing=$(pane_replaceable "$target_pane") || exit 2
+      tmux set-option -w -t "$existing" remain-on-exit on 2>/dev/null || {
+        printf 'ERROR: tmux could not set remain-on-exit on %s; refusing to respawn the pane\n' "$existing" >&2
+        exit 2
+      }
+    fi
+  fi
+fi
+
+# --- 2. Topic preparation through the LOCAL ctl-start.py (the ONE topic + PRIME creator) -----
+if (( ! print_command )); then
+  if (( fresh )); then
+    prep_args=(prepare --topic "$role" --session-id "$session_id" --state-dir "$ctl_state_root" --repo-root "$REPO_ROOT")
+    if [[ -n $prose_from ]]; then prep_args+=(--prose-from "$prose_from"); fi
+    prep_out=$(python3 -I "$SCRIPT_DIR/ctl-start.py" "${prep_args[@]}") || {
+      printf 'ERROR: topic preparation failed for %s; nothing started\n' "$role" >&2
+      exit 2
+    }
+    while IFS=$'\t' read -r _k _v; do
+      case $_k in
+        session_dir) ctl_session_dir=$_v ;;
+        prose_path) [[ -n $_v ]] && prose_path=$_v ;;
+      esac
+    done <<<"$prep_out"
+    need_commit=1
+  elif (( resume_mode )) && [[ -f $ctl_state_root/$role/STATE.md ]]; then
+    prep_args=(resume --topic "$role" --session-id "$session_id" --state-dir "$ctl_state_root" --repo-root "$REPO_ROOT")
+    prep_out=$(python3 -I "$SCRIPT_DIR/ctl-start.py" "${prep_args[@]}") || {
+      printf 'ERROR: resume preparation failed for %s; nothing started\n' "$role" >&2
+      exit 2
+    }
+    while IFS=$'\t' read -r _k _v; do
+      case $_k in
+        session_dir) [[ -n $_v ]] && ctl_session_dir=$_v ;;
+      esac
+    done <<<"$prep_out"
+    need_commit=1
+  fi
+fi
+
+# --- 3. Resolve + validate the rules file (after prep rendered it when absent and PI_CTL_PRIME unset)
+if [[ -z ${PI_CTL_PRIME:-} ]]; then
+  prime=$ctl_state_root/$role/PRIME.md
+fi
+if (( ! print_command )); then
+  validate_prime "$prime"
+fi
+
+# --- 4. Session dir + pane env ------------------------------------------------------------
+if (( ! print_command )); then
+  mkdir -p -- "$ctl_session_dir"/{compact,briefs,reviews,runs}
+fi
+# CTX_TOPIC is the controller-namespace carrier. CTL_REGISTER_DEFERRED=1 tells the pi
+# extension NOT to race ctl-compact.py:register_session at session_start: this launcher commits
+# the registration AFTER readiness is confirmed (a direct pi launch without the launcher keeps
+# the extension's fail-open registration).
+controller_env+=("CTL_SESSION_DIR=$ctl_session_dir" "CTL_SESSION_ID=$session_id" "CTX_TOPIC=$role" "CTL_STATE_ROOT=$ctl_state_root" "CTL_REGISTER_DEFERRED=1")
+ready_token=$session_id-$$
+ready_file=$root/sessions/.ready-$role-$ready_token
+pane_args=(env "${controller_env[@]}" "PI_CTL_READY_FILE=$ready_file" "PI_CTL_READY_TOKEN=$ready_token" "$pane_script" "$role" "$provider" "$model" "$thinking" \
+  "$session_id" "$root" "$prime" "$pi_bin" "$session_dir" "$pidns_extension" \
+  "$controller_extension" "$pidns_wrapper" "$session_name")
+printf -v pane_command '%q ' "${pane_args[@]}"
+pane_command=${pane_command% }
+
+if (( print_command )); then
+  printf 'tmux session: %s\nworking directory: %q\nactive pi session id: %s\nsession lock: %s (flock held by the pane until pi exits)\n' \
+    "$session_name" "$cwd" "$session_id" "$root/locks/$role.lock"
+  echo 'lock requirement: util-linux flock must be available; pi started by hand without the pane lock is refused'
+  echo 'restart rule: the role flock, not the tmux session, says whether a pi is live; an existing session gets a new window'
+  printf 'pi command: %q' "$pi_bin"
+  for argument in "${pi_args[@]}"; do printf ' %q' "$argument"; done
+  printf '\npane command: %s\n' "$pane_command"
+  exit 0
+fi
+
+# A caller that sourced credentials earlier must not pass them into the tmux client.
+unset OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2
+
+commit_registration() { # $1 pane description for errors
+  local err
+  err=$(python3 -I "$SCRIPT_DIR/ctl-start.py" commit --topic "$role" --session-id "$session_id" \
+    --state-dir "$ctl_state_root" --repo-root "$REPO_ROOT" 2>&1 >/dev/null) || {
+    printf 'ERROR: registration commit failed for topic %s session %s: %s\n' "$role" "$session_id" "$err" >&2
+    printf 'ERROR: rerun: python3 -I %s/ctl-start.py commit --topic %s --session-id %s --state-dir %s --repo-root %s\n' \
+      "$SCRIPT_DIR" "$role" "$session_id" "$ctl_state_root" "$REPO_ROOT" >&2
+    return 2
+  }
+  return 0
+}
+
 if (( ignore_tmux )); then
-  printf 'WARN: --ignore-tmux: running pi directly in this shell; unavailable without a tmux pane: prose seeding into the composer, remain-on-exit/pane survival, pane read/steer/restart/compact --self\n' >&2
+  if (( need_commit )); then commit_registration ignore-tmux || exit 2; fi
   for assignment in "${controller_env[@]}"; do export "${assignment?}"; done
   exec "$pi_bin" "${pi_args[@]}"
 fi
-command -v tmux >/dev/null 2>&1 || { echo 'ERROR: tmux is not available on PATH (use --ignore-tmux to run without tmux)' >&2; exit 2; }
-if (( want_new_window == 0 )) && [[ -z $target_pane ]]; then
-  [[ -n ${TMUX_PANE:-} ]] || { echo 'ERROR: not inside a tmux pane (TMUX_PANE is empty); pass --pane %N|NAME, --new-window or --ignore-tmux' >&2; exit 2; }
-  target_pane=${TMUX_PANE}
-  target_pane_mode=current
-elif (( want_new_window == 1 )); then
-  target_pane_mode=new-window
-else
-  target_pane_mode=pane
-fi
+
+# --- 5. Launch -----------------------------------------------------------------------------
+rm -f -- "$ready_file"
 if [[ $target_pane_mode == new-window ]]; then
-  current_session=$(tmux display-message -p '#{session_name}' 2>/dev/null) || { echo 'ERROR: could not read the current tmux session name' >&2; exit 2; }
   if ! pane_window=$(tmux new-window -d -P -F '#{pane_id}' -t "$current_session" -n "$session_name" -c "$cwd" "$pane_command"); then
     printf 'ERROR: tmux could not create the new window in %s\n' "$current_session" >&2
     exit 2
@@ -529,15 +585,12 @@ if [[ $target_pane_mode == new-window ]]; then
   }
   launch_mode="new-window"
 else
-  existing=$(pane_replaceable "$target_pane") || exit 2
-  tmux set-option -w -t "$existing" remain-on-exit on 2>/dev/null || {
-    printf 'ERROR: tmux could not set remain-on-exit on %s; refusing to respawn the pane\n' "$existing" >&2
-    exit 2
-  }
   if [[ $target_pane_mode == current ]]; then
-    # respawn-pane kills this launcher (it shares the pane): detach the readiness waiter.
+    # respawn-pane kills this launcher (it shares the pane): detach the readiness/commit waiter.
     log_file=${TMPDIR:-/tmp}/vbpub-pi-wait-${existing#%}-$$.log
-    waiter=(env bash "$SCRIPT_DIR/pi-ctl-wait.sh" "$existing" "$ready_file" "$ready_token" "$ready_timeout" "$session_file" "$session_id" "$role" "$session_name" "$prose_path")
+    waiter_commit_root=''
+    if (( need_commit )); then waiter_commit_root=$ctl_state_root; fi
+    waiter=(env bash "$SCRIPT_DIR/pi-ctl-wait.sh" "$existing" "$ready_file" "$ready_token" "$ready_timeout" "$session_file" "$session_id" "$role" "$session_name" "$prose_path" "$waiter_commit_root" "$REPO_ROOT")
     if command -v setsid >/dev/null 2>&1; then
       setsid nohup "${waiter[@]}" >"$log_file" 2>&1 &
     else
@@ -605,16 +658,22 @@ if ! pane_alive; then
   exit 2
 fi
 
+# Registration is committed ONLY here, after the launch is confirmed: a refused or never-ready
+# launch must not replace the topic's active rows in sessions/index.tsv. On failure the saved
+# session id is NOT changed and the launch reports loudly.
+if (( need_commit )); then
+  commit_registration "$pane_window" || exit 2
+fi
 session_tmp=$session_file.tmp.$BASHPID
 printf '%s\n' "$session_id" > "$session_tmp"
 chmod 0600 -- "$session_tmp"
 mv -f -- "$session_tmp" "$session_file"
 rm -f -- "$ready_file"
 if [[ -n $prose_path ]]; then
-  printf 'seed prose pasted UNSENT into %s (Enter NOT sent; saved artifact: %s)\n' "$pane_window" "$prose_path" >&2
   if ! tmux load-buffer -b "vbpub-seed-$$" "$prose_path" || ! tmux paste-buffer -p -d -b "vbpub-seed-$$" -t "$pane_window"; then
-    printf 'ERROR: tmux could not paste the seed prose into %s\n' "$pane_window" >&2
+    printf 'ERROR: tmux could not paste the seed prose into %s from %s (NOT pasted)\n' "$pane_window" "$prose_path" >&2
     exit 2
   fi
+  printf 'seed prose pasted UNSENT into %s (Enter NOT sent; saved artifact: %s)\n' "$pane_window" "$prose_path" >&2
 fi
 printf 'Started pi controller %s in tmux session %s (session id %s).\n' "$role" "$session_name" "$session_id"

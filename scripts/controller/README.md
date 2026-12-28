@@ -35,7 +35,7 @@ about 530 lines including the moved host-side scripts; `dev_profile.py` is alrea
 Python) is ported with the fleetd host agent — the reason is its design target, not a
 line budget.
 
-`ctl` is the operator entry point (verbs include `new start resume restart job review
+`ctl` is the operator entry point (verbs include `start resume restart job review
 compact state send status config accounts models doctor harness`), `ctl-<noun>` backends are tools and
 `h-<harness>-<role>.sh` are the harness-bound launchers; for the A3 SAFE-ALIAS set
 they are symlinks to the existing scripts, and for the MIGRATION set (impl/review
@@ -179,7 +179,11 @@ project role.
 `ctl start --topic <topic> --account <registered-label>` starts a FRESH Claude
 conversation bound to a controller topic: it auto-creates the topic persistence
 (STATE from the packaged skeleton, PRIME from the generic template when absent),
-registers a new session id and launches `claude --session-id <uuid>`. The pane
+creates the session dir and topic marker, launches `claude --session-id <uuid>`,
+and registers the session in `sessions/index.tsv` only AFTER the launch is confirmed
+(readiness/paste succeeded); all non-destructive preflight runs before any state is
+touched, so a refused start leaves the topic files and active registration
+byte-identical. The pane
 carries `CTX_TOPIC=<topic>`, its state root and
 session id, so the SessionStart/forced-yield hook permits that topic's own
 `<state>/<topic>/plan.yaml` rather than main's. `--prose-from <old-session-id>`

@@ -8,8 +8,11 @@ auto-creates a topic's persistence instead of a separate operator verb. It:
     does not exist (never overwriting an existing topic's files);
   * renders `<state>/<topic>/PRIME.md` from the generic template through
     `ctl-prime.py` when it is absent (never replacing an existing prime);
-  * creates/registers `<state>/sessions/<session-id>` through the ONE writer
-    `ctl-compact.py:register_session` and writes the session marker `topic`;
+  * creates `<state>/sessions/<session-id>` and writes the session marker `topic`.
+    It does NOT register the session in `sessions/index.tsv`: a refused launch
+    must never replace the topic's active registration. The launchers call the
+    `commit` subcommand AFTER the harness launch is confirmed; `commit` calls
+    the ONE writer `ctl-compact.py:register_session`;
   * with --prose-from, renders the bounded prose through the SAME extractor
     `ctl resume-prose` uses (`ctl-resume-prose.py`), wraps it in a fenced block
     with the operator's wording, and saves it under the new session dir as
@@ -221,13 +224,30 @@ def ensure_session_dir(root: Path, session_id: str, topic: str | None, *, create
         (session_dir / sub).mkdir(parents=True, exist_ok=True)
     if topic:
         write_topic_marker(session_dir, topic, create=create_marker)
-        module = load_compact()
-        result = module.register_session(root, topic, session_dir)
-        if not result.get("ok"):
-            raise Refusal(
-                f"could not register session {session_id} for topic {topic}: {result.get('reason')}"
-            )
     return session_dir
+
+
+def register_session_for_topic(root: Path, topic: str, session_id: str) -> dict:
+    """Register an existing session directory for `topic` (the COMMIT step)."""
+    if not SESSION_ID_RE.fullmatch(session_id) or session_id in {".", ".."}:
+        raise Refusal(f"invalid session id {session_id!r}; use a plain directory name")
+    if not PROJECT_RE.fullmatch(topic) or topic in {".", ".."}:
+        raise Refusal(
+            f"invalid controller topic {topic!r}; use letters, digits, dot, underscore or hyphen, "
+            "beginning with a letter or digit"
+        )
+    session_dir = root / "sessions" / session_id
+    if session_dir.is_symlink() or not session_dir.is_dir():
+        raise Refusal(
+            f"session directory does not exist for {session_id!r}: {session_dir}; run prepare first"
+        )
+    module = load_compact()
+    result = module.register_session(root, topic, session_dir)
+    if not result.get("ok"):
+        raise Refusal(
+            f"could not register session {session_id} for topic {topic}: {result.get('reason')}"
+        )
+    return result
 
 
 def resolve_recorded_id(root: Path, topic: str) -> str:
@@ -349,18 +369,24 @@ def run(argv: list[str] | None = None) -> int:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    prepare = sub.add_parser("prepare", help="ensure a topic and register a new session id")
+    prepare = sub.add_parser("prepare", help="ensure a topic and prepare a new session id (no registration)")
     prepare.add_argument("--topic", dest="topic", required=True)
     prepare.add_argument("--session-id", required=True)
     prepare.add_argument("--prose-from", default="")
     prepare.add_argument("--state-dir")
     prepare.add_argument("--repo-root")
 
-    resume = sub.add_parser("resume", help="resolve/ensure a recorded session for resume")
+    resume = sub.add_parser("resume", help="resolve/ensure a recorded session for resume (no registration)")
     resume.add_argument("--topic", dest="topic", default="")
     resume.add_argument("--session-id", default="")
     resume.add_argument("--state-dir")
     resume.add_argument("--repo-root")
+
+    commit = sub.add_parser("commit", help="register a prepared session in sessions/index.tsv")
+    commit.add_argument("--topic", dest="topic", required=True)
+    commit.add_argument("--session-id", required=True)
+    commit.add_argument("--state-dir")
+    commit.add_argument("--repo-root")
 
     recorded = sub.add_parser("recorded-id", help="print the recorded session id for a topic")
     recorded.add_argument("--topic", dest="topic", required=True)
@@ -374,6 +400,12 @@ def run(argv: list[str] | None = None) -> int:
         if args.command == "recorded-id":
             print(resolve_recorded_id(root, args.topic))
             return 0
+        if args.command == "commit":
+            register_session_for_topic(root, args.topic, args.session_id)
+            session_dir = root / "sessions" / args.session_id
+            print(f"session registered: {args.topic}\t{session_dir.name}", file=sys.stderr)
+            emit(topic=args.topic, session_id=args.session_id, session_dir=session_dir, registered=True)
+            return 0
         if args.command == "prepare":
             if not PROJECT_RE.fullmatch(args.topic or "") or args.topic in {".", ".."}:
                 raise Refusal(
@@ -382,9 +414,14 @@ def run(argv: list[str] | None = None) -> int:
                 )
             if not SESSION_ID_RE.fullmatch(args.session_id or "") or args.session_id in {".", ".."}:
                 raise Refusal(f"invalid session id {args.session_id!r}")
+            topic_existed = (root / args.topic / "STATE.md").exists()
+            session_existed = (root / "sessions" / args.session_id).exists()
             notes = ensure_topic(root, repository, args.topic)
             session_dir = ensure_session_dir(root, args.session_id, args.topic, create_marker=True)
-            notes.append(f"session registered: {args.topic}\t{session_dir.name}")
+            notes.append(
+                f"session prepared: {session_dir} (registration deferred until the launch is confirmed; "
+                "commit with `ctl start commit`)"
+            )
             prose_path = None
             if args.prose_from:
                 prose_path = build_prose(args.prose_from, args.topic, session_dir)
@@ -393,7 +430,9 @@ def run(argv: list[str] | None = None) -> int:
                 print(note, file=sys.stderr)
             emit(state_root=root, topic=args.topic, topic_dir=root / args.topic,
                  session_id=args.session_id, session_dir=session_dir,
-                 prose_path=prose_path or "")
+                 prose_path=prose_path or "",
+                 topic_created=0 if topic_existed else 1,
+                 session_created=0 if session_existed else 1)
             return 0
         if args.command == "resume":
             topic = args.topic or ""
@@ -402,6 +441,8 @@ def run(argv: list[str] | None = None) -> int:
                 if not topic:
                     raise Refusal("resume needs --topic NAME or a session id")
                 session_id = resolve_recorded_id(root, topic)
+            if not SESSION_ID_RE.fullmatch(session_id or "") or session_id in {".", ".."}:
+                raise Refusal(f"invalid session id {session_id!r}")
             if topic:
                 if not PROJECT_RE.fullmatch(topic) or topic in {".", ".."}:
                     raise Refusal(f"invalid controller topic {topic!r}")
@@ -412,11 +453,13 @@ def run(argv: list[str] | None = None) -> int:
                     )
             elif session_id:
                 topic = derive_topic_for_session(root, session_id)
+            session_existed = (root / "sessions" / session_id).exists()
             session_dir = ensure_session_dir(root, session_id, topic or None, create_marker=False)
-            for note in (f"session ensured: {session_dir}",):
+            for note in (f"session ensured: {session_dir} (registration deferred until the launch is confirmed)",):
                 print(note, file=sys.stderr)
             emit(state_root=root, topic=topic, topic_dir=(root / topic) if topic else "",
-                 session_id=session_id, session_dir=session_dir, prose_path="")
+                 session_id=session_id, session_dir=session_dir, prose_path="",
+                 topic_created=0, session_created=0 if session_existed else 1)
             return 0
         raise Refusal(f"unknown ctl start operation: {args.command}")
     except Refusal as error:

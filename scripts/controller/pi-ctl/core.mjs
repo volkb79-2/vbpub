@@ -2128,6 +2128,11 @@ export function createController(pi, injected = {}, overrides = {}) {
 		// CTL-227: also REGISTER the session dir in sessions/index.tsv (ownership by registration,
 		// CTL-206) through the ONE writer, ctl-compact.py:register_session. The topic marker alone
 		// is NOT ownership, so without this row a pi session's `ctl compact` wrote the topic dir.
+		// DEFERRED when the launcher exported CTL_REGISTER_DEFERRED=1: the launcher commits the
+		// registration AFTER the launch is confirmed (readiness signalled + pane alive), so a
+		// refused or never-ready start cannot replace the topic's active row, and the extension
+		// must not race it. A direct pi launch (no launcher env) keeps this fail-open registration.
+		if (env.CTL_REGISTER_DEFERRED === "1") return;
 		// Fail-open: only a direct child of <state>/sessions and a plain role register; anything
 		// else (or any error) is a no-op, exactly as for a fresh, unregistered pi export.
 		try {
