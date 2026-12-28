@@ -25,6 +25,19 @@ git_tag = true
 build_step = "build"
 artifact_dirs = ["dist"]
 
+# Post-transaction rollout (CTL-158; operator: "on every dev build we want to use,
+# it needs to be deployed"). A successful `cmru build agctl` deploys the retained
+# dev wheel into the estate venv through rollout._install_local: the installer is
+# staged against the retained bytes with the manifest digest verified, and the
+# installed metadata version must equal the built one before the outcome is
+# "installed and verified". agctl is the tool the cockpit hooks invoke, not gate
+# tooling, so a dev build landing there is the intended deployment; after_release
+# covers the same venv on a tagged release. A missing installer DEGRADES the
+# post-build rollout and never fails the build (rollout.py contract).
+[project.auto_install]
+after_build = ["venv:/opt/mdt/venv"]
+after_release = ["venv:/opt/mdt/venv"]
+
 # Release gate: the project's own `tests` lane (pytest with a branch-aware coverage floor).
 # R2 mutation and the canary lane are open work (KNOWN_ISSUES AGC-01/AGC-02), so they are
 # deliberately NOT declared as release steps yet.

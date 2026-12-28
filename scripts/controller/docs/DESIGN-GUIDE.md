@@ -514,7 +514,19 @@ rather than an oversight:
 - **Test seams stay inline** (the fake `/proc` and clock paths named by the check):
   every test sets them itself, so their literal is only what a HAND run gets. A
   key in the committed file would read as host policy and could not be told apart
-  from one.
+  from one. `ctl-doctor.sh`'s CTL-158 seams `AGCTL_RESOLVE_CMD`, `AGCTL_PROBE_CMD`
+  and `AGCTL_DEPLOY_ROOT` take the empty form (`${KEY:-}`) so the
+  `test-config-centralized.sh` check accepts them without an exception, and each test
+  sets it.
+- **The agctl deploy check reads the install KIND from metadata, not the path.**
+  CTL-158's deploy half makes a non-editable wheel in the estate venv the intended
+  artifact, so `agctl_check` asks `importlib.metadata` whether the distribution is a
+  PEP 660 editable install (`direct_url.json` `dir_info.editable`), a wheel whose files
+  sit in the running interpreter's own venv `site-packages` (the `OK` class), or a
+  wheel elsewhere. A path-only check would either keep certifying the measured
+  out-of-tree editable drift or accept any directory named `site-packages`.
+  `agctl_deploy_check` is appended after `residency_check` (not beside `agctl_check`)
+  so an independent change to the config section does not collide with it.
 - **Shell LOCALS are not findings at all.** A small-letter default
   (`${label:-no recorded base}`, `${exit_line:-RUNNING}`) is message wording or
   control flow: no configuration layer can set it, so moving it into the file

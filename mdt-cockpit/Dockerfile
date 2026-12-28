@@ -977,6 +977,12 @@ COPY --chmod=0755 scripts/mdt-tmux /usr/local/bin/mdt-tmux
 # precedence rules. See docs/DESIGN-GUIDE.md "Docker Hub login has one holder".
 COPY --chmod=0755 scripts/mdt-docker-auth.py /usr/local/bin/mdt-docker-auth
 
+# rollout-cockpit-tools.sh: the digest-checked first-party wheel rollout installer. On PATH so
+# `cmru`'s post-transaction `[project.auto_install]` (CTL-158/KI-248) resolves it without a
+# per-host CMRU_ROLLOUT_INSTALLER export. It reads the group-writable /opt/mdt/venv and needs
+# curl (already in the image); running it against a host is an explicit operator action.
+COPY --chmod=0755 scripts/rollout-cockpit-tools.sh /usr/local/bin/rollout-cockpit-tools.sh
+
 # Repo-owned consumer template: agents do not auto-discover files under
 # /usr/local/share, so projects explicitly copy/adapt this as AGENTS.md and use
 # a one-line CLAUDE.md adapter. Exact versions remain in the generated manifest.

@@ -5629,13 +5629,16 @@ Found by the `cmru-v8.2.0` distribution campaign: **8 shards, 8 FAIL, 0 recorded
 
 ## KI-242 - dev builds have no distribution channel, so a dev host cannot follow "internal" even though a release is the same bytes
 
-**Status:** PARTIALLY DELIVERED — see **KI-248**. The `--channel released|internal` selector and
-the `internal` install path (retained bytes through a private `file://` installer copy) ARE
-implemented: `rollout.py:207-260` installs unreleased retained wheels and the reference hook
-carries a `REMOTE_INTERNAL` script (`scripts/hooks/hook-install-artifact.py:40`). What remains
-NOT built is the publication of dev builds to a dist channel and a per-host pull timer, which
-is the "Proposed change" below. `rollout-cockpit-tools.sh` on its own still accepts only
-`<name>-v<semver>`, as stated.
+**Status:** PARTIALLY DELIVERED (updated 2026-12-28, CTL-158 deploy half) — see **KI-248**. The
+`--channel released|internal` selector and the `internal` install path (retained bytes through a
+private `file://` installer copy) ARE implemented: `rollout.py:207-260` installs unreleased retained
+wheels and the reference hook carries a `REMOTE_INTERNAL` script
+(`scripts/hooks/hook-install-artifact.py:40`). `rollout-cockpit-tools.sh` on its own now accepts a
+PEP 440 dev/local tag (`0.1.dev19893+gd627d9315`) as well as `X.Y.Z`, so a locally retained dev
+wheel rolls out through the same digest-checked installer (no publication needed for the local
+venv path; `agctl/cmru.toml` declares `after_build` into `/opt/mdt/venv`). What remains NOT built is
+the publication of dev builds to a dist channel and a per-host pull timer, which is the "Proposed
+change" below.
 
 **Finding.** `mdt-cockpit/scripts/rollout-cockpit-tools.sh` accepts only
 `<name>-v<semver>` tags, and nothing publishes an unreleased build anywhere.
@@ -5664,7 +5667,9 @@ the internal channel, and a released-only host cannot see it.
 
 ## KI-248 - KI-241/242 are BUILT and every project leaves them off, so a release never reaches a cockpit
 
-**Status:** CONF-FILE (2026-12-16). The FEATURE is implemented and documented; what is
+**Status:** PARTIALLY DELIVERED (2026-12-28, CTL-158 deploy half; branch `step2-deploy-ownership-20261228`, base `d627d9315`). What LANDED on that branch: `[project.auto_install]` now declares `after_release = ["venv:/opt/mdt/venv"]` in `cmru/cmru.toml` and `libraries/cli-extended/cmru.toml` (`after_build = []` per Decision A); `agctl/cmru.toml` declares `after_build = ["venv:/opt/mdt/venv"]` and `after_release = ["venv:/opt/mdt/venv"]` (the operator's "on every dev build we want to use, it needs to be deployed": agctl is the cockpit hook's tool, not gate tooling); the installer accepts PEP 440 dev/local tags (`mdt-cockpit/scripts/rollout-cockpit-tools.sh`, so `agctl-v0.1.dev19893+gd627d9315` rolls out through the same digest-checked path) and the image bakes `rollout-cockpit-tools.sh` onto `PATH` (`mdt-cockpit/Dockerfile`). Witnessed end-to-end against a temp venv with the REAL staged installer (dev-version wheel, `local.status = "installed and verified"`). Still OPEN, each a separate step: (1) a `cmru release cmru` / `cli-extended` on this host so the entry reaches `/opt/mdt/venv` (first real `after_release` run against the live venv — `cmru-v8.2.2` and `cli-extended-v0.8.1` were tagged before the declaration); (2) `[project.cmru.remote_rollout] after_release = ["dc-rollout:/home/vscode/controller/bin/hook-install-artifact.sh"]` once the hook files are installed there (not declared yet); (3) the container must be rebuilt from the Dockerfile before the PATH-baked installer exists on the live image (the one-time `install -m 0755` in `docs/CONSUMERS.md` bridges it); (4) `evidence/cmru-rollout/<coordinate>.json` `local.status` for that first release, and the KI-241/KI-242 status-line corrections below (their `PARTIALLY DELIVERED` lines still say "nothing publishes an unreleased build" and "rollout-cockpit-tools.sh accepts only `<name>-v<semver>`", the second of which is now false). The original CONF-FILE finding (2026-12-16) follows as the design record:
+
+**Status (2026-12-16, original):** CONF-FILE (2026-12-16). The FEATURE is implemented and documented; what is
 missing is per-project CONFIGURATION and DEPLOYMENT. No code change is required to close the
 main gap. This closes the question the OPERATOR asked through `vbpub-ciu` (their words:
 "cmru should provide a setting/hook for auto-install into our venv and deploy to our dev

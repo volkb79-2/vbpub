@@ -51,7 +51,11 @@ if [[ ${#tags[@]} -eq 0 ]]; then
 fi
 
 for tag in "${tags[@]}"; do
-  [[ $tag =~ ^([a-z][a-z0-9-]*)-v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "bad tag '$tag'" >&2; exit 3; }
+  # PEP 440 plain version: release, optional pre/post/dev segments and a local
+  # `+...` label (an internal build's setuptools-scm version is e.g.
+  # `0.1.dev19893+gd627d9315`). The match is anchored and the version is only
+  # interpolated into a URL, a filename and an exact version equality check.
+  [[ $tag =~ ^([a-z][a-z0-9-]*)-v([0-9]+\.[0-9]+(\.[0-9]+)?(\.?(a|b|rc|post|dev)[0-9]+)*(\+[a-z0-9]+(\.[a-z0-9]+)*)?)$ ]] || { echo "bad tag '$tag'" >&2; exit 3; }
   name=${BASH_REMATCH[1]}
   version=${BASH_REMATCH[2]}
   dist=${name//-/_}                       # cli-extended -> cli_extended

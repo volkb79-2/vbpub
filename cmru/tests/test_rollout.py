@@ -389,6 +389,62 @@ def test_internal_local_install_uses_retained_file_url_and_records_after_verific
     assert evidence["local"]["status"] == "installed and verified"
 
 
+def test_internal_dev_version_install_passes_pep440_local_tag_to_installer(tmp_path, monkeypatch):
+    """CTL-158: a setuptools-scm dev version (0.1.dev19893+gd627d9315) must reach
+    the installer as the exact `--tag agctl-v0.1.dev19893+gd627d9315` and be
+    installed from the verified retained bytes, then confirmed by metadata."""
+    version = "0.1.dev19893+gd627d9315"
+    root = tmp_path / "demo/artifacts/build-1"
+    dist = root / "dist"
+    dist.mkdir(parents=True)
+    wheel = dist / f"demo-{version}-py3-none-any.whl"
+    wheel.write_bytes(b"dev wheel bytes")
+    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    (root / "build.json").write_text(json.dumps({
+        "project": "demo", "source_commit": "a" * 40,
+        "artifacts": [{"directory": "dist", "files": [
+            {"path": wheel.name, "sha256": digest, "bytes": str(wheel.stat().st_size)},
+        ]}],
+    }))
+    installer = tmp_path / "installer.sh"
+    installer.write_text(
+        "#!/usr/bin/env bash\nset -euo pipefail\n"
+        + rollout.INSTALLER_BASE_LINE + "\n"
+        + rollout.INSTALLER_VENV_LINE + "\n"
+        + f'[[ "$1" == "--tag" && "$2" == "demo-v{version}" ]]\n'
+        + f'asset="${{base#file://}}/$2/demo-{version}-py3-none-any.whl"\n'
+        + 'expected=$(cut -d" " -f1 "$asset.sha256")\n'
+        + 'actual=$(sha256sum "$asset" | cut -d" " -f1)\n'
+        + '[[ "$actual" == "$expected" ]]\n'
+        + '"$venv_prefix/bin/python" -m pip install "$asset"\n',
+    )
+    installer.chmod(0o755)
+    monkeypatch.setenv("CMRU_ROLLOUT_INSTALLER", str(installer))
+    venv = tmp_path / "target-venv"
+    (venv / "bin").mkdir(parents=True)
+    version_file = venv / "installed-version"
+    version_file.write_text("1.0.0\n")
+    python = venv / "bin/python"
+    python.write_text(
+        '#!/usr/bin/env bash\nset -euo pipefail\n'
+        f'version_file={version_file}\n'
+        f'if [[ "$1" == "-m" ]]; then echo "{version}" > "$version_file"; exit 0; fi\n'
+        'cat "$version_file"\n'
+    )
+    python.chmod(0o755)
+    project = _project(tmp_path, "internal")
+    project.auto_install = {"after_build": (f"venv:{venv}",)}
+    result = rollout.run_post_transaction(
+        {"demo": project}, ["demo"], [wheel.parent.parent], {"demo": "build-1"},
+        channel="internal", commit="a" * 40,
+    )
+    assert result[0]["status"] == "ok", result
+    assert version_file.read_text().strip() == version
+    evidence = json.loads((tmp_path / "demo/evidence/cmru-rollout/build-1.json").read_text())
+    assert evidence["version"] == version
+    assert evidence["local"]["status"] == "installed and verified"
+
+
 def test_reference_hook_dry_run_never_contacts_host(tmp_path, monkeypatch):
     wheel = _wheel(tmp_path, "internal")
     digest = hashlib.sha256(wheel.read_bytes()).hexdigest()

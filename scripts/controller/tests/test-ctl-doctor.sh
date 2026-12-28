@@ -17,7 +17,7 @@ make_tools() {
   local dir=$1 omit=" ${*:2} " tool real
   mkdir -p -- "$dir"
   # mkdir is on the PATH on purpose: a doctor that created a directory must be caught, not hidden by "command not found".
-  for tool in bash python3 git grep cat dirname mktemp sed rm cut head tr mkdir; do
+  for tool in bash python3 git grep cat dirname mktemp sed rm cut head tr mkdir readlink; do
     [[ $omit == *" $tool "* ]] && continue
     real=$(command -v "$tool") || fail "test needs $tool"
     ln -sf -- "$real" "$dir/$tool"
@@ -81,6 +81,19 @@ exec(code)
 json.dump(data, open(path, "w"))
 PY
 }
+# Test fixtures for the CTL-158 deploy check: a fixture deployed tree with `current` -> <version>, and a
+# probe-command fixture (AGCTL_PROBE_CMD) so the install-KIND classification does not depend on what THIS
+# box happens to have installed. The default probe answers `editable`, which is the live host's install.
+DEPLOY=$ROOT/deploy
+mkdir -p "$DEPLOY/0.1.0"
+printf '0.1.0\n' > "$DEPLOY/0.1.0/VERSION"
+ln -sfn 0.1.0 "$DEPLOY/current"
+make_probe() { # $1 file, $2 version, $3 kind
+  printf '#!/bin/sh\nprintf "%%s\\t%%s\\n" "%s" "%s"\n' "$2" "$3" > "$1"
+  chmod +x "$1"
+}
+PROBE=("$ROOT/probe-editable.sh")
+make_probe "${PROBE[0]}" 0.1.0 editable
 run_doctor() {
   # run_doctor [VAR=value ...] -- [doctor arguments]; sets RC, output in $ROOT/out and $ROOT/err
   local -a extra=()
@@ -90,6 +103,7 @@ run_doctor() {
     CTL_HYGIENE_SCRIPT=/dev/null HYGIENE_MEMORY_DIR="$ROOT/no-memory" HYGIENE_STATE_DIR="$ROOT/no-state" \
     HYGIENE_REPO="$REPO" HYGIENE_TODAY=2026-11-24 KEEPALIVE_PROC="$ROOT/proc" \
     AGCTL_RESOLVE_CMD="${AGCTL_RESOLVE_CMD:-echo $REPO/agctl/src/agctl}" \
+    AGCTL_DEPLOY_ROOT="${AGCTL_DEPLOY_ROOT:-$DEPLOY}" AGCTL_PROBE_CMD="${AGCTL_PROBE_CMD:-${PROBE[0]}}" \
     ${extra[@]+"${extra[@]}"} "$BASH" "$DOCTOR" "$@" > "$ROOT/out" 2> "$ROOT/err"
   RC=$?
   local secret
@@ -516,13 +530,15 @@ line '^OK residency:home' 'the home itself is fine'
 #
 # AGCTL_RESOLVE_CMD is the doctor's test seam; each case points it at a literal path, so this witness
 # is reproducible on any host and does not depend on what THIS box happens to have installed.
-agctl_resolves_under() { # $1 the directory import agctl resolves to
-  AGCTL_RESOLVE_CMD="echo $1" run_doctor CONTROLLER_REPO="$REPO" --
+agctl_resolves_under() { # $1 the directory import agctl resolves to; optional $2 probe file, $3 extra env...
+  local resolve_cmd="echo $1" probe_file=${2:-${PROBE[0]}}
+  shift $(( $# > 1 ? 2 : 1 ))
+  AGCTL_PROBE_CMD="$probe_file" AGCTL_RESOLVE_CMD="$resolve_cmd" run_doctor CONTROLLER_REPO="$REPO" "$@" --
 }
 fixture agctl-ok
 agctl_resolves_under "$REPO/agctl/src/agctl"
 line "^OK agctl: resolves inside the repo tree: $REPO/agctl/src/agctl" 'a repo-tree resolution is OK'
-no_line 'WARN agctl' 'no warning for a repo-tree resolution'
+no_line 'WARN agctl:' 'no warning for a repo-tree resolution'
 # THE MEASURED FAILURE: a worktree path, which must be a WARN that NAMES the worktree.
 agctl_resolves_under "$REPO/.worktrees/agc44-fix/agctl/src/agctl"
 line '^WARN agctl: resolves into a WORKTREE \(agc44-fix\)' 'a worktree resolution must be a WARN naming the worktree'
@@ -533,5 +549,54 @@ line '^WARN agctl: resolves OUTSIDE the repo tree' 'an out-of-tree resolution mu
 # NOT IMPORTABLE: the collector degrades; the check must say so rather than staying silent.
 agctl_resolves_under ''
 line '^WARN agctl: python3 cannot import agctl' 'an unimportable agctl must be a WARN, not silence'
+
+# --- CTL-158 deploy half: the installed WHEEL in the estate venv is the intended resolution (OK class),
+# while an out-of-tree EDITABLE or a wheel outside the running venv stays a WARN. The install KIND comes
+# from the probe (metadata), NOT from the path alone.
+fixture agctl-wheel
+WHEELPATH=/opt/mdt/venv/lib/python3.14/site-packages/agctl
+make_probe "$ROOT/probe-wheel.sh" 0.1.dev19893+gd627d9315 wheel-in-venv
+agctl_resolves_under "$WHEELPATH" "$ROOT/probe-wheel.sh"
+line "^OK agctl: resolves to the deployed wheel in the estate venv: $WHEELPATH \(version 0.1.dev19893\+gd627d9315\)" 'a non-editable wheel in the estate venv is OK'
+no_line 'WARN agctl:' 'no agctl warning for a deployed wheel'
+# same path, editable metadata: the measured 2026-12-22 drift is still a WARN
+agctl_resolves_under "$WHEELPATH"
+line '^WARN agctl: resolves OUTSIDE the repo tree' 'an editable install in site-packages stays a WARN'
+line 'install kind: editable' 'the warning names the install kind'
+agctl_resolves_under "$WHEELPATH"
+line '^WARN agctl: resolves OUTSIDE the repo tree' 'an editable install in site-packages stays a WARN'
+make_probe "$ROOT/probe-outside.sh" 0.1.dev19893+gd627d9315 wheel-outside-venv
+agctl_resolves_under "$WHEELPATH" "$ROOT/probe-outside.sh"
+line '^WARN agctl: resolves OUTSIDE the repo tree' 'a wheel outside the running venv is not the deployed one'
+line 'install kind: wheel-outside-venv' 'the warning names wheel-outside-venv'
+
+# --- CTL-158 deploy half: the deployed controller tree /opt/mdt/controller/current (build-deploy-tree.sh)
+# AGCTL_DEPLOY_ROOT is the seam; the fixture $DEPLOY has current -> 0.1.0 with VERSION 0.1.0.
+fixture deploy
+agctl_resolves_under "$REPO/agctl/src/agctl"
+line "^OK agctl-deploy: deployed tree $DEPLOY/current -> 0.1.0 VERSION 0\.1\.0 matches installed agctl \(0\.1\.0\)" 'matching VERSION is OK'
+no_line 'WARN agctl-deploy' 'no deploy warning when VERSION matches'
+# installed agctl newer than the deployed tree
+make_probe "$ROOT/probe-newer.sh" 0.1.dev19893+gd627d9315 editable
+agctl_resolves_under "$REPO/agctl/src/agctl" "$ROOT/probe-newer.sh"
+line "^WARN agctl-deploy: deployed tree $DEPLOY/current -> 0.1.0 VERSION '0\.1\.0' differs from installed agctl version '0\.1\.dev19893\+gd627d9315'" 'a stale deployed tree is a WARN'
+line '^  fix: rebuild and flip: scripts/controller/build-deploy-tree.sh .*/0\.1\.dev19893\+gd627d9315 0\.1\.dev19893\+gd627d9315 && ln -sfn .*/0\.1\.dev19893\+gd627d9315 .*/current' 'the mismatch fix names the rebuild and flip commands'
+# installed version unknown: cannot compare, says so (not a silent OK)
+make_probe "$ROOT/probe-unknown.sh" unknown editable
+agctl_resolves_under "$REPO/agctl/src/agctl" "$ROOT/probe-unknown.sh"
+line "^WARN agctl-deploy: cannot compare $DEPLOY/current \(0\.1\.0\) VERSION 0\.1\.0: the installed agctl version is unknown" 'unknown installed version is a WARN not a silence'
+# no deployed tree at all
+agctl_resolves_under "$REPO/agctl/src/agctl" "$ROOT/probe-editable.sh" AGCTL_DEPLOY_ROOT="$ROOT/no-deploy"
+line "^WARN agctl-deploy: no deployed controller tree at $ROOT/no-deploy/current" 'an absent deployed tree is a WARN'
+# a non-symlink current (a tree must be reached through current so a rollback is a flip)
+mkdir -p "$ROOT/deploy-plain/current"; printf '0.1.0\n' > "$ROOT/deploy-plain/current/VERSION"
+agctl_resolves_under "$REPO/agctl/src/agctl" "$ROOT/probe-editable.sh" AGCTL_DEPLOY_ROOT="$ROOT/deploy-plain"
+line "^WARN agctl-deploy: $ROOT/deploy-plain/current is not a symlink" 'a non-symlink current is a WARN'
+mkdir -p "$ROOT/deploy-dangling"; ln -sfn no-such-version "$ROOT/deploy-dangling/current"
+agctl_resolves_under "$REPO/agctl/src/agctl" "$ROOT/probe-editable.sh" AGCTL_DEPLOY_ROOT="$ROOT/deploy-dangling"
+line "^WARN agctl-deploy: $ROOT/deploy-dangling/current is a dangling symlink" 'a dangling current symlink is a WARN'
+mkdir -p "$ROOT/deploy-noversion/0.1.0"; ln -sfn 0.1.0 "$ROOT/deploy-noversion/current"
+agctl_resolves_under "$REPO/agctl/src/agctl" "$ROOT/probe-editable.sh" AGCTL_DEPLOY_ROOT="$ROOT/deploy-noversion"
+line "^WARN agctl-deploy: $ROOT/deploy-noversion/current \(0\.1\.0\) has no VERSION file" 'a tree without VERSION is a WARN'
 
 echo 'PASS ctl-doctor'

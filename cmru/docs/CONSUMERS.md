@@ -2672,6 +2672,23 @@ CMRU checks the retained wheel against `build.json` or `release.json` and create
 the installer's checksum sidecar only in a temporary staging directory. The
 retained artifact inventory stays unchanged.
 
+In an `mdt-cockpit` image built from `mdt-cockpit/Dockerfile` the installer is
+already on `PATH` (`/usr/local/bin/rollout-cockpit-tools.sh`), so the one-time
+copy above is only needed on a cockpit built before that line. `--tag` accepts
+a PEP 440 build version, including a setuptools-scm dev/local label such as
+`agctl-v0.1.dev19893+gd627d9315`: `cmru build` retains a wheel whose filename
+carries the `+` label and the staged installer installs those exact bytes, then
+CMRU re-reads the installed metadata version and refuses unless it equals the
+built one. The `[project.auto_install]` example below declares both boundaries;
+declare `after_build = []` and only `after_release` for a tool whose dev builds
+must not land in the shared cockpit venv (that is what `cmru/cmru.toml` and
+`libraries/cli-extended/cmru.toml` do; `agctl/cmru.toml` deploys both because
+its dev build is the cockpit hook's own tool). Verify a deployed wheel with
+`/opt/mdt/venv/bin/python -c 'import agctl, importlib.metadata as m; print(agctl.__file__, m.version("agctl"))'`
+and `scripts/controller/ctl-doctor.sh`: a non-editable wheel in the estate
+venv's site-packages is `OK agctl`, an editable install is a `WARN`, and
+`OK agctl-deploy` confirms `/opt/mdt/controller/current/VERSION` matches it.
+
 ```toml
 schema_version = 1
 

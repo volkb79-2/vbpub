@@ -42,6 +42,15 @@ build_step = "build"
 artifact_dirs = ["dist"]
 evidence_paths = ["coverage.json"]
 
+# Post-transaction rollout (KI-248 Decision A pattern, as cmru/cmru.toml). Every
+# CLI and gate in the estate imports this library, so a dev build landing in the
+# shared cockpit venv would drift the tooling under concurrent gates;
+# `after_build` is DELIBERATELY EMPTY and only a released wheel deploys through
+# the digest-verified rollout._install_local path.
+[project.auto_install]
+after_build = []
+after_release = ["venv:/opt/mdt/venv"]
+
 # Release gate: R0/R1 (100% statement+branch, docs) and the R3 canary. The R2
 # mutation campaign (~3 h) runs on the integration branch before the merge to
 # main, not inside every release transaction.
