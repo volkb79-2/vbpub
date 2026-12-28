@@ -2,8 +2,8 @@
 // precedence PI_CTX_COMPACT_HINT > AGCTL_CTX_COMPACT_HINT > 60, and never touch tool results
 // that have no content list. A fake `pi` captures the handlers; no harness is started.
 import { strict as assert } from "node:assert";
-import { readFileSync } from "node:fs";
 import extension from "../pi-ctx-note-extension.js";
+import { controllerConfigProjection, projectionFieldValue } from "../controller-config-projection.mjs";
 
 function harness(env) {
 	for (const [key, value] of Object.entries(env)) {
@@ -61,9 +61,16 @@ function harness(env) {
 
 // DEC-015 controller ladder: from the policy's inform/urge/force thresholds the note carries the
 // ladder texts in the SAME [ctx] line; below inform it keeps the percent hint only. Values come
-// from context-policy.json, never a literal here.
+// from the typed controller snapshot through the shared Node projection (the ONE evaluator,
+// agctl.controller_config), never a literal here.
 {
-	const policy = JSON.parse(readFileSync(new URL("../context-policy.json", import.meta.url), "utf8")).controller;
+	const { doc } = controllerConfigProjection();
+	const policy = {
+		inform_tokens: projectionFieldValue(doc, "context.controller.inform_tokens"),
+		urge_tokens: projectionFieldValue(doc, "context.controller.urge_tokens"),
+		force_tokens: projectionFieldValue(doc, "context.controller.force_tokens"),
+		force_grace_calls: projectionFieldValue(doc, "context.controller.force_grace_calls"),
+	};
 	const saved = { ...process.env };
 	for (const [key, value] of Object.entries({ PI_CTX_EVERY_CALLS: "1", PI_CTX_STEP_TOKENS: "1000", PI_CTX_COMPACT_HINT: undefined, AGCTL_CTX_COMPACT_HINT: undefined })) {
 		if (value === undefined) delete process.env[key];

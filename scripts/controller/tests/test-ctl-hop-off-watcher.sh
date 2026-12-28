@@ -41,7 +41,7 @@ chmod +x "$BIN/tmux"
 # The transcript: one assistant record that carries usage. Its timestamp IS the anchor the watcher
 # computes, and therefore the value the marker must hold to be honoured. It must ALSO sit inside the
 # route's eligible ping window, which for the configured Open Design model is 6000..6600 s old
-# (context-policy.json). The model id is READ from `.env.controller` (operator rule: a model id lives
+# (the typed controller configuration's keepalive observations). The model id is READ from `.env.controller` (operator rule: a model id lives
 # in config, not in a script) -- the policy key is the configured id, so a literal here silently
 # becomes `ttl unknown` on the next rename. So it is anchored RELATIVE TO NOW, not to a fixed date:
 # a hard-coded anchor was already 4 hours stale when this file was first run, and the watcher

@@ -27,7 +27,7 @@ cp -- "$CONTROLLER_DIR/ctl-compact.py" "$CONTROLLER_DIR/ctl-prime.py" \
   "$CONTROLLER_DIR/lib.sh" "$ROOT/repo/scripts/controller/"
 chmod +x "$ROOT/repo/scripts/controller/"*.sh "$ROOT/repo/scripts/controller/"*.py "$ROOT/repo/scripts/controller/ctl"
 cp -r -- "$CONTROLLER_DIR/pi-ctl" "$ROOT/repo/scripts/controller/" 2>/dev/null || true
-cp -- "$CONTROLLER_DIR/.env.controller" "$CONTROLLER_DIR/model-defaults.json" "$CONTROLLER_DIR/context-policy.json" "$ROOT/repo/scripts/controller/" 2>/dev/null || true
+cp -- "$CONTROLLER_DIR/.env.controller" "$CONTROLLER_DIR/model-defaults.json" "$ROOT/repo/scripts/controller/" 2>/dev/null || true
 cat > "$ROOT/repo/scripts/controller/model-defaults.json" <<JSON
 {"accounts": {"anthropic:subscription": {"provider": "anthropic", "home": "$ROOT/home/.claude"}, "opendesign:volker": {"provider": "opendesign_github2", "home": "$ROOT/home/.claude-od"}}}
 JSON

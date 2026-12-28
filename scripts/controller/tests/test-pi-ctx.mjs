@@ -4,16 +4,19 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import extension, { createContextSignals, loadPolicy } from "../pi-ctx-extension.js";
+import extension, { createContextSignals, loadPolicy, snapshotPolicy, validatePolicy } from "../pi-ctx-extension.js";
 
-const POLICY_PATH = fileURLToPath(new URL("../context-policy.json", import.meta.url));
+// The shipped thresholds and texts come from the typed controller snapshot through the shared
+// Node projection (the ONE evaluator, agctl.controller_config: wheel controller.defaults.toml <
+// host controller.toml < caller env), never a literal here. `loadPolicy` stays for the negative
+// fixtures below, which write a broken JSON policy to a temp file; the good policy is the snapshot's.
+const shippedPolicy = (env = {}) => validatePolicy(snapshotPolicy(), env);
 const PRIME = "/runs/demo.prime.md";
 
 function harness({ env = {}, window = 328000 } = {}) {
   const handlers = {};
   const pi = { on: (name, handler) => { handlers[name] = handler; } };
-  createContextSignals(pi, { policy: loadPolicy(POLICY_PATH, env), run: "demo", prime: PRIME });
+  createContextSignals(pi, { policy: shippedPolicy(env), run: "demo", prime: PRIME });
   const state = { tokens: 0, window };
   const ctx = { cwd: "/work", getContextUsage: () => ({ tokens: state.tokens, contextWindow: state.window }) };
   const original = { type: "text", text: "tool output" };
@@ -161,7 +164,7 @@ test("the priming brief is recognised through a symlinked runs directory", () =>
     symlinkSync(join(dir, "real"), join(dir, "link"));
     const handlers = {};
     createContextSignals({ on: (name, handler) => { handlers[name] = handler; } },
-      { policy: loadPolicy(POLICY_PATH, {}), run: "demo", prime: join(dir, "link", "demo.prime.md") });
+      { policy: shippedPolicy(), run: "demo", prime: join(dir, "link", "demo.prime.md") });
     const ctx = { cwd: dir, getContextUsage: () => ({ tokens: 260000, contextWindow: 328000 }) };
     const call = (path) => handlers.tool_call({ toolName: "write", input: { path } }, ctx);
     for (let i = 0; i < 8; i += 1) call("x");
@@ -189,7 +192,7 @@ test("environment thresholds override the policy file", () => {
 test("a broken policy is refused", () => {
   const dir = mkdtempSync(join(tmpdir(), "pi-ctx-"));
   try {
-    const good = loadPolicy(POLICY_PATH, {});
+    const good = shippedPolicy();
     const refuse = (policy, pattern) => {
       const path = join(dir, "p.json");
       writeFileSync(path, JSON.stringify(policy));
@@ -204,7 +207,7 @@ test("a broken policy is refused", () => {
     refuse({ ...good, texts: { ...good.texts, how: "{how}" } }, /texts\.how may not name/);
     refuse({ ...good, texts: { ...good.texts, soft: "" } }, /texts\.soft/);
     refuse({ ...good, texts: { ...good.texts, status: "{nope}" } }, /unknown field/);
-    assert.throws(() => loadPolicy(POLICY_PATH, { E021_SOFT: "abc" }), /soft_tokens/);
+    assert.throws(() => shippedPolicy({ E021_SOFT: "abc" }), /soft_tokens/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

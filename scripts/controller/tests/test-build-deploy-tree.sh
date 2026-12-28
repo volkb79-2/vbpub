@@ -428,9 +428,10 @@ ok '--excluded names the excluded directories, the builder and the gate config'
 
 # --- 7. THE LAYOUT IS ONE THE FIVE RESOLVERS CAN REACH ------------------------------
 # Measured 2026-12-15 (PLAN §4b, corrected): these five references only resolve under
-# a bin/ that keeps pi-ctl/, pi-shims/ and hooks/ as SUBDIRECTORIES and puts
-# context-policy.json at the bin/ level. The witness RUNS each resolver rather than
-# asserting a path string, because a string can agree with a builder that is wrong.
+# a bin/ that keeps pi-ctl/, pi-shims/ and hooks/ as SUBDIRECTORIES and carries the
+# generated controller-config.json projection at the bin/ level. The witness RUNS each
+# resolver rather than asserting a path string, because a string can agree with a
+# builder that is wrong.
 verify_ref() {   # <name> <test-command...>
   local name=$1; shift
   if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name"; fi
@@ -497,12 +498,15 @@ if node -e 'const p=require("path"),fs=require("fs");
 else
   bad 'pi-ctl/core.mjs:318 cannot reach bin/hooks/ctx-hooks.py'
 fi
-# The hook READS its policy at import time, so running it is the only proof: a
-# present-but-unreachable policy exits with "cannot read the controller policy".
-if python3 "$TREE1/bin/hooks/ctx-hooks.py" --help >/dev/null 2>"$ROOT/hook.err"; then
-  ok 'hooks/ctx-hooks.py runs with its policy two levels up (parent.parent/context-policy.json)'
+# The hook loads its typed controller configuration at import time through the
+# snapshot (no JSON policy file), so running it from the deployed tree is the only
+# proof it starts at that depth (bin/hooks/). The deployed tree carries no agctl/src
+# beside it; a deployed host supplies the agctl wheel in its venv, and the gate names
+# the checkout's source through AGCTL_SRC the same way.
+if AGCTL_SRC="$REPO_ROOT/agctl/src" python3 "$TREE1/bin/hooks/ctx-hooks.py" --help >/dev/null 2>"$ROOT/hook.err"; then
+  ok 'hooks/ctx-hooks.py starts from the deployed tree with the typed controller configuration'
 else
-  bad "hooks/ctx-hooks.py could not read its policy: $(cat "$ROOT/hook.err")"
+  bad "hooks/ctx-hooks.py could not start from the deployed tree: $(cat "$ROOT/hook.err")"
 fi
 # lib.sh derives the defaults file from ITS OWN directory: a miss is a WARNING, not a
 # refusal (lib.sh:394), so this must be asserted on the message, not the exit code.

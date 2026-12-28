@@ -59,7 +59,7 @@ export default function (pi) {
   );
   // ONE derivation of the force line with pi-ctl/core.mjs's guard and trigger (review finding 6):
   // PI_CTL_COMPACT_AT moves the note's FORCE threshold together with the guard and trigger, else
-  // context-policy.json's controller.force_tokens. The same variable, same validation.
+  // the typed controller configuration's context.controller.force_tokens. The same variable, same validation.
   const forceAt = process.env.PI_CTL_COMPACT_AT === undefined || process.env.PI_CTL_COMPACT_AT === ""
     ? policy.force_tokens
     : Number(process.env.PI_CTL_COMPACT_AT);
@@ -123,7 +123,7 @@ export default function (pi) {
     // DEC-015 ("One policy: disable native, pi-ctl at force"): the controller pressure ladder is
     // advisory here (the mechanical stop is pi-ctl's tool_call guard and its agent_end compaction).
     // Below inform_tokens the note keeps its percent hint; from inform_tokens on it carries the
-    // ladder text derived from context-policy.json's controller block.
+    // ladder text derived from the typed controller configuration's context.controller block.
     if (tokens !== null) {
       const urgency = urgencyAt(tokens);
       if (urgency === "forced") {

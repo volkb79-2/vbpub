@@ -22,7 +22,7 @@ named ``legacy`` and reported with its source (``policy.source`` maps every type
 layer it came from). Derived thresholds are computed and reported but never enabled here.
 
 Typed settings come from :func:`agctl.controller_config.snapshot`; this module never reads
-``context-policy.json`` or its own TOML parser.
+a standalone policy JSON file or its own TOML parser.
 """
 from __future__ import annotations
 

@@ -34,7 +34,7 @@ DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN=100
 KEEPALIVE_POLL=60                                 # seconds between polls
 KEEPALIVE_MAX=3                                   # pings in a row without a real prompt (operator question 3, default 3)
 # KEEPALIVE_CTX_MAX is DERIVED below, after lib.sh is sourced: it is the policy's
-# compact-at value, owned by context-policy.json, never a second copy here. It is
+# compact-at value, owned by the typed controller configuration, never a second copy here. It is
 # deliberately NOT `controller.force_tokens` (CTL-191): force_tokens is the forced-yield
 # line (300k), which a warmed controller reaches only after it has already been
 # burning context for hours. The operator's rule (2026-12-22) is to keep warm "like 5

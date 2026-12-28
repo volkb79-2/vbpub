@@ -14,7 +14,7 @@ READ-ONLY EXCEPT ``add`` / ``remove``, which rewrite the CALLER's own record and
 network; the collector that reads this registry is a reader.
 
 ``batch_seconds`` is optional ON PURPOSE: an absent value means "the session's configured
-bucket" (`context-policy.json`'s ``controller.estate_batch_seconds``), which the delivering
+bucket" (the typed controller configuration's ``context.controller.estate_batch_seconds``), which the delivering
 hook derives. This module carries no literal default for it.
 """
 

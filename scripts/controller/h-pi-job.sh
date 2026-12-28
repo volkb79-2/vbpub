@@ -44,9 +44,10 @@
 # read by job-status.sh) and <run>.events (JSON lines, one per continue).
 #
 # E021_SOFT and E021_HARD set the two thresholds of that block. Their DEFAULT is
-# not a literal in this wrapper: it is `soft_tokens`/`hard_tokens` from
-# `context-policy.json` beside this script, the same file the pi context
-# extension reads, so one policy file describes what the agent is told and what
+# not a literal in this wrapper: it is `soft_tokens`/`hard_tokens` from the typed
+# controller configuration (agctl's `controller.defaults.toml` / host
+# `controller.toml`, keys `context.worker.*`), the same snapshot the pi context
+# extension reads, so one source describes what the agent is told and what
 # the harness enforces. soft is the subtask-boundary yield point, hard the
 # unconditional cap. Each value -- the variable or the policy's -- must be a
 # positive integer of at most 9 digits and soft must not exceed hard; anything
@@ -891,11 +892,11 @@ fi
 # name is claimed, instead of producing a prompt that states nonsense.
 yield_block_file=$SCRIPT_DIR/implementer-yield-block.md
 yield_block_enabled=0
-# The context extension and its policy are named here, ahead of the prompt
-# preflight, so the implementer block below can say whether the file is absent
-# before any other read of it happens.
+# The context extension is named here, ahead of the prompt preflight, so the
+# implementer block below can say whether the file is absent before any other
+# read of it happens. Its policy lives in the typed controller configuration,
+# not in a JSON file beside this script.
 ctx_extension=$SCRIPT_DIR/pi-ctx-extension.js
-ctx_policy=$SCRIPT_DIR/context-policy.json
 # `-` and not `:-` on both: a set-but-EMPTY E021_SOFT (`E021_SOFT=`) must be
 # refused by the validation below instead of silently becoming the default,
 # which is the masking shape that cannot fail loudly.
@@ -918,11 +919,11 @@ if [[ $run_mode == implementer ]]; then
     echo '  every implementer prompt carries the voluntary yield rule; a prompt without it is not the contract this wrapper promises' >&2
     exit 2
   fi
-  # The presence check runs FIRST, so an absent file is named as absent; a
+  # The presence check runs FIRST, so an absent extension is named as absent; a
   # readable but unusable policy is refused by the threshold read below, which
   # is the only place its contents are judged.
-  if [[ ! -r $ctx_extension || ! -r $ctx_policy ]]; then
-    echo "pi context extension or its policy is missing or unreadable: $ctx_extension $ctx_policy" >&2
+  if [[ ! -r $ctx_extension ]]; then
+    echo "pi context extension is missing or unreadable: $ctx_extension" >&2
     exit 2
   fi
   for e021_slot in soft hard; do
@@ -932,8 +933,8 @@ if [[ $run_mode == implementer ]]; then
     esac
     if [[ -z $e021_var ]]; then
       if ! e021_value=$(policy_threshold "$e021_key"); then
-        echo "pi implementer thresholds refused: $e021_name is unset and context-policy.json does not state a usable $e021_key" >&2
-        echo '  the policy file is the single source of the two yield thresholds; fix it or set the variable' >&2
+        echo "pi implementer thresholds refused: $e021_name is unset and the typed controller configuration does not state a usable $e021_key (context.worker.$e021_key in controller.defaults.toml / host controller.toml)" >&2
+        echo '  the typed controller configuration is the single source of the two yield thresholds; fix it or set the variable' >&2
         exit 2
       fi
     else

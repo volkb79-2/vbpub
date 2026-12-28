@@ -36,18 +36,20 @@
 #                               copy under another root
 #
 # THE LAYOUT IS FORCED BY FIVE MEASURED RESOLVERS, and bin/ is flat ONLY where a
-# script is addressed as `$SCRIPT_DIR/<name>`. Measured 2026-12-15:
+# script is addressed as `$SCRIPT_DIR/<name>`. Measured 2026-12-15; updated when
+# context-policy.json was retired (Step 7C) and replaced by the generated
+# bin/controller-config.json projection:
 #   pi-ctl-launch.sh:253    controller_extension=$SCRIPT_DIR/pi-ctl/extension.mjs
 #   h-pi-job.sh:1187        pi_shims_dir=$SCRIPT_DIR/pi-shims
-#   pi-ctl/core.mjs:14      dirname(<core.mjs>)/../context-policy.json      -> bin/
-#   pi-ctl/core.mjs:318     new URL("../hooks/ctx-hooks.py", <core.mjs>)     -> bin/hooks/
-#   hooks/ctx-hooks.py:204  Path(__file__).parent.parent/"context-policy.json" -> bin/
-# so `hooks/ctx-hooks.py` reads its policy TWO levels up, not beside itself, and
-# `core.mjs` reaches BACK into hooks/. Flattening those three into one directory
-# breaks the deployed pi start path in three places; this script asserts each of
-# the five resolves against the staged tree and refuses to publish a tree where
-# any of them misses. (PLAN §4b's "the hook must not get a hooks/ subdir" was
-# wrong for exactly this reason and is corrected there.)
+#   pi-ctl/core.mjs:14      ../controller-config-projection.mjs               -> bin/
+#   pi-ctl/core.mjs:318     new URL("../hooks/ctx-hooks.py", <core.mjs>)       -> bin/hooks/
+#   hooks/ctx-hooks.py      no JSON policy path; reads the typed snapshot
+# so `hooks/ctx-hooks.py` keeps its hooks/ subdirectory beside bin/pi-ctl/, and
+# `core.mjs` reaches BACK into hooks/. Flattening those into one directory
+# breaks the deployed pi start path; this script asserts each resolver against
+# the staged tree and refuses to publish a tree where any of them misses.
+# (PLAN §4b's "the hook must not get a hooks/ subdir" was wrong for exactly
+# this reason and is corrected there.)
 # The split §4b DOES forbid is lib/lib.sh + a root-level .env.controller: lib.sh:394
 # derives the defaults file from ITS OWN directory, and a miss there is one WARNING
 # per deployed script rather than a refusal. So .env.controller ships beside lib.sh.
@@ -96,7 +98,7 @@ EXCLUDED_ROWS=(
 # Layout files that must ship even if accidentally removed from the Git index.
 # Tracked files under payload subdirectories also deploy, except the test below.
 SUBDIR_FILES=(
-  hooks/ctx-hooks.py                   # pi-ctl/core.mjs:318; policy at bin/context-policy.json
+  hooks/ctx-hooks.py                   # pi-ctl/core.mjs:318; typed controller snapshot, no JSON policy
   pi-ctl/bridge.mjs                    # `node bridge.mjs watch|ack` (core.mjs:6 import chain)
   pi-ctl/core.mjs                      # imported by extension.mjs:2 and bridge.mjs:6
   pi-ctl/extension.mjs                 # pi-ctl-launch.sh:253
@@ -120,7 +122,6 @@ LAYOUT_REFS=(
   "pi-ctx-note-extension.js ./controller-config-projection.mjs|bin/controller-config-projection.mjs"
   "controller-config-projection.mjs deployed fallback controller-config.json|bin/controller-config.json"
   "pi-ctl/core.mjs:318 ../hooks/ctx-hooks.py|bin/hooks/ctx-hooks.py"
-  "hooks/ctx-hooks.py parent.parent/context-policy.json|bin/context-policy.json"
   "lib.sh:394 \$lib_dir/.env.controller|bin/.env.controller"
 )
 # Files GENERATED into bin/ by the build (not in the git inventory). They are written into
@@ -364,7 +365,7 @@ refuse_missing() {
     printf '  %s\n' "${missing_tracked[@]}" >&2
     exit 2
   fi
-  for name in lib.sh ctl .env.controller context-policy.json hooks/ctx-hooks.py; do
+  for name in lib.sh ctl .env.controller hooks/ctx-hooks.py; do
     [[ -e $SRC/$name ]] || die "required entry point $SRC/$name is missing"
   done
   [[ -f $SRC/.env.controller ]] || die "required defaults file $SRC/.env.controller is missing"

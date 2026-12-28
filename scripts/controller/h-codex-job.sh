@@ -126,8 +126,9 @@ if [[ $run_mode == implementer ]]; then
     exit 2
   fi
   # The thresholds the block renders. They are NOT literals here, and not in
-  # `.env.controller` either: the default is `context-policy.json`'s
-  # `soft_tokens`/`hard_tokens`, read through the SAME accessor pi-impl.sh uses
+  # `.env.controller` either: the default is the typed controller configuration's
+  # `context.worker.soft_tokens`/`hard_tokens` (wheel `controller.defaults.toml`
+  # < host `controller.toml`), read through the SAME accessor pi-impl.sh uses
   # (`controller_policy_threshold`, lib.sh), because `pi-ctx-extension.js`
   # enforces the numbers the prompt TOLD the agent. `E021_SOFT`/`E021_HARD` are
   # the caller's overrides (an empty one falls back, as it always did here).
@@ -139,7 +140,7 @@ if [[ $run_mode == implementer ]]; then
   for e021_threshold in "$e021_soft" "$e021_hard"; do
     if [[ ! $e021_threshold =~ ^[0-9]{1,9}$ ]] || (( 10#$e021_threshold <= 0 )); then
       echo "E021_SOFT and E021_HARD must be positive integers of at most 9 digits (got soft '$e021_soft', hard '$e021_hard')" >&2
-      echo '  their default is context-policy.json soft_tokens/hard_tokens; fix that file or set E021_SOFT/E021_HARD' >&2
+      echo '  their default is context.worker.soft_tokens/hard_tokens in controller.defaults.toml / host controller.toml; fix that or set E021_SOFT/E021_HARD' >&2
       exit 2
     fi
   done

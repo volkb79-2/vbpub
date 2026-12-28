@@ -51,7 +51,7 @@ retired untracked `.controller-state/hooks/ctx.py` are kept, so re-pointing
                  hook's one cap.
   pre-tool-use   the forced yield (controller kind only; never in a subagent):
                  from FORCE_AT (300k) the first FORCE_GRACE tool calls pass
-                 (controller.force_grace_calls in context-policy.json, today 15);
+                 (context.controller.force_grace_calls, today 15);
                  after that every call is DENIED (PreToolUse permissionDecision
                  deny) with the instruction to write the handover, hand it to
                  `ctl compact --self --keep ... --spec -` (or launch
@@ -127,8 +127,8 @@ retired untracked `.controller-state/hooks/ctx.py` are kept, so re-pointing
                  same fill band (once-per-band marker under <state>/hooks/), so
                  it cannot loop; otherwise the plain systemMessage. Fail open.
 
-Thresholds are NOT stated here: context-policy.json's `controller` block is the
-ONE owner (inform/urge/force/grace/agent-soft/arm/step), and the CTX_INFORM_AT,
+Thresholds are NOT stated here: the typed controller configuration's `context.controller.*`
+keys are the ONE owner (inform/urge/force/grace/agent-soft/arm/step), and the CTX_INFORM_AT,
 CTX_URGE_AT, CTX_FORCE_AT, CTX_FORCE_GRACE and CTX_SOFT_AGENT environment
 variables override it per session. A missing or invalid policy key refuses the
 hook instead of inventing a number.
@@ -313,7 +313,7 @@ def controller_policy_decision(fill: int, limits: tuple[int, int, int, int]):
     except Exception:  # noqa: BLE001 - an invalid feed keeps the legacy comparison
         return None
 
-# context-policy.json's flattened names -> the schema keys of controller.toml.
+# The snapshot's flattened names -> the schema keys of controller.toml.
 _CONTROLLER_TOML = {
     "inform_tokens": "context.controller.inform_tokens",
     "urge_tokens": "context.controller.urge_tokens",
@@ -401,7 +401,7 @@ PRUNE_DAYS = 14        # pressure/force/readback-state files untouched this long
 STALE_FROM = _controller_value("inform_tokens")  # the fill where the ladder first says "plan a stop"
 STALE_MIN = 15         # minutes after which HANDOFF.md counts as stale
 HARD_TIMEOUT = 20.0    # a compaction must never wait longer than this
-# `ctx-hooks extract`'s budgets are DERIVATIONS of context-policy.json's controller
+# `ctx-hooks extract`'s budgets are DERIVATIONS of the typed controller configuration
 # block, like every other token threshold here: this hook is invoked by Claude Code
 # directly and never loads `.env.controller`, so a key there would be dead config.
 # They used to be Python literals while `docs/CONFIGURATION.md` called them host
@@ -1841,7 +1841,7 @@ def summariser_note(result: dict, state: Path, handoff_note: str = "") -> str:
         )
     return (
         # CTL-224: the requirement clause is NOT a literal here any more. It is read from
-        # context-policy.json's `controller.compaction_readback_requirement` (see
+        # the typed controller configuration's `context.controller.compaction_readback_requirement` (see
         # `_controller_text` above) and is byte-identical to the clause pi-ctl/core.mjs renders,
         # which `tests/test-pi-prime-parity.sh` asserts by full equality -- a token scan passed a
         # partial copy once, and that is how claude came to name four in-flight categories while
