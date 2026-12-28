@@ -39,7 +39,9 @@
 # Pane targeting follows claude-window.sh: default the current tmux pane ($TMUX_PANE);
 # --pane %N|NAME targets an existing pane that must be dead or running a configured shell
 # (CTL_PANE_SHELL_COMMANDS); --new-window creates a detached window; outside tmux all
-# refuse (exit 2) unless --ignore-tmux. remain-on-exit is set for every pane (AGC-22).
+# refuse (exit 2) unless --ignore-tmux. remain-on-exit is set for every pane (AGC-22) and
+# a pane whose codex exits returns to a live shell via the CTL-239 pane-died hook
+# (@vbpub_harness_exited=1; the readiness waiter treats that marker as a harness exit).
 #
 # Exit codes: 0 launched (pane id printed on stdout); 2 usage/preflight refusal (nothing
 # started or registration not committed); 3 the pane exited, asked to sign in, or never
@@ -208,6 +210,9 @@ codex_wait_ready() { # $1 pane, $2 timeout seconds, $3 codex_home for the sign-i
   for ((tick = 0; tick < ready_timeout; tick++)); do
     state=$(tmux display-message -p -t "$pane" '#{pane_dead}' 2>/dev/null) || { dead=1; break; }
     if [[ $state == 1 ]]; then dead=1; break; fi
+    # CTL-239: the pane-died hook respawns a live shell within one tick, so the transient
+    # pane_dead=1 can be missed; the @vbpub_harness_exited marker is the durable exit evidence.
+    if [[ $(tmux display-message -p -t "$pane" '#{@vbpub_harness_exited}' 2>/dev/null) == 1 ]]; then dead=1; break; fi
     frame=$(tmux capture-pane -p -t "$pane" 2>/dev/null) || true
     case $frame in
       *"Select login method"*|*"Sign in"*)
@@ -290,6 +295,7 @@ case $account_raw in
   *) account_label=codex:$account_raw ;;
 esac
 shell_commands=${CTL_PANE_SHELL_COMMANDS:?CTL_PANE_SHELL_COMMANDS is not configured (see .env.controller)}
+exit_shell=${CTL_PANE_EXIT_SHELL:?CTL_PANE_EXIT_SHELL is not configured (see .env.controller)}
 ready_timeout_opt=${CTL_CODEX_WINDOW_READY_SECONDS:?CTL_CODEX_WINDOW_READY_SECONDS is not set (see .env.controller)}
 
 [[ -d $cwd ]] || { printf 'ERROR: --cwd is not a directory: %s\n' "$cwd" >&2; exit 2; }
@@ -439,7 +445,15 @@ if [[ $target_mode == new-window ]]; then
     tmux kill-pane -t "$pane" 2>/dev/null || true
     echo "ERROR: tmux could not set remain-on-exit on $pane; the pane would die with its harness" >&2
     exit 2; }
+  # CTL-239: when the harness exits, the pane RETURNS TO A LIVE SHELL (pane-died hook) instead
+  # of staying a dead corpse; a failed registration aborts before the harness is spawned.
+  controller_pane_exit_shell_hook "$pane" "$cwd" "$exit_shell" || {
+    tmux kill-pane -t "$pane" 2>/dev/null || true
+    exit 2; }
 elif [[ $target_mode == current ]]; then
+  # CTL-239: the pane returns to a live shell when the harness exits (registered before respawn
+  # so the hook is in place the moment the harness can exit).
+  controller_pane_exit_shell_hook "$pane" "$cwd" "$exit_shell" || exit 2
   log_file=${TMPDIR:-/tmp}/vbpub-codex-wait-${pane#%}-$$.log
   receipt_file=${TMPDIR:-/tmp}/vbpub-codex-wait-${pane#%}-$$.receipt
   waiter_cmd=(env bash "${BASH_SOURCE[0]}" --_wait-ready --pane "$pane" --_ready-timeout "$ready_timeout_opt" --_receipt-file "$receipt_file" --_session-id "$session_id_use" --_codex-home "$codex_home")
@@ -460,6 +474,8 @@ elif [[ $target_mode == current ]]; then
   printf '%s\n' "$pane"
   exit 0
 else
+  # CTL-239: explicit --pane target: the hook is registered before the harness replaces the shell.
+  controller_pane_exit_shell_hook "$pane" "$cwd" "$exit_shell" || exit 2
   tmux respawn-pane -k -t "$pane" -c "$cwd" "$full_command" || {
     printf 'ERROR: tmux could not respawn pane %s\n' "$pane" >&2; exit 2; }
 fi

@@ -873,7 +873,7 @@ done
 expect_killed "topic-codex-window-busy-frame-ready" \
   env CW_SCRIPT="$ROOT/mutants/scripts/controller/topic-codex-window-busy-frame-ready/codex-window.sh" \
     bash "$SCRIPT_DIR/test-codex-window.sh"
-for codex_window_mutant in commit-skipped live-pane-replaced ignore-tmux-prose-ok; do
+for codex_window_mutant in commit-skipped live-pane-replaced ignore-tmux-prose-ok exit-hook-dropped exit-marker-ignored; do
   expect_killed "topic-codex-window-$codex_window_mutant" \
     env CW_SCRIPT="$ROOT/mutants/scripts/controller/topic-codex-window-$codex_window_mutant/codex-window.sh" \
       bash "$SCRIPT_DIR/test-codex-window.sh"

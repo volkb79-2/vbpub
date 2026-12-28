@@ -66,11 +66,13 @@ case ${1-} in
     case $fmt in
       '#{session_name}') printf 'vscode-1\n'; exit 0 ;;
       '#{pane_dead}') if [[ -e ${CW_ARGV:-/dev/null}.respawned ]]; then printf '0\n'; else printf '%s\n' "${CW_DEAD:-0}"; fi; exit 0 ;;
+      '#{@vbpub_harness_exited}') printf '%s\n' "${CW_MARKER:-}" ; exit 0 ;;
       $'#{pane_id}\t#{pane_dead}\t#{pane_current_command}') printf '%%7\t%s\t%s\n' "${CW_DEAD:-0}" "${CW_PANE_CMD:-bash}"; exit 0 ;;
       *) printf '%%7\n'; exit 0 ;;
     esac ;;
   new-window) printf '%s\n' "${CW_PANE:-%7}"; exit 0 ;;
   set-option) printf '%s\0' "$@" >> "${CW_SETOPT:-/dev/null}"; exit 0 ;;
+  set-hook) printf '%s\0' "$@" >> "${CW_SETOPT:-/dev/null}"; exit 0 ;;
   respawn-pane) : > "${CW_ARGV:-/dev/null}.respawned"; exit 0 ;;
   load-buffer|paste-buffer|send-keys|kill-pane) exit 0 ;;
   capture-pane)
@@ -107,7 +109,7 @@ run() { # env assignments (VAR=VAL) then -- then codex-window args
     CTL_ACCOUNT_WINDOW_OPENAI=github2 CTL_MODEL_WINDOW_OPENAI=gpt-6-sol \
     CTL_PANE_SHELL_COMMANDS='bash zsh sh fish' CTL_CODEX_WINDOW_READY_SECONDS="${CW_TIMEOUT:-5}" \
     CTL_SOURCE_FILES="$ROOT/home/.env.ai" \
-    CW_NOT_READY="${CW_NOT_READY:-0}" CW_SIGN_IN="${CW_SIGN_IN:-0}" CW_BUSY="${CW_BUSY:-0}" \
+    CW_NOT_READY="${CW_NOT_READY:-0}" CW_SIGN_IN="${CW_SIGN_IN:-0}" CW_BUSY="${CW_BUSY:-0}" CW_MARKER="${CW_MARKER:-}" \
     "${envs[@]}" bash "$ROOT/repo/scripts/controller/codex-window.sh" --cwd "$ROOT/cwd" --state-dir "$committed_state" --repo-root "$ROOT/repo" "$@" >/dev/null 2>"$ROOT/err"
 }
 pane_command() {
@@ -236,6 +238,14 @@ env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" CW_ARGV="$CW_ARGV" CW_SETOPT=
   bash "$ROOT/repo/scripts/controller/codex-window.sh" --topic dead5 --pane '%7' --cwd "$ROOT/cwd" --state-dir "$ROOT/state" --repo-root "$ROOT/repo" \
   >/dev/null 2>"$ROOT/err5b" || fail "dead-pane launch failed: $(cat "$ROOT/err5b")"
 grep -q '^receipt: registration-committed ' "$ROOT/err5b" || fail 'dead-pane launch did not commit'
+# CTL-239: the --pane replace arm registers the pane-died exit hook on the replaced pane.
+mapfile -d '' -t so5b < "$CW_SETOPT"
+dead_hook=0
+for ((i = 0; i < ${#so5b[@]}; i++)); do
+  if [[ ${so5b[i]} == set-hook ]]; then dead_hook=1; break; fi
+done
+[[ $dead_hook -eq 1 ]] || fail 'codex-window --pane arm did not register the CTL-239 set-hook'
+[[ "${so5b[*]}" == *'@vbpub_harness_exited 1'* ]] || fail 'codex-window --pane arm hook lacks the exit marker'
 
 # 6. --ignore-tmux: warns, runs codex directly, AND refuses --prose-from.
 : > "$CW_CODEX_ARGV"; : > "$CW_CODEX_HOME_FILE"; : > "$CW_ARGV"
@@ -295,4 +305,60 @@ out=$(bash "$CTL_SCRIPT" -H codex resume --topic ctopic 2>&1) || rc=$?
 grep -q 'resume is not implemented for codex' <<<"$out" || fail "codex resume refusal text wrong: $out"
 grep -q -- '--prose-from' <<<"$out" || fail 'codex resume refusal does not name the successor path: $out'
 
-echo "PASS codex-window: ctl -H codex start reaches the topic-bound codex controller launcher (env, CODEX_HOME, model, no brief), registration after readiness, prose UNSENT, live pane refused, codex resume refusal, job/review unchanged"
+# 9. CTL-239: the new-window arm registers a pane-scoped one-shot pane-died hook AFTER
+#    remain-on-exit; the hook payload carries the marker, remain-on-exit off, respawn-pane and
+#    the configured exit shell.
+: > "$CW_ARGV"; : > "$CW_SETOPT"
+run --new-window --topic hook9; rc=$?
+[[ $rc -eq 0 ]] || fail "CTL-239 hook launch exited $rc: $(cat "$ROOT/err")"
+mapfile -d '' -t opt < "$CW_SETOPT"
+hook_at=''
+for ((i = 0; i < ${#opt[@]}; i++)); do
+  if [[ ${opt[i]} == set-hook ]]; then hook_at=$i; break; fi
+done
+[[ -n $hook_at ]] || fail 'codex-window did not register a set-hook (CTL-239 pane-died exit hook)'
+hook_argv="${opt[*]:$hook_at:7}"
+[[ $hook_argv == *'pane-died'* ]] || fail "the registered hook is not pane-died: $hook_argv"
+for want in '-p' '%7' '@vbpub_harness_exited 1' 'remain-on-exit off' 'respawn-pane' 'bash -l'; do
+  [[ $hook_argv == *"$want"* ]] || fail "set-hook argv lacks '$want': $hook_argv"
+done
+roe_at=''
+for ((i = 0; i < ${#opt[@]}; i++)); do
+  [[ ${opt[i]} == remain-on-exit ]] && { roe_at=$i; break; }
+done
+[[ -n $roe_at && $roe_at -lt $hook_at ]] \
+  || fail "remain-on-exit (at ${roe_at:-none}) must be recorded before set-hook (at ${hook_at:-none})"
+# 10. A pane whose harness exited (marker=1) while pane_dead is already back to 0 (respawned
+#     shell) is reported as a DEATH (exit 3), not waited out as a slow start.
+: > "$CW_ARGV"; : > "$CW_SETOPT"
+CW_DEAD=0 CW_MARKER=1 run --new-window --topic returned10; rc=$?
+[[ $rc -eq 3 ]] || fail "a pane with @vbpub_harness_exited=1 was not exit 3 (got $rc): $(cat "$ROOT/err")"
+grep -q 'exited before showing its composer' "$ROOT/err" || fail 'a returned shell (marker=1) was not reported as a harness exit'
+grep -q $'^returned10\t' "$ROOT/state/sessions/index.tsv" && fail 'marker=1 launch committed a registration'
+
+# 11. CTL-239: the CURRENT-pane arm (TMUX_PANE, no --pane/--new-window) registers the hook
+#     before respawn-pane replaces the launching shell.
+: > "$CW_ARGV"; : > "$CW_SETOPT"; rm -f "$CW_ARGV.respawned"
+env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" TMUX_PANE=%7 \
+  CW_ARGV="$CW_ARGV" CW_SETOPT="$CW_SETOPT" CW_CODEX_ARGV="$CW_CODEX_ARGV" CW_CODEX_HOME_FILE="$CW_CODEX_HOME_FILE" \
+  CW_PANE_CMD=bash CW_DEAD=0 CW_MARKER='' \
+  CTL_ACCOUNT_WINDOW_OPENAI=github2 CTL_MODEL_WINDOW_OPENAI=gpt-6-sol \
+  CTL_PANE_SHELL_COMMANDS='bash zsh sh fish' CTL_CODEX_WINDOW_READY_SECONDS=2 CTL_SOURCE_FILES="$ROOT/home/.env.ai" \
+  bash "$ROOT/repo/scripts/controller/codex-window.sh" --topic cur11 --cwd "$ROOT/cwd" --state-dir "$ROOT/state" --repo-root "$ROOT/repo" \
+  >"$ROOT/out11" 2>"$ROOT/err11" || fail "current-pane launch failed: $(cat "$ROOT/err11")"
+[[ -e $CW_ARGV.respawned ]] || fail 'current-pane arm did not respawn the pane'
+mapfile -d '' -t opt11 < "$CW_SETOPT"
+cur_hook=0
+for ((i = 0; i < ${#opt11[@]}; i++)); do
+  if [[ ${opt11[i]} == set-hook ]]; then cur_hook=1; break; fi
+done
+[[ $cur_hook -eq 1 ]] || fail 'current-pane arm did not register the CTL-239 set-hook'
+[[ "${opt11[*]}" == *'pane-died'* && "${opt11[*]}" == *'@vbpub_harness_exited 1'* ]] \
+  || fail 'current-pane arm hook payload lacks the pane-died exit contract'
+# Wait for the detached waiter to finish before the script exits (it writes the receipt file).
+rtmp=$(grep -o 'receipt-file=[^ ]*' "$ROOT/err11" | head -1 | cut -d= -f2)
+for _ in $(seq 40); do [[ -n $rtmp && -s $rtmp ]] && break; sleep 0.1; done
+[[ -s $rtmp ]] || fail "current-pane detached waiter did not write its receipt file: $rtmp"
+grep -q '^receipt: registration-committed ' "$rtmp" || fail 'current-pane waiter did not commit registration'
+
+echo "PASS codex-window: ctl -H codex start reaches the topic-bound codex controller launcher (env, CODEX_HOME, model, no brief), registration after readiness, prose UNSENT, live pane refused, codex resume refusal, job/review unchanged, CTL-239 pane-died exit hook registered after remain-on-exit on new-window, --pane and current-pane arms and marker=1 reported as a death"
