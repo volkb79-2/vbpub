@@ -6928,7 +6928,7 @@ Claude-side witnesses also green (`test-ctx-hooks.sh`), pi side `test-core.mjs` 
 sentence: arm 7a goes RED.
 
 ## CTL-225 — `ctl compact`'s rotation swallows the STATE preamble; CTL-182 fixed this exact class on the SIBLING path and left it unfixed
-**status:** FIXED + a BLOCKER follow-up FIXED (see F1 below) · **sev:** BLOCKER · **area:** writer persistence · **filed:** 2026-12-25 (design agent a2bebaff, verified by reading) · **fixed:** 2026-12-25
+**status:** FIXED + a BLOCKER follow-up FIXED (see F1 below); rotate verb fixed 2026-12-28 (Step 7F: `ctl-state-rotate.py` strips previous rotate/compact pointer lines from the preamble) · **sev:** BLOCKER · **area:** writer persistence · **filed:** 2026-12-25 (design agent a2bebaff, verified by reading) · **fixed:** 2026-12-25
 
 **F1 — THE FIRST FIX SHIPPED A WORSE BUG, AND A FRESH REVIEW CAUGHT IT (2026-12-25).** The naive preamble
 carry (`preamble = merged[:starts[0]]`, then `merged = preamble + pointer_text + kept`) treated the PREVIOUS

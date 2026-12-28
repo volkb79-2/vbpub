@@ -124,7 +124,10 @@ Effect: keep the named sections verbatim in a fresh STATE (in a chosen order), m
 else to `STATE-archive.md` under a dated header, write a timestamped backup of the prior STATE,
 and emit the rotation pointer line that `prune` already understands. It is the file half of
 `ctl compact` with **no pane, no `/compact`, no prompt** — which is what makes it usable from a
-migration agent, a hook, or a controller in its own turn.
+migration agent, a hook, or a controller in its own turn. Previous rotation-pointer lines (both this
+verb's wording and `ctl compact`'s, which sit above the first `## ` section) are REPLACEABLE, not
+preamble: they are stripped before the preamble is carried, so the new pointer is the only one in the
+live file and a file damaged by earlier stacking recovers in one rotation (Step 7F).
 
 `ctl compact` keeps its current meaning (the pane-driven harness compaction) and gains a
 `--self` path that runs `rotate` first and then, ONLY if a pane exists, does the handshake.

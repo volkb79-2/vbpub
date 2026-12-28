@@ -6,6 +6,15 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Step 7F: `ctl state rotate` no longer stacks one rotation pointer per fold (2026-12-28)
+- `scripts/controller/ctl-state-rotate.py`: the previous rotation-pointer line(s) sit above the first
+  `## ` section and were carried as `preamble`, so every rotation emitted another pointer and kept all
+  previous ones (56 stacked lines / 10,056 B on the captured harness-audit session STATE). The preamble
+  is now stripped of every pointer wording — `by ctl state rotate at …` and `by ctl compact at …`,
+  anchored single-line `re.MULTILINE` with no `DOTALL` (`PREAMBLE_POINTER_RE`, looping `subn`) — before
+  the live file is rendered; the new pointer is the only one written, and the archive never carries
+  pointers. Witnesses and mutant (`ctl-state-rotate-pointer-stack.py`) added.
+
 ### Step 7 (7A/7B/7C): template wiring, compaction executor, context-policy.json retired (2026-12-28)
 - **7A** (`a7ba43d2e`): `h-claude-job.sh`/`h-codex-job.sh`/`h-pi-job.sh` compose rule paragraphs
   and the E-021 yield block through `scripts/controller/ctl-templates.py` ->
