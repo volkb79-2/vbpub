@@ -1625,9 +1625,12 @@ def no_pane_message(fold: dict[str, Any] | None) -> str:
     )
 
 
-def compact(args: argparse.Namespace) -> dict[str, Any]:
+def _compact_legacy(args: argparse.Namespace) -> dict[str, Any]:
     state_dir = Path(args.state_dir).expanduser()
-    operation_id = (getattr(args, "operation_id", "") or "").strip()
+    # STEP 7B single source of truth for the operation id: --operation-id, else the SAME
+    # deterministic derivation the compaction executor uses (random-hex-<session>), so both
+    # executors name the operation identically in their receipts.
+    operation_id = _executor_operation_id(args, _executor_session_id(args))
     handover_block = Path(args.handover_block) if args.handover_block else None
     for required in (state_dir, handover_block):
         if required is not None and not required.exists():
@@ -2195,7 +2198,320 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
         "operation_id": operation_id or None,
         "prepared_receipt": prepared_receipt_path,
         "next": next_step,
+        # STEP 7B: the legacy flow writes the handover/state/guidance/prompt files (and, under
+        # --no-resume, the prepared receipt); it writes NO per-operation receipt, so the report
+        # names the landed steps of the publication that DID happen.
+        "landed_steps": ["handover", "state"]
+                        + (["decisions_archive"] if decisions_archived else [])
+                        + (["guidance"] if guidance_mode == "typed" else [])
+                        + ["prompt"],
     }
+
+
+
+
+# ── STEP 7B: the shared agctl.controller.compaction EXECUTOR ─────────────────────────────────
+# Review row 7 (retire legacy sources by cohort): `ctl compact` EXECUTES THROUGH the shared
+# operation (one operation id, one per-session receipt, the refusal matrix, DEC-017 recovery and
+# save-only) while keeping this verb's reader-facing `agctl-compact/1` contract. Rollback is the
+# env gate AGCTL_COMPACT_EXECUTOR (`legacy` = the inline flow `_compact_legacy`; `compaction` =
+# this path; unset defaults to `compaction`; any other value refuses exit 2).
+
+LEGACY_EXECUTOR = "legacy"
+COMPACTION_EXECUTOR = "compaction"
+EXECUTOR_ENV = "AGCTL_COMPACT_EXECUTOR"
+
+
+def compact_executor(default: str = COMPACTION_EXECUTOR) -> str:
+    """Which executor runs this call: the rollback switch and a test seam. A typo REFUSES."""
+
+    raw = os.environ.get(EXECUTOR_ENV, "").strip()
+    chosen = raw or default
+    if chosen not in (LEGACY_EXECUTOR, COMPACTION_EXECUTOR):
+        raise Refusal(
+            f"{EXECUTOR_ENV} must be {LEGACY_EXECUTOR!r} or {COMPACTION_EXECUTOR!r} (got {chosen!r}); "
+            "unset = compaction (the shared agctl.controller.compaction operation); 'legacy' = the "
+            "former inline flow"
+        )
+    return chosen
+
+
+def _compaction_module() -> Any:
+    """`agctl/src` beside this kit, loaded as a package; None when this checkout has no agctl."""
+
+    source = SCRIPT_DIR.parents[1] / "agctl" / "src"
+    if not (source / "agctl" / "controller" / "compaction.py").is_file():
+        return None
+    text = str(source)
+    if text not in sys.path:
+        sys.path.insert(0, text)
+    try:
+        from agctl.controller import compaction as shared_compaction
+    except Exception as error:
+        raise Refusal(f"cannot import agctl.controller.compaction from {source}: {error}") from error
+    return shared_compaction
+
+
+def _executor_spawn(argv: list[str], env: dict[str, str], timeout: int = 0) -> int:
+    """The detached launch seam: THIS module's `subprocess` (a test shim stays confined here)."""
+
+    process = subprocess.Popen(
+        argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True, env=env,
+    )
+    return int(process.pid)
+
+
+def _executor_operation_id(args: argparse.Namespace, session_id: str) -> str:
+    """The ONE operation id: caller --operation-id, else deterministic random-hex-<session>."""
+
+    given = (getattr(args, "operation_id", "") or "").strip()
+    if given:
+        return given
+    sid = re.sub(r"[^A-Za-z0-9._-]", "_", session_id or "no-session") or "no-session"
+    return f"random-hex-{sid}"
+
+
+def _executor_session_id(args: argparse.Namespace) -> str:
+    """The session id the shared operation binds: --session-id or the harness/session env."""
+
+    return (getattr(args, "session_id", "") or os.environ.get("COMPACT_RESUME_SESSION_ID", "")
+            or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+            or os.environ.get("CTL_SESSION_ID", ""))
+
+
+def _executor_payload(args: argparse.Namespace, state_dir: Path,
+                      handover_path: str | None) -> tuple[str, str | None]:
+    """(payload text, spec source) exactly as `--spec` or the four-file form hands it over."""
+
+    separate = (args.handover_block, args.guidance_text, args.prompt_text, args.state_text)
+    if args.spec:
+        if any(given is not None for given in separate):
+            raise Refusal(
+                "--spec cannot be combined with --handover-block/--guidance-text/--prompt-text/"
+                "--state-text; the payload is the ONLY authority for those four elements, and two "
+                "authorities for one element is how one of them silently wins"
+            )
+        if args.spec == "-":
+            return sys.stdin.read(), "<stdin>"
+        try:
+            return Path(args.spec).read_text(encoding="utf-8"), args.spec
+        except OSError as error:
+            raise Refusal(f"cannot read --spec {args.spec}: {error}") from error
+    if any(given is None for given in (args.handover_block, args.prompt_text, args.state_text)):
+        raise Refusal(
+            "give --spec PATH|- (one payload carrying every element), or ALL THREE of "
+            "--handover-block/--prompt-text/--state-text (--guidance-text is OPTIONAL: omit it for "
+            "a bare `/compact`); a partial call cannot produce a complete handover"
+        )
+    if handover_path is None:
+        raise Refusal("missing: --handover-block")
+    block = Path(handover_path).read_text(encoding="utf-8")
+    guidance_text = read_optional_element_text(args.guidance_text)
+    prompt_text = read_element_text(args.prompt_text)
+    section_text = read_element_text(args.state_text)
+    sections = [("HANDOVER", block), ("GUIDANCE", guidance_text),
+                ("PROMPT", prompt_text), ("STATE", section_text)]
+    parts = []
+    for name, body in sections:
+        parts.append(f"=== {name} ===")
+        parts.append(body.rstrip("\n") if name != "HANDOVER" else body.rstrip("\n"))
+    return "\n".join(parts) + "\n", None
+
+
+def _executor_self_fold(args: argparse.Namespace, state: Path, archive: Path,
+                        write_role: str) -> dict[str, Any] | None:
+    """The `--self` FOLD before publication: validate-before-fold is the caller's guarantee."""
+
+    if not getattr(args, "self_mode", False):
+        return None
+    if not args.keep:
+        raise Refusal(
+            "--self needs at least one --keep selector: the fold keeps exactly what the "
+            "controller names and archives the rest. This verb never chooses what leaves "
+            "(ctl state rotate refuses an empty --keep for the same reason)"
+        )
+    rotate = rotate_module()
+    try:
+        preview = rotate.plan_state_rotate(state, list(args.keep), list(args.first),
+                                           read_caps_cache["state"], archive)
+        if preview["no_op"]:
+            plan = preview
+        else:
+            plan = rotate.rotate_state(state, list(args.keep), list(args.first),
+                                       read_caps_cache["state"], preview["plan_id"],
+                                       archive_path=archive)
+    except (Refusal, rotate.Refusal) as error:
+        raise Refusal(f"--self fold refused: {error}") from error
+    return {
+        "already_folded": bool(plan["no_op"]),
+        "planned_sections": plan["kept"],
+        "rotated_sections": plan["rotated"],
+        "before": plan["before"],
+        "after": plan["after"],
+        "over": plan["over"],
+        "archive_bytes": len(plan["archive_text"].encode()),
+        "backup": str(plan["backup_path"]),
+        "pointer": "the live file now carries the rotation pointer line naming the archive",
+    }
+
+
+def _compact_with_operation(args: argparse.Namespace, state_dir: Path) -> dict[str, Any]:
+    """The `compaction` executor: ONE `agctl.controller.compaction.compact()` and its
+    `agctl-compact/1` reader-facing receipt rebuilt from THAT result."""
+
+    module = _compaction_module()
+    if module is None:
+        return _compact_legacy(args)
+    operation_id = _executor_operation_id(args, _executor_session_id(args))
+    handover_block = Path(args.handover_block) if args.handover_block else None
+    for required in (state_dir, handover_block):
+        if required is not None and not required.exists():
+            raise Refusal(f"missing: {required}")
+    if not os.access(state_dir, os.W_OK):
+        raise Refusal(f"the state directory is not writable: {state_dir}")
+    write_role, _write_role_source = ((args.role, "--topic") if args.role
+                                      else derive_role(state_dir))
+    write_base, write_base_source = compact_write_base(state_dir, write_role)
+    if not os.access(write_base, os.W_OK):
+        raise Refusal(f"the directory holding this role's files is not writable: {write_base}")
+    if write_base.resolve() != state_dir.resolve():
+        print(
+            f"ctl compact: this role's files are the READER's, so they land in {write_base} "
+            f"({write_base_source}), NOT in --state-dir {state_dir} -- the reader "
+            f"(resume-read.sh) opens the {write_base_source} copy, and writing the other one would "
+            "leave a successor reading a handover nobody wrote (CTL-164)",
+            file=sys.stderr,
+        )
+    if write_role:
+        handoff_dir, handoff_source = handoff_base(state_dir, write_role)
+        if handoff_dir.resolve() != write_base.resolve():
+            print(
+                f"ctl compact: this role's HANDOVER lands in {handoff_dir} ({handoff_source}), "
+                f"NOT in its STATE base {write_base} -- the reader (resume-read.sh:handoff_base) "
+                "serves the HANDOFF.md-gated directory, which differs from the STATE.md-gated one "
+                "for a role whose session row holds a handoff but no state (CTL-215)",
+                file=sys.stderr,
+            )
+    if not args.pane:
+        args.pane = os.environ.get("TMUX_PANE", "")
+    no_resume = bool(getattr(args, "no_resume", False))
+    self_mode = bool(getattr(args, "self_mode", False))
+    payload_text, spec_source = _executor_payload(args, state_dir,
+                                                  str(handover_block) if handover_block else None)
+    if self_mode and not args.keep:
+        # decided before any write: a fold with nothing kept is never chosen here
+        raise Refusal(
+            "--self needs at least one --keep selector: the fold keeps exactly what the "
+            "controller names and archives the rest. This verb never chooses what leaves "
+            "(ctl state rotate refuses an empty --keep for the same reason)"
+        )
+    session_id = _executor_session_id(args)
+    defaults = Path(args.defaults) if getattr(args, "defaults", "") else None
+    shared_ctl = sys.modules.get(SHARED_MODULE_NAME, sys.modules[__name__])
+    names = {"handoff": args.handoff, "state": args.state, "archive": args.archive,
+             "guidance": args.guidance, "prompt": args.prompt, "log": args.log}
+    try:
+        # 1. VALIDATE BEFORE FOLD: a bad payload/target/decisions plan refuses before a byte.
+        module.plan(shared_ctl, state_dir, payload_text, operation_id=operation_id,
+                    role=getattr(args, "role", ""), session_id=session_id or None,
+                    names=names, ctl_defaults=defaults, rotate=not self_mode)
+    except module.CompactionError as error:
+        raise Refusal(str(error)) from None
+    helper = compaction_helper()
+    if not no_resume and not helper.is_file():
+        raise Refusal(f"the compaction helper is missing: {helper}; nothing was written")
+    targets = resolve_write_targets(
+        write_base, names,
+        bases=({"handoff": handoff_base(state_dir, write_role)[0]}
+               if write_role and handoff_base(state_dir, write_role)[0].resolve()
+               != write_base.resolve() else None),
+    )
+    fold = _executor_self_fold(args, targets["state"], targets["archive"], write_role)
+    facts: dict[str, Any] | None = None
+    if not no_resume:
+        if not args.pane:
+            raise Refusal(no_pane_message(fold), exit_code=3)
+        facts = preflight(args.pane)
+    try:
+        result = module.compact(
+            shared_ctl, state_dir, payload_text, operation_id=operation_id, harness="claude",
+            pane=args.pane, role=getattr(args, "role", ""), session_id=session_id or None,
+            save_only=no_resume, names=names, ctl_defaults=defaults, helper=helper,
+            detached=not no_resume, spawn=_executor_spawn, rotate=not self_mode,
+            payload_source=spec_source,
+            handover_path=None if spec_source is not None else str(handover_block),
+            fold=fold,
+        )
+    except module.CompactionError as error:
+        raise Refusal(str(error)) from None
+    native = result.get("native") or {}
+    if native.get("launch_error") is not None and native.get("launched_pid") is None:
+        raise Refusal(f"cannot launch {helper}: {native.get('launch_error')}; the files are "
+                      "written and are the recovery", exit_code=4)
+    receipt_path = Path(result["receipt_path"])
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    launched_pid = native.get("launched_pid")
+    launched_at = now_utc() if launched_pid is not None else None
+    log_path = targets["log"]
+    if no_resume:
+        receipts = {
+            "launch": None,
+            "restart": {"confirmed": None,
+                        "reason": "--no-resume: nothing was launched, so no harness compaction "
+                                  "was started and no SessionStart(compact) receipt is expected"},
+            "prompt": {"submitted": None,
+                       "reason": "--no-resume: the resume prompt was written to disk and NOT typed"},
+        }
+        next_step = ("--no-resume: files written and NOTHING launched or typed; paste the prompt "
+                     "file when reopening, or run resume-read.sh <role> in a fresh session")
+    else:
+        receipts = {
+            "launch": {"at": launched_at, "pid": launched_pid, "log": str(log_path)},
+            "restart": {"confirmed": None,
+                        "reason": "the helper has not reported a SessionStart(compact) receipt; "
+                                  "watch helper.log and this run's own pane"},
+            "prompt": {"submitted": None,
+                       "reason": "sent only after the helper observes the restart receipt"},
+        }
+        next_step = ("the helper waits for the pane to be idle, types /compact <guidance>, waits "
+                     "for the receipt bound to the session id, then types the resume prompt; "
+                     "watch the log")
+    return {
+        "schema": "agctl-compact/1",
+        "launched_at": launched_at,
+        "receipts": receipts,
+        "completed_at": launched_at,
+        "pane": facts,
+        "guidance_mode": receipt["guidance_mode"],
+        "elements": result.get("elements", {}),
+        "write_base": result["write_base"],
+        "write_base_source": result.get("write_base_source", write_base_source),
+        "caller_state_dir": str(state_dir),
+        "handover": receipt.get("handover"),
+        "state": receipt.get("state"),
+        "fold": result.get("fold"),
+        "decision_dispositions": result.get("decision_dispositions", {}),
+        "decisions_archived": result.get("decisions_archived", []),
+        "read_geometry": result.get("read_geometry", {}),
+        "helper": ({"script": str(helper), "pid": launched_pid, "log": str(log_path),
+                    "command": native.get("argv", [])} if launched_pid is not None else None),
+        "no_resume": no_resume,
+        "session_id": session_id or None,
+        "operation_id": operation_id,
+        "prepared_receipt": result.get("prepared_receipt"),
+        "next": next_step,
+        "operation": {"schema": result.get("schema"), "landed_steps": result.get("landed_steps"),
+                      "receipt_path": str(receipt_path), "native": native},
+    }
+
+
+def compact(args: argparse.Namespace) -> dict[str, Any]:
+    """Dispatch to the gate-selected executor (compaction default; legacy rollback)."""
+
+    if compact_executor() == LEGACY_EXECUTOR:
+        return _compact_legacy(args)
+    return _compact_with_operation(args, Path(args.state_dir).expanduser())
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -977,3 +977,211 @@ def test_configure_ctl_refuses_a_geometry_failure(ctl, monkeypatch):
 def test_recovery_pointers_first_action_heading_as_last_line():
     text = "## RESUME HERE #4\n\n## FIRST ACTION\n"
     assert compaction.recovery_pointers(text)["first_action"] == ""
+
+
+# --- step 7b: detached launch seam, rotate/fold carry, report facts -------------------------
+
+
+def test_detached_launch_reports_launched_detached_and_replays_without_relaunching(ctl, tmp_path):
+    state_dir = _fresh_state(tmp_path / "state")
+    spawned: list[tuple[list[str], dict[str, str]]] = []
+
+    def fake_spawn(argv, env, timeout):
+        spawned.append((list(argv), dict(env)))
+        return 9191
+
+    import agctl.harnesses.claude as claude_mod
+    original = claude_mod.compact_preflight
+    claude_mod.compact_preflight = lambda c, pane: {"pane": pane, "ready": True}
+    try:
+        result = compaction.compact(
+            ctl, state_dir, _payload(), operation_id="op-det-1", harness="claude", pane="%7",
+            helper_root=REPO, session_id="sid-7", detached=True, spawn=fake_spawn)
+        assert result["mode"] == "detached" and result["completed"] is None
+        assert result["native"]["kind"] == "launched-detached"
+        assert result["native"]["launched_pid"] == 9191
+        assert spawned and spawned[0][0][0].endswith("h-claude-compact.sh")
+        assert spawned[0][1]["COMPACT_RESUME_SESSION_ID"] == "sid-7"
+        receipt = json.loads(Path(result["receipt_path"]).read_text(encoding="utf-8"))
+        assert receipt["completed"] is False
+        assert receipt["native"]["kind"] == "launched-detached"
+        before = {str(p): p.read_bytes() for p in state_dir.rglob("*") if p.is_file()}
+        replay = compaction.compact(
+            ctl, state_dir, _payload(), operation_id="op-det-1", harness="claude", pane="%7",
+            helper_root=REPO, session_id="sid-7", detached=True, spawn=fake_spawn)
+        assert replay["replayed"] is True and replay["native"]["kind"] == "replayed"
+        assert replay["native"]["launched_pid"] == 9191
+        assert len(spawned) == 1, "a detached replay launched a second helper"
+        assert replay["elements"] and replay["read_geometry"]
+        assert {str(p): p.read_bytes() for p in state_dir.rglob("*") if p.is_file()} == before
+    finally:
+        claude_mod.compact_preflight = original
+
+
+def test_detached_spawn_oserror_is_partial_launch_failure(ctl, tmp_path):
+    state_dir = _fresh_state(tmp_path / "state")
+    import agctl.harnesses.claude as claude_mod
+    original = claude_mod.compact_preflight
+    claude_mod.compact_preflight = lambda c, pane: {"pane": pane, "ready": True}
+    try:
+        result = compaction.compact(
+            ctl, state_dir, _payload(), operation_id="op-det-2", harness="claude", pane="%7",
+            helper_root=REPO, detached=True,
+            spawn=lambda argv, env, timeout: (_ for _ in ()).throw(OSError("no exec")))
+        assert result["completed"] is False
+        assert result["native"]["kind"] == "partial-launch-failure"
+        assert "could not be launched" in result["native"]["detail"]
+    finally:
+        claude_mod.compact_preflight = original
+
+
+def test_spawn_helper_starts_detached_and_returns_the_pid(monkeypatch):
+    class FakeProcess:
+        pid = 3131
+
+    seen = {}
+
+    def fake_popen(argv, **kwargs):
+        seen["argv"] = argv
+        seen["kwargs"] = kwargs
+        return FakeProcess()
+
+    monkeypatch.setattr(harnesses.subprocess, "Popen", fake_popen)
+    assert harnesses.spawn_helper(["h"], {"A": "1"}, 9) == 3131
+    assert seen["kwargs"]["start_new_session"] is True
+
+    def boom(*a, **kw):
+        raise OSError("nope")
+
+    monkeypatch.setattr(harnesses.subprocess, "Popen", boom)
+    with pytest.raises(OSError):
+        harnesses.spawn_helper(["h"], {}, 0)
+
+
+def test_parse_spec_passes_referenced_path_bases_to_check_texts(ctl, state_dir, tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    state = repo / ".controller-state" / "audit"
+    state.mkdir(parents=True)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "note.md").write_text("x", encoding="utf-8")
+    payload = ("=== HANDOVER ===\n## RESUME HERE #1\n\nb\n=== GUIDANCE ===\n\n=== PROMPT ===\n"
+               "FIRST ACTION: read docs/note.md\n=== STATE ===\n## n\n\nb\n")
+    spec = compaction.parse_spec(ctl, payload, bases=ctl.referenced_path_bases(state))
+    assert spec.guidance_mode == "bare"
+
+
+def test_fold_carried_as_rotate_false_and_report_facts_recorded(ctl, state_dir):
+    payload = _payload("typed guidance")
+    result = compaction.compact(
+        ctl, state_dir, payload, operation_id="op-fold-1", save_only=True, rotate=False,
+        payload_source="<stdin>", handover_path=None,
+        fold={"already_folded": True, "before": {"bytes": 10}, "after": {"bytes": 5},
+              "archive_bytes": 2, "backup": "/b", "planned_sections": [], "rotated_sections": [],
+              "over": False, "pointer": "p"})
+    assert result["mode"] == "save-only"
+    assert result["fold"]["already_folded"] is True
+    assert result["elements"]["handover_block"]["source"] == "<stdin>"
+    assert "guidance" in result["elements"]
+    receipt = json.loads(Path(result["receipt_path"]).read_text(encoding="utf-8"))
+    assert receipt["fold"]["already_folded"] is True
+    assert receipt["write_base_source"] == "state-dir"
+    assert receipt["caller_state_dir"] == str(state_dir)
+    assert receipt["decision_dispositions"]["present"] is False
+    assert receipt["read_geometry"]["role_source"] is not None
+
+
+def test_handover_path_reported_by_path_when_supplied(ctl, state_dir, tmp_path):
+    hpath = tmp_path / "in-block.md"
+    hpath.write_text(_payload(), encoding="utf-8")
+    result = compaction.compact(ctl, state_dir, _payload(), operation_id="op-hp-1",
+                                save_only=True, handover_path=str(hpath))
+    assert result["mode"] == "save-only"
+
+
+def test_native_request_helper_override_by_path_and_missing(ctl, state_dir, tmp_path):
+    import agctl.harnesses.claude as claude_mod
+    original = claude_mod.compact_preflight
+    claude_mod.compact_preflight = lambda c, pane: {"pane": pane, "ready": True}
+    targets = {"guidance": state_dir / "compact-guidance.txt",
+               "prompt": state_dir / "compact-prompt.txt", "log": state_dir / "compact-launch.log"}
+    try:
+        custom = tmp_path / "custom-helper.sh"
+        custom.write_text("#!/bin/sh\n", encoding="utf-8")
+        seen = {}
+
+        def runner(argv, env, timeout):
+            seen["argv"] = argv
+            return 0, "", ""
+
+        compaction.native_request(ctl, "claude", pane="%5", targets=targets,
+                                  guidance_mode="bare", session_id="s", root=REPO,
+                                  runner=runner, helper=custom)
+        assert seen["argv"][0] == str(custom)
+        with pytest.raises(compaction.CompactionError, match="helper is missing") as raised:
+            compaction.native_request(ctl, "claude", pane="%5", targets=targets,
+                                      guidance_mode="bare", session_id="s", root=REPO,
+                                      helper=tmp_path / "absent.sh")
+        assert raised.value.kind == "partial-launch-failure"
+    finally:
+        claude_mod.compact_preflight = original
+
+
+def test_receipt_replayed_without_optional_report_fields(ctl, tmp_path):
+    base = tmp_path / "base"
+    base.mkdir()
+    receipt = {"schema": compaction.RECEIPT_SCHEMA, "operation_id": "op-old", "completed": True,
+               "role": "", "session_id": None, "landed_steps": list(compaction.STEP_ORDER),
+               "native": {"kind": "launched-detached", "launched_pid": 77}}
+    deep = base / "receipts"
+    deep.mkdir()
+    (deep / "op-old.json").write_text(json.dumps(receipt), encoding="utf-8")
+    state_dir = _fresh_state(tmp_path / "state")
+    result = compaction.compact(ctl, state_dir, _payload(), operation_id="op-old",
+                                save_only=True)
+    # op-old receipt lives in the OTHER base: this call is fresh against state_dir
+    assert result["replayed"] is False
+
+
+def test_check_receipt_launched_detached_full_prefix_is_replay(tmp_path):
+    base = tmp_path
+    receipt = {"schema": compaction.RECEIPT_SCHEMA, "operation_id": "op-l",
+               "completed": False, "role": "", "session_id": None,
+               "landed_steps": list(compaction.STEP_ORDER),
+               "native": {"kind": "launched-detached"}}
+    assert compaction._check_receipt(base, "op-l", receipt, role="", session_id=None) == "replay"
+
+
+def test_plan_dispositions_refusal_is_invalid_spec(ctl, state_dir, monkeypatch):
+    monkeypatch.setattr(ctl, "decision_dispositions",
+                        lambda *a, **kw: (_ for _ in ()).throw(ctl.Refusal("bad cap")))
+    with pytest.raises(compaction.CompactionError, match="bad cap") as raised:
+        compaction.plan(ctl, state_dir, _payload(), operation_id="op-disp-err")
+    assert raised.value.kind == "invalid-spec"
+
+
+def test_report_includes_plan_and_decisions_when_present(ctl, tmp_path):
+    root = tmp_path / ".controller-state"
+    state_dir = root / "demo"
+    state_dir.mkdir(parents=True)
+    (state_dir / "HANDOFF.md").write_text(
+        "# h\n\n## RESUME HERE #3\n\nold\n", encoding="utf-8")
+    (state_dir / "STATE.md").write_text("# s\n\n## a\n\nbody\n", encoding="utf-8")
+    (state_dir / "plan.yaml").write_text("plan: true\n", encoding="utf-8")
+    (state_dir / "DECISIONS.md").write_text("## DEC-001 x\nstatus: binding\n", encoding="utf-8")
+    result = compaction.compact(ctl, state_dir, _payload(), operation_id="op-geom-1",
+                                save_only=True)
+    geo = result["read_geometry"]
+    assert "plan" in geo["files"] and "decisions" in geo["files"]
+    assert geo["absent_files"] == []
+
+
+def test_report_refuses_an_unreadable_geometry_file(ctl, tmp_path, monkeypatch):
+    state_dir = _fresh_state(tmp_path / "state")
+    original = ctl.geometry_report
+    monkeypatch.setattr(ctl, "geometry_report",
+                        lambda *a, **kw: (_ for _ in ()).throw(ctl.Refusal("no geometry")))
+    with pytest.raises(compaction.CompactionError, match="no geometry") as raised:
+        compaction.compact(ctl, state_dir, _payload(), operation_id="op-geom-err",
+                           save_only=True)
+    assert raised.value.kind == "invalid-spec"

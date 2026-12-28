@@ -86,6 +86,30 @@ def run_helper(argv: list[str], env: dict[str, str], timeout: int) -> tuple[int,
     return completed.returncode, completed.stdout, completed.stderr
 
 
+def spawn_helper(argv: list[str], env: dict[str, str], timeout: int = 0) -> int:
+    """Start a native compaction helper DETACHED; the default injectable detached seam.
+
+    `setsid` (`start_new_session=True`) so closing the caller cannot take the helper down, with
+    stdio to DEVNULL: the helper writes its own log and returns no exit status to this process.
+    Returns the launched pid. An ``OSError`` (missing helper, unlaunchable binary) is NOT caught
+    here: the caller tells a helper that could not be launched from one that ran and exited.
+    `timeout` is unused (the helper outlives the caller) and keeps the signature symmetric with
+    `run_helper`.
+    """
+
+    try:
+        process = subprocess.Popen(
+            argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True, check=False,
+        )
+    except TypeError:  # pragma: no cover - a test shim without `check` (a Popen stub)
+        process = subprocess.Popen(
+            argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    return int(process.pid)
+
+
 def compact_adapter(harness: str):
     """The adapter module that owns native compaction for `harness`.
 
