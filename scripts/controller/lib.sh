@@ -727,8 +727,7 @@ controller_rules_text() {
   # are the no-agctl fallback/rollback: when the helper or the agctl source is not
   # beside this kit (a deployed flat tree), OR the helper cannot answer (non-empty
   # output is the only acceptance), the flat file is read unchanged.
-  local rule_file=$1 target=$2 helper out role workflow
-  local -n into=$target
+  local rule_file=$1 target=$2 helper out role workflow rc=0
   helper=$(controller_template_helper) || helper=''
   role=''
   workflow=''
@@ -742,16 +741,15 @@ controller_rules_text() {
     # substitution; the helper's own exit status is preserved (the last command
     # is `exit $rc`, never the sentinel printf), so a refusal or an absent agctl
     # source falls through to the flat file rather than certifying empty text.
-    local rc=0
     out=$(python3 -I "$helper" rules "$role" "$workflow" 2>/dev/null; rc=$?; printf 'x'; exit "$rc") || rc=$?
     if [[ $rc == 0 ]]; then
       out=${out%x}
-      if [[ -n $out ]]; then into=$out; return 0; fi
+      if [[ -n $out ]]; then printf -v "$target" '%s' "$out"; return 0; fi
     fi
   fi
   out=''
   IFS= read -r -d '' out < "$rule_file" || :
-  into=$out
+  printf -v "$target" '%s' "$out"
 }
 
 controller_yield_block_text() {
@@ -759,15 +757,13 @@ controller_yield_block_text() {
   # Sets <var-name> to the rendered E-021 yield block for this run: the packaged block
   # through `ctl-templates.py yield ...`, else the flat file with its four placeholders
   # substituted (QUOTED, because bash 5.2 expands an unquoted `&` to the matched text).
-  local block_file=$1 run=$2 prime=$3 soft=$4 hard=$5 target=$6 helper out
-  local -n into=$target
+  local block_file=$1 run=$2 prime=$3 soft=$4 hard=$5 target=$6 helper out rc=0
   helper=$(controller_template_helper) || helper=''
   if [[ -n $helper && -r $helper ]]; then
-    local rc=0
     out=$(python3 -I "$helper" yield "$run" "$prime" "$soft" "$hard" 2>/dev/null; rc=$?; printf 'x'; exit "$rc") || rc=$?
     if [[ $rc == 0 ]]; then
       out=${out%x}
-      if [[ -n $out ]]; then into=$out; return 0; fi
+      if [[ -n $out ]]; then printf -v "$target" '%s' "$out"; return 0; fi
     fi
   fi
   out=''
@@ -776,7 +772,7 @@ controller_yield_block_text() {
   out=${out//@E021_PRIME@/"$prime"}
   out=${out//@E021_SOFT@/"$soft"}
   out=${out//@E021_HARD@/"$hard"}
-  into=$out
+  printf -v "$target" '%s' "$out"
 }
 
 controller_policy_threshold() {
