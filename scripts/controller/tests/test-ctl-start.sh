@@ -40,9 +40,12 @@ case ${1-} in
       *) printf '%%9\n'; exit 0 ;;
     esac ;;
   new-window) printf '%%9\n'; exit 0 ;;
-  set-option) printf '%s\0' "$@" >> "${START_TMUX_SETOPT:-/dev/null}"; exit 0 ;;
+  set-option) printf '%s\0' "$@" >> "${START_TMUX_SETOPT:-/dev/null}"; [[ ${START_SETOPT_FAIL:-0} == 1 ]] && exit 1; exit 0 ;;
   respawn-pane|load-buffer|paste-buffer|send-keys) exit 0 ;;
-  capture-pane) printf 'out\n──────────────────────────────\n❯ \n──────────────────────────────\n' ; exit 0 ;;
+  kill-pane) printf '%s\0' "$@" >> "${START_TMUX_ARGV:-/dev/null}"; exit 0 ;;
+  capture-pane)
+    if [[ ${START_NOT_READY:-0} == 1 ]]; then printf 'login dialog\n'; exit 0; fi
+    printf 'out\n──────────────────────────────\n❯ \n──────────────────────────────\n' ; exit 0 ;;
   *) exit 2 ;;
 esac
 TMUX
@@ -73,20 +76,25 @@ JSON
 export HOME PATH="$BIN:/usr/bin:/bin" START_TMUX_ARGV="$ROOT/tmux.argv" START_TMUX_SETOPT="$ROOT/tmux.setopt"
 export START_CLAUDE_ARGV="$ROOT/claude.argv" CTL_EXTRACT_BIN="$BIN/fake-extract"
 
-# 1. prepare auto-creates STATE + PRIME + registered session + topic marker
+# 1. prepare auto-creates STATE + PRIME + session dir + topic marker; registration is DEFERRED to
+#    commit (a refused start must never replace the active row)
 out=$(python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" prepare --topic wp-aio --session-id 11111111-1111-1111-1111-111111111111 --state-dir "$STATE" --repo-root "$ROOT/repo" 2>"$ROOT/prep.err") || fail "prepare failed: $(cat "$ROOT/prep.err")"
 [[ -f $STATE/wp-aio/STATE.md ]] || fail 'prepare did not auto-create STATE.md'
 [[ -f $STATE/wp-aio/PRIME.md ]] || fail 'prepare did not render PRIME.md'
 [[ -d $STATE/sessions/11111111-1111-1111-1111-111111111111 ]] || fail 'prepare did not create session dir'
-grep -qxF $'wp-aio\t11111111-1111-1111-1111-111111111111' "$STATE/sessions/index.tsv" || fail 'prepare did not register the session row'
+[[ ! -e $STATE/sessions/index.tsv ]] || fail 'prepare wrote sessions/index.tsv before the launch was confirmed'
 [[ $(cat "$STATE/sessions/11111111-1111-1111-1111-111111111111/topic") == wp-aio ]] || fail 'prepare did not write topic marker'
+if ! grep -qF 'topic_created' <<<"$out" || ! grep -qF 'session_created' <<<"$out"; then fail 'prepare TSV lacks topic_created/session_created fields'; fi
+python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" commit --topic wp-aio --session-id 11111111-1111-1111-1111-111111111111 --state-dir "$STATE" --repo-root "$ROOT/repo" >/dev/null 2>"$ROOT/commit.err" || fail "commit failed: $(cat "$ROOT/commit.err")"
+grep -qxF $'wp-aio\t11111111-1111-1111-1111-111111111111' "$STATE/sessions/index.tsv" || fail 'commit did not register the session row'
 # existing topic files are never overwritten
 printf 'CUSTOM-STATE\n' >> "$STATE/wp-aio/STATE.md"
 cp "$STATE/wp-aio/STATE.md" "$ROOT/state.before"
+cp "$STATE/wp-aio/PRIME.md" "$ROOT/prime.before"
 python3 -I "$ROOT/repo/scripts/controller/ctl-start.py" prepare --topic wp-aio --session-id 22222222-2222-2222-2222-222222222222 --state-dir "$STATE" --repo-root "$ROOT/repo" >/dev/null 2>&1 || fail 'second prepare failed'
 cmp -s "$ROOT/state.before" "$STATE/wp-aio/STATE.md" || fail 'prepare overwrote an existing topic STATE'
-cmp -s "$STATE/wp-aio/PRIME.md" "$STATE/wp-aio/PRIME.md" || fail 'prepare prime changed'
-[[ $(grep -c $'^wp-aio\t' "$STATE/sessions/index.tsv") == 1 ]] || fail 'prepare left two rows for one topic'
+cmp -s "$ROOT/prime.before" "$STATE/wp-aio/PRIME.md" || fail 'prepare changed an existing topic PRIME'
+[[ $(grep -c $'^wp-aio\t' "$STATE/sessions/index.tsv") == 1 ]] || fail 'prepare without commit left a second row for one topic'
 
 # 2. prose artifact wrapper: operator wording, fence longer than inner fence, saved as seed-prose.md
 mkdir -p "$HOME/.claude/projects/x"
@@ -182,6 +190,79 @@ grep -q 'WARN: --ignore-tmux' "$ROOT/ig.err" || fail 'ignore-tmux did not print 
 grep -q 'prose seeding into the composer' "$ROOT/ig.err" || fail 'ignore-tmux WARN does not list unavailable prose seeding'
 grep -q 'remain-on-exit' "$ROOT/ig.err" || fail 'ignore-tmux WARN does not list remain-on-exit/pane survival'
 [[ -s $START_CLAUDE_ARGV ]] || fail 'ignore-tmux did not exec the harness'
+
+# 4b. A refused start never changes sessions/index.tsv and never creates a NEW topic's files
+#     (prepare runs only after every non-destructive preflight; registration commits only after
+#     the launch is confirmed). A successful start DOES register (row present + topic marker).
+run_cw() { # env VAR=VAL ... -- claude-window args; prints rc
+  local rc=0
+  env -i HOME="$HOME" PATH="$BIN:/usr/bin:/bin" TMUX_PANE='%9' START_PANE_CMD=bash \
+    START_TMUX_ARGV="$START_TMUX_ARGV" START_TMUX_SETOPT="$START_TMUX_SETOPT" START_CLAUDE_ARGV="$START_CLAUDE_ARGV" \
+    CTL_ACCOUNT_WINDOW_CLAUDE=anthropic:subscription CTL_CLAUDE_WINDOW_READY_SECONDS=2 \
+    CTL_PANE_SHELL_COMMANDS='bash zsh sh fish' CTL_SOURCE_FILES="$HOME/.env.ai" CTL_EXTRACT_BIN="$BIN/fake-extract" \
+    "$@" >/dev/null 2>>"$ROOT/cw-all.err" || rc=$?
+  printf '%s' "$rc"
+}
+snapshot_index() { cp "$STATE/sessions/index.tsv" "$ROOT/index.before"; }
+assert_index_same() { cmp -s "$ROOT/index.before" "$STATE/sessions/index.tsv" || fail "$1 changed sessions/index.tsv"; }
+: > "$START_TMUX_ARGV"; : > "$START_TMUX_SETOPT"; : > "$START_CLAUDE_ARGV"
+snapshot_index
+# (a) live non-shell pane: refused BEFORE prep -> no topic dir, index byte-identical
+rc=$(run_cw START_PANE_DEAD=0 START_PANE_CMD=node bash "$ROOT/repo/scripts/controller/claude-window.sh" \
+  --topic refuse-live --account anthropic:subscription --state-dir "$STATE" --repo-root "$ROOT/repo")
+[[ $rc -eq 2 ]] || fail "live pane refusal rc was $rc (want 2)"
+[[ ! -e $STATE/refuse-live ]] || fail 'live-pane refusal created the new topic dir'
+assert_index_same 'live-pane refusal'
+# (b) outside tmux: refused BEFORE prep
+rc=$(run_cw TMUX_PANE= bash "$ROOT/repo/scripts/controller/claude-window.sh" \
+  --topic refuse-notmux --account anthropic:subscription --state-dir "$STATE" --repo-root "$ROOT/repo")
+[[ $rc -eq 2 ]] || fail "outside-tmux refusal rc was $rc (want 2)"
+[[ ! -e $STATE/refuse-notmux ]] || fail 'outside-tmux refusal created the new topic dir'
+assert_index_same 'outside-tmux refusal'
+# (c) missing tmux: refused BEFORE prep
+bin_notmux=$ROOT/bin-no-tmux; mkdir -p "$bin_notmux"
+cp -- "$BIN/claude" "$BIN/claude-od" "$BIN/fake-extract" "$bin_notmux/"
+for tool in bash sed cut tr basename dirname grep python3 awk realpath env cat printf rm mkdir; do
+  src=$(command -v "$tool" 2>/dev/null || true)
+  [[ -n $src ]] && ln -sf -- "$src" "$bin_notmux/$tool"
+done
+rc=$(run_cw PATH="$bin_notmux" bash "$ROOT/repo/scripts/controller/claude-window.sh" \
+  --topic refuse-tmux --account anthropic:subscription --state-dir "$STATE" --repo-root "$ROOT/repo")
+[[ $rc -eq 2 ]] || fail "missing-tmux refusal rc was $rc (want 2): $(tail -3 "$ROOT/cw-all.err")"
+[[ ! -e $STATE/refuse-tmux ]] || fail 'missing-tmux refusal created the new topic dir'
+assert_index_same 'missing-tmux refusal'
+# (d) set-option failure on a replaceable pane: refused BEFORE prep
+rc=$(run_cw START_SETOPT_FAIL=1 bash "$ROOT/repo/scripts/controller/claude-window.sh" \
+  --topic refuse-setopt --account anthropic:subscription --pane '%9' --state-dir "$STATE" --repo-root "$ROOT/repo")
+[[ $rc -eq 2 ]] || fail "set-option failure rc was $rc (want 2)"
+[[ ! -e $STATE/refuse-setopt ]] || fail 'set-option failure created the new topic dir'
+assert_index_same 'set-option failure'
+# (e) --ignore-tmux + --prose-from: refused BEFORE prep
+rc=$(run_cw bash "$ROOT/repo/scripts/controller/claude-window.sh" \
+  --topic refuse-ig --account anthropic:subscription --ignore-tmux --prose-from 33333333-3333-3333-3333-333333333333 \
+  --state-dir "$STATE" --repo-root "$ROOT/repo")
+[[ $rc -eq 2 ]] || fail "--ignore-tmux+--prose-from refusal rc was $rc (want 2)"
+[[ ! -e $STATE/refuse-ig ]] || fail '--ignore-tmux+--prose-from refusal created the new topic dir'
+assert_index_same '--ignore-tmux+--prose-from refusal'
+# (f) readiness failure (exit 3, pane left open): prep ran and the window was created, but the
+#     registration is NOT committed -> index byte-identical and no row for the topic.
+: > "$START_TMUX_ARGV"
+rc=$(run_cw START_NOT_READY=1 bash "$ROOT/repo/scripts/controller/claude-window.sh" \
+  --topic refuse-ready --account anthropic:subscription --new-window --state-dir "$STATE" --repo-root "$ROOT/repo")
+[[ $rc -eq 3 ]] || fail "readiness failure rc was $rc (want 3)"
+assert_index_same 'readiness failure'
+grep -q $'^refuse-ready\t' "$STATE/sessions/index.tsv" && fail 'readiness failure registered the topic'
+grep -q 'kill-pane' <(tr '\0' '\n' < "$START_TMUX_ARGV") && fail 'readiness failure killed the pane (must stay open and readable)'
+# (g) a SUCCESSFUL start on a NEW topic creates the topic dir + session marker and registers the
+#     row in sessions/index.tsv (after readiness confirmed).
+: > "$START_TMUX_ARGV"; : > "$START_CLAUDE_ARGV"
+rc=$(run_cw bash "$ROOT/repo/scripts/controller/claude-window.sh" \
+  --topic success-new --account anthropic:subscription --new-window --state-dir "$STATE" --repo-root "$ROOT/repo")
+[[ $rc -eq 0 ]] || fail "successful new-topic start rc was $rc: $(cat "$ROOT/cw-all.err")"
+[[ -f $STATE/success-new/STATE.md && -f $STATE/success-new/PRIME.md ]] || fail 'successful start did not create topic STATE/PRIME'
+row=$(grep $'^success-new\t' "$STATE/sessions/index.tsv") || fail 'successful start did not register the topic row'
+row_session=${row#*$'\t'}
+[[ $(cat "$STATE/sessions/$row_session/topic") == success-new ]] || fail 'successful start did not write the topic marker'
 
 # 5. `ctl new` is gone (operator verb removed), `ctl start` help uses topic and pane flags.
 out=$(bash "$CONTROLLER_DIR/ctl" --help 2>&1)
