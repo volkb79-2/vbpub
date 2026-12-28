@@ -3165,6 +3165,86 @@ def topic_transcripts_mutant(name: str, before: str, after: str) -> Path:
     return variant / "ctl-resume-prose.py"
 
 
+def _agctl_tree(name: str) -> Path:
+    """A disposable tree `mutants-agctl-<slug>/agctl/src` carrying a mutated agctl package.
+
+    Controller verbs resolving `agctl/src` beside `scripts/controller` or an absolute
+    `AGCTL_SRC` env seam (test-ctx-hooks.sh) can judge it without touching the repo's tree.
+    """
+    slug = name.removesuffix(".py")
+    tree = root / f"mutants-agctl-{slug}"
+    agctl_tree = tree / "agctl" / "src"
+    if not agctl_tree.exists():
+        agctl_tree.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(repo / "agctl/src", agctl_tree,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    return tree
+
+
+def _mutate_agctl_file(source: str, name: str, before: str, after: str, tree: Path) -> Path:
+    target = tree / "agctl" / "src" / source.removeprefix("agctl/src/")
+    original = target.read_text(encoding="utf-8")
+    count = original.count(before)
+    if count != 1:
+        raise SystemExit(f"{source}: expected one mutation target, found {count}: {before!r}")
+    target.write_text(original.replace(before, after, 1), encoding="utf-8")
+    module = source.removeprefix("agctl/src/").removesuffix(".py").replace("/", ".")
+    loaded = subprocess.run(
+        [sys.executable, "-I", "-c",
+         "import importlib, sys; sys.path.insert(0, sys.argv[1]); importlib.import_module(sys.argv[2])",
+         str(tree / "agctl" / "src"), module],
+        capture_output=True, text=True,
+    )
+    if loaded.returncode != 0:
+        raise SystemExit(f"{name}: the staged agctl mutant cannot import: "
+                         f"exit {loaded.returncode}: {loaded.stderr.strip()[:400]}")
+    return target
+
+
+def agctl_env_mutant(source: str, name: str, before: str, after: str) -> Path:
+    """An agctl package mutant judged through a witness that honours `AGCTL_SRC`.
+
+    Staged as `mutants-agctl-<slug>/agctl/src`; the manifest row names that directory so
+    `mutation-runner.sh` can skip it out of scope. Returns the tree root.
+    """
+    tree = _agctl_tree(name)
+    if not claim_mutant(source, tree / "agctl", directory=True):
+        return tree
+    _mutate_agctl_file(source, name, before, after, tree)
+    return tree
+
+
+def agctl_controller_variant_mutant(
+    source: str, name: str, before: str, after: str, probe: str
+) -> Path:
+    """An agctl package mutant staged beside a copy of `scripts/controller` and `agctl/src`.
+
+    A controller verb that resolves `agctl/src` from its own SCRIPT_DIR (`parents[1]`) runs
+    from `mutants-agctl-<slug>/scripts/controller/<probe>`; the witness points its seam env
+    at that path. The mutated package is the one that script imports.
+    """
+    tree = _agctl_tree(name)
+    variant = tree / "scripts" / "controller"
+    if not claim_mutant(source, variant, directory=True):
+        return variant / probe
+    variant.mkdir(parents=True, exist_ok=True)
+    for entry in sorted((repo / "scripts/controller").iterdir()):
+        if entry.is_dir():
+            continue
+        if entry.name.endswith((".sh", ".py", ".md", ".json", ".toml")) or entry.name in (
+                "ctl", "dev", "pi-pidns-bash", "pi-review-argv", ".env.controller",
+                "remote-gate-weights.tsv.example"):
+            shutil.copy2(entry, variant / entry.name)
+    copy_config(variant)
+    _mutate_agctl_file(source, name, before, after, tree)
+    loaded = subprocess.run([sys.executable, str(variant / probe), "--help"],
+                            capture_output=True, text=True)
+    if loaded.returncode != 0:
+        raise SystemExit(f"{name}: the staged mutant cannot load: "
+                         f"exit {loaded.returncode}: {loaded.stderr.strip()[:400]}")
+    return variant / probe
+
+
 def topic_shell_mutant(source: str, name: str, before: str, after: str) -> Path:
     target = mutant(source, name, before, after)
     if not target.exists():
@@ -3503,5 +3583,32 @@ pane_exit_script_mutant("pane-exit-harness-exited-marker-ignored",
 mutant("scripts/controller/context-policy.mjs", "context-policy-grace-one-short.mjs",
        "const allowed = used <= grace;",
        "const allowed = used < grace;")
+
+# Step 7G: the agctl controller modules wired into controller verbs. Each staged through a
+# variant tree that carries the mutated agctl/src; the witness reaches the changed anchor.
+agctl_controller_variant_mutant("agctl/src/agctl/controller/templates.py",
+    "templates-mismatched-pair-allowed.py",
+    "    if role != expected:",
+    "    if False:", "ctl-templates.py")
+agctl_controller_variant_mutant("agctl/src/agctl/controller/compaction.py",
+    "compaction-duplicate-decision-allowed.py",
+    "            if candidate in decision_ids:",
+    "            if False:", "ctl-compact.py")
+agctl_env_mutant("agctl/src/agctl/controller/context_policy.py",
+    "context-policy-urge-boundary-off-by-one.py",
+    '    if tokens >= controller["urge_tokens"]:',
+    '    if tokens > controller["urge_tokens"]:')
+agctl_env_mutant("agctl/src/agctl/controller/context_policy.py",
+    "context-policy-grace-off-by-one.py",
+    "        allowed = used <= grace",
+    "        allowed = used < grace")
+agctl_env_mutant("agctl/src/agctl/controller/orientation.py",
+    "orientation-growth-marker-dropped.py",
+    '    if not previous:\n        return f"[ctx {k}k]"',
+    '    if not previous:\n        return "[ctx]"')
+agctl_env_mutant("agctl/src/agctl/controller_config.py",
+    "controller-config-host-layer-dropped.py",
+    "    if host_leaves:\n        _merge_into(merged, host_leaves, LAYER_HOST, str(host_source.path), origin)",
+    "    if False:\n        _merge_into(merged, host_leaves, LAYER_HOST, str(host_source.path), origin)")
 
 write_manifest()

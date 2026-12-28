@@ -6,6 +6,33 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Step 7G: mutation ownership extended to `agctl/src/agctl`; `test-mutation-runner.sh` red fix (2026-12-28)
+- `tests/test-config-centralized.sh` (mutation-ownership check) now covers every
+  `agctl/src/agctl/**/*.py` production module (test-named files excluded) as well as
+  `scripts/controller`: a module with no row in the `mutate-sources.py` manifest must be
+  named in `tests/mutation-ownership-exclusions.txt` with a reason (agctl entries are
+  repository-relative; stale exclusions still fail). All 56 agctl modules without a row at
+  HEAD are listed with their agctl pytest lane as the reason, except the five below which
+  gained real mutation rows: `controller/templates.py`, `controller/compaction.py`,
+  `controller/context_policy.py` (x2), `controller/orientation.py`,
+  `controller_config.py`.
+- `tests/test-suite-coverage.sh` auto-scope filter now includes changed
+  `agctl/src/agctl/*.py` production files (excluding `agctl/tests/*`, `agctl/docs/*`, `*.md`
+  and test-named files) and honours a documented exclusion from
+  `tests/mutation-ownership-exclusions.txt` for any changed production file (controller
+  paths matched relative to `scripts/controller/` or repository-relative).
+- `tests/mutate-sources.py`: `agctl_env_mutant()` / `agctl_controller_variant_mutant()`
+  stage agctl package mutants in `mutants-agctl-<name>/agctl/src`; `tests/test-mutations.sh`
+  wires their witnesses (`test-ctl-templates.py`, `test-ctx-hooks.sh`,
+  `agctl/tests/test_compaction.py`, `test_context_policy.py`, `test_controller_config.py`).
+- `tests/test-mutation-runner.sh` (RED at HEAD since `9d46e4f71`): the scope/guard fixture
+  repos now mirror the repo's `agctl/src` tree (`copy_agctl_tree`) so `mutate-sources.py`'s
+  unconditional `shutil.copytree(repo / "agctl/src", ...)` succeeds; the guard RED fixture
+  now creates a NEW unowned production file (the old fixture edited `claude-window.sh`,
+  which gained manifest rows in `9d46e4f71` and therefore no longer tripped the guard); added
+  agctl guard witnesses (owned row passes, unowned fails naming the file, documented
+  exclusion passes).
+
 ### Step 7F: `ctl state rotate` no longer stacks one rotation pointer per fold (2026-12-28)
 - `scripts/controller/ctl-state-rotate.py`: the previous rotation-pointer line(s) sit above the first
   `## ` section and were carried as `preamble`, so every rotation emitted another pointer and kept all

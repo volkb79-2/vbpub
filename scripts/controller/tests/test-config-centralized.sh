@@ -13,12 +13,15 @@ set -uo pipefail
 #   2. LIVE CONSUMER (the former dead-config check): every declared `.env.controller`
 #      key must be named by a non-test controller code file (comment-masked text),
 #      unless it carries a `# @external <why>` marker directly above it.
-#   3. MUTATION OWNERSHIP: every production file under `scripts/controller` must own
+#   3. MUTATION OWNERSHIP: every production file under `scripts/controller` AND
+#      every `agctl/src/agctl/**/*.py` module (excluding test-named files) must own
 #      >=1 row in the manifest `mutate-sources.py` writes, or be named in the
 #      documented exclusion list `tests/mutation-ownership-exclusions.txt` (a stale
-#      exclusion is a failure). The existing auto-scope guard in
-#      `tests/test-suite-coverage.sh` (DEC-011 / CTL-230) additionally requires each
-#      CHANGED production file to own a mutant when CONTROLLER_MUTATION_SCOPE=auto.
+#      exclusion is a failure). Controller entries in that file are relative to
+#      `scripts/controller/`; agctl entries are repository-relative
+#      (`agctl/src/agctl/...`). The auto-scope guard in `tests/test-suite-coverage.sh`
+#      (DEC-011 / CTL-230) additionally requires each CHANGED production file to own
+#      a mutant (or carry a documented exclusion) when CONTROLLER_MUTATION_SCOPE=auto.
 #
 # Each check ships a RED-FIRST positive control (a fixture that must make it fail).
 #
@@ -222,12 +225,31 @@ def read_exclusions():
     return entries
 
 
+def agctl_production_files():
+    """agctl/src/agctl/**/*.py production modules, repository-relative."""
+    base = os.path.join(AGCTL_SRC, "agctl")
+    prod = []
+    if not os.path.isdir(base):
+        return prod
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+        for name in sorted(filenames):
+            if not name.endswith(".py") or name.startswith(("test-", "test_")):
+                continue
+            path = os.path.join(dirpath, name)
+            if os.path.islink(path):
+                continue
+            prod.append(os.path.relpath(path, REPO_ROOT).replace(os.sep, "/"))
+    return prod
+
+
 def production_files():
     prod = []
     for path in code_files():
         if os.path.islink(path):
             continue
         prod.append(rel(path).replace(os.sep, "/"))
+    prod.extend(agctl_production_files())
     return sorted(prod)
 
 
@@ -257,6 +279,16 @@ def mutation_positive_control():
         failures.append("RED-FIRST: an excluded production file was still reported")
     if not mutation_ownership_findings(["a.sh"], {"a.sh"}, {"gone.sh"}):
         failures.append("RED-FIRST: a stale exclusion was not reported")
+    agctl = "agctl/src/agctl/controller/orientation.py"
+    if not mutation_ownership_findings([agctl], set(), set()):
+        failures.append("RED-FIRST: an unowned agctl production file was not reported")
+    if mutation_ownership_findings([agctl], set(), {agctl}):
+        failures.append("RED-FIRST: an excluded agctl production file was still reported")
+    owned = "agctl/src/agctl/controller/persistence.py"
+    if mutation_ownership_findings([owned, agctl], {owned}, {agctl}):
+        failures.append("RED-FIRST: an agctl file with a manifest row or exclusion was reported")
+    if not mutation_ownership_findings([owned], {owned}, {"agctl/src/agctl/controller/gone.py"}):
+        failures.append("RED-FIRST: a stale agctl exclusion was not reported")
     return failures
 
 

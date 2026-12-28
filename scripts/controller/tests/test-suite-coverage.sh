@@ -79,8 +79,11 @@ done
 #     resolves: each source exists in the repository and each staged target exists in
 #     the staging tree (an unscoped manifest is produced here into a temp root).
 # (b) When CONTROLLER_MUTATION_SCOPE=auto, every CHANGED production file (same local-main
-#     / worktree merge-base baseline the scope predicate uses) must own >=1 mutant; a
-#     changed file with no mutant would silently shrink a scoped build to zero mutants.
+#     / worktree merge-base baseline the scope predicate uses) under scripts/controller/,
+#     scripts/netcup/runner/ or agctl/src/agctl/ (Python modules) must own >=1 mutant or be
+#     named in tests/mutation-ownership-exclusions.txt with a reason; a changed file with no
+#     mutant would silently shrink a scoped build to zero mutants. A documented exclusion is
+#     the same exception the standing ownership check in test-config-centralized.sh honours.
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd -P)
 MANIFEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-mutation-manifest.XXXXXX")
 manifest_cleanup() { rm -rf -- "$MANIFEST_ROOT"; }
@@ -112,6 +115,14 @@ if [[ ${CONTROLLER_MUTATION_SCOPE:-} == auto ]]; then
     git -C "$REPO_ROOT" rev-parse --verify main >/dev/null 2>&1 || fail "local main does not exist for the mutation scope guard"
   fi
   git -C "$REPO_ROOT" diff --name-only "$mutation_base" > "$MANIFEST_ROOT/changed.txt" || fail "git diff against $mutation_base failed"
+  documented_exclusions=()
+  if [[ -f $SCRIPT_DIR/mutation-ownership-exclusions.txt ]]; then
+    while IFS=$'\t' read -r ex_path ex_reason ex_owner; do
+      [[ -n $ex_path && $ex_path != \#* ]] || continue
+      [[ -n $ex_reason && -n $ex_owner ]] || continue
+      documented_exclusions+=("$ex_path")
+    done < "$SCRIPT_DIR/mutation-ownership-exclusions.txt"
+  fi
   changed_production=0
   while IFS= read -r changed; do
     [[ -n $changed ]] || continue
@@ -120,8 +131,9 @@ if [[ ${CONTROLLER_MUTATION_SCOPE:-} == auto ]]; then
     # mutant for a deletion is impossible to stage.
     [[ -e $REPO_ROOT/$changed || -L $REPO_ROOT/$changed ]] || continue
     case $changed in
-      scripts/controller/tests/*|scripts/netcup/runner/tests/*|scripts/controller/docs/*|*.md) continue ;;
+      scripts/controller/tests/*|scripts/netcup/runner/tests/*|scripts/controller/docs/*|agctl/tests/*|agctl/docs/*|*.md) continue ;;
       scripts/controller/*|scripts/netcup/runner/*) ;;
+      agctl/src/agctl/*) [[ $changed == *.py ]] || continue ;;
       *) continue ;;
     esac
     # A TEST file living outside `tests/` (e.g. `pi-ctl/test-core.mjs`, a node --test suite) is not
@@ -134,6 +146,14 @@ if [[ ${CONTROLLER_MUTATION_SCOPE:-} == auto ]]; then
     [[ -e $REPO_ROOT/$normalized ]] || normalized=$changed
     changed_production=$((changed_production + 1))
     if ! printf '%s\n' "${manifest_sources[@]}" | grep -qxF -- "$normalized"; then
+      exclusion_path=$normalized
+      if [[ $normalized == scripts/controller/* ]]; then
+        exclusion_path=${normalized#scripts/controller/}
+      fi
+      if printf '%s\n' "${documented_exclusions[@]+"${documented_exclusions[@]}"}" | grep -qxF -- "$exclusion_path" \
+          || printf '%s\n' "${documented_exclusions[@]+"${documented_exclusions[@]}"}" | grep -qxF -- "$normalized"; then
+        continue
+      fi
       fail "changed production file has no mutant: $changed (searched for $normalized)"
     fi
   done < "$MANIFEST_ROOT/changed.txt"

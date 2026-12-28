@@ -1,9 +1,10 @@
 # Mutation-ownership exclusions for tests/test-config-centralized.sh (Step 7C C2).
 #
 # Format, one per line, TAB separated: <path> <reason> <owner>
-# <path> is relative to scripts/controller/ and names a production file (not a
-# test). A production file under scripts/controller with no row in the manifest
-# mutate-sources.py writes is a FAIL unless it is listed here with a reason.
+# <path> names a production file (not a test): controller files are relative to
+# scripts/controller/; agctl modules are repository-relative (`agctl/src/agctl/...`).
+# A production file under scripts/controller or agctl/src/agctl with no row in the
+# manifest mutate-sources.py writes is a FAIL unless it is listed here with a reason.
 # A stale entry (a path that is no longer a production file) is a FAIL too.
 #
 # Each entry records a tool file that legitimately owns no mutant row YET: it is
@@ -45,3 +46,58 @@ pi-pidns-extension.js	PID namespace extension; exercised by test-pi-pidns.sh; no
 pi-resume-lib.sh	pi resume lib; exercised by test-pi-resume-helpers.sh; no lane mutant row yet	controller-suite
 pi-rpc-driver.py	RPC driver; exercised by test-pi-rpc.sh; no lane mutant row yet	controller-suite
 pi-run-ctl.sh	run control channel; exercised by test-pi-rpc.sh; no lane mutant row yet	controller-suite
+
+# agctl/src/agctl modules measured at Step 7G (ownership guard extended to agctl).
+# Every entry is exercised by agctl's own pytest lane (100% coverage); these are
+# controller-lane exclusions only, not a claim that the module is untested.
+agctl/src/agctl/__init__.py	package docstring only; no runtime behaviour to mutate	controller-suite
+agctl/src/agctl/__main__.py	`python -m agctl` shim that calls cli.main; exercised by test_cli_entry.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/accounts.py	account registry reader; exercised by agctl pytest test_accounts.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/bounded.py	bounded-read helpers; exercised by agctl pytest; no lane mutant row yet	controller-suite
+agctl/src/agctl/capability.py	harness capability table and effort vocabulary; exercised by agctl pytest test_capability.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/cli.py	thin cli-extended shell over agctl readers; exercised by agctl pytest test_cli*.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/config.py	agctl estate config resolver; exercised by agctl pytest test_cli_and_config.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/context/__init__.py	lazy package facade; exercised by agctl context pytest; no lane mutant row yet	controller-suite
+agctl/src/agctl/context/boundary.py	semantic-boundary replay math; exercised by agctl context pytest; no lane mutant row yet	controller-suite
+agctl/src/agctl/context/claude_session.py	Claude JSONL context observer adapter; exercised by agctl context pytest; no lane mutant row yet	controller-suite
+agctl/src/agctl/context/lifetime.py	lifetime grouping reader; exercised by agctl context pytest; no lane mutant row yet	controller-suite
+agctl/src/agctl/context/live.py	phase telemetry / successor advice; exercised by agctl context pytest; no lane mutant row yet	controller-suite
+agctl/src/agctl/context/model.py	deterministic context cost model; exercised by agctl context pytest; no lane mutant row yet	controller-suite
+agctl/src/agctl/context/pi_session.py	Pi JSONL context observer adapter; exercised by agctl context pytest; no lane mutant row yet	controller-suite
+agctl/src/agctl/context/transcript.py	shared JSONL transcript reader; exercised by agctl context pytest; no lane mutant row yet	controller-suite
+agctl/src/agctl/context/verbs.py	read-only agctl context verbs; exercised by agctl pytest; no lane mutant row yet	controller-suite
+agctl/src/agctl/controller/__init__.py	package re-export surface; exercised by agctl pytest; no lane mutant row yet	controller-suite
+agctl/src/agctl/controller_config_cli.py	agctl config shadow CLI view; exercised by agctl pytest test_controller_config.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/controller_config_main.py	stdlib-only JSON projection entry; exercised by agctl pytest test_controller_config_main.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/creds.py	credential home resolver; exercised by agctl pytest test_creds.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/estate.py	agctl estate row join and renderer; exercised by agctl pytest test_estate.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/gitstate.py	read-only git inputs for agctl estate; exercised by agctl pytest test_gitstate.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/handle_cli.py	agctl handle verbs; exercised by agctl pytest test_handle_cli.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/harnesses/__init__.py	adapter registry and helper runners; exercised by agctl pytest test_compaction.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/harnesses/claude.py	capability-only Claude adapter; exercised by agctl pytest test_compaction.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/harnesses/codex.py	capability-only Codex adapter (no operation claimed); exercised by agctl pytest test_compaction.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/harnesses/pi.py	Pi harness adapter declaration; exercised by agctl pytest test_compaction.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/jobs.py	cross-session job registry; exercised by agctl pytest test_jobs.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/jobs_cli.py	agctl job verbs; exercised by agctl pytest test_jobs.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/launch.py	launch legality verdict; exercised by agctl pytest test_launch.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/limits.py	allowance observation reader; exercised by agctl pytest test_limits.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/limits_shell.py	shell->agctl limits document join; exercised by agctl pytest test_limits_shell.py and controller test-ctl-pick.sh; no lane mutant row yet	controller-suite
+agctl/src/agctl/pi.py	Pi route readiness probe; exercised by agctl pytest test_pi.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/pi_rpc.py	Pi RPC effort introspection; exercised by agctl pytest test_pi_rpc.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/providers.py	provider registry reader; exercised by agctl pytest test_providers.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/reseed.py	Pi auth re-seed planner; exercised by agctl pytest test_reseed.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/restart.py	self-restart policy; exercised by agctl pytest test_restart.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/resume.py	resume policy; exercised by agctl pytest test_resume.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/routes.py	route registry reader; exercised by agctl pytest test_routes.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/runmode.py	run mode verdict; exercised by agctl pytest test_runmode.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/runs.py	run-record parser; exercised by agctl pytest test_runs.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/selection.py	deterministic route selector; exercised by agctl pytest test_selection.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/sessions.py	session store discovery; exercised by agctl pytest test_sessions.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/sources.py	non-git estate source readers; exercised by agctl pytest test_sources.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/state.py	session state word vocabulary; exercised by agctl pytest test_state.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/state_cli.py	agctl state verbs; exercised by agctl pytest test_state_cli.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/status_cli.py	agctl status verbs; exercised by agctl pytest test_status_providers.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/watch.py	monitor subscription registry; exercised by agctl pytest test_watch.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/watch_cli.py	agctl watch verbs; exercised by agctl pytest test_watch.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/controller/handles.py	durable placement handle store; exercised by agctl pytest test_handle_lifecycle.py and test_handle_cli.py; no lane mutant row yet	controller-suite
+agctl/src/agctl/controller/lifecycle.py	typed launch spec builder; exercised by agctl pytest test_handle_lifecycle.py and controller test-ctl-pick.sh; no lane mutant row yet	controller-suite
