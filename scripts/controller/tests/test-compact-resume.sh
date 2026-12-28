@@ -33,6 +33,7 @@ socket=''
 if [[ $1 == -S ]]; then socket=$2; echo "socket $2" >>"$s/socket.log"; shift 2; fi
 case $1 in
   display) printf '%s\n' "$4" ;;   # display -p -t <target> '#{pane_id}': the targets here are pane ids already
+  display-message) [[ -e $s/markerexit ]] && printf '1\n' || printf '\n' ;;   # #{@vbpub_harness_exited}: 1 = the harness exited and the pane returned to a shell (CTL-239)
   has-session) echo "has-session $3" >>"$s/calls.log"; [[ ! -e $s/nosession ]]; exit ;;
   capture-pane)
     phase=$(<"$s/phase"); k=$(( $(cat "$s/idx.$phase" 2>/dev/null || echo 0) + 1 )); echo "$k" >"$s/idx.$phase"
@@ -516,6 +517,14 @@ touch "$D/nosession"
 run '%9' "$D/guidance.txt" "$D/prompt.txt" "$D/log2"; [[ $RC -eq 2 ]] || fail "missing pane exit $RC"
 contains "$D/log2" "ERROR no pane %9" "missing pane logged"
 [[ $(calls) == "has-session %9" ]] || fail "missing pane: only has-session expected"
+
+# CTL-239: a pane whose harness exited respawned a live shell (pane_dead=0 again), so has-session
+# still answers; @vbpub_harness_exited=1 is the durable exit evidence. check_pane must refuse at
+# once instead of waiting out the idle budget on a bash prompt with no prompt box.
+rm -f "$D/nosession"; touch "$D/markerexit"
+run '%9' "$D/guidance.txt" "$D/prompt.txt" "$D/log3"; [[ $RC -eq 2 ]] || fail "exited-harness pane exit $RC (want 2)"
+contains "$D/log3" "ERROR pane %9 harness has exited" "returned-shell pane logged"
+rm -f "$D/markerexit"
 
 # A MISSING guidance path IS the bare `/compact` (AGC-39) -- inverted from the old contract, and
 # kept so that old behaviour cannot return. Own scenario, so the precondition block above is done.

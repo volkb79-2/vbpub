@@ -214,7 +214,17 @@ lock_pane() { # one lock per pane id, shared with ctl-keepalive.sh (it pings a p
   if ! { mkdir -p -- "$dir" && exec {pane_lock_fd}>"$dir/$pane.lock"; } 2>/dev/null; then say "ERROR lock file not writable in $dir"; exit 2; fi
   flock -w "$(seam LOCK_WAIT 120)" "$pane_lock_fd" || { say "ERROR pane $pane is locked by another resume helper or the keep-alive watcher; nothing sent"; exit 7; }
 }
-check_pane() { tmux has-session -t "$pane" 2>/dev/null || { say "ERROR no pane $pane"; exit 2; }; }
+check_pane() {
+  tmux has-session -t "$pane" 2>/dev/null || { say "ERROR no pane $pane"; exit 2; }
+  # CTL-239: a controller pane whose harness exited respawns a LIVE SHELL through the pane-died
+  # hook, so has-session still answers and pane_dead is 0 again -- but the harness is gone and
+  # there is no prompt box to type into (wait_idle would read "no box" as busy and wait out the
+  # whole 30-minute budget). @vbpub_harness_exited=1 is the durable exit evidence: refuse at once.
+  if [[ $(tmux display-message -p -t "$pane" '#{@vbpub_harness_exited}' 2>/dev/null) == 1 ]]; then
+    say "ERROR pane $pane harness has exited (the pane returned to a shell); nothing sent"
+    exit 2
+  fi
+}
 send_chunks() { # literal UTF-8 text in <=400-character chunks (`--` stops flag parsing); failure exits 6
   local text=$1 chunk chunker_pid
   while IFS= read -r -d '' chunk; do

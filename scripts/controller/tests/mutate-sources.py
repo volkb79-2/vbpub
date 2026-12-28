@@ -2624,6 +2624,23 @@ mutant("scripts/controller/remote-gate.sh", "remote-gate-oom-any-cgroup-event.sh
 # selected, so ctl-compact.py's preflight covers a different pane than the one that gets keys.
 # compact-resume.sh sources resume-lib.sh from ITS OWN directory, so the mutant is a
 # variant directory carrying both (the queue_with_lib_variant pattern), not a lone file.
+def pane_exit_script_mutant(name: str, before: str, after: str) -> Path:
+    """A `lib.sh` mutant judged through a variant DIRECTORY holding ctl-pane.sh + the mutated lib.
+
+    CTL-239: `controller_pane_exit_shell_hook` and `controller_pane_harness_exited` live in lib.sh,
+    which ctl-pane.sh sources from its own directory; test-pane-exit-shell.sh addresses a
+    `CTL_PANE_SCRIPT` copy and sources the lib beside it, so the mutation is exercised there.
+    """
+    variant = controller / f"pane-exit-shell-{name}"
+    if not claim_mutant("scripts/controller/lib.sh", variant, directory=True):
+        return variant / "ctl-pane.sh"
+    variant.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(repo / "scripts/controller/ctl-pane.sh", variant / "ctl-pane.sh")
+    copy_config(variant)
+    mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant, record=False)
+    return variant / "ctl-pane.sh"
+
+
 def resume_socket_variant() -> Path:
     variant = root / "mutants-resume-socket-ignored" / "scripts/controller"
     if not claim_mutant("scripts/controller/resume-lib.sh", variant, directory=True):
@@ -3426,6 +3443,16 @@ topic_shell_mutant("scripts/controller/pi-ctl-wait.sh", "pi-ctl-wait-failed-fina
     '  if (( $1 != 0 )); then final_status=failed final_rc=$1 final_reason=$2; fi',
     '  :')
 
+# CTL-239 (S3): the pane-died exit hook and its harness-exited predicate in lib.sh.
+pane_exit_script_mutant("pane-exit-hook-respawn-dropped",
+    "set-option -p -t $pane @vbpub_harness_exited 1 ; set-hook -p -u -t $pane pane-died ; set-option -w -t $pane remain-on-exit off ; respawn-pane -t $pane -c $(controller_shell_quote \"$cwd\") -- $shell_command",
+    "set-option -p -t $pane @vbpub_harness_exited 1 ; set-hook -p -u -t $pane pane-died ; set-option -w -t $pane remain-on-exit off ; true")
+pane_exit_script_mutant("pane-exit-hook-marker-dropped",
+    "set-option -p -t $pane @vbpub_harness_exited 1 ; set-hook -p -u -t $pane pane-died ; set-option -w -t $pane remain-on-exit off ; respawn-pane",
+    "set-option -p -t $pane -u @vbpub_harness_exited ; set-hook -p -u -t $pane pane-died ; set-option -w -t $pane remain-on-exit off ; respawn-pane")
+pane_exit_script_mutant("pane-exit-harness-exited-marker-ignored",
+    "  marker=$(tmux display-message -p -t \"$pane\" '#{@vbpub_harness_exited}' 2>/dev/null) || return 1\n  [[ $marker == 1 ]]",
+    "  marker=$(tmux display-message -p -t \"$pane\" '#{@vbpub_harness_exited}' 2>/dev/null) || return 1\n  [[ $marker == 0 ]]")
 
 # context-policy.mjs (Step 6 slice 3b): the Node mirror of agctl.controller.context_policy.
 # One mutant row for the new production module; test-context-adapter-parity.mjs kills it.
