@@ -69,7 +69,7 @@ PI_PROMPT_LOG=$ROOT/pi-prompt.log
 TEST_CONTROLLER=$ROOT/controller-source
 PI_IMPL_SOURCE_DIR=$(cd -- "$(dirname -- "$PI_IMPL_SOURCE")" && pwd -P)
 mkdir -p "$TEST_CONTROLLER"
-for sibling in lib.sh .env.controller pi-live.py opendesign-accounts.py pi-review-argv \
+for sibling in lib.sh ctl-templates.py .env.controller pi-live.py opendesign-accounts.py pi-review-argv \
   continue-empty-completion.md implementer-prompt-rules.md implementer-yield-block.md \
   review-prompt-rules.md series-review-prompt-rules.md pi-pidns-extension.js pi-ctx-extension.js controller-config-projection.mjs context-policy.json; do
   if [[ -e $PI_IMPL_SOURCE_DIR/$sibling ]]; then
@@ -3219,6 +3219,8 @@ check_rule_file_missing_refused() {
     rm -rf "$mutilated"; mkdir -p "$mutilated"
     ln -s "$(dirname -- "$SRC")"/* "$mutilated"/
     ln -s "$(dirname -- "$SRC")/.env.controller" "$mutilated/.env.controller"
+    rm -f "$mutilated/lib.sh" "$mutilated/ctl-templates.py"
+    cp -- "$(dirname -- "$SRC")/lib.sh" "$mutilated/lib.sh"
     rm -f "$mutilated/implementer-prompt-rules.md" "$mutilated/review-prompt-rules.md" \
       "$mutilated/implementer-yield-block.md"
     rm -f "$mutilated/pi-shims"
@@ -3485,6 +3487,8 @@ check_yield_block_refused() {
   rm -rf "$mutilated"; mkdir -p "$mutilated"
   ln -s "$(dirname -- "$SRC")"/* "$mutilated"/
   ln -s "$(dirname -- "$SRC")/.env.controller" "$mutilated/.env.controller"
+  rm -f "$mutilated/lib.sh" "$mutilated/ctl-templates.py"
+  cp -- "$(dirname -- "$SRC")/lib.sh" "$mutilated/lib.sh"
   rm -f "$mutilated/implementer-yield-block.md" "$mutilated/pi-shims"
   cp -a -- "$SHIM_DIR" "$mutilated/pi-shims"
   before=$(pi_invocations)
