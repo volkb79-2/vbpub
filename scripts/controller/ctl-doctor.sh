@@ -96,6 +96,68 @@ tool_check shellcheck WARN shellcheck 'the controller suite lint step'
 # commits behind (`file:///…/.worktrees/agc44-fix/agctl`), so every session in the estate resolved that
 # tree's agctl instead of `main`'s. A worktree that is a git worktree will not resolve away by itself,
 # and an old dev build silently LACKS surface that shipped since -- hence a check, not a repair.
+agctl_probe() {
+  # $1 resolved directory; prints `version<TAB>kind`, where kind is one of
+  #   editable          a PEP 660 editable install (direct_url.json dir_info.editable)
+  #   wheel-in-venv     a non-editable wheel whose files sit in THIS interpreter's venv site-packages
+  #   wheel-outside-venv a non-editable wheel found outside the running interpreter's venv
+  #   path              metadata exists but does not own the resolved directory
+  #   unknown           no agctl distribution metadata was found
+  # TEST SEAM: AGCTL_PROBE_CMD (a command receiving the resolved path) replaces the real python
+  # probe (header "Test seam" convention, as KEEPALIVE_PROC); a test points it at a fixture script
+  # so the classification does not depend on what THIS box happens to have installed.
+  local probe_cmd=${AGCTL_PROBE_CMD:-}
+  if [[ -n $probe_cmd ]]; then
+    "$probe_cmd" "$1" 2>/dev/null
+    return 0
+  fi
+  python3 - "$1" <<'PY' 2>/dev/null
+import importlib.metadata as m
+import json
+import pathlib
+import sys
+
+target = pathlib.Path(sys.argv[1]).resolve()
+version, kind = "unknown", "unknown"
+for dist in m.distributions():
+    if dist.metadata.get("Name", "").lower() != "agctl":
+        continue
+    version = dist.version or "unknown"
+    raw = None
+    try:
+        raw = dist.read_text("direct_url.json")
+    except Exception:
+        raw = None
+    editable = False
+    if raw:
+        try:
+            editable = bool(json.loads(raw).get("dir_info", {}).get("editable"))
+        except Exception:
+            editable = False
+    if editable:
+        kind = "editable"
+        break
+    try:
+        site = pathlib.Path(dist.locate_file("")).resolve()
+        recorded = [pathlib.Path(dist.locate_file(f)).resolve() for f in (dist.files or ())]
+    except Exception:
+        site, recorded = None, []
+    owned = any(p == target or target in p.parents for p in recorded)
+    prefix = pathlib.Path(sys.prefix).resolve()
+    in_venv = (site is not None and site.name == "site-packages"
+               and site.parent.parent == (prefix / "lib").resolve())
+    # A venv interpreter can see system site-packages too (--system-site-packages);
+    # only this interpreter's own venv site-packages counts as the deployed location.
+    if owned and in_venv:
+        kind = "wheel-in-venv"
+    elif owned:
+        kind = "wheel-outside-venv"
+    else:
+        kind = "path"
+    break
+print(f"{version}\t{kind}")
+PY
+}
 agctl_check() {
   # TEST SEAM (the file's convention, as KEEPALIVE_PROC): AGCTL_RESOLVE_CMD prints the directory
   # `import agctl` resolves to. The default is the real interpreter importing the real package, so a
@@ -103,7 +165,8 @@ agctl_check() {
   # certify a resolution no session actually has.
   # `in_tree` was declared and never assigned: a dead name that shellcheck (SC2034) flags, which
   # made `run-suite.sh`'s gate exit 2 and stop every test in the file from running.
-  local resolved version worktree
+  local resolved version worktree probe kind
+  AGCTL_PROBE_VERSION=unknown
   resolved=$(${AGCTL_RESOLVE_CMD:-python3 -c 'import agctl,pathlib; print(pathlib.Path(agctl.__file__).resolve().parent)'} 2>/dev/null)
   if [[ -z $resolved ]]; then
     # shellcheck disable=SC2016 # the single-quoted `$CONTROLLER_REPO` is literal ADVICE for a human to read, never an expansion
@@ -111,13 +174,11 @@ agctl_check() {
       'install it into the estate venv: /opt/mdt/venv/bin/python -m pip install -e $CONTROLLER_REPO/agctl'
     return
   fi
-  version=$(python3 - <<'PY' 2>/dev/null
-import agctl
-from importlib.metadata import version as v
-try: print(v("agctl"))
-except Exception: print("unknown")
-PY
-)
+  probe=$(agctl_probe "$resolved")
+  IFS=$'\t' read -r version kind <<< "$probe"
+  version=${version:-unknown}
+  kind=${kind:-unknown}
+  AGCTL_PROBE_VERSION=$version
   # A resolution INSIDE a registered worktree is the measured failure: that tree is frozen at its own
   # branch head, so the surface a session reads stops matching the repo it is working in.
   worktree=''
@@ -128,8 +189,15 @@ PY
     record WARN agctl "resolves into a WORKTREE ($worktree) rather than the checked-out tree: $resolved; version $version" \
       "repoint the editable install at the shared checkout: /opt/mdt/venv/bin/python -m pip install -e \${CONTROLLER_REPO}/agctl --no-build-isolation (a worktree's head is frozen, so its surface drifts from main)"
   elif [[ -n ${CONTROLLER_REPO:-} && $resolved != "$CONTROLLER_REPO"/agctl/src/* ]]; then
-    record WARN agctl "resolves OUTSIDE the repo tree ($resolved; expected \${CONTROLLER_REPO}/agctl/src); version $version" \
-      "/opt/mdt/venv/bin/python -m pip install -e \${CONTROLLER_REPO}/agctl --no-build-isolation"
+    # CTL-158 deploy half: once the DEPLOYED artifact is a wheel in the estate venv, its
+    # site-packages path is the intended resolution. The install KIND (metadata, not the path
+    # alone) keeps an out-of-tree EDITABLE install -- the measured 2026-12-22 drift -- a WARN.
+    if [[ $kind == wheel-in-venv ]]; then
+      record OK agctl "resolves to the deployed wheel in the estate venv: $resolved (version $version)"
+    else
+      record WARN agctl "resolves OUTSIDE the repo tree ($resolved; expected \${CONTROLLER_REPO}/agctl/src or a non-editable wheel in the estate venv's site-packages); version $version (install kind: $kind)" \
+        "/opt/mdt/venv/bin/python -m pip install -e \${CONTROLLER_REPO}/agctl --no-build-isolation"
+    fi
   else
     record OK agctl "resolves inside the repo tree: $resolved (version $version)"
   fi
@@ -498,6 +566,53 @@ residency_check home "$CONTROLLER_HOME_CONFIGURED" "$CONTROLLER_HOME"
 if [[ $CONTROLLER_RUNS_DIR != "$CONTROLLER_HOME"/* ]]; then
   residency_check runs "$CONTROLLER_RUNS_DIR_CONFIGURED" "$CONTROLLER_RUNS_DIR"
 fi
+
+# ---- deployed controller tree: /opt/mdt/controller/current (CTL-158 deploy half) ---------------------------
+# The controller's deployed scripts tree is staged at <root>/<version>/ and `current` is a symlink to it
+# (scripts/controller/build-deploy-tree.sh builds one; it never touches /opt/mdt). A `current` tree carries
+# a VERSION file; it must equal the agctl wheel version installed in the estate venv, or the deployed
+# scripts and the installed library are two different releases.
+# TEST SEAM: AGCTL_DEPLOY_ROOT points the check at a fixture tree instead of the live /opt/mdt/controller
+# (the file's convention, as KEEPALIVE_PROC). This function is appended AFTER residency_check so a branch
+# that also edits the config section (the TOML block above) does not conflict with it.
+agctl_deploy_check() {
+  # $1 the installed agctl version the agctl probe reported (empty or `unknown` when it could not tell)
+  local deploy_root=${AGCTL_DEPLOY_ROOT:-} current target deployed installed=${1:-unknown}
+  [[ -n $deploy_root ]] || deploy_root=/opt/mdt/controller
+  current=$deploy_root/current
+  if [[ ! -L $current && ! -e $current ]]; then
+    record WARN agctl-deploy "no deployed controller tree at $current" \
+      "build one: scripts/controller/build-deploy-tree.sh $deploy_root/<version> $installed; then ln -sfn $deploy_root/<version> $current"
+    return 0
+  fi
+  if [[ ! -L $current ]]; then
+    record WARN agctl-deploy "$current is not a symlink: a deployed tree must be reached through 'current' so a rollback is a symlink flip" \
+      "point current at the versioned tree: ln -sfn $deploy_root/<version> $current"
+    return 0
+  fi
+  if [[ ! -d $current ]]; then
+    record WARN agctl-deploy "$current is a dangling symlink" \
+      "point it at an existing deployed tree (ln -sfn $deploy_root/<version> $current) or remove the link"
+    return 0
+  fi
+  target=$(readlink -- "$current")
+  if [[ ! -f $current/VERSION ]]; then
+    record WARN agctl-deploy "$current ($target) has no VERSION file" \
+      "rebuild it with scripts/controller/build-deploy-tree.sh <dir> $installed"
+    return 0
+  fi
+  deployed=$(head -n 1 -- "$current/VERSION")
+  if [[ $installed == unknown ]]; then
+    record WARN agctl-deploy "cannot compare $current ($target) VERSION $deployed: the installed agctl version is unknown (python3 cannot report it)" \
+      "fix the agctl resolution warning above, then rerun ctl-doctor.sh"
+  elif [[ $deployed == "$installed" ]]; then
+    record OK agctl-deploy "deployed tree $current -> $target VERSION $deployed matches installed agctl ($installed)"
+  else
+    record WARN agctl-deploy "deployed tree $current -> $target VERSION '$deployed' differs from installed agctl version '$installed'" \
+      "rebuild and flip: scripts/controller/build-deploy-tree.sh $deploy_root/$installed $installed && ln -sfn $deploy_root/$installed $current"
+  fi
+}
+agctl_deploy_check "$AGCTL_PROBE_VERSION"
 
 # ---- memory / handoff / backlog hygiene (report-only; never changes the status) -----------------------------------------------
 "$BASH" "${CTL_HYGIENE_SCRIPT:-$SCRIPT_DIR/ctl-hygiene.sh}" > "$hygiene" 2>/dev/null || : > "$hygiene"   # CTL_HYGIENE_SCRIPT: test seam
