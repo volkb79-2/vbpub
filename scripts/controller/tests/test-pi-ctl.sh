@@ -139,6 +139,7 @@ case ${1-} in
     format=${!#}
     case $format in
       '#{pane_dead}') [[ -e $PI_CTL_TEST_TMUX_ALIVE ]] && { printf '0\n'; exit 0; } || { printf '1\n'; exit 0; } ;;
+      '#{@vbpub_harness_exited}') [[ ${PI_CTL_TEST_TMUX_MARKER:-0} == 1 ]] && printf '1\n' || printf '\n' ; exit 0 ;;   # CTL-239 durable exit marker
       $'#{pane_id}\t#{pane_dead}\t#{pane_current_command}')
         if [[ -e $PI_CTL_TEST_TMUX_ALIVE ]]; then printf '%%1\t0\t%s\n' "${PI_CTL_TEST_PANE_CMD:-node}"; else printf '%%1\t1\t%s\n' "${PI_CTL_TEST_PANE_CMD:-node}"; fi; exit 0 ;;
       '#{pane_id}')
@@ -233,6 +234,7 @@ run_launcher() {
     PI_CTL_TEST_READY_MODE="${PI_CTL_TEST_READY_MODE:-ready}" PI_CTL_TEST_PANE_CMD="${PI_CTL_TEST_PANE_CMD:-bash}" \
     PI_CTL_TEST_HAS_SESSION_RC="${PI_CTL_TEST_HAS_SESSION_RC:-1}" \
     PI_CTL_TEST_PANE_DIES="${PI_CTL_TEST_PANE_DIES:-0}" \
+    PI_CTL_TEST_TMUX_MARKER="${PI_CTL_TEST_TMUX_MARKER:-0}" \
     OPENDESIGN_API_KEY_VOLKER='ambient-volker-secret-marker' \
     OPENDESIGN_API_KEY_GITHUB2='ambient-github2-secret-marker' \
     TMUX_PANE="${PI_CTL_TEST_TMUX_PANE-%1}" \
@@ -319,6 +321,12 @@ contains_arg 'vbpub-hostobs' "${tmux_args[@]}"
 mapfile -d '' -t setopt_args < "$TMUX_SETOPT"
 [[ ${setopt_args[*]} == *'remain-on-exit'* && ${setopt_args[*]} == *'on'* ]] \
   || fail 'launcher created a window that would die with its harness'
+# CTL-239: the launcher registers the pane-scoped pane-died exit hook so the pane returns to a
+# live shell when the harness exits (payload: marker, self-unset, remain-on-exit off, respawn).
+[[ ${setopt_args[*]} == *'set-hook'*'pane-died'* ]] \
+  || fail 'launcher did not register the pane-died exit hook on the new window'
+[[ ${setopt_args[*]} == *'@vbpub_harness_exited 1'* && ${setopt_args[*]} == *'respawn-pane'* ]] \
+  || fail 'the registered pane-died hook lacks the marker/respawn payload'
 pane_command=$(last_pane_command)
 command_contains_word 'opendesign_volker' "$pane_command" \
   || fail 'default provider was not an exact pane-command argument'
@@ -439,6 +447,17 @@ if PI_CTL_TEST_PANE_DIES=1 PI_CTL_TEST_READY_MODE=fail PI_CTL_STARTUP_TIMEOUT_SE
 fi
 grep -Fq 'exited before signalling extension session_start' "$ROOT/pane-died.out" \
   || fail 'a pane that died without signalling was reported as a slow start instead of an exit'
+# CTL-239: the pane-died hook respawns a live shell, so pane_dead is 0 again while the ready
+# token never arrives: @vbpub_harness_exited=1 is the durable exit evidence pane_alive reads.
+: > "$TMUX_ARGV"
+: > "$TMUX_LAUNCH"
+rm -f -- "$TMUX_ALIVE"
+unset PI_CTL_TEST_HAS_SESSION_RC PI_CTL_TEST_PANE_DIES PI_CTL_TEST_READY_MODE
+if PI_CTL_TEST_TMUX_MARKER=1 PI_CTL_TEST_READY_MODE=fail PI_CTL_STARTUP_TIMEOUT_SECONDS=1 run_launcher --new-window hostobs > "$ROOT/pane-marker.out" 2>&1; then
+  fail "launcher reported success for a pane whose harness exited (marker=1) while pane_dead=0: $(tr '\n' '|' < "$ROOT/pane-marker.out")"
+fi
+grep -Fq 'exited before signalling extension session_start' "$ROOT/pane-marker.out" \
+  || fail 'a returned-shell pane (marker=1, pane_dead=0) was reported as a timeout instead of an exit'
 [[ $(<"$STATE_ROOT/sessions/hostobs.session") == "$fresh_id" ]] \
   || fail 'a pane that died before readiness replaced the saved session id'
 
