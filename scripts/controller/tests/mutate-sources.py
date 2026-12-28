@@ -3392,6 +3392,16 @@ topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-prepared-r
 topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-prepared-receipt-no-opid.py",
     '                "operation_id": operation_id or None,',
     '                "operation_id": None,')
+# Step 7B: the compaction executor gate, the deterministic operation id and the detached launch.
+topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-executor-gate-ignored.py",
+    '    if compact_executor() == LEGACY_EXECUTOR:\n        return _compact_legacy(args)',
+    '    if False:\n        return _compact_legacy(args)')
+topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-operation-id-not-derived.py",
+    '    return f"random-hex-{sid}"',
+    '    return "op"')
+topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-detached-not-set.py",
+    '        start_new_session=True, env=env,',
+    '        start_new_session=False, env=env,')
 
 # pi-ctl/core.mjs: no-receipt refusal, session bind, emergency flag, confirmation, one force line.
 pi_ctl_mutant(

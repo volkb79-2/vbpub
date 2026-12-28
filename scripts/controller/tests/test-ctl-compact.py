@@ -3271,11 +3271,13 @@ def test_operation_id_is_echoed_and_replay_does_not_relaunch(tmp_path, monkeypat
     _executor_payload(directory)
     monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
     launched = []
-    monkeypatch.setattr(compact, "subprocess", _launch_rec(launched, 4242))
+    seen_kwargs: dict = {}
+    monkeypatch.setattr(compact, "subprocess", _launch_rec(launched, 4242, seen_kwargs))
     argv = _executor_argv(directory) + ["--operation-id", "op-step7b-1"]
     first = compact.compact(compact.build_parser().parse_args(argv))
     assert first["operation_id"] == "op-step7b-1"
     assert len(launched) == 1
+    assert seen_kwargs.get("start_new_session") is True, "the compaction executor did not detach"
     # second run with the SAME operation id REPLAYS (the receipt is complete, the same session is
     # bound) or refuses ALREADY APPLIED at plan: either way it never launches a second helper.
     try:
@@ -3288,11 +3290,13 @@ def test_operation_id_is_echoed_and_replay_does_not_relaunch(tmp_path, monkeypat
     assert len(launched) == 1
 
 
-def _launch_rec(launched: list, pid: int):
+def _launch_rec(launched: list, pid: int, seen_kwargs: dict | None = None):
     import types
     class _P:
         def __init__(self, *a, **kw):
             launched.append(a)
+            if seen_kwargs is not None:
+                seen_kwargs.update(kw)
             self.pid = pid
     return types.SimpleNamespace(
         Popen=lambda *a, **kw: _P(*a, **kw),

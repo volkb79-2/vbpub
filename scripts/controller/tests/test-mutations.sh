@@ -939,6 +939,12 @@ for compact_mutant in prepared-receipt-schema prepared-receipt-no-opid; do
     env CTL_COMPACT_SCRIPT="$ROOT/mutants/scripts/controller/ctl-compact-$compact_mutant.py" \
       "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-compact.py"
 done
+# Step 7B: the compaction executor gate, the deterministic operation id and the detached launch.
+for compact_mutant in executor-gate-ignored operation-id-not-derived detached-not-set; do
+  expect_killed "ctl-compact-$compact_mutant" \
+    env CTL_COMPACT_SCRIPT="$ROOT/mutants/scripts/controller/ctl-compact-$compact_mutant.py" \
+      "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-compact.py"
+done
 # AGC-84: moved into agctl/controller/persistence.py -> variant tree with mutated agctl/src.
 for compact_mutant in expected-prior-ignored unreadable-index-as-empty prior-bases-pre-lock; do
   expect_killed "ctl-compact-$compact_mutant" \
