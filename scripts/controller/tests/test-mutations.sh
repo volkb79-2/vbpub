@@ -854,4 +854,60 @@ for pi_ctl_bridge_mutant in bridge-prints-repeatedly bridge-ack-report-not-persi
       PI_CTL_BRIDGE_MODULE="$ROOT/mutants/scripts/controller/pi-ctl-$pi_ctl_bridge_mutant/bridge.mjs" \
       bash "$SCRIPT_DIR/test-pi-ctl.sh"
 done
+
+# Brief C2 (2026-12-28): mutants for the ten production files the ctl start/resume topic contract
+# changed. Each test takes its subject from a test-side seam (see the files' `*_SCRIPT` vars).
+for ctl_start_mutant in ctl-start-fence-short ctl-start-state-overwrite ctl-start-commit-no-register; do
+  expect_killed "$ctl_start_mutant" \
+    env CTL_START_SCRIPT="$ROOT/mutants/scripts/controller/$ctl_start_mutant.py" \
+      bash "$SCRIPT_DIR/test-ctl-start.sh"
+done
+expect_killed topic-claude-window-busy-frame-ready \
+  env CW_SCRIPT="$ROOT/mutants/scripts/controller/topic-claude-window-busy-frame-ready/claude-window.sh" \
+    bash "$SCRIPT_DIR/test-claude-window.sh"
+for claude_window_mutant in live-pane-replaced ignore-tmux-prose-ok commit-skipped; do
+  expect_killed "topic-claude-window-$claude_window_mutant" \
+    env CLAUDE_WINDOW_SCRIPT="$ROOT/mutants/scripts/controller/topic-claude-window-$claude_window_mutant/claude-window.sh" \
+      bash "$SCRIPT_DIR/test-ctl-start.sh"
+done
+for ctl_mutant in review-not-canonical py-backend-via-bash harness-row-codex-resume role-vocab-drops-series; do
+  expect_killed "topic-ctl-$ctl_mutant" \
+    env CTL_SCRIPT="$ROOT/mutants/scripts/controller/topic-ctl-$ctl_mutant/ctl" bash "$SCRIPT_DIR/test-ctl.sh"
+done
+for compact_mutant in register-keeps-old-row seq-restarts rotates-newest rotates-descending; do
+  expect_killed "ctl-compact-$compact_mutant" \
+    env CTL_COMPACT_SCRIPT="$ROOT/mutants/scripts/controller/ctl-compact-$compact_mutant.py" \
+      "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-compact.py"
+done
+for persistence_mutant in plan-pointer-dropped state-pointer-dropped release-unprovable state-fm-dropped; do
+  expect_killed "ctl-persistence-$persistence_mutant" \
+    env CTL_PERSISTENCE_SCRIPT="$ROOT/mutants/scripts/controller/ctl-persistence-$persistence_mutant.py" \
+      "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-persistence.py"
+done
+for resume_prose_mutant in oldest-wins pi-fallback-empty extract-key-invented format-mismatch-allowed; do
+  expect_killed "ctl-resume-prose-$resume_prose_mutant" \
+    env CTL_RESUME_PROSE_SCRIPT="$ROOT/mutants/scripts/controller/ctl-resume-prose-$resume_prose_mutant.py" \
+      "${TESTER_VENV:?}/bin/python" -I "$SCRIPT_DIR/test-ctl-resume-prose.py"
+done
+for state_edit_mutant in stale-plan-applied removes-newest archive-skipped ambiguous-first-wins seq-not-bumped; do
+  expect_killed "ctl-state-edit-$state_edit_mutant" \
+    env CTL_STATE_EDIT_SCRIPT="$ROOT/mutants/scripts/controller/ctl-state-edit-$state_edit_mutant.py" \
+      "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-state-edit.py"
+done
+for state_rotate_mutant in resorts-order empty-allowed no-preamble; do
+  expect_killed "ctl-state-rotate-$state_rotate_mutant" \
+    env CTL_STATE_ROTATE_SCRIPT="$ROOT/mutants/scripts/controller/ctl-state-rotate-$state_rotate_mutant.py" \
+      "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-state-rotate.py"
+done
+for session_dir_mutant in containment-dropped slash-id-accepted old-row-kept no-seed; do
+  expect_killed "ctl-session-dir-$session_dir_mutant" \
+    env CTL_SESSION_DIR_SCRIPT="$ROOT/mutants/scripts/controller/ctl-session-dir-$session_dir_mutant.sh" \
+      bash "$SCRIPT_DIR/test-ctl-session-dir.sh"
+done
+for wait_mutant in any-token dead-pane-alive session-not-moved paste-success-before-check commit-skipped; do
+  expect_killed "pi-ctl-wait-$wait_mutant" \
+    env PI_CTL_WAIT_SCRIPT="$ROOT/mutants/scripts/controller/pi-ctl-wait-$wait_mutant.sh" \
+      bash "$SCRIPT_DIR/test-pi-ctl-wait.sh"
+done
+
 mutation_runner_finish || exit $?
