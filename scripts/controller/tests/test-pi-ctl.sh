@@ -24,7 +24,7 @@ PANE_SCRIPT=${PI_CTL_PANE_SCRIPT:-$CONTROLLER_DIR/pi-ctl-pane.sh}
 LAUNCHER=${PI_CTL_LAUNCH_SCRIPT:-$CONTROLLER_DIR/pi-ctl-launch.sh}
 [[ -f $LAUNCHER ]] || { echo "FAIL: PI_CTL_LAUNCH_SCRIPT names no file: $LAUNCHER" >&2; exit 1; }
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-pi-ctl.XXXXXX")
-cleanup() { rm -rf -- "$ROOT"; }
+cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
 trap cleanup EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 # The default model the launcher resolves is CONFIG (operator rule 2026-12-25: a model id lives in
@@ -454,6 +454,64 @@ grep -Fq 'is the tmux session name' "$ROOT/missing-prime.out" || fail 'missing r
 grep -Fq "the ROLE is 'assay'" "$ROOT/missing-prime.out" || fail 'missing rules refusal did not give the bare role'
 grep -Fq 'PI_CTL_PRIME=' "$ROOT/missing-prime.out" || fail 'missing rules refusal did not name PI_CTL_PRIME'
 [[ ! -s $TMUX_ARGV && ! -e $STATE_ROOT/locks/vbpub-assay.lock ]] || fail 'missing rules refusal created state or called tmux'
+
+# BLOCKING 2: an UNKNOWN topic with a CUSTOM state root and NO ctl on PATH. The LOCAL
+# ctl-start.py prepare is the single topic+PRIME creator; it renders STATE + PRIME into the
+# selected root, the session is registered ONLY after readiness, and the pane carries
+# CTL_REGISTER_DEFERRED=1 so the pi extension does not race that commit.
+UNKNOWN_ROOT=$ROOT/state-unknown
+: > "$TMUX_ARGV"; : > "$TMUX_LAUNCH"; : > "$TMUX_SETOPT"
+unset PI_CTL_TEST_HAS_SESSION_RC PI_CTL_TEST_READY_MODE PI_CTL_TEST_PANE_DIES
+if env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_ROOT="$STATE_ROOT" PI_CTL_CWD="$WORK_DIR" \
+  PI_CTL_STATE_ROOT="$UNKNOWN_ROOT" PI_CTL_BIN="$BIN/pi" \
+  PI_CTL_SESSION_DIR="$ROOT/sessions" PI_CTL_TEST_TMUX_ARGV="$TMUX_ARGV" \
+  PI_CTL_TEST_TMUX_KEYS="$ROOT/tmux.keys" PI_CTL_TEST_TMUX_STATE="$TMUX_STATE" \
+  PI_CTL_TEST_TMUX_LAUNCH="$TMUX_LAUNCH" PI_CTL_TEST_TMUX_ALIVE="$TMUX_ALIVE" \
+  PI_CTL_TEST_TMUX_SETOPT="$TMUX_SETOPT" PI_CTL_TEST_PANE_CMD=bash \
+  bash "$LAUNCHER" --new-window --fresh newtopic > "$ROOT/unknown-topic.out" 2>&1; then :; else
+  fail "unknown-topic launcher arm failed: $(tr '\n' '|' < "$ROOT/unknown-topic.out")"
+fi
+[[ -f $UNKNOWN_ROOT/newtopic/STATE.md ]] || fail 'unknown topic: local ctl-start.py did not create STATE.md in the custom state root'
+[[ -f $UNKNOWN_ROOT/newtopic/PRIME.md ]] || fail 'unknown topic: local ctl-start.py did not render PRIME.md in the custom state root'
+row=$(grep $'^newtopic\t' "$UNKNOWN_ROOT/sessions/index.tsv" 2>/dev/null) || fail 'unknown topic: session was not registered after readiness'
+row_leaf=${row#*$'\t'}
+[[ $(cat "$UNKNOWN_ROOT/sessions/$row_leaf/topic" 2>/dev/null) == newtopic ]] || fail 'unknown topic: topic marker was not written'
+pane_command=$(last_pane_command)
+[[ $pane_command == *CTL_REGISTER_DEFERRED=1* ]] || fail 'launcher did not export CTL_REGISTER_DEFERRED=1 into the pane command (extension would race the commit)'
+[[ $pane_command == *CTL_STATE_ROOT=$UNKNOWN_ROOT* ]] || fail 'pane command did not carry the unified custom state root'
+[[ $pane_command == *CTX_TOPIC=newtopic* ]] || fail 'pane command did not carry CTX_TOPIC'
+
+# --print-command for an UNKNOWN topic is strictly read-only: creates NOTHING (no state root,
+# no session dir, no tmux call).
+: > "$TMUX_ARGV"; : > "$TMUX_LAUNCH"
+PRINT_ROOT=$ROOT/state-print
+if ! env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_ROOT="$STATE_ROOT" PI_CTL_CWD="$WORK_DIR" \
+  PI_CTL_STATE_ROOT="$PRINT_ROOT" PI_CTL_BIN="$BIN/pi" \
+  PI_CTL_SESSION_DIR="$ROOT/sessions" PI_CTL_TEST_TMUX_ARGV="$TMUX_ARGV" \
+  PV_IGNORE=1 bash "$LAUNCHER" --print-command newtopic > "$ROOT/print-unknown.out" 2>&1; then
+  fail "print-command for an unknown topic failed: $(tr '\n' '|' < "$ROOT/print-unknown.out")"
+fi
+[[ ! -e $PRINT_ROOT ]] || fail '--print-command created a custom state root'
+[[ ! -s $TMUX_ARGV && ! -s $TMUX_LAUNCH ]] || fail '--print-command called tmux for an unknown topic'
+
+# prepare failure = launch refusal (exit 2 showing its stderr, no tmux launch). A regular file at
+# <root>/newtopic makes ctl-start.py publish_state refuse (topic dir exists without STATE.md).
+BAD_ROOT=$ROOT/state-bad
+mkdir -p "$BAD_ROOT"
+printf 'blocker\n' > "$BAD_ROOT/badtopic"
+: > "$TMUX_ARGV"; : > "$TMUX_LAUNCH"; : > "$TMUX_SETOPT"
+rc=0
+env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_ROOT="$STATE_ROOT" PI_CTL_CWD="$WORK_DIR" \
+  PI_CTL_STATE_ROOT="$BAD_ROOT" PI_CTL_BIN="$BIN/pi" \
+  PI_CTL_SESSION_DIR="$ROOT/sessions" PI_CTL_TEST_TMUX_ARGV="$TMUX_ARGV" \
+  PI_CTL_TEST_TMUX_KEYS="$ROOT/tmux.keys" PI_CTL_TEST_TMUX_STATE="$TMUX_STATE" \
+  PI_CTL_TEST_TMUX_LAUNCH="$TMUX_LAUNCH" PI_CTL_TEST_TMUX_ALIVE="$TMUX_ALIVE" \
+  PI_CTL_TEST_TMUX_SETOPT="$TMUX_SETOPT" PI_CTL_TEST_PANE_CMD=bash \
+  bash "$LAUNCHER" --new-window --fresh badtopic > "$ROOT/badtopic.out" 2>&1 || rc=$?
+[[ $rc -eq 2 ]] || fail "prepare failure rc was $rc (want 2): $(tr '\n' '|' < "$ROOT/badtopic.out")"
+grep -Fq 'topic preparation failed for badtopic' "$ROOT/badtopic.out" || fail 'prepare failure did not report its refusal'
+[[ ! -s $TMUX_LAUNCH ]] || fail 'prepare failure still launched a tmux pane'
+[[ ! -e $BAD_ROOT/sessions/index.tsv ]] || fail 'prepare failure registered a session'
 
 mkdir -p "$STATE_ROOT/locks"
 : > "$TMUX_ARGV"

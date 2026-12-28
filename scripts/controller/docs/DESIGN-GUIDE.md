@@ -114,8 +114,15 @@ state values (CTL-127): the topic is decided by the verb that launches the pane,
 inferred from a window name.
 
 `ctl start --topic <topic> --account <label>` auto-creates the packaged STATE
-skeleton and renders PRIME when absent, registers a new session and launches
-with the actual state root exported to both the reader and hook. It accepts a Claude label only when the selected account's
+skeleton and renders PRIME when absent, prepares a new session and launches
+with the actual state root exported to both the reader and hook; the session is
+registered in `sessions/index.tsv` only after the launch is confirmed (readiness
+and paste succeeded), because a refused or never-ready start must never replace
+the topic's active registration. All non-destructive preflight (arguments,
+account, tmux availability, target pane resolution/replaceability,
+remain-on-exit) runs before `ctl-start.py` prepares anything, and the pi launcher
+follows the same ordering (deferring the pi extension's own registration with
+`CTL_REGISTER_DEFERRED=1` and committing after readiness + pane alive). It accepts a Claude label only when the selected account's
 live login is confirmed; it never chooses a registered label by default.
 `account-home.py --list` supplies labels and config homes, not auth state, so
 `ctl start` probes `CLAUDE_CONFIG_DIR=<registered-home> claude auth status --json`

@@ -73,6 +73,7 @@ files=(
   "$SCRIPT_DIR/test-pi-impl.sh"
   "$SCRIPT_DIR/test-pi-rpc.sh"
   "$SCRIPT_DIR/test-pi-ctl.sh"
+  "$SCRIPT_DIR/test-pi-ctl-wait.sh"
   "$SCRIPT_DIR/test-pi-route-override.sh"
   "$SCRIPT_DIR/test-route-relaunch.sh"
   "$SCRIPT_DIR/test-ctl-restart-check.sh"
@@ -177,6 +178,7 @@ bash "$SCRIPT_DIR/test-codex-parity.sh" || exit $?
 bash "$SCRIPT_DIR/test-wrappers.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-impl.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-ctl.sh" || exit $?
+bash "$SCRIPT_DIR/test-pi-ctl-wait.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-route-override.sh" || exit $?
 bash "$SCRIPT_DIR/test-route-relaunch.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-restart-check.sh" || exit $?
