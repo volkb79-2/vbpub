@@ -292,6 +292,11 @@ out=$(run --name rcpt --topic rcptopic --prose-from "$OLD_ID" 2>"$ROOT/err16"); 
 SEED=$(ls "$ROOT"/state/sessions/*/seed-prose.md 2>/dev/null | head -1)
 [[ -n $SEED && -s $SEED ]] || fail 'receipt launch did not save seed-prose.md'
 grep -q '^receipt: process-started ' "$ROOT/err16" || fail 'no process-started receipt'
+# Review #2 finding 5: a managed launch with a prepared session exports the deferred-ownership
+# flag so the SessionStart hook (startup|resume|compact) does not write sessions/index.tsv or
+# seed the prepared dir before the waiter commits registration (the Pi launcher's contract).
+cmd=$(pane_command)
+[[ $cmd == *"CTL_REGISTER_DEFERRED=1"* ]] || fail "managed topic launch did not export CTL_REGISTER_DEFERRED=1: $cmd"
 grep -q '^receipt: session-ready .*session_id=' "$ROOT/err16" \
   || fail "session-ready receipt not bound to the launch session id (generation): $(grep receipt: "$ROOT/err16")"
 ready_sid=$(grep '^receipt: session-ready ' "$ROOT/err16" | sed 's/.*session_id=\([^ ]*\).*/\1/')

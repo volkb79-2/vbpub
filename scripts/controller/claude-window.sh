@@ -466,6 +466,11 @@ pane_env=()
 if [[ -n $topic_use ]]; then
   pane_env+=("CTX_TOPIC=$topic_use")
 fi
+# REVIEW FINDING 5: a managed launch with a prepared session owns the registration and commits
+# it only after confirmed readiness (the same deferred ownership contract as the Pi launcher's
+# CTL_REGISTER_DEFERRED=1). The hook's SessionStart must not write sessions/index.tsv or seed the
+# prepared dir before that commit (the settings now fire SessionStart on startup|resume|compact).
+(( need_commit )) && pane_env+=("CTL_REGISTER_DEFERRED=1")
 env_unset='-u CLAUDE_CODE_SESSION_ID -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SSE_PORT'
 expected_session=${session_id_use:-${resume_id:-}}
 

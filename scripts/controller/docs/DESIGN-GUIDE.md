@@ -122,7 +122,7 @@ the topic's active registration. All non-destructive preflight (arguments,
 account, tmux availability, target pane resolution/replaceability,
 remain-on-exit) runs before `ctl-start.py` prepares anything, and the pi launcher
 follows the same ordering (deferring the pi extension's own registration with
-`CTL_REGISTER_DEFERRED=1` and committing after readiness + pane alive). It accepts a Claude label only when the selected account's
+`CTL_REGISTER_DEFERRED=1` and committing after readiness + pane alive). The Claude launcher exports the same `CTL_REGISTER_DEFERRED=1` into a topic pane (review #2 finding 5): the settings' SessionStart hook fires on `startup|resume|compact`, and with the flag set it delivers orientation without writing `sessions/index.tsv` or seeding the prepared session dir before the waiter's commit. It accepts a Claude label only when the selected account's
 live login is confirmed; it never chooses a registered label by default.
 
 ### Launch receipts, commit-before-paste, and the current-pane waiter's receipt file (review #2 finding 4)
