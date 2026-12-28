@@ -66,7 +66,7 @@ PI_IMPL_SOURCE_DIR=$(cd -- "$(dirname -- "$PI_IMPL_SOURCE")" && pwd -P)
 mkdir -p "$TEST_CONTROLLER"
 for sibling in lib.sh .env.controller pi-live.py opendesign-accounts.py pi-review-argv \
   continue-empty-completion.md implementer-prompt-rules.md implementer-yield-block.md \
-  review-prompt-rules.md series-review-prompt-rules.md pi-pidns-extension.js pi-ctx-extension.js context-policy.json; do
+  review-prompt-rules.md series-review-prompt-rules.md pi-pidns-extension.js pi-ctx-extension.js controller-config-projection.mjs context-policy.json; do
   if [[ -e $PI_IMPL_SOURCE_DIR/$sibling ]]; then
     cp -a -- "$PI_IMPL_SOURCE_DIR/$sibling" "$TEST_CONTROLLER/$sibling"
   else
@@ -2722,7 +2722,7 @@ check_mode_claimed_name_reread() {
   src_dir=$(dirname -- "$SRC")
   for sibling in lib.sh .env.controller opendesign-accounts.py continue-empty-completion.md \
     implementer-prompt-rules.md implementer-yield-block.md review-prompt-rules.md series-review-prompt-rules.md pi-review-argv \
-    pi-pidns-bash pi-pidns-extension.js pi-ctx-extension.js context-policy.json; do
+    pi-pidns-bash pi-pidns-extension.js pi-ctx-extension.js controller-config-projection.mjs context-policy.json; do
     cp -- "$src_dir/$sibling" "$race_dir/$sibling"
   done
   cp -a -- "$src_dir/pi-shims" "$race_dir/pi-shims"

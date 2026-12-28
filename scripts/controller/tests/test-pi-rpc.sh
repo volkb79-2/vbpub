@@ -66,7 +66,7 @@ mkdir -p "$TEST_CONTROLLER" "$HOME_ROOT" "$ROOT/bin" "$CONTROLLER_ROOT" "$WORKTR
 # driver BESIDE itself, so a copied source directory is the unit under test.
 for sibling in lib.sh .env.controller pi-live.py opendesign-accounts.py pi-review-argv pi-rpc-driver.py pi-run-ctl.sh \
   continue-empty-completion.md implementer-prompt-rules.md implementer-yield-block.md \
-  review-prompt-rules.md series-review-prompt-rules.md pi-pidns-extension.js pi-ctx-extension.js context-policy.json; do
+  review-prompt-rules.md series-review-prompt-rules.md pi-pidns-extension.js pi-ctx-extension.js controller-config-projection.mjs context-policy.json; do
   if [[ -e $PI_IMPL_SOURCE_DIR/$sibling ]]; then
     cp -a -- "$PI_IMPL_SOURCE_DIR/$sibling" "$TEST_CONTROLLER/$sibling"
   else
@@ -98,6 +98,11 @@ fi
 cp -aL -- "$PI_IMPL_SOURCE" "$TEST_CONTROLLER/pi-impl.sh"
 SRC=$TEST_CONTROLLER/pi-impl.sh
 CTL=$TEST_CONTROLLER/pi-run-ctl.sh
+# The copied kit has no agctl/src beside it; the wrapper's policy read (lib.sh
+# controller_policy_threshold -> agctl.controller_config snapshot) resolves it
+# through AGCTL_SRC.
+AGCTL_SRC=$(cd -- "$SCRIPT_DIR/../../../agctl/src" && pwd -P)
+export AGCTL_SRC
 SHIM_DIR=$TEST_CONTROLLER/pi-shims
 cat > "$TEST_CONTROLLER/pi-pidns-bash" <<'SH'
 #!/usr/bin/env bash

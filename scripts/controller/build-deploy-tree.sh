@@ -106,7 +106,7 @@ SUBDIR_FILES=(
 )
 # The only tracked file under a deployable subdirectory that is deliberately not
 # deployed. New untracked payload files elsewhere are refused, not silently dropped.
-SUBDIR_EXCLUDED_FILES=(pi-ctl/test-core.mjs)
+SUBDIR_EXCLUDED_FILES=(pi-ctl/test-core.mjs pi-ctl/test-controller-config-diff.mjs)
 NON_DEPLOYED_DIRS=(docs reports tests .run-gate __pycache__)
 
 # The exact file a flattened `bin/` would break, asserted against the staged tree.
@@ -148,8 +148,10 @@ print_excluded() {
   printf '  tests/    the gate'"'"'s input; they read the repo tree (PLAN §4b)\n'
   printf '  .run-gate/    regenerable tool state\n'
   printf '  __pycache__/   generated Python cache\n'
-  printf '\nA subdirectory is never copied whole: pi-ctl/ also holds test-core.mjs, and\n'
-  printf 'that is a test. --list shows every deployed path.\n'
+  printf '\nA subdirectory is never copied whole: pi-ctl/ also holds test-core.mjs and\n'
+  printf 'test-controller-config-diff.mjs, and both are tests. --list shows every deployed\n'
+  printf 'path. bin/controller-config.json is not in --list: the build GENERATES it from the\n'
+  printf 'wheel defaults in a clean environment (GENERATED_FILES).\n'
 }
 
 die() { echo "build-deploy-tree.sh: $*" >&2; exit 2; }
