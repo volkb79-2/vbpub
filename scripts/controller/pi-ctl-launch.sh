@@ -25,7 +25,13 @@ or running one of the configured shells (CTL_PANE_SHELL_COMMANDS); --new-window
 creates a new detached window in the caller's tmux session; outside tmux all three
 refuse (exit 2) unless --ignore-tmux prints a WARN and runs pi directly in this
 shell. --prose-from pastes the old session's bounded prose into pi's composer
-UNSENT (no Enter) after readiness; it is refused with --ignore-tmux.
+UNSENT (no Enter) after readiness AND only after the pi composer probe shows an idle, empty
+composer; it is refused with --ignore-tmux. Ordered receipts on stderr (review #2 finding 4):
+`receipt: process-started`, `session-ready` (extension session_start token; does NOT prove an empty
+composer), `registration-committed`, then `seed-pasted-unsent` or `seed-not-pasted reason=<why>
+artifact=<path>` (exit 2; commit stands). Commit precedes paste. On the current-pane path the
+launcher returns at once; its stderr line names `receipt-file=<path>`, written atomically by the
+detached waiter (pi-ctl-wait.sh) with the remaining receipts and `final status=ok|failed`.
 
 --provider/--model/--thinking
            name the ROUTE this launch runs, overriding PI_CTL_PROVIDER /

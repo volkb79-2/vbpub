@@ -48,9 +48,17 @@
 #
 # Exit codes: 0 launched (pane id printed); 2 usage refusal/unknown account/not in tmux/target
 # pane not replaceable/prose refused/prep or registration commit failed (nothing started, or the
-# newly launched pane was killed when the post-readiness commit failed); 3 the window never
+# newly launched pane was killed when the post-readiness commit failed) or the seed paste failed
+# (seed-not-pasted receipt, saved artifact kept, registration stands); 3 the window never
 # reached an idle prompt box within the timeout or exited (pane left open and readable, NOT killed;
-# nothing registered).
+# nothing registered or pasted).
+#
+# Receipts (review #2 finding 4; same ordered shape as pi-ctl-launch.sh): `receipt: process-started`,
+# `session-ready` (idle EMPTY prompt box; bound to session_id), `registration-committed`,
+# `seed-pasted-unsent` or `seed-not-pasted reason=... artifact=...`. Order: wait ready -> commit ->
+# paste. On the CURRENT-pane path this script returns before the launch finishes; its stderr line
+# names `receipt-file=<path>` written atomically by the detached --_wait-ready waiter with the
+# remaining receipts plus `final status=ok|failed rc=<n> reason=<slug>`.
 set -uo pipefail
 
 usage() { controller_help_page "${BASH_SOURCE[0]}"; }
@@ -530,6 +538,7 @@ else
 fi
 # Order (one rule for both launchers, review #2 finding 4): wait for the idle EMPTY prompt box ->
 # receipt session-ready (bound to this session id) -> commit registration -> paste seed UNSENT.
+receipt process-started topic="${topic_use:--}" pane="$pane" mode="$mode_label" session_id="${expected_session:--}"
 claude_wait_ready "$pane" "$account" "$ready_timeout_opt"
 receipt session-ready topic="${topic_use:--}" pane="$pane" session_id="${expected_session:--}" generation="$expected_session"
 if (( need_commit )); then
