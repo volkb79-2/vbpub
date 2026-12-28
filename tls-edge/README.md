@@ -98,6 +98,7 @@ tls-edge/
     render_standalone.py      ← Jinja2+TOML render engine; DooD-aware paths
     update-rendered.sh        ← regenerate ignored edge-proxy/ trial output
     bundle_wheels.py          ← generated requirements + the one first-party wheel fetcher
+    sync_consumer_shared.py   ← vendor shared consumer-example cores into each stack's hooks/
 
   consumer-examples/          ← ready-to-copy example stacks
     pattern-a-public-only/
