@@ -26,6 +26,11 @@ unset CONTROLLER_REMOTE_WEIGHT_MB CONTROLLER_REMOTE_SLOT_WAIT_S CONTROLLER_REMOT
 unset CONTROLLER_REMOTE_OUT CONTROLLER_REMOTE_WAIT_PSI REMOTE_GATE_V1001_SLOTS REMOTE_GATE_V1001_BUDGET_MB
 unset REMOTE_GATE_WEIGHT_MB REMOTE_GATE_SLOT_WAIT_S REMOTE_GATE_WAIT_PSI REMOTE_GATE_DRYRUN REMOTE_GATE_DRY_HOLD REMOTE_GATE_PY
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# The throwaway kit copied below has no agctl/src beside it; the typed controller config
+# (TOML source, default since Step 6) resolves the checkout source through AGCTL_SRC, the
+# same seam a copied kit elsewhere in this suite uses.
+AGCTL_SRC=$(cd -- "$SCRIPT_DIR/../../../agctl/src" && pwd -P)
+export AGCTL_SRC
 RG_SCRIPT=${REMOTE_GATE_SCRIPT:-$SCRIPT_DIR/../remote-gate.sh}
 CTL_SCRIPT=${CTL_SCRIPT:-$SCRIPT_DIR/../ctl}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-gate-occupancy-test.XXXXXX")

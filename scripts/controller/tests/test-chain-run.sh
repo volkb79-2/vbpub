@@ -5,6 +5,11 @@ unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CO
 unset CONTROLLER_GATE_RUN_SCRIPT CONTROLLER_REMOTE_GATE_SCRIPT CONTROLLER_REMOTE_GATE_HOSTS
 unset RUN_GATE_PROFILE RUN_GATE_TESTER_UNIFIED_IMAGE CGPROFILE_CONTROL_SOCKET
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# The throwaway kit copied below has no agctl/src beside it; the typed controller config
+# (TOML source, default since Step 6) resolves the checkout source through AGCTL_SRC, the
+# same seam a copied kit elsewhere in this suite uses.
+AGCTL_SRC=$(cd -- "$SCRIPT_DIR/../../../agctl/src" && pwd -P)
+export AGCTL_SRC
 CHAIN_SRC=${CHAIN_RUN_SCRIPT:-$SCRIPT_DIR/../chain-run.sh}
 LIB_SRC=$SCRIPT_DIR/../lib.sh
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-chain-run-test.XXXXXX")

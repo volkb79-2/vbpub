@@ -11,6 +11,11 @@ unset FAKE_RESULT_JSON FAKE_LANE_LOG_ABSENT
 CHECK_ONLY=${REMOTE_GATE_CHECK_ONLY:-}
 unset REMOTE_GATE_CHECK_ONLY
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# The throwaway kit copied below (and the reverted wrapper witness) has no agctl/src beside
+# it; the typed controller config (TOML source, default since Step 6) resolves the checkout
+# source through AGCTL_SRC, the same seam a copied kit elsewhere in this suite uses.
+AGCTL_SRC=$(cd -- "$SCRIPT_DIR/../../../agctl/src" && pwd -P)
+export AGCTL_SRC
 RG_SCRIPT=${REMOTE_GATE_SCRIPT:-$SCRIPT_DIR/../remote-gate.sh}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-remote-gate-test.XXXXXX")
 ROOT=$(cd -- "$ROOT" && pwd -P)  # the wrapper reports physical paths; compare against the same spelling
@@ -700,7 +705,14 @@ done
 # any other value refuses before the host or the runner is touched
 reset_logs
 if CONTROLLER_HOST_API_CHECK_REQUIRED=maybe rg gate-a proj small "$SHA" > "$ROOT/flagbad.out" 2>&1; then fail 'a non-boolean switch value was accepted'; fi
-contains "$ROOT/flagbad.out" 'is not a boolean' 'a non-boolean switch value is named'
+# Either the wrapper's own switch classifier or the typed configuration layer's refusal,
+# because the TOML config source (default since Step 6) validates gate.remote.api_check_required
+# at controller_init first; both name the key and refuse with exit 2 before any host/runner.
+contains_bool_refusal() {
+  grep -qE -- 'CONTROLLER_HOST_API_CHECK_REQUIRED.*(is not a boolean|must be on/1/true/yes or off/0/false/no)' "$1" \
+    || fail "$2 (missing: CONTROLLER_HOST_API_CHECK_REQUIRED boolean refusal)"
+}
+contains_bool_refusal "$ROOT/flagbad.out" 'a non-boolean switch value is named'
 [[ ! -e $API_LOG && ! -e $SSH_LOG && ! -e $RG_LOG ]] || fail 'a refused switch value reached the provider, the host or the runner'
 
 # --- identity, OPT-IN: a failing check refuses with exit 3 and nothing else runs
