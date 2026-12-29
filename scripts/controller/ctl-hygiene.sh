@@ -497,13 +497,16 @@ def decision_rules():
         # D3: a STATE section that DECLARES ITSELF a decision record but has no entry in the decision
         # file. Structural, not lexical: "never"/"must not" appear in ordinary incident prose, and a
         # rule that fires on every such line is noise (the operator's "not a hard boundary" rule).
-        # Match the HEADING, and report at most once per section.
+        # Match the HEADING, and report at most once per section. The heading rule is the ONE owner's
+        # (`ctl-compact.decision_warning`'s DECISION_HEADING, loaded as `authority` above) so the
+        # warning and the hygiene report cannot drift apart (HA-48: one regex matched the word
+        # anywhere on a long boundary heading and named event sections up as decision sections).
         state = os.path.join(root, "STATE.md")
         blob = read(state)
         if blob is None:
             continue
         lines = blob.decode("utf-8", errors="replace").splitlines()
-        DECLARES = re.compile(r"^#{2,4}\s*(?:.*\b)?(DECIDED|DECISION|DECISIONS|BINDING)\b", re.I)
+        DECLARES = authority.DECISION_HEADING
         heads = [(i, line) for i, line in enumerate(lines, 1) if DECLARES.match(line)]
         for index, (number, heading) in enumerate(heads):
             end = heads[index + 1][0] - 1 if index + 1 < len(heads) else len(lines)

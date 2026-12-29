@@ -820,7 +820,7 @@ for doctor_lib_mutant in readonly-mkdir readonly-resolve configured-home configu
   expect_killed "ctl-doctor-lib-$doctor_lib_mutant" \
     env CTL_DOCTOR_SCRIPT="$ROOT/mutants/scripts/controller/doctor-lib-$doctor_lib_mutant/ctl-doctor.sh" bash "$SCRIPT_DIR/test-ctl-doctor.sh"
 done
-for hygiene_mutant in state-default heading-paren; do
+for hygiene_mutant in state-default heading-paren d3-declares-anywhere; do
   expect_killed "ctl-hygiene-$hygiene_mutant" \
     env CTL_HYGIENE_SCRIPT="$ROOT/mutants/scripts/controller/ctl-hygiene-$hygiene_mutant.sh" bash "$SCRIPT_DIR/test-ctl-hygiene.sh"
 done
@@ -897,7 +897,7 @@ for ctl_mutant in review-not-canonical py-backend-via-bash harness-row-codex-res
   expect_killed "topic-ctl-$ctl_mutant" \
     env CTL_SCRIPT="$ROOT/mutants/scripts/controller/topic-ctl-$ctl_mutant/ctl" bash "$SCRIPT_DIR/test-ctl.sh"
 done
-for compact_mutant in seq-restarts rotates-newest rotates-descending pointer-strip-skipped pointer-collapse-skipped; do
+for compact_mutant in seq-restarts rotates-newest rotates-descending decision-heading-anywhere pointer-strip-skipped pointer-collapse-skipped; do
   expect_killed "ctl-compact-$compact_mutant" \
     env CTL_COMPACT_SCRIPT="$ROOT/mutants/scripts/controller/ctl-compact-$compact_mutant.py" \
       "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-compact.py"

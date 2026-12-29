@@ -56,7 +56,11 @@ rotation marker itself can be selected only by quoting that exact line and its
 replacement text must itself start with `# Sections above this line were
 rotated to ` and name the new target. The
 decision refusal reuses `decision_warning`'s existing detection and keeps its
-non-blocking behavior in `ctl compact` unchanged.
+non-blocking behavior in `ctl compact` unchanged. That detection is
+`ctl-compact.DECISION_HEADING` — the ONE owner, shared by `ctl-hygiene.sh` D3 —
+and it matches a decision word only when it is the heading's NAME near the
+start (after an optional ordinal/date stamp) or opens a parenthetical, never
+when a long boundary heading merely mentions the word in its prose (HA-48).
 
 This keeps judgment with the controller and mechanical safety with the verb.
 The size cap never selects a victim, no prune-to-fit mode exists, and a receipt

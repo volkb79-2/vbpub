@@ -6,6 +6,23 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Decision-heading guard matches the heading's NAME, not prose anywhere on the line (2026-12-29)
+- HA-48: `DECISION_HEADING` (`ctl-compact.py`) was `^#{2,4}\s*(?:.*\b)?(DECIDED|DECISION|DECISIONS|BINDING)\b`,
+  so any long boundary heading that merely MENTIONED the word in its prose counted as a decision
+  section. Measured on the live harness-audit STATE.md: 7 of 9 sections produced a
+  `decision_warning` and `ctl state rotate` refused to drop any of them (`#125,#130,#133,#146,#148,#149,#154`).
+  The tightened pattern requires the decision word to be the heading's NAME near its start (after
+  an optional ordinal and date/time stamp, within 4 words) or to open a parenthetical qualifier
+  (`## Decisions (binding)`, `## BINDING deployment rule`, `## 2. MY DECISIONS — …`,
+  `## 0. Read this first (binding)`, `## Boundary (DECIDED, U1 accepted)`); an event heading
+  (`## 2026-12-29T05:23Z — #146 boundary: … (rotate refused: #130 declares a binding decision)`)
+  is quiet. `ctl-hygiene.sh` D3 now reads the ONE owner's `authority.DECISION_HEADING` instead of
+  its own copy of the old regex, so the warning and D3 cannot drift.
+- Witnesses: `test-ctl-compact.py` (6 boundary-heading negatives + 10 leading/parenthetical
+  positives), `test-ctl-hygiene.sh` (same negatives, plus `BINDING` and `(DECIDED` positives).
+  Mutants `ctl-compact-decision-heading-anywhere.py` and `ctl-hygiene-d3-declares-anywhere.sh`
+  wired in `test-mutations.sh`, both KILLED through the real mutation runner.
+
 ### Node-invoking mutation checks use the 2 TiB address-space ceiling (2026-12-29)
 - Lane 7 `rgw-20261229T072829-p1515023-suite-v1001` FAIL exit 1: 761/763 killed, only two
   checks failing — `pi-ctl-pidns-typo-accepted` and `context-policy-grace-one-short` — both
