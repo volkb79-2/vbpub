@@ -8,6 +8,10 @@ set -uo pipefail
 # a check reads or writes. Relying on the caller ("run it with env -u") moved the
 # same defect into the operator's shell, where it read as a product bug.
 unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CONTROLLER_HOSTS_FILE
+# CTL_REGISTER_DEFERRED is exported by a managed launch (this checkout's own pane carries it);
+# the deferred-ownership witnesses below set it explicitly on their own run lines, so an
+# ambient value must not answer for the default-registration checks.
+unset CTL_REGISTER_DEFERRED
 # The hook reads CTX_* tuning and ~/.claude/settings.json: neither the caller's
 # environment nor its real HOME may decide what is judged here.
 while IFS= read -r name; do unset "$name"; done < <(compgen -v | grep -E '^CTX_|^CLAUDE_PROJECT_DIR$' | grep -vx CTX_HOOKS_SCRIPT)
