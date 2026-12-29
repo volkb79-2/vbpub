@@ -6,6 +6,17 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Suite lane budget 90m -> 150m after the mutation phase outgrew it (CTL-245, 2026-12-29)
+- `run-gate.toml` `[lanes.suite]` `budget` and `stall_timeout` 90m -> 150m. The suite has
+  grown into the existing budget, not regressed against it: lane 9
+  `rgw-20261229T094213-p1871733-suite-v1001` @`949abf24a` was PASS in 87m15s of 90m (763 checks
+  killed, mutation `elapsed_seconds=3836`); lane 10 `rgw-20261229T111147-p2091593-suite-v1001`
+  @`b066e6943` was killed at the 90m hard cap with 742/765 checks KILLED, 0 SURVIVED, 0 FAIL
+  (time cutoff only). `expect_killed` occurrences grew 152 (2026-11-24 calibration, `4f811596f`)
+  -> 256 at `b066e6943` -> 262 at the B1 CTL-149 tip (+9 registered checks, ~774). Budget =
+  slowest measured time x 1.6: 93.9m x 1.6 = 150m; `stall_timeout` matches because the lane is
+  silent by construction through the whole mutation phase.
+
 ### Decision-heading guard matches the heading's NAME, not prose anywhere on the line (2026-12-29)
 - HA-48: `DECISION_HEADING` (`ctl-compact.py`) was `^#{2,4}\s*(?:.*\b)?(DECIDED|DECISION|DECISIONS|BINDING)\b`,
   so any long boundary heading that merely MENTIONED the word in its prose counted as a decision
