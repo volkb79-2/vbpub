@@ -110,8 +110,8 @@ head with `git merge-base --is-ancestor <sha> origin/main` unless noted.
     `agctl.harnesses.pi`, `agctl handle` CLI); docs `d9dad64fd`.
   - Deploy ownership: `0e1607bbb` (CTL-158: PEP 440 dev installer,
     `[project.auto_install]`, ctl-doctor agctl wheel/deploy checks).
-  - **Live rollout 2026-12-29 (N3 items 2–3 DONE, rebuilt at main `56b35a113`)**: `/opt/mdt/venv`
-    holds the non-editable wheel `agctl-0.1.dev20013+g56b35a113` in site-packages (installed
+  - **Live rollout 2026-12-29 (N3 items 2–3 DONE; rebuilt at main `5ec86388c`, re-measured 2026-12-29 10:18Z)**: `/opt/mdt/venv`
+    holds the non-editable wheel `agctl-0.1.dev20021+g5ec86388c` in site-packages (installed
     via cmru's own `rollout._install_local` + the shipped
     `rollout-cockpit-tools.sh`, one-time installed to `/home/vscode/controller/bin/`;
     recorded in `/opt/mdt/venv/.cockpit-tool-rollouts.json`) — the full
@@ -119,15 +119,19 @@ head with `git merge-base --is-ancestor <sha> origin/main` unless noted.
     `tester-unified:local` image is absent from the Docker daemon (its run-tests
     lane exits 125), so the wheel was built with `python -m build --wheel
     --no-isolation --skip-dependency-check` from `agctl/` of a detached worktree at
-    `56b35a113`. `/opt/mdt/controller/0.1.dev20013+g56b35a113` built by
+    the then-current main. `/opt/mdt/controller/0.1.dev20021+g5ec86388c` built by
     `build-deploy-tree.sh` (verify PASS, 122 files) and `current` symlinked to it
-    (older trees `0.1.dev20000+gbd57b4d54`, `0.1.dev20003+gfc64446e8`, `0.1.dev20009+g9308293e3` kept as rollback);
-    `ctl-doctor.sh` reports `OK agctl: … site-packages/agctl (version 0.1.dev20013+g56b35a113)`
-    and `OK agctl-deploy: current -> 0.1.dev20013+g56b35a113 … matches installed agctl`.
-    Remaining items 4–8 are still open: wheels.list needs an `agctl-v*` release (none yet);
-    remote_rollout hook files not installed in controller bin and hosts v1001/r1002 need
-    `mdt-cockpit-runner`; first cmru/cli-extended releases, full gate and container rebuild
-    all still blocked by the missing tester image.
+    (older trees `0.1.dev20000+gbd57b4d54`, `0.1.dev20003+gfc64446e8`, `0.1.dev20009+g9308293e3`,
+    `0.1.dev20013+g56b35a113`, `0.1.dev20018+gd86476e81` kept as rollback);
+    `ctl-doctor.sh` reports `OK agctl: … site-packages/agctl (version 0.1.dev20021+g5ec86388c)`
+    and `OK agctl-deploy: current -> 0.1.dev20021+g5ec86388c … matches installed agctl`.
+    Remaining items 4–8: wheels.list needs an `agctl-v*` release (none yet — first `cmru release agctl`
+    still open); remote_rollout hook files ARE installed in `/home/vscode/controller/bin/` and
+    `agctl/cmru.toml` declares `after_release = ["dc-rollout:/home/vscode/controller/bin/hook-install-artifact.sh"]`,
+    hosts v1001/r1002 have `mdt-cockpit-runner` provisioned (recon 2026-12-29), the missing
+    `tester-unified:local` image is now BUILT locally (`tester-unified:local` 3.03 GB) and
+    `host-sat-hosts.json` reconstructed; the suite lane on `949abf24a` ran at 09:42Z
+    (`rgw-20261229T094213-p1871733-suite-v1001`).
 - **3. Convert consumers and flip host source** — DONE 2026-12-29 under operator GO
   ("do step 1-6, proceed with everything", 2026-12-29): host `~/.config/agctl/controller.toml`
   written (`schema_version = 1`; gate slots 3 + gate.remote slots 8/budget/python)
@@ -205,13 +209,15 @@ head with `git merge-base --is-ancestor <sha> origin/main` unless noted.
     loader default + derivation keys in TOML mode), `scripts/controller/context-policy.mjs`
     (Node mirror by design), `route-resolve.sh` and `account-home.py` still
     referenced by `h-pi-controller.sh`, `pi-ctl-launch.sh`, `codex-*.sh` etc. —
-    residual legacy lookups the row names; host config flip not done.
+    residual legacy lookups the row names; host config flip DONE 2026-12-29 (legacy
+    `~/controller/.env.controller.local` moved aside to `.bak-20261229T0301Z`; canary
+    toml default live since Step 6 merge `9308293e3`).
 
 ## Cross-cutting
 
 - SSoT recommendation "one evaluator with named schemas": shadow evaluator exists
   (`agctl config show`, `ctl config` reports the snapshot alongside shell layers);
-  the host flip awaits operator go.
+  the host flip is DONE 2026-12-29 (toml default live; legacy file `.bak-20261229T0301Z`).
 - Verification state of THIS report: read-only checks at `origin/main f69c825d0`;
   no full gate/mutation run performed at HEAD by the controller; each fixing
   commit's own lane evidence is in its merge commit. Merged-tree checks at
@@ -253,8 +259,8 @@ head with `git merge-base --is-ancestor <sha> origin/main` unless noted.
   sections; 3 moved to STATE-archive.md, backup STATE-backup-2026-12-29T0359Z-before-rotate.md);
   plan.yaml collapsed to 1,361 B (within the 1,438 B effective cap; closed-item detail lives in
   plan-archive.yaml / STATE-archive.md).
-  Final-main live check at `56b35a113` (2026-12-29 03:14Z): wheel
-  `agctl-0.1.dev20013+g56b35a113` installed and verified, deploy tree
-  `/opt/mdt/controller/0.1.dev20013+g56b35a113` built + `--verify` PASS (122 files),
+  Final-main live check at `5ec86388c` (2026-12-29 10:18Z re-measure): wheel
+  `agctl-0.1.dev20021+g5ec86388c` installed and verified, deploy tree
+  `/opt/mdt/controller/0.1.dev20021+g5ec86388c` built + `--verify` PASS (122 files),
   `current` -> that tree, `ctl-doctor.sh`: `OK agctl` / `OK agctl-deploy` match and no
   SHADOWS WARN (only the two pre-existing FAILs).
