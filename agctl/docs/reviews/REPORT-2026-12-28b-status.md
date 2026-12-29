@@ -110,8 +110,8 @@ head with `git merge-base --is-ancestor <sha> origin/main` unless noted.
     `agctl.harnesses.pi`, `agctl handle` CLI); docs `d9dad64fd`.
   - Deploy ownership: `0e1607bbb` (CTL-158: PEP 440 dev installer,
     `[project.auto_install]`, ctl-doctor agctl wheel/deploy checks).
-  - **Live rollout 2026-12-29 (N3 items 2–3 DONE, rebuilt at main `9308293e3`)**: `/opt/mdt/venv`
-    holds the non-editable wheel `agctl-0.1.dev20009+g9308293e3` in site-packages (installed
+  - **Live rollout 2026-12-29 (N3 items 2–3 DONE, rebuilt at main `56b35a113`)**: `/opt/mdt/venv`
+    holds the non-editable wheel `agctl-0.1.dev20013+g56b35a113` in site-packages (installed
     via cmru's own `rollout._install_local` + the shipped
     `rollout-cockpit-tools.sh`, one-time installed to `/home/vscode/controller/bin/`;
     recorded in `/opt/mdt/venv/.cockpit-tool-rollouts.json`) — the full
@@ -119,11 +119,11 @@ head with `git merge-base --is-ancestor <sha> origin/main` unless noted.
     `tester-unified:local` image is absent from the Docker daemon (its run-tests
     lane exits 125), so the wheel was built with `python -m build --wheel
     --no-isolation --skip-dependency-check` from `agctl/` of a detached worktree at
-    `9308293e3`. `/opt/mdt/controller/0.1.dev20009+g9308293e3` built by
+    `56b35a113`. `/opt/mdt/controller/0.1.dev20013+g56b35a113` built by
     `build-deploy-tree.sh` (verify PASS, 122 files) and `current` symlinked to it
-    (older trees `0.1.dev20000+gbd57b4d54`, `0.1.dev20003+gfc64446e8` kept as rollback);
-    `ctl-doctor.sh` reports `OK agctl: … site-packages/agctl (version 0.1.dev20009+g9308293e3)`
-    and `OK agctl-deploy: current -> 0.1.dev20009+g9308293e3 … matches installed agctl`.
+    (older trees `0.1.dev20000+gbd57b4d54`, `0.1.dev20003+gfc64446e8`, `0.1.dev20009+g9308293e3` kept as rollback);
+    `ctl-doctor.sh` reports `OK agctl: … site-packages/agctl (version 0.1.dev20013+g56b35a113)`
+    and `OK agctl-deploy: current -> 0.1.dev20013+g56b35a113 … matches installed agctl`.
     Remaining items 4–8 are still open: wheels.list needs an `agctl-v*` release (none yet);
     remote_rollout hook files not installed in controller bin and hosts v1001/r1002 need
     `mdt-cockpit-runner`; first cmru/cli-extended releases, full gate and container rebuild
@@ -245,3 +245,8 @@ head with `git merge-base --is-ancestor <sha> origin/main` unless noted.
   test-compact-resume, test-config-centralized, test-suite-coverage, doctrine PASS,
   mutate-sources all rc 0 (782 rows). CTL-244 OPEN (flaky SIGPIPE in
   test-suite-coverage auto guard; pre-existing, reproduced 15/30).
+  Final-main live check at `56b35a113` (2026-12-29 03:14Z): wheel
+  `agctl-0.1.dev20013+g56b35a113` installed and verified, deploy tree
+  `/opt/mdt/controller/0.1.dev20013+g56b35a113` built + `--verify` PASS (122 files),
+  `current` -> that tree, `ctl-doctor.sh`: `OK agctl` / `OK agctl-deploy` match and no
+  SHADOWS WARN (only the two pre-existing FAILs).
