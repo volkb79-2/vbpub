@@ -38,6 +38,16 @@ artifact_dirs = ["dist"]
 after_build = ["venv:/opt/mdt/venv"]
 after_release = ["venv:/opt/mdt/venv"]
 
+# Remote rollout hook (KI-248; pattern ciu/cmru.toml:58-60): after a tagged release the
+# reference cadence hook fans the artifact out through hx.sh to the gate hosts whose
+# cockpit containers carry the estate venv. after_build stays empty on purpose (a dev
+# build is deployed locally by auto_install only; no host fan-out for untagged builds).
+# The hook files live in the private controller bin (/home/vscode/controller/bin/),
+# installed by the operator side; hosts are listed in the hook's own private toml.
+[project.remote_rollout]
+after_build = []
+after_release = ["dc-rollout:/home/vscode/controller/bin/hook-install-artifact.sh"]
+
 # Release gate: the project's own `tests` lane (pytest with a branch-aware coverage floor).
 # R2 mutation and the canary lane are open work (KNOWN_ISSUES AGC-01/AGC-02), so they are
 # deliberately NOT declared as release steps yet.
