@@ -105,31 +105,49 @@ head with `git merge-base --is-ancestor <sha> origin/main` unless noted.
   `controller-key-map.toml`, `agctl/src/agctl/controller_config.py`,
   `agctl config show|import-preview|projection`, `ctl config` snapshot leg.
 - **2. Deploy ownership + first placement handle** — DONE in repo; LIVE ROLLOUT
-  PENDING OPERATOR GO.
+  IN PROGRESS under operator GO ("do step 1-6, proceed with everything", 2026-12-29).
   - Handle/lifecycle: `417f7d83d` (`agctl.controller.lifecycle`, `handles`,
     `agctl.harnesses.pi`, `agctl handle` CLI); docs `d9dad64fd`.
   - Deploy ownership: `0e1607bbb` (CTL-158: PEP 440 dev installer,
-    `[project.auto_install]`, ctl-doctor agctl wheel/deploy checks). N3 REMAINING
-    items 2–8 (live `cmru build agctl`, build+flip `/opt/mdt/controller/current`,
-    wheels.list after first `agctl-v*` release, remote_rollout hook, first
-    cmru/cli-extended releases, full gate, container rebuild) are operator-gated
-    and NOT done. Verified 20:29Z: `/opt/mdt/controller` absent; `/opt/mdt/venv`
-    has `agctl-0.1.dev19336+g713ef40af` (older than HEAD); `~/.config/agctl/controller.toml`
-    absent; `~/controller/.env.controller.local` exists (legacy host file).
-- **3. Convert consumers and flip host source** — CONVERTED; FLIP PENDING OPERATOR GO.
+    `[project.auto_install]`, ctl-doctor agctl wheel/deploy checks).
+  - **Live rollout 2026-12-29 (N3 items 2–3 DONE)**: `/opt/mdt/venv` now holds the
+    non-editable wheel `agctl-0.1.dev20000+gbd57b4d54` in site-packages (installed
+    via cmru's own `rollout._install_local` + the shipped
+    `rollout-cockpit-tools.sh`, one-time installed to `/home/vscode/controller/bin/`;
+    recorded in `/opt/mdt/venv/.cockpit-tool-rollouts.json`) — the full
+    `cmru build agctl` path is blocked in this container because the
+    `tester-unified:local` image is absent from the Docker daemon (its run-tests
+    lane exits 125), so the wheel was built with `python -m build --wheel
+    --no-isolation --skip-dependency-check` from main `bd57b4d54`.
+    `/opt/mdt/controller/0.1.dev20000+gbd57b4d54` built by
+    `build-deploy-tree.sh` (verify PASS, 122 files) and `current` symlinked to it;
+    `ctl-doctor.sh` reports `OK agctl: … site-packages/agctl (version …)` and
+    `OK agctl-deploy: … matches installed agctl`. Remaining items 4–8 are still
+    open: wheels.list needs an `agctl-v*` release (none yet); remote_rollout hook
+    files not installed in controller bin; first cmru/cli-extended releases, full
+    gate and container rebuild all still blocked by the missing tester image.
+- **3. Convert consumers and flip host source** — CONVERTED; HOST CANARY + FLIP IN
+  PROGRESS under operator GO (2026-12-29): host `~/.config/agctl/controller.toml`
+  written (`schema_version = 1`; gate slots 3 + gate.remote slots 8/budget/python)
+  and external keys moved to the caller-env home `~/.config/mdt-cockpit/shell.env`
+  (sourced by the cockpit profile; legacy `~/controller/.env.controller.local`
+  kept for rollback) — legacy-vs-TOML effective config identical except two
+  equivalent representations; Node leg shows the host layer. The default flip
+  (`lib.sh` `controller_config_source()` → `toml`) is in flight.
   - Merges `527488c22` (estate/ctl-compact/ctl-resume-prose/ctx-hooks read typed
     snapshot), `197a595f5` (policy helpers, ctl-decisions cap, ctl-doctor, pi
     wrapper), `21a9cb7d8` (Node readers on typed JSON projection +
     build-deploy-tree `bin/controller-config.json`), `a98332849` (differential
     Node/Python projection tests + docs).
-  - `scripts/controller/lib.sh` `controller_config_source()` still defaults
-    `legacy`; TOML mode is selectable (`AGCTL_CONTROLLER_CONFIG_SOURCE=toml`).
-    Host flip = CONFIGURATION.md canary steps 1–6, operator go required.
-  - Documented divergence (DESIGN §16.1): `routes.defaults.toml` `review-sol` =
-    `gpt-6.2-sol`/`medium` vs `.env.controller` `CODEX_MODEL_SOL=gpt-6-sol` /
-    `CODEX_REVIEW_EFFORT=xhigh` — documented fact; picker applies the policy pair
-    and `h-codex-job.sh` prints a divergence line; operator decision needed before
-    cutover.
+  - Divergence RESOLVED by `612037945` (merge of `a410f9f59`, 2026-12-29): BOTH
+    `routes.defaults.toml` and `.env.controller` now state the operator-ruled
+    `review-sol` pair `gpt-6.2-sol`/`medium` (`CODEX_MODEL_SOL`/`CODEX_REVIEW_MODEL`
+    = `gpt-6.2-sol`, `CODEX_REVIEW_EFFORT=medium`); `h-codex-job.sh`'s sol route
+    reads its effort from config (`${CODEX_REVIEW_EFFORT:?}`), the picker
+    divergence line prints only when the picked pair differs from the configured
+    default, and the "deliberately does not scale with higher effort" claim was
+    rewritten to the cost/complexity policy (OpenAI models scale with effort,
+    cost rises; medium baseline; `xhigh` per-launch special-case override).
 - **4. Move session ownership and recovery behind shared APIs** — DONE.
   - `4e2137e5d` (persistence.py, ctl-compact/handoff/session delegate),
     `bf7557486` (tail: binding.json at commit, ctl-session normalise),
@@ -195,4 +213,10 @@ head with `git merge-base --is-ancestor <sha> origin/main` unless noted.
   `15c01b286` (2026-12-28 22:12Z): test-mutation-runner PASS,
   test-config-centralized PASS (147 production files, 81 exclusions),
   test-suite-coverage PASS (scoped auto and unscoped), mutate-sources all rc 0
-  (775 rows), doctrine manifest rc 0.
+  (775 rows), doctrine manifest rc 0. Sol-alignment worktree checks at `a410f9f59`
+  (2026-12-29 02:08Z, before merge `612037945`): test-ctl-pick-jobs PASS,
+  test-wrappers PASS, test-ctl-limits PASS, test-job-check PASS,
+  test-codex-parity PASS, test-controller-config PASS, test-config-centralized
+  PASS, test-suite-coverage PASS (unscoped + auto scope), mutate-sources all rc 0,
+  agctl pytest test_routes/test_provider_route_cli/test_controller_config 157
+  passed, doctrine manifest rc 0.
