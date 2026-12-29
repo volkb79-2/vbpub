@@ -4,6 +4,14 @@ All notable changes to `agctl` are recorded here.
 
 ## [Unreleased]
 
+- AGC-85: `agctl estate` decides gate-slot and run-lock occupancy with a non-blocking kernel
+  `flock` probe on each lock file (opened read-only, `LOCK_EX | LOCK_NB`, unlocked and closed at
+  once — the read `remote-gate.sh status --occupancy` takes) instead of `/proc/locks`, which
+  reports provably held bash `exec {fd}` flocks as free. `sources.LockTable` is now a stateless
+  probe (`LockTable()`; `parse_proc_locks`/`read_proc_locks`/`LockEntry` are retired with
+  `PROC_LOCKS`); a held lock reports the lock file's own `pid=<n>` record as holder pid when it
+  parses, else none; a file that cannot be opened or probed is `unknown`, never `free`. README
+  and estate/runs docstrings restated to match.
 - Step 6 wording follow-up (2026-12-29): the controller-config snapshot header, `agctl config`
   CLI/help text, `agctl/README.md` and the module docstring no longer say "shadow mode" — the
   typed snapshot is live since 2026-12-29 (launchers read it through `lib.sh`, default `toml`;

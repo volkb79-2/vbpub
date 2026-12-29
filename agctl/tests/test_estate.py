@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import subprocess
 
 import pytest
 from cli_extended import CliFailure
@@ -116,15 +117,47 @@ def _peer(tmp_path, peer: str = "platform", package: str = "plat-22c", state_sta
     )
 
 
-def _locks(*entries: ag_sources.LockEntry) -> ag_sources.LockTable:
-    return ag_sources.LockTable(tuple(entries), True, "")
+@pytest.fixture
+def hold_locks(tmp_path):
+    """A real kernel `flock`, held for the duration of the test, on each named lock file.
+
+    The estate decides liveness with a non-blocking `flock` probe, so a fixture that means
+    "this run is live" must hold a real flock on its lock file — a static file or a synthetic
+    table proves nothing. Each flock is taken in a child process that opens the file for
+    append (`exec {fd}>>`, the shape `lib.sh` uses), so the lock lives while the child does and
+    is released at teardown. The paths stay under `tmp_path` only.
+    """
+
+    held: list[pathlib.Path] = []
+    processes: list[subprocess.Popen] = []
+
+    def hold(*paths: pathlib.Path) -> None:
+        for path in paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            child = subprocess.Popen(
+                ["bash", "-c", 'exec {fd}>>"$1"; flock -n "$fd" || exit 3; echo held; cat >/dev/null', "hold", str(path)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            )
+            assert child.stdout is not None and child.stdout.readline().strip() == "held"
+            held.append(path)
+            processes.append(child)
+
+    yield hold
+
+    for child in processes:
+        if child.stdin is not None:
+            child.stdin.close()
+        child.wait()
+    for path in held:
+        assert ag_sources.LockTable().state_of(path)[0] == ag_sources.FREE
 
 
 def _live_record(tmp_path, run_id: str, *, tokens: int | None = None) -> tuple[ag_runs.RunRecord, pathlib.Path]:
-    """A run the kernel lock proves alive: an existing `.lock` with a matching `/proc/locks` row.
+    """A run whose `.lock` the caller holds with a real flock (`hold_locks`) to prove it alive.
 
     "Active" is not something a record asserts about itself (DESIGN 4a derives DIED from a FREE
-    lock), so every fixture that means "this run is live" carries a held one.
+    lock), so every fixture that means "this run is live" holds a real flock on its `.lock`.
     """
 
     path = tmp_path / "runs" / f"{run_id}.lock"
@@ -138,21 +171,6 @@ def _live_record(tmp_path, run_id: str, *, tokens: int | None = None) -> tuple[a
     return record, path
 
 
-def _held(paths: tuple[pathlib.Path, ...]) -> ag_sources.LockTable:
-    entries = []
-    for path in paths:
-        status = path.stat()
-        entries.append(
-            ag_sources.LockEntry(
-                kind="FLOCK",
-                pid=99,
-                device=(os.major(status.st_dev), os.minor(status.st_dev)),
-                inode=status.st_ino,
-            )
-        )
-    return _locks(*entries)
-
-
 def _view(git: gitstate.GitView, run_set: ag_runs.RunSet, *, slots=(), results=(), peers=(), handover: float | None = 1000.0,
           now: float = 4000.0, locks: ag_sources.LockTable | None = None, merge_queue: str = "",
           slots_detail: str = "", results_detail: str = "", peers_detail: tuple[str, ...] = (),
@@ -162,7 +180,7 @@ def _view(git: gitstate.GitView, run_set: ag_runs.RunSet, *, slots=(), results=(
         git=git, run_set=run_set, slots=tuple(slots), results=tuple(results), peers=tuple(peers),
         handover_path="/repo/.controller-state/HANDOFF.md", handover_mtime=handover,
         handover_detail="" if handover else "missing", now=now,
-        locks=locks if locks is not None else ag_sources.LockTable((), True, ""),
+        locks=locks if locks is not None else ag_sources.LockTable(),
         slots_detail=slots_detail, results_detail=results_detail, peers_detail=peers_detail,
         merge_queue=merge_queue, merge_queue_detail="" if merge_queue else "no MERGE QUEUE line in the handover",
         phase=phase, phase_next=phase_next, phase_detail=phase_detail,
@@ -345,11 +363,12 @@ def test_a_merge_list_that_could_not_be_read_leaves_merged_unknown(tmp_path):
     assert row.fields["merged"].detail == "origin/main is missing"
 
 
-def test_a_run_record_with_a_chain_and_a_live_token_renders_both(tmp_path):
+def test_a_run_record_with_a_chain_and_a_live_token_renders_both(tmp_path, hold_locks):
     source = str(tmp_path / "runs")
     branch = "plat-22c-pi-branch"
     worktree = _worktree(tmp_path, branch).path
     live, lock = _live_record(tmp_path, "plat-22c-pi-y2", tokens=90000)
+    hold_locks(lock)
     live = ag_runs.RunRecord(
         id=live.id, source=live.source, files=live.files, exit_code=None, outcome="", review="",
         route="luna", thread="", worktree=worktree, tokens=90000, live_mtime=None,
@@ -361,7 +380,7 @@ def test_a_run_record_with_a_chain_and_a_live_token_renders_both(tmp_path):
         live,
     )
     git = _git(tmp_path, (branch,))
-    view = _view(git, _run_set(tmp_path, records), locks=_held((lock,)))
+    view = _view(git, _run_set(tmp_path, records))
 
     (row,) = agg.rows_from_inputs(view)
 
@@ -426,7 +445,7 @@ def test_a_run_whose_lock_is_free_and_which_never_ended_is_died(tmp_path):
         last_state="", last_run="", gauge="", boundary="", mark="", paths={"lock": path},
     )
     view = _view(_git(tmp_path, ("p-pi",)), _run_set(tmp_path, (record,)),
-                 locks=ag_sources.LockTable((), True, ""))
+                 locks=ag_sources.LockTable())
 
     (row,) = agg.rows_from_inputs(view)
 
@@ -434,12 +453,13 @@ def test_a_run_whose_lock_is_free_and_which_never_ended_is_died(tmp_path):
     assert "p-pi DIED (lock free, never ended)" in row.fields["runs"].detail
 
 
-def test_a_lock_table_that_could_not_be_read_leaves_the_run_undecided(tmp_path):
-    # An unreadable `/proc/locks` decides nothing: the run is `undecided`, never `DIED` (which
-    # would claim a free lock nobody observed) and never `active`.
+def test_a_lock_that_cannot_be_probed_leaves_the_run_undecided(tmp_path):
+    # A lock path that cannot be probed (here a directory: not a regular file) decides nothing:
+    # the run is `undecided`, never `DIED` (which would claim a free lock nobody observed) and
+    # never `active`.
     path = tmp_path / "runs" / "p.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.touch()
+    path.mkdir()
     record = ag_runs.RunRecord(
         id="p-pi", source=str(tmp_path / "runs"), files=("live", "lock"), exit_code=None, outcome="",
         review="", route="luna", thread="", worktree="", tokens=1, live_mtime=None,
@@ -447,11 +467,7 @@ def test_a_lock_table_that_could_not_be_read_leaves_the_run_undecided(tmp_path):
     )
 
     (row,) = agg.rows_from_inputs(
-        _view(
-            _git(tmp_path, ()),
-            _run_set(tmp_path, (record,)),
-            locks=ag_sources.LockTable((), False, "cannot read /proc/locks"),
-        )
+        _view(_git(tmp_path, ()), _run_set(tmp_path, (record,)))
     )
 
     assert "1 undecided" in row.fields["runs"].value
@@ -471,27 +487,54 @@ def test_a_run_with_no_lock_file_is_undecided_rather_than_active(tmp_path):
     assert "undecided (no readable lock file)" in row.fields["runs"].detail
 
 
-def test_a_run_whose_lock_is_held_is_active(tmp_path):
+def test_a_run_whose_lock_is_held_is_active(tmp_path, hold_locks):
     path = tmp_path / "runs" / "p.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.touch()
-    status = path.stat()
-    held = ag_sources.LockEntry(
-        kind="FLOCK",
-        pid=99,
-        device=(os.major(status.st_dev), os.minor(status.st_dev)),
-        inode=status.st_ino,
-    )
+    hold_locks(path)
     record = ag_runs.RunRecord(
         id="p-pi", source=str(tmp_path / "runs"), files=("live", "lock"), exit_code=None, outcome="", review="",
         route="luna", thread="", worktree="", tokens=1, live_mtime=None,
         last_state="", last_run="", gauge="", boundary="", mark="", paths={"lock": path},
     )
 
-    (row,) = agg.rows_from_inputs(_view(_git(tmp_path, ()), _run_set(tmp_path, (record,)), locks=_locks(held)))
+    (row,) = agg.rows_from_inputs(_view(_git(tmp_path, ()), _run_set(tmp_path, (record,))))
 
     assert "1 active" in row.fields["runs"].value
     assert "p-pi active" in row.fields["runs"].detail
+
+
+def test_a_run_slot_held_by_an_inherited_bash_fd_is_held_despite_absent_proc_locks(tmp_path):
+    # AGC-85's regression: a real `exec {fd}>>file; flock -n "$fd"` in a child (the exact shape
+    # `lib.sh` uses) leaves NO `/proc/locks` row once the flock-calling process has exited, but
+    # the probe sees the lock through the inherited descriptor. The estate header must show the
+    # run active, not undecided or died.
+    script = (
+        'exec {fd}>>"$1"; flock -n "$fd" || exit 3; echo held; cat >/dev/null'
+    )
+    path = tmp_path / "runs" / "r-inherited.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    child = subprocess.Popen(
+        ["bash", "-c", script, "hold", str(path)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert child.stdout is not None and child.stdout.readline().strip() == "held"
+        inode = path.stat().st_ino
+        proc_locks = pathlib.Path("/proc/locks").read_text(encoding="utf-8").splitlines()
+        assert not any(f":{inode} " in line for line in proc_locks), "the blind spot this test pins"
+        record = ag_runs.RunRecord(
+            id="r-inherited", source=str(tmp_path / "runs"), files=("live", "lock"), exit_code=None, outcome="",
+            review="", route="luna", thread="", worktree="", tokens=1000, live_mtime=None,
+            last_state="", last_run="", gauge="", boundary="", mark="", paths={"lock": path},
+        )
+        view = _view(_git(tmp_path, ()), _run_set(tmp_path, (record,)))
+        text = agg.render_header(agg.rows_from_inputs(view), view)
+        assert "LIVE 1: r-inherited luna <50k" in text
+    finally:
+        if child.stdin is not None:
+            child.stdin.close()
+        child.wait()
 
 
 def test_an_unreadable_runs_directory_is_named_without_losing_the_records(tmp_path):
@@ -562,13 +605,43 @@ def test_text_rendering_states_an_unlistable_lock_and_peer_directory(tmp_path):
 # --- the header ----------------------------------------------------------------------------------
 
 
-def test_the_header_lists_merge_candidates_leases_live_runs_and_ages(tmp_path):
+def test_a_gate_slot_with_a_provably_held_flock_renders_as_a_lease_and_a_run_active(tmp_path, hold_locks):
+    # AGC-85's first witness: a gate slot with a real held flock (the bash `exec {fd}` shape
+    # remote-gate.sh uses, which `/proc/locks` reports as free) renders `LEASES 1: ...`, and a
+    # run whose `.lock` the same fixture holds renders active in the same header.
+    git = _git(tmp_path, ("plat-19m-acceptkit",))
+    slot_path = tmp_path / "locks" / "v1001.slot1"
+    slot_path.parent.mkdir(parents=True, exist_ok=True)
+    slot_path.touch()
+    hold_locks(slot_path)
+    record, lock = _live_record(tmp_path, "plat-19m-acceptkit-y1", tokens=1000)
+    hold_locks(lock)
+    config = _config(tmp_path)
+    locks = ag_sources.LockTable()
+    slot_scan = ag_sources.scan_gate_slots(config, locks)
+    record_holder = ag_runs.RunRecord(
+        id=record.id, source=record.source, files=record.files, exit_code=None, outcome="", review="",
+        route="luna", thread="", worktree="", tokens=record.tokens, live_mtime=None,
+        last_state="", last_run="", gauge="", boundary="", mark="", paths=record.paths,
+    )
+    view = _view(git, _run_set(tmp_path, (record_holder,)), slots=slot_scan.slots, locks=locks)
+
+    text = agg.render_header(agg.rows_from_inputs(view), view)
+
+    assert [slot.state for slot in slot_scan.slots] == [ag_sources.HELD]
+    assert "LEASES 1: v1001 v1001.slot1" in text.splitlines()[3]
+    assert "LIVE 1: plat-19m-acceptkit-y1 luna <50k" in text.splitlines()[4]
+    (row,) = agg.rows_from_inputs(view)
+    assert "1 active" in row.fields["runs"].value
+
+
+def test_the_header_lists_merge_candidates_leases_live_runs_and_ages(tmp_path, hold_locks):
     git = _git(tmp_path, ("plat-19m-acceptkit-20261125_020339",), merged=frozenset({"main"}))
     record, lock = _live_record(tmp_path, "plat-19m-pi-y1", tokens=9000)
+    hold_locks(lock)
     view = _view(
         git,
         _run_set(tmp_path, (record,)),
-        locks=_held((lock,)),
         slots=(_slot(state="held", pid=7), _slot(host="r1002", name="r1002.slot1", state="free")),
         peers=(_peer(tmp_path, peer="core", package="other", handover=4000.0 - 7 * 3600),),
         handover=4000.0 - 30 * 3600,
@@ -620,7 +693,7 @@ def test_a_died_run_is_not_listed_as_live(tmp_path):
         review="", route="luna", thread="", worktree="", tokens=9000, live_mtime=None,
         last_state="", last_run="", gauge="", boundary="", mark="", paths={"lock": path},
     )
-    view = _view(_git(tmp_path, ()), _run_set(tmp_path, (record,)), locks=ag_sources.LockTable((), True, ""))
+    view = _view(_git(tmp_path, ()), _run_set(tmp_path, (record,)), locks=ag_sources.LockTable())
 
     undecided = ag_runs.RunRecord(
         id="cf", source=str(tmp_path / "runs"), files=("live",), exit_code=None, outcome="", review="",
@@ -628,7 +701,7 @@ def test_a_died_run_is_not_listed_as_live(tmp_path):
         last_state="", last_run="", gauge="", boundary="", mark="",
     )
     view = _view(_git(tmp_path, ()), _run_set(tmp_path, (record, undecided)),
-                 locks=ag_sources.LockTable((), True, ""))
+                 locks=ag_sources.LockTable())
 
     text = agg.render_header(agg.rows_from_inputs(view), view)
     live_line = next(line for line in text.splitlines() if line.startswith("LIVE"))
@@ -640,45 +713,45 @@ def test_a_died_run_is_not_listed_as_live(tmp_path):
     assert "cf " not in live_line
 
 
-def test_an_unchanged_estate_prints_a_byte_identical_header_even_as_the_live_count_moves(tmp_path):
+def test_an_unchanged_estate_prints_a_byte_identical_header_even_as_the_live_count_moves(tmp_path, hold_locks):
     git = _git(tmp_path, ("plat-19m-acceptkit",))
     peers = (_peer(tmp_path),)
     first, lock = _live_record(tmp_path, "plat-19m-pi", tokens=5000)
+    hold_locks(lock)
     # A second writer update INSIDE the same bucket: the figure moved, the header must not.
     second = _live_record(tmp_path, "plat-19m-pi", tokens=5100)[0]
     first_records, second_records = (first,), (second,)
 
-    first_text = agg.render_header(
-        agg.rows_from_inputs(_view(git, _run_set(tmp_path, first_records), peers=peers, now=4000.0, locks=_held((lock,)))), 
-        _view(git, _run_set(tmp_path, first_records), peers=peers, now=4000.0, locks=_held((lock,))),
-    )
+    first_view = _view(git, _run_set(tmp_path, first_records), peers=peers, now=4000.0)
+    first_text = agg.render_header(agg.rows_from_inputs(first_view), first_view)
     # One second later, with a writer update inside the same bucket: the text must not move.
-    second_text = agg.render_header(
-        agg.rows_from_inputs(_view(git, _run_set(tmp_path, second_records), peers=peers, now=4001.0, locks=_held((lock,)))),
-        _view(git, _run_set(tmp_path, second_records), peers=peers, now=4001.0, locks=_held((lock,))),
-    )
+    second_view = _view(git, _run_set(tmp_path, second_records), peers=peers, now=4001.0)
+    second_text = agg.render_header(agg.rows_from_inputs(second_view), second_view)
 
     assert first_text == second_text
     assert "2026-" not in first_text
 
 
-def test_a_context_bucket_edge_does_change_the_header(tmp_path):
+def test_a_context_bucket_edge_does_change_the_header(tmp_path, hold_locks):
     git = _git(tmp_path, ("plat-19m-acceptkit",))
-    below, lock = _live_record(tmp_path, "plat-19m-pi", tokens=49_999)
+    below, below_lock = _live_record(tmp_path, "plat-19m-pi-a", tokens=49_999)
+    hold_locks(below_lock)
 
-    below_view = _view(git, _run_set(tmp_path, (below,)), locks=_held((lock,)))
-    assert "LIVE 1: plat-19m-pi luna <50k" in agg.render_header(agg.rows_from_inputs(below_view), below_view)
+    below_view = _view(git, _run_set(tmp_path, (below,)))
+    assert "LIVE 1: plat-19m-pi-a luna <50k" in agg.render_header(agg.rows_from_inputs(below_view), below_view)
 
-    above, lock = _live_record(tmp_path, "plat-19m-pi", tokens=50_000)
-    above_view = _view(git, _run_set(tmp_path, (above,)), locks=_held((lock,)))
-    assert "LIVE 1: plat-19m-pi luna 50-150k" in agg.render_header(agg.rows_from_inputs(above_view), above_view)
+    above, above_lock = _live_record(tmp_path, "plat-19m-pi-b", tokens=50_000)
+    hold_locks(above_lock)
+    above_view = _view(git, _run_set(tmp_path, (above,)))
+    assert "LIVE 1: plat-19m-pi-b luna 50-150k" in agg.render_header(agg.rows_from_inputs(above_view), above_view)
 
 
-def test_an_ended_run_beside_a_live_one_is_counted_but_not_listed(tmp_path):
+def test_an_ended_run_beside_a_live_one_is_counted_but_not_listed(tmp_path, hold_locks):
     git = _git(tmp_path, ())
     ended = _record("p-pi-y1", source=str(tmp_path / "runs"), files=("done",), outcome="SUCCESS")
     live, lock = _live_record(tmp_path, "p-pi-y2", tokens=1000)
-    view = _view(git, _run_set(tmp_path, (ended, live)), locks=_held((lock,)))
+    hold_locks(lock)
+    view = _view(git, _run_set(tmp_path, (ended, live)))
 
     line = next(line for line in agg.render_header(agg.rows_from_inputs(view), view).splitlines() if line.startswith("LIVE"))
 
@@ -687,20 +760,20 @@ def test_an_ended_run_beside_a_live_one_is_counted_but_not_listed(tmp_path):
     assert "p-pi-y1" not in line
 
 
-def test_each_header_line_is_bounded_so_the_later_sections_survive_a_large_estate(tmp_path):
+def test_each_header_line_is_bounded_so_the_later_sections_survive_a_large_estate(tmp_path, hold_locks):
     branches = tuple(f"cmru-20261124_053644-backlog-ki{i}" for i in range(200))
     git = _git(tmp_path, branches, merged=frozenset())
     results = tuple(_result(tmp_path, name=f"rgw-{i}", project="agctl") for i in range(200))
     # 50 real peers (each with prose naming another package, so no row joins them).
     peers = tuple(_peer(tmp_path, peer=f"p{i}", package=f"other{i}") for i in range(50))
     records = tuple(_live_record(tmp_path, f"r{i}", tokens=1) for i in range(100))
+    hold_locks(*(lock for _record, lock in records))
     view = _view(
         git,
         _run_set(tmp_path, tuple(record for record, _lock in records)),
         results=results,
         peers=peers,
         handover=None,
-        locks=_held(tuple(lock for _record_, lock in records)),
     )
 
     text = agg.render_header(agg.rows_from_inputs(view), view)
@@ -809,7 +882,6 @@ def test_the_handler_keeps_the_other_sources_when_no_root_resolves(monkeypatch, 
     monkeypatch.setattr(gitstate, "discover_root", lambda repo, cwd: (None, "not a git repository"))
     records = (_record("assay-p4-stall", source=str(tmp_path / "runs")),)
     monkeypatch.setattr(ag_runs, "read", lambda config: _run_set(tmp_path, records))
-    monkeypatch.setattr(ag_sources, "read_proc_locks", lambda: ag_sources.LockTable((), True, ""))
     monkeypatch.setattr(ag_sources, "scan_gate_slots", lambda config, locks: ag_sources.SlotScan((_slot(state="held", pid=7),)))
     monkeypatch.setattr(ag_sources, "scan_results", lambda config: ag_sources.GateScan(()))
     monkeypatch.setattr(ag_sources, "scan_peers", lambda config: ag_sources.PeerScan((_peer(tmp_path, package="assay"),)))
@@ -828,7 +900,6 @@ def test_the_handler_keeps_the_other_sources_when_no_root_resolves(monkeypatch, 
 def test_the_json_handler_reports_an_unresolvable_root_as_structured_unknown(monkeypatch, tmp_path):
     monkeypatch.setattr(gitstate, "discover_root", lambda repo, cwd: (None, "not a git repository"))
     monkeypatch.setattr(ag_runs, "read", lambda config: _run_set(tmp_path, ()))
-    monkeypatch.setattr(ag_sources, "read_proc_locks", lambda: ag_sources.LockTable((), True, ""))
     monkeypatch.setattr(ag_sources, "scan_gate_slots", lambda config, locks: ag_sources.SlotScan(()))
     monkeypatch.setattr(ag_sources, "scan_results", lambda config: ag_sources.GateScan(()))
     monkeypatch.setattr(ag_sources, "scan_peers", lambda config: ag_sources.PeerScan(()))
@@ -847,7 +918,6 @@ def test_the_json_handler_reports_an_unresolvable_root_as_structured_unknown(mon
 def _patched(monkeypatch, view):
     monkeypatch.setattr(gitstate, "discover_root", lambda repo, cwd: (view.git.root, view.git.detail))
     monkeypatch.setattr(gitstate, "read_view", lambda root: view.git)
-    monkeypatch.setattr(ag_sources, "read_proc_locks", lambda: view.locks)
     monkeypatch.setattr(ag_sources, "scan_gate_slots", lambda config, locks: ag_sources.SlotScan(view.slots, view.slots_detail))
     monkeypatch.setattr(ag_sources, "scan_results", lambda config: ag_sources.GateScan(view.results, view.results_detail))
     monkeypatch.setattr(ag_sources, "scan_peers", lambda config: ag_sources.PeerScan(view.peers, view.peers_detail))
@@ -953,7 +1023,6 @@ def test_read_view_takes_the_clock_it_is_given(tmp_path, monkeypatch):
     # `now` is injectable so an age assertion is decidable; without it the clock is time.time().
     monkeypatch.setattr(gitstate, "discover_root", lambda repo, cwd: (str(tmp_path / "repo"), ""))
     monkeypatch.setattr(gitstate, "read_view", lambda root: _git(tmp_path, ()))
-    monkeypatch.setattr(ag_sources, "read_proc_locks", lambda: ag_sources.LockTable((), True, ""))
     monkeypatch.setattr(ag_sources, "scan_gate_slots", lambda config, locks: ag_sources.SlotScan(()))
     monkeypatch.setattr(ag_sources, "scan_results", lambda config: ag_sources.GateScan(()))
     monkeypatch.setattr(ag_sources, "scan_peers", lambda config: ag_sources.PeerScan(()))
@@ -1317,7 +1386,7 @@ def _active_with_live(tmp_path, run_id, payload_text):
     return record, lock
 
 
-def test_a_stalled_or_hung_live_run_is_a_trigger_and_a_working_tool_is_not(tmp_path, monkeypatch):
+def test_a_stalled_or_hung_live_run_is_a_trigger_and_a_working_tool_is_not(tmp_path, monkeypatch, hold_locks):
     _thresholds(monkeypatch, tmp_path)
     stalled, stalled_lock = _active_with_live(tmp_path, "r-stalled", '{"last_event_epoch": 1000}')
     hung, hung_lock = _active_with_live(
@@ -1330,10 +1399,10 @@ def test_a_stalled_or_hung_live_run_is_a_trigger_and_a_working_tool_is_not(tmp_p
         '{"last_event_epoch": 3990, "tool_in_flight": "Bash", "progress_measured": true,'
         ' "tool_in_flight_started_epoch": 3990, "progress_epoch": 3995}',
     )
+    hold_locks(stalled_lock, hung_lock, working_lock)
     view = _view(
         _git(tmp_path, ()),
         _run_set(tmp_path, (stalled, hung, working)),
-        locks=_held((stalled_lock, hung_lock, working_lock)),
         now=4000.0,
     )
 
@@ -1346,7 +1415,7 @@ def test_a_stalled_or_hung_live_run_is_a_trigger_and_a_working_tool_is_not(tmp_p
     ]
 
 
-def test_a_hung_tool_with_measured_progress_still_needs_the_progress_age_to_be_old(tmp_path, monkeypatch):
+def test_a_hung_tool_with_measured_progress_still_needs_the_progress_age_to_be_old(tmp_path, monkeypatch, hold_locks):
     _thresholds(monkeypatch, tmp_path)
     old_progress, old_lock = _active_with_live(
         tmp_path, "r-old-progress",
@@ -1358,10 +1427,10 @@ def test_a_hung_tool_with_measured_progress_still_needs_the_progress_age_to_be_o
         '{"last_event_epoch": 3999, "tool_in_flight": "Bash",'
         ' "tool_in_flight_started_epoch": 2000}',
     )
+    hold_locks(old_lock, unmeasured_lock)
     view = _view(
         _git(tmp_path, ()),
         _run_set(tmp_path, (old_progress, unmeasured)),
-        locks=_held((old_lock, unmeasured_lock)),
         now=4000.0,
     )
 
@@ -1370,7 +1439,7 @@ def test_a_hung_tool_with_measured_progress_still_needs_the_progress_age_to_be_o
     assert [row[1] for row in rows] == ["r-old-progress <1h", "r-unmeasured <1h"]
 
 
-def test_a_live_sidecar_that_cannot_be_read_is_reported_rather_than_skipped(tmp_path, monkeypatch):
+def test_a_live_sidecar_that_cannot_be_read_is_reported_rather_than_skipped(tmp_path, monkeypatch, hold_locks):
     _thresholds(monkeypatch, tmp_path)
     broken, lock = _active_with_live(tmp_path, "r-broken", "{not json")
     # A JSON ARRAY is readable but not an object: still an unknown payload.
@@ -1380,10 +1449,10 @@ def test_a_live_sidecar_that_cannot_be_read_is_reported_rather_than_skipped(tmp_
     no_live_lock.touch()
     no_live = _record("r-no-live", source=str(tmp_path / "runs"), files=("lock",), outcome="",
                       paths={"lock": no_live_lock})
+    hold_locks(lock, array_lock, no_live_lock)
     view = _view(
         _git(tmp_path, ()),
         _run_set(tmp_path, (broken, array, no_live)),
-        locks=_held((lock, array_lock, no_live_lock)),
         now=4000.0,
     )
 
@@ -1414,7 +1483,7 @@ def test_a_print_transport_is_an_unsteerable_launch_and_rpc_or_absent_is_not(tmp
     view = _view(
         _git(tmp_path, ()),
         _run_set(tmp_path, (print_run, rpc_run, absent_run)),
-        locks=ag_sources.LockTable((), True, ""),
+        locks=ag_sources.LockTable(),
         now=4000.0,
     )
 
@@ -1545,7 +1614,7 @@ def test_the_digest_says_when_a_stall_threshold_could_not_be_resolved(tmp_path, 
     assert rows[0][2] == str(live / "controller.toml")
 
 
-def test_a_refused_snapshot_costs_both_threshold_checks_and_a_valid_one_applies_them(tmp_path, monkeypatch):
+def test_a_refused_snapshot_costs_both_threshold_checks_and_a_valid_one_applies_them(tmp_path, monkeypatch, hold_locks):
     live = tmp_path / "live"
     live.mkdir()
     monkeypatch.setenv("CTX_STATE_DIR", str(tmp_path / "hook-state"))
@@ -1553,7 +1622,8 @@ def test_a_refused_snapshot_costs_both_threshold_checks_and_a_valid_one_applies_
     # does NOT apply the stall threshold from anywhere else.
     monkeypatch.setenv(agg.STALL_SETTING, "thirty")
     stalled, lock = _active_with_live(tmp_path, "r-stall-only", '{"tool_in_flight": "Bash", "tool_in_flight_started_epoch": 1000, "last_event_epoch": 1000}')
-    view = _view(_git(tmp_path, ()), _run_set(tmp_path, (stalled,)), locks=_held((lock,)), now=4000.0)
+    hold_locks(lock)
+    view = _view(_git(tmp_path, ()), _run_set(tmp_path, (stalled,)), now=4000.0)
     rows = _rows(_config(tmp_path, live_config_dir=live), view, now=4000.0)
     assert [row[0] for row in rows] == ["STALL-CONFIG"]
 
@@ -1561,7 +1631,8 @@ def test_a_refused_snapshot_costs_both_threshold_checks_and_a_valid_one_applies_
     monkeypatch.delenv(agg.STALL_SETTING)
     monkeypatch.setenv(agg.HUNG_SETTING, "1800")
     hung, hung_lock = _active_with_live(tmp_path, "r-hung-only", '{"last_event_epoch": 3999, "tool_in_flight": "Bash", "progress_measured": false, "tool_in_flight_started_epoch": 1000}')
-    view = _view(_git(tmp_path, ()), _run_set(tmp_path, (hung,)), locks=_held((hung_lock,)), now=4000.0)
+    hold_locks(hung_lock)
+    view = _view(_git(tmp_path, ()), _run_set(tmp_path, (hung,)), now=4000.0)
     rows = _rows(_config(tmp_path, live_config_dir=live), view, now=4000.0)
     assert [row[0] for row in rows] == ["RUN-HUNG-TOOL"]
     assert rows[0][1] == "r-hung-only <1h"
@@ -1631,7 +1702,6 @@ def test_read_view_reads_the_watch_registry_from_the_resolved_home(tmp_path, mon
     (config.home / "watches" / "bad.json").write_text("{not json", encoding="utf-8")
     monkeypatch.setattr(gitstate, "discover_root", lambda repo, cwd: (str(tmp_path / "repo"), ""))
     monkeypatch.setattr(gitstate, "read_view", lambda root: _git(tmp_path, ()))
-    monkeypatch.setattr(ag_sources, "read_proc_locks", lambda: ag_sources.LockTable((), True, ""))
     monkeypatch.setattr(ag_sources, "scan_gate_slots", lambda config, locks: ag_sources.SlotScan(()))
     monkeypatch.setattr(ag_sources, "scan_results", lambda config: ag_sources.GateScan(()))
     monkeypatch.setattr(ag_sources, "scan_peers", lambda config: ag_sources.PeerScan(()))

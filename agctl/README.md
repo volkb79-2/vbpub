@@ -391,8 +391,8 @@ Monitors are declared ONCE against the session id (`agctl watch add --kind gate|
 | provider and route registries | `$CONTROLLER_HOME/providers.toml` and `routes.toml`, or `--registry PATH` | read, strictly: a missing, malformed, mismatched or partly invalid file is a refusal (exit 2), never a partial registry |
 | account credential readiness | the account's `auth_home`/`auth.json`, else its `key_var` from the inherited environment or its `env_file` | read as a yes/no readiness fact; never a value, never a model-availability claim |
 | registry records | `<runs>/<id>/run.json` | read when present, parseable, schema `agctl-run/1` and id == its directory; ignored otherwise |
-| run liveness | the run's `.lock` file, matched by device **and** inode in `/proc/locks` | read: `active` (held), `DIED` (free and no `.done`), `undecided` (no lock file at all) |
-| gate slots | `$CONTROLLER_HOME/remote-gate-locks/*.admit`, `*.slot<N>` | read: held/free from `/proc/locks` by device **and** inode, `unknown` when that cannot be decided |
+| run liveness | a non-blocking `flock(LOCK_EX\|LOCK_NB)` probe on the run's `.lock` file (opened read-only, locked, unlocked and closed at once) | read: `active` (flock held), `DIED` (flock free and no `.done`), `undecided` (no lock file, or one that cannot be opened or probed) |
+| gate slots | `$CONTROLLER_HOME/remote-gate-locks/*.admit`, `*.slot<N>` | read: held/free from the same non-blocking `flock` probe (`remote-gate.sh status --occupancy`'s read), `unknown` when the file cannot be opened or probed |
 | gate results | `$CONTROLLER_REMOTE_OUT`, else `$CONTROLLER_HOME/remote-gates/<run>/` | read: `lane.log`'s own verdict line for this lane, else `result.json.verdict`, else `unknown` |
 | merge queue | the last `MERGE QUEUE` line of the current `.controller-state/HANDOFF.md` | **unverified**: prose, quoted as the header's `MERGE QUEUE` line; absent means the unmerged worktree branches and heads are used instead (`MERGE`) |
 | plan and owner | each `.controller-state/<name>/STATE.md` line naming `P-<topic>-<designator>` | **unverified**: prose, reported with its file and line; the designator is its own cell |
@@ -419,19 +419,24 @@ A malformed `agctl.toml` is refused with exit 2 rather than silently ignored, be
   topic — which is why the designator has its own cell and the join says `unverified`.
 - **Gate results carry `project_dir`, not a package id.** A result whose commit id is not a
   row's head is `unknown` for that row, and the colliding result is named in the `detail`.
-- **`/proc/locks` is a snapshot of this machine**, and its `pid` is whatever namespace it
-  reports (this devcontainer prints host pids). Locks held in another devcontainer or on a
-  host are not visible here, so a slot whose file exists but whose entry cannot be found reads
-  `free` *on this machine*; and the printed pid may not be signallable from here. Both the
-  POSIX and the `flock` entry kinds mark a held lease.
-- **A lock file that cannot be stat'ed, or a `/proc/locks` that cannot be read**, is `unknown`,
-  never `free`.
+- **`/proc/locks` is not read**: it reports provably held bash `exec {fd}` flocks as free
+  (AGC-56, AGC-85). Held/free comes from the kernel `flock` probe itself — a non-blocking
+  `LOCK_EX` taken and dropped at once on the lock file, exactly as
+  `remote-gate.sh status --occupancy` reads occupancy. A lock another process holds on a file
+  in another namespace is still a fact about that file in the kernel, so the probe sees it;
+  a probe sees this machine's kernel only.
+- **The holder pid is the lock file's own `pid=<n>` record when it has one** (a run lock writes
+  `pid=<n> started_epoch=…` via `lib.sh`), else omitted — a bare gate slot names no holder in
+  its lock file, and the probe does not invent a pid.
+- **A lock file that cannot be opened or probed** (absent, unreadable, not a regular file, any
+  probe error) is `unknown`, never `free`.
 - **A peer is a directory holding `STATE.md` or `HANDOFF.md`.** Other directories under the
   state home (`archive`, `hooks`, `runs`, `handovers`, `e021`, `scratch-*`) are not controllers
   and are not printed as peers.
-- **DIED is derived, "undecided" is not "alive".** A run with no `.lock` file at all cannot be
-  decided from `/proc/locks`, so it is `undecided` and excluded from `LIVE`; the header states
-  how many runs it excluded and why (`(excluded: 2 died, 1 undecided)`).
+- **DIED is derived, "undecided" is not "alive".** A run with no `.lock` file at all — or one
+  whose `.lock` cannot be opened or probed — cannot be decided, so it is `undecided` and
+  excluded from `LIVE`; the header states how many runs it excluded and why
+  (`(excluded: 2 died, 1 undecided)`).
 - **The cost is one pass per call**: every record set opens ~4 small files and every gate
   directory streams its `lane.log` for the verdict line. That is fine per invocation, but the
   header is meant to run on every tool call through the hook; DESIGN section 8 wires it in
@@ -439,8 +444,10 @@ A malformed `agctl.toml` is refused with exit 2 rather than silently ignored, be
 
 ## Safety contract
 
-Read-only by construction: no file is written, no lock is taken (a probe `flock` could make a
-real gate admission or launcher see "busy"; held/free is decided from `/proc/locks`), no host
+Read-only by construction: no file is written, and held/free comes from a non-blocking `flock`
+probe on each lock file — opened read-only, locked with `LOCK_EX | LOCK_NB`, unlocked and closed
+at once, exactly as `remote-gate.sh status --occupancy` does. The lock is held for microseconds
+and never blocks; a file that cannot be opened or probed is `unknown`, never `free`. No host
 and no network is contacted, and the only subprocess is `git` with `--no-optional-locks` and an
 allow-listed environment (never the caller's whole one: an exported `GIT_DIR` would make
 `worktree list` describe another repository).

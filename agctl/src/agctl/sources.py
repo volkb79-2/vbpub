@@ -2,14 +2,19 @@
 
 Design references: DESIGN section 4a ("Plans and state", "Gates", "Handover").
 
-Three rules this module exists to keep:
+Four rules this module exists to keep:
 
-* **Never acquire a lock.** Gate admission is a kernel `flock` on a bare file
-  (`remote-gate.sh:184-195`). A probe `flock` here would make a real gate admission or a
-  launcher see "busy", so held/free is decided by looking the file's device and inode up in
-  `/proc/locks`. When that cannot be decided (no readable `/proc/locks`, a file that is not
-  there, a stat that fails) the answer is `unknown`, never "free".
+* **Ask the kernel, never `/proc/locks`.** Gate admission and a launcher's run-name claim are a
+  kernel `flock` on a bare file (`remote-gate.sh:184-195`, `lib.sh` `controller_run_claim`).
+  `/proc/locks` reported provably held bash-exec-fd flocks as free (AGC-56, AGC-85), so
+  held/free is decided by probing the file itself: open it READ-ONLY (`O_RDONLY | O_NONBLOCK`;
+  nothing is created or truncated), take `flock(fd, LOCK_EX | LOCK_NB)`, and unlock and close at
+  once — the read `remote-gate.sh status --occupancy` takes. EAGAIN/EACCES means another
+  descriptor holds the lock (`held`); taking it means `free`. A file that cannot be opened, is
+  not a regular file, or cannot be probed is `unknown`, never "free".
 * **Never open a lock file for writing**, and never write anything at all.
+* **Never invent a holder pid.** The pid reported for a held lock is the `pid=<n>` record the
+  lock file itself carries (a run lock writes one), else ``None``.
 * **Say when a value is prose.** `STATE.md` is a human document; a package line in it is
   reported `unverified` with the file and the line number, because a sentence is not a state.
 
@@ -20,15 +25,17 @@ line, which wins when present — it is the tool's own statement, not a wrapper'
 
 from __future__ import annotations
 
+import errno
+import fcntl
 import json
 import os
 import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import bounded
 
-PROC_LOCKS = "/proc/locks"
 RESULT_JSON = "result.json"
 META_JSON = "meta.json"
 LANE_LOG = "lane.log"
@@ -40,6 +47,10 @@ VERDICT_PREFIX = "run-gate: lane '"
 LANE_STATUS = "verdict"
 # A package id line of `STATE.md`: `P-<topic>-<id>` -- the token the join key comes from.
 PACKAGE_TOKEN_RE = re.compile(r"P-([A-Za-z0-9][A-Za-z0-9._-]*)")
+# The owner record a run lock carries (`lib.sh` `controller_run_record_owner`):
+# `pid=<n> started_epoch=... started_utc=... pid_start_ticks=...`. Only a whole `pid=<digits>`
+# token counts; a garbled or absent record gives no pid rather than a plausible number.
+LOCK_PID_RE = re.compile(r"(?:^|\s)pid=([0-9]+)(?=\s|$)")
 # `STATE.md` is prose and can be long; a file bigger than this is not read whole.
 STATE_LIMIT = 262144
 
@@ -51,96 +62,70 @@ UNKNOWN = "unknown"
 PRESENT = "present"
 
 
-@dataclass(frozen=True)
-class LockEntry:
-    """One line of `/proc/locks`: what kind of lock, by which pid, on which inode."""
+# The probe's open flags: READ-ONLY (never creates, never truncates), non-blocking (a FIFO can
+# never hang the open) and close-on-exec (a child the caller spawns never inherits the
+# descriptor). `remote-gate.sh status --occupancy` asks the same question via `flock -n`.
+PROBE_FLAGS = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
 
-    kind: str  # "FLOCK" | "POSIX" | ...
-    pid: int
-    device: tuple[int, int]  # major, minor
-    inode: int
 
-    @property
-    def key(self) -> tuple[int, int, int]:
-        return (self.device[0], self.device[1], self.inode)
+def _recorded_pid(descriptor: int) -> int | None:
+    """The `pid=<n>` an owner record in the lock file names, or ``None`` when none is readable.
+
+    A run lock carries `lib.sh`'s `controller_run_record_owner` line (`pid=<n> started_epoch=…
+    …`); a bare slot file carries nothing. A record this parser does not understand gives
+    ``None`` — never an invented pid.
+    """
+
+    try:
+        raw = os.pread(descriptor, bounded.SMALL_LIMIT, 0)
+    except OSError:
+        return None
+    match = LOCK_PID_RE.search(raw.decode("utf-8", "replace"))
+    return int(match.group(1)) if match else None
 
 
 @dataclass(frozen=True)
 class LockTable:
-    """The kernel's lock list, or the reason it could not be read."""
+    """Kernel `flock` occupancy, probed per file — never read from `/proc/locks`.
 
-    held: tuple[LockEntry, ...]
-    readable: bool
-    detail: str
+    `/proc/locks` is not a source for this question (AGC-56, AGC-85): it omits a flock once
+    the process that CALLED `flock()` has exited while another descriptor still holds the
+    open file description — exactly bash `exec {fd}>file; flock -n "$fd"`, which is how both
+    `remote-gate.sh` takes a slot and `lib.sh` claims a run name. So `state_of` asks the
+    kernel directly: open READ-ONLY, take `flock(LOCK_EX | LOCK_NB)`, unlock and close at
+    once. The probe never blocks and holds the lock for microseconds; a file that cannot be
+    opened or probed is `unknown`, never `free`.
+    """
 
     def state_of(self, path: Path) -> tuple[str, int | None, str]:
         """`(held|free|unknown, holder pid, detail)` for one lock file.
 
-        The match is on DEVICE and INODE, never the inode alone: an inode number is only
-        unique within a filesystem, so an inode-only match would report a different file's
-        lock as this file's holder.
+        EAGAIN/EACCES from the non-blocking lock means another open descriptor holds it —
+        `held`. Taking the lock means `free` (it is released at once). An open failure, a
+        non-regular file or any other probe error is `unknown` with the reason, never `free`.
+        The holder pid is the lock file's own `pid=<n>` record when it has one (a run lock),
+        else ``None`` — the kernel probe does not name a pid and none is invented.
         """
 
-        if not self.readable:
-            return UNKNOWN, None, self.detail
         try:
-            status = path.stat()
+            descriptor = os.open(path, PROBE_FLAGS)
         except OSError as error:
-            return UNKNOWN, None, f"cannot stat {path}: {error}"
-        key = (os.major(status.st_dev), os.minor(status.st_dev), status.st_ino)
-        for entry in self.held:
-            if entry.key == key:
-                return HELD, entry.pid, f"{entry.kind} lock by pid {entry.pid}"
-        return FREE, None, ""
-
-
-def _decode_device(text: str) -> tuple[int, int] | None:
-    """`fd:00` / `00:79` -> `(major, minor)`, both hex, as `/proc/locks` prints them."""
-
-    parts = text.split(":")
-    if len(parts) != 2:
-        return None
-    try:
-        return int(parts[0], 16), int(parts[1], 16)
-    except ValueError:
-        return None
-
-
-def parse_proc_locks(text: str) -> tuple[LockEntry, ...]:
-    """Parse `/proc/locks`; a line this parser does not understand is skipped, not guessed.
-
-    Field layout: `id: KIND ADVISORY ACCESS PID DEVICE:INODE START END` (8 fields). The
-    device:inode field is the sixth, e.g. `fd:00:18141984` or `00:79:18`.
-    """
-
-    entries: list[LockEntry] = []
-    for line in text.splitlines():
-        fields = line.split()
-        if len(fields) < 6:
-            continue
-        kind = fields[1]
+            return UNKNOWN, None, f"cannot open {path}: {error}"
         try:
-            pid = int(fields[4])
-        except ValueError:
-            continue
-        # The device:inode field is split on the LAST colon-free inode: `DEV:INO`.
-        device_text, _, inode_text = fields[5].rpartition(":")
-        device = _decode_device(device_text)
-        if device is None or not inode_text.isdigit():
-            continue
-        entries.append(LockEntry(kind=kind, pid=pid, device=device, inode=int(inode_text)))
-    return tuple(entries)
-
-
-def read_proc_locks(path: str = PROC_LOCKS) -> LockTable:
-    """Read the kernel lock list once. Unreadable is `unknown`, never an empty held set."""
-
-    try:
-        with open(path, encoding="utf-8") as handle:
-            text = handle.read()
-    except OSError as error:
-        return LockTable((), False, f"cannot read {path}: {error}")
-    return LockTable(parse_proc_locks(text), True, "")
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                return UNKNOWN, None, f"cannot probe {path}: not a regular file"
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                if error.errno in (errno.EAGAIN, errno.EACCES):
+                    pid = _recorded_pid(descriptor)
+                    detail = f"flock held by recorded pid {pid}" if pid is not None else "flock held"
+                    return HELD, pid, detail
+                return UNKNOWN, None, f"cannot probe {path}: {error}"
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+            return FREE, None, ""
+        finally:
+            os.close(descriptor)
 
 
 @dataclass(frozen=True)

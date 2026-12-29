@@ -12,10 +12,11 @@ The row is the join of four inputs, and the join keys differ because the inputs'
 * **git** (`gitstate`): the worktrees, their branches and heads, and whether each branch is
   merged into `origin/main`;
 * **gates** (`sources`): the remote-gate results and the gate lock files, whose held/free
-  state comes from `/proc/locks` and never from a probe `flock`. A result joins a row only
-  when its commit id is that row's head, exactly or as a short form: `meta.json` names a
-  project DIRECTORY, not a package, so a project-directory match would print another branch's
-  verdict as this row's;
+  state is a non-blocking kernel `flock` probe on each lock file (opened read-only, locked,
+  unlocked and closed at once — never read from `/proc/locks`, which misses bash-held
+  flocks; AGC-56, AGC-85). A result joins a row only when its commit id is that row's head,
+  exactly or as a short form: `meta.json` names a project DIRECTORY, not a package, so a
+  project-directory match would print another branch's verdict as this row's;
 * **state** (`sources`): each peer's `STATE.md` lines that name a package id, marked
   `unverified` because a sentence is not a state, plus the handover files' ages.
 
@@ -29,7 +30,9 @@ Contract:
 * A field carries `value`, `source`, `state` and `mtime`. A value that could not be established
   is `unknown` (or `missing` when the source is absent), with the reason in `detail` — never
   `""`, `0` or `-`, which read as facts. A value read from prose is `unverified`.
-* Nothing here writes, locks, or contacts a host or the network; git is the only subprocess.
+* Nothing here writes or contacts a host or the network; a lock file is probed with a
+  non-blocking `flock` that is dropped at once (the same read `remote-gate.sh status
+  --occupancy` takes), and git is the only subprocess.
 """
 
 from __future__ import annotations
@@ -60,7 +63,7 @@ GIT_SOURCE = "git worktree list --porcelain"
 MERGED_SOURCE = "git branch --merged origin/main"
 RUNS_SOURCE = "legacy flat run records"
 GATES_SOURCE = "remote-gate results (meta.json/lane.log/result.json)"
-SLOTS_SOURCE = "/proc/locks matched by device and inode (never a probe flock)"
+SLOTS_SOURCE = "flock probe: non-blocking LOCK_EX per lock file, dropped at once"
 STATE_SOURCE = "STATE.md package-id line (prose)"
 HANDOVER_SOURCE = "HANDOFF.md mtime"
 MERGE_QUEUE_SOURCE = "the current handover's MERGE QUEUE line (prose)"
@@ -248,7 +251,7 @@ class View:
     now: float
     # The reasons a source could not be listed, kept so a render can state them: one
     # unreadable directory costs that source's cells, never the other sources.
-    locks: ag_sources.LockTable = field(default_factory=lambda: ag_sources.LockTable((), True, ""))
+    locks: ag_sources.LockTable = field(default_factory=ag_sources.LockTable)
     slots_detail: str = ""
     results_detail: str = ""
     peers_detail: tuple[str, ...] = ()
@@ -269,9 +272,12 @@ class View:
 def _run_status(record: ag_runs.RunRecord, locks: ag_sources.LockTable) -> str:
     """`ended`/`active`/`DIED`/`undecided` for one run (DESIGN 4a: a free lock means DIED).
 
-    The lock is decided from `/proc/locks` by device and inode, never by a probe flock. A run
-    with no lock file at all is `undecided` rather than `active`: a launcher that never wrote
-    one tells us nothing about whether its wrapper is alive.
+    The lock is decided by a non-blocking `flock` probe on the `.lock` file (the read
+    `remote-gate.sh status --occupancy` takes); `/proc/locks` is not consulted because it
+    misses a flock held through an inherited bash `exec {fd}` descriptor (AGC-56, AGC-85).
+    A run with no lock file at all — or one that cannot be opened or probed — is `undecided`
+    rather than `active`: an unreadable lock tells us nothing about whether its wrapper is
+    alive, and never reads as `DIED`.
     """
 
     if record.state() == ag_runs.ENDED:
@@ -1116,7 +1122,7 @@ def read_view(config: ag_config.Config, *, now: float | None = None, cwd: Path |
         if root is not None
         else gitstate.GitView("", (), frozenset(), "unknown", detail)
     )
-    locks = ag_sources.read_proc_locks()
+    locks = ag_sources.LockTable()
     slot_scan = ag_sources.scan_gate_slots(config, locks)
     gate_scan = ag_sources.scan_results(config)
     peer_scan = ag_sources.scan_peers(config)

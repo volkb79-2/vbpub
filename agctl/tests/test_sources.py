@@ -1,94 +1,123 @@
-"""The non-git sources: `/proc/locks`, gate results, peer prose and handovers — temp trees only.
+"""The non-git sources: kernel `flock` occupancy, gate results, peer prose and handovers.
 
-`/proc/locks` is exercised through `parse_proc_locks` with recorded text, and through a real
-flock this test takes on a temp file (so the device+inode match is proved against the kernel,
-not asserted); no live gate lock is opened, and nothing here writes outside `tmp_path`.
+Occupancy is proved against the kernel: a real flock on a temp file is seen as HELD and a free
+file as FREE, including the bash `exec {fd}>>file; flock -n "$fd"` shape that `/proc/locks`
+reports as free (AGC-85). No live gate lock is opened, and nothing here writes outside
+`tmp_path`.
 """
 
 from __future__ import annotations
 
 import fcntl
 import os
+import subprocess
 import time
 from pathlib import Path
 
 from agctl import sources as ag_sources
 
 
-def test_proc_locks_lists_flocks_and_posix_locks_by_device_and_inode():
-    text = (
-        "8: FLOCK  ADVISORY  WRITE 50775 fd:00:26224784 0 EOF\n"
-        "9: POSIX  ADVISORY  READ 389 fd:00:18119660 128 128\n"
-        "6: FLOCK  ADVISORY  WRITE 1123520 00:79:17 0 EOF\n"
+def _bash_held(path: Path) -> subprocess.Popen:
+    """Hold `path` with bash's `exec {fd}>>file; flock -n "$fd"` until the returned child ends."""
+
+    path.touch()
+    child = subprocess.Popen(
+        ["bash", "-c", 'exec {fd}>>"$1"; flock -n "$fd" || exit 3; echo held; cat >/dev/null', "hold", str(path)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
     )
-
-    entries = ag_sources.parse_proc_locks(text)
-
-    assert entries[0].kind == "FLOCK"
-    assert entries[0].pid == 50775
-    # The device field is hex `major:minor`, so `fd:00` is (0xfd, 0x00) and the inode follows
-    # after its own colon. The key is the triple; matching on the inode alone would confuse two
-    # files on different filesystems.
-    assert entries[0].device == (0xFD, 0x00)
-    assert entries[0].inode == 26224784
-    assert (entries[0].device[0], entries[0].device[1], entries[0].inode) == entries[0].key
-    assert entries[2].device == (0x00, 0x79)
-    assert entries[2].inode == 17
+    assert child.stdout is not None and child.stdout.readline().strip() == "held"
+    return child
 
 
-def test_a_lock_line_with_a_device_field_that_is_not_a_pair_is_skipped():
-    # A 6-field line whose device token is not `major:minor` cannot be matched to a file, so it
-    # is not turned into an entry that would then match the wrong inode.
-    assert ag_sources.parse_proc_locks("8: FLOCK ADVISORY WRITE 1 fd:00 0 EOF\n") == ()
-    assert ag_sources.parse_proc_locks("8: FLOCK ADVISORY WRITE 1 nonsense:1 0 EOF\n") == ()
-    # Two parts that are not hexadecimal are the ValueError path, not the "not a pair" path.
-    assert ag_sources.parse_proc_locks("8: FLOCK ADVISORY WRITE 1 zz:yy:1 0 EOF\n") == ()
-
-
-def test_a_short_or_odd_proc_locks_line_is_skipped_not_guessed():
-    entries = ag_sources.parse_proc_locks(
-        "not a lock line\n8: FLOCK ADVISORY WRITE 0 fd:00:x 0 EOF\n8: FLOCK ADVISORY WRITE notapid fd:00:1 0 EOF\n"
-    )
-
-    assert entries == ()
-
-
-def test_an_unreadable_proc_locks_answers_unknown_never_free(tmp_path):
-    table = ag_sources.read_proc_locks(str(tmp_path / "absent"))
-
-    assert table.readable is False
-    assert table.held == ()
-    assert "cannot read" in table.detail
-    state, pid, detail = table.state_of(tmp_path / "anything")
-    assert (state, pid) == (ag_sources.UNKNOWN, None)
-    assert "cannot read" in detail
-
-
-def test_a_lock_this_test_holds_is_reported_held_and_a_free_one_free(tmp_path):
+def test_a_real_flock_is_reported_held_and_a_free_file_free(tmp_path):
     held_path = tmp_path / "held.lock"
     free_path = tmp_path / "free.lock"
     held_path.touch()
     free_path.touch()
+    table = ag_sources.LockTable()
     with held_path.open("r+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        # The table is read INSIDE the lock: /proc/locks is a snapshot of the moment it is read,
-        # so a table taken before the lock would not contain it.
-        table = ag_sources.read_proc_locks()
-        state, pid, _ = table.state_of(held_path)
-        other, _, _ = table.state_of(free_path)
+        state, pid, detail = table.state_of(held_path)
+        other, other_pid, other_detail = table.state_of(free_path)
 
     assert state == ag_sources.HELD
-    assert pid == os.getpid()
-    assert other == ag_sources.FREE
+    # A bare lock file carries no recorded pid: the probe does not invent one.
+    assert pid is None and detail == "flock held"
+    assert (other, other_pid, other_detail) == (ag_sources.FREE, None, "")
 
 
-def test_a_lock_file_that_cannot_be_stat_ed_is_unknown(tmp_path):
-    table = ag_sources.read_proc_locks()
+def test_a_bash_held_flock_is_held_even_when_proc_locks_shows_no_row(tmp_path):
+    # AGC-85: a bash `exec {fd}>>file; flock -n "$fd"` leaves no `/proc/locks` row once the
+    # flock-calling process exits, while the inherited descriptor still holds the lock. The
+    # probe is the only trustworthy read; the fixture asserts the blind spot it exists for.
+    held_path = tmp_path / "bash-held.lock"
+    child = _bash_held(held_path)
+    try:
+        inode = held_path.stat().st_ino
+        rows = Path("/proc/locks").read_text(encoding="utf-8").splitlines()
+        assert not any(f":{inode} " in line for line in rows)
+        state, pid, detail = ag_sources.LockTable().state_of(held_path)
+        assert (state, pid) == (ag_sources.HELD, None)
+    finally:
+        child.stdin.close()
+        child.wait()
+    # After release the same probe reads FREE.
+    assert ag_sources.LockTable().state_of(held_path) == (ag_sources.FREE, None, "")
+
+
+def test_a_run_lock_reports_its_recorded_pid_only_when_the_record_parses(tmp_path):
+    held_path = tmp_path / "run.lock"
+    held_path.write_text(
+        "pid=4242 started_epoch=1 started_utc=2026-12-29T00:00:00Z pid_start_ticks=7 boot_id=x\n",
+        encoding="utf-8",
+    )
+    with held_path.open("r+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        state, pid, detail = ag_sources.LockTable().state_of(held_path)
+    assert (state, pid, detail) == (ag_sources.HELD, 4242, "flock held by recorded pid 4242")
+
+    # A garbled or absent record gives no pid — never an invented one.
+    garbled = tmp_path / "garbled.lock"
+    garbled.write_text("pid=abc owner=99\n", encoding="utf-8")
+    with garbled.open("r+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        state, pid, detail = ag_sources.LockTable().state_of(garbled)
+    assert (state, pid, detail) == (ag_sources.HELD, None, "flock held")
+    assert ag_sources._recorded_pid(-1) is None
+
+
+def test_a_lock_path_that_cannot_be_opened_is_unknown_never_free(tmp_path):
+    table = ag_sources.LockTable()
 
     state, pid, detail = table.state_of(tmp_path / "absent")
 
     assert (state, pid) == (ag_sources.UNKNOWN, None)
-    assert "cannot stat" in detail
+    assert "cannot open" in detail
+
+
+def test_a_lock_path_that_is_not_a_regular_file_is_unknown_never_free(tmp_path):
+    directory = tmp_path / "a-directory"
+    directory.mkdir()
+
+    state, pid, detail = ag_sources.LockTable().state_of(directory)
+
+    assert (state, pid) == (ag_sources.UNKNOWN, None)
+    assert "not a regular file" in detail
+
+
+def test_a_probe_that_fails_for_a_reason_other_than_hold_is_unknown(monkeypatch, tmp_path):
+    path = tmp_path / "x.lock"
+    path.touch()
+
+    def refuse(fd, operation):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(ag_sources.fcntl, "flock", refuse)
+
+    state, pid, detail = ag_sources.LockTable().state_of(path)
+
+    assert (state, pid) == (ag_sources.UNKNOWN, None)
+    assert "cannot probe" in detail
 
 
 def test_a_lock_slot_name_splits_into_host_and_kind():
@@ -109,18 +138,42 @@ def test_gate_slots_report_each_lock_file_with_its_own_state(tmp_path):
     config = _config(tmp_path)
     with (locks / "r1002.admit").open("r+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        slots = ag_sources.gate_slots(config, ag_sources.read_proc_locks())
+        slots = ag_sources.gate_slots(config, ag_sources.LockTable())
 
     assert [slot.name for slot in slots] == ["r1002.admit", "v1001.slot1", "v1001.slot2"]
     assert slots[0].state == ag_sources.HELD and slots[0].kind == "admit"
     assert slots[1].state == ag_sources.FREE and slots[1].kind == "slot"
     assert "r1002" in slots[0].text()
-    assert slots[0].as_dict()["holder_pid"] == os.getpid()
+    assert "holder_pid" not in slots[0].as_dict()
     assert slots[1].as_dict() == {"host": "v1001", "name": "v1001.slot1", "kind": "slot", "state": "free", "path": str(locks / "v1001.slot1")}
 
 
+def test_a_gate_slot_held_by_a_bash_fd_is_held_and_the_free_slot_beside_it_free(tmp_path):
+    # The exact producer shape `remote-gate.sh` uses: a bash `exec {fd}>file; flock -n "$fd"`
+    # in a child, whose lock `/proc/locks` omits. The slot must read HELD, its neighbour FREE.
+    locks = tmp_path / "locks"
+    locks.mkdir()
+    held_slot = locks / "v1001.slot1"
+    (locks / "v1001.slot2").touch()
+    child = subprocess.Popen(
+        ["bash", "-c", 'exec {fd}>"$1"; flock -n "$fd" || exit 3; echo held; cat >/dev/null', "hold", str(held_slot)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert child.stdout is not None and child.stdout.readline().strip() == "held"
+        slots = ag_sources.gate_slots(_config(tmp_path), ag_sources.LockTable())
+    finally:
+        child.stdin.close()
+        child.wait()
+
+    by_name = {slot.name: slot for slot in slots}
+    assert by_name["v1001.slot1"].state == ag_sources.HELD
+    assert by_name["v1001.slot1"].holder_pid is None
+    assert by_name["v1001.slot2"].state == ag_sources.FREE
+
+
 def test_an_absent_lock_directory_has_no_slots(tmp_path):
-    assert ag_sources.gate_slots(_config(tmp_path), ag_sources.read_proc_locks()) == ()
+    assert ag_sources.gate_slots(_config(tmp_path), ag_sources.LockTable()) == ()
 
 
 def test_an_unlistable_lock_directory_is_stated_not_raised(monkeypatch, tmp_path):
@@ -128,7 +181,7 @@ def test_an_unlistable_lock_directory_is_stated_not_raised(monkeypatch, tmp_path
     locks.mkdir()
     monkeypatch.setattr(ag_sources.bounded, "walk", lambda path: ([], "cannot read locks: Permission denied"))
 
-    scan = ag_sources.scan_gate_slots(_config(tmp_path), ag_sources.read_proc_locks())
+    scan = ag_sources.scan_gate_slots(_config(tmp_path), ag_sources.LockTable())
 
     assert scan.slots == ()
     assert scan.detail == "cannot read locks: Permission denied"
@@ -138,7 +191,7 @@ def test_a_non_file_inside_the_lock_directory_is_skipped(tmp_path):
     locks = tmp_path / "locks"
     (locks / "r1002.slot1").mkdir(parents=True)
 
-    assert ag_sources.gate_slots(_config(tmp_path), ag_sources.read_proc_locks()) == ()
+    assert ag_sources.gate_slots(_config(tmp_path), ag_sources.LockTable()) == ()
 
 
 def _config(tmp_path: Path, **overrides) -> object:
@@ -184,6 +237,13 @@ def test_a_slot_with_a_detail_reports_it_and_one_without_omits_the_key():
     assert with_detail.as_dict()["detail"] == "cannot stat"
     assert "detail" not in without.as_dict()
     assert "pid" not in with_detail.text()
+
+    # A slot that DOES carry a holder pid (a run lock's recorded pid) publishes it in both
+    # shapes; a bare slot has none and omits the key rather than inventing one.
+    pid_slot = ag_sources.Slot(host="v1001", name="v1001.slot1", kind="slot", state=ag_sources.HELD,
+                               holder_pid=4242, detail="", path="/locks/v1001.slot1")
+    assert "pid 4242" in pid_slot.text()
+    assert pid_slot.as_dict()["holder_pid"] == 4242
 
 
 def test_the_recorder_record_wins_over_a_log_verdict_line(tmp_path):
