@@ -99,8 +99,8 @@ for pair in "-H pi start --resume --print-command vbpub-assay" \
             "-H pi resume --fresh --print-command vbpub-assay" \
             "-H claude resume --fresh --print-command" \
             "-H claude resume --new --print-command"; do
-  # shellcheck disable=SC2086 # the fixture words are split on purpose
-  rc=0; out=$(bash "$CTL" $pair 2>&1) || rc=$?
+  read -r -a pair_words <<<"$pair"
+  rc=0; out=$(bash "$CTL" "${pair_words[@]}" 2>&1) || rc=$?
   [[ $rc -eq 2 ]] || fail "contradictory mode '$pair' was not refused with 2 (rc=$rc): $out"
   grep -qi 'start was given\|resume was given' <<<"$out" \
     || fail "contradictory mode '$pair' did not name the contradiction: $out"

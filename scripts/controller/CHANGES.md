@@ -6,6 +6,19 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Controller suite shellcheck lint gate green again (2026-12-29)
+- Pre-existing shellcheck findings on `main` made `tests/run-suite.sh` exit at the lint gate
+  before ANY test ran (measured on a remote-gate smoke lane on v1001, `scripts/controller:suite`
+  FAIL exit 1). Fixed all four: `lib.sh` dynamic `export "$key"` gets its reasoned SC2163
+  disable (same convention as the existing `# shellcheck disable=SC2163` at line 375), the
+  legacy-only refusal's backtick prose gets its reasoned SC2016 disable, `claude-window.sh`
+  drops the dead `pick_receipt_line=override` line (assigned both branches, read nowhere;
+  SC2034), and `tests/test-ctl.sh` uses `read -r -a pair_words` + `"${pair_words[@]}"` in the
+  contradictory-mode fixture instead of an unquoted `$pair` under a disable that never applied
+  to the compound `rc=0; out=$(...)` line (SC2086). Verified `shellcheck` exit 0 on all 98
+  suite files; `test-ctl.sh`, `test-claude-window.sh`, `test-config-centralized.sh`,
+  `test-controller-config.sh`, `test-ctl-pick.sh` PASS in a fresh worktree.
+
 ### CTL-244: `test-suite-coverage.sh` auto-scope guard — SIGPIPE race fixed with here-strings (2026-12-29)
 - `scripts/controller/tests/test-suite-coverage.sh`: `printf '%s\n' "${arr[@]}" | grep -qx/qxF`
   under `set -uo pipefail` is a race — `grep -q` exits at the first match, `printf` takes SIGPIPE
