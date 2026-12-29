@@ -250,6 +250,10 @@ class DevCase(unittest.TestCase):
         env = {
             "PATH": f"{self.stubs}:/usr/local/bin:/usr/bin:/bin", "HOME": str(self.home), "LANG": "C", "TMPDIR": str(self.tmp),
             "STUB_LOG_DIR": str(self.logs), "CONTROLLER_REMOTE_GATE_HOSTS": "v1001",
+            # The fixture repo is a copied kit with no agctl/src beside it: the controller config source
+            # (TOML default since Step 6, 2026-12-29) reads the typed snapshot from AGCTL_SRC, the
+            # documented seam for a copied kit (same as test-claude-window.sh / test-build-deploy-tree.sh).
+            "AGCTL_SRC": str(REPO_ROOT / "agctl" / "src"),
             "AGENT_DEV_HX": str(self.stubs / "hx"), "AGENT_DEV_TEST_PSI_DIR": str(self.psi),
         }
         env.update(extra)
@@ -404,7 +408,10 @@ class ArgvTests(DevCase):
         controller_home.mkdir()
         host_file = controller_home / ".env.controller.local"
         host_file.write_text("AGENT_DEV_HOST=v1001\nnot-an-assignment\n")
-        proc = self.run_dev("--dry-run", "-p", "cmru", "test")
+        # The legacy shell host file is only read through the documented rollback loader
+        # (AGCTL_CONTROLLER_CONFIG_LEGACY=1) since the TOML source became the default; the legacy
+        # loader's own diagnostic is what this case pins.
+        proc = self.run_dev("--dry-run", "-p", "cmru", "test", AGCTL_CONTROLLER_CONFIG_LEGACY="1")
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
         self.assertIn(
             f"cannot interpret configuration line 2 of {host_file}: unsupported shell construct 'not-an-assignment'",
