@@ -35,7 +35,6 @@ import argparse
 import hashlib
 import importlib.util
 import json
-import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -111,12 +110,9 @@ def _pointer_line(archive_name: str, stamp: str, nl: str) -> str:
 # the writer's wording cannot silently make the strip inert. The stamp field is `[^\n]*?`, which
 # also matches the frozen PLAN_STAMP placeholder form. Applied in a `while subn` loop because a
 # file already damaged by the stacking bug carries many: ONE rotation recovers it to one pointer.
-PREAMBLE_POINTER_RE = re.compile(
-    r"^# Sections above this line were rotated to [^\n]*? by ctl (?:state rotate|compact) at "
-    r"[^\n]*? \(exact text, in order; the live file (?:keeps the sections the controller named"
-    r"|is capped at \d+ B)\)\.(?:\r?\n\r?\n|\r?\n)?",
-    re.MULTILINE,
-)
+# CTL-243: the pattern lives ONCE in ctl-compact.py (the compact write path strips with the same
+# pattern), so the two verbs cannot drift.
+PREAMBLE_POINTER_RE = edit.prune.ctl_compact.PREAMBLE_POINTER_RE
 
 
 def _archive_header(state_name: str, stamp: str) -> str:
@@ -272,6 +268,8 @@ def plan_state_rotate(state_file: Path, keep: list[str], first: list[str], cap: 
     # -- in a `while subn` loop, so a file already damaged by the stacking bug recovers in ONE
     # rotation instead of one per pass. Only lines matching the anchored single-line pattern are
     # consumed; the title and authority paragraph between pointers survive verbatim.
+    pointer_lines = [match.group(0).rstrip("\r\n")
+                     for match in PREAMBLE_POINTER_RE.finditer(preamble)]
     while True:
         preamble, pointer_hits = PREAMBLE_POINTER_RE.subn("", preamble)
         if not pointer_hits:
@@ -308,10 +306,34 @@ def plan_state_rotate(state_file: Path, keep: list[str], first: list[str], cap: 
             f"{', '.join(str(number) for number in offending)}). Keep the sections in source order "
             "(drop --first) or declare the order the rotation produces")
 
+    # CTL-243 (2026-12-29): A NO-OP FOLD WITH STACKED POINTERS MUST STILL COLLAPSE THEM.
+    #
+    # 7F strips the pointers from `preamble`, but the old `no_op = nothing_to_rotate or ...` made a
+    # keep-set equal to the whole file a no-op EVEN WHEN THE STRIP CHANGED THE TEXT: 57 stacked
+    # pointer lines (15,668 B) survived a `ctl compact --self` fold whose keep set was the whole
+    # file, because both the fold and the append skipped their strips. A file with TWO OR MORE
+    # pointer lines above its first section is therefore NOT a no-op: the rewrite drops the stack
+    # to ONE pointer and keeps the FIRST pointer verbatim (in place, not re-stamped) -- its archive
+    # name and stamp are the ones the live file already points at, so nothing is re-invented. A
+    # clean file (0 or 1 pointer) is still a no-op and is not rewritten (idempotence, CTL-182 F3).
+    collapse = nothing_to_rotate and len(pointer_lines) >= 2
+    pointers_collapsed = len(pointer_lines) - 1 if collapse else 0
+
     # TWO RENDERINGS, ONE CONSTRUCTOR (PLAN_STAMP). `*_plan` is what the id binds; `*_write` is what
     # the apply lands. Built by the same three functions so they cannot drift apart.
     def _render(stamp: str) -> dict[str, Any]:
         live_preamble = "" if drop_preamble else preamble
+        if collapse:
+            # Keep the FIRST pointer verbatim; nothing is archived unless --drop-preamble asks.
+            pointer = (pointer_lines[0] + nl + nl) if pointer_lines else ""
+            archive_t = archive_current
+            if drop_preamble and preamble:
+                archive_t = archive_current + _archive_header(state_file.name, stamp) + preamble
+            return {
+                "after_text": block_prefix + pointer + live_preamble + kept_text,
+                "archive_text": archive_t,
+                "backup_path": _free_backup_path(state_file, stamp),
+            }
         # DEC-018: the block is the file's FIRST bytes, above the pointer, in EVERY path -- including
         # `--drop-preamble` (R9): the preamble is the author's text, the block is the tool's.
         return {
@@ -330,7 +352,7 @@ def plan_state_rotate(state_file: Path, keep: list[str], first: list[str], cap: 
     # never reached the gate). The plan therefore CARRIES the fact -- `no_op` with the reason -- and
     # each caller decides: `--self` records it and continues (its precondition is satisfied), while the
     # standalone verb still refuses a caller who asked for an `--apply` that would do nothing.
-    no_op = nothing_to_rotate or after_text == current
+    no_op = (nothing_to_rotate and not collapse) or after_text == current
     archive_new = write_form["archive_text"]
     backup = write_form["backup_path"]
 
@@ -361,6 +383,8 @@ def plan_state_rotate(state_file: Path, keep: list[str], first: list[str], cap: 
         f"backup:  {backup} ({len(current.encode())} B of the prior file, written first)",
         (f"over: {over} B (advisory; the controller named what stays)" if over
          else "over: 0 B (within cap)"),
+        *([f"pointers collapsed: {len(pointer_lines)} -> 1 (no sections rotate; the first pointer stays)"]
+          if collapse else []),
         *(["no-op: the requested keep-set already is the whole file (nothing to write)"] if no_op else []),
         *(["front-matter added: state-order: " + order + ", state-seq: " + str(seq_for_block)]
           if added_front_matter else []),
@@ -369,13 +393,16 @@ def plan_state_rotate(state_file: Path, keep: list[str], first: list[str], cap: 
     return {"state_file": state_file, "after_text": after_text, "receipt": receipt,
             "front_matter_added": added_front_matter, "state_order": order,
             "state_seq": seq_for_block,
-            "no_op": no_op, "no_op_reason": ("the requested keep-set already is the whole file"
-                                            if no_op else None),
+            "no_op": no_op, "no_op_reason": (
+                "the requested keep-set already is the whole file"
+                if no_op else ("the keep-set is the whole file; stacked rotation pointers collapsed "
+                               f"{len(pointer_lines)} -> 1" if collapse else None)),
             "archive_path": archive, "archive_text": archive_new,
             "backup_path": backup, "backup_text": current,
             "plan_id": plan_id, "before": before, "after": after, "over": over,
             "kept": [selector_heading(part) for part in ordered],
-            "rotated": [selector_heading(part) for part in dropped]}
+            "rotated": [selector_heading(part) for part in dropped],
+            "pointers_collapsed": pointers_collapsed}
 
 
 def selector_heading(part: dict[str, Any]) -> str:
@@ -399,9 +426,14 @@ def rotate_state(state_file: Path, keep: list[str], first: list[str], cap: int,
                           "before applying (a stale plan is never applied)")
         try:
             # ORDER IS THE SAFETY: backup, then archive, then STATE. Each earlier write is a copy
-            # that makes the later one recoverable, so no failure can lose the prior file.
+            # that makes the later one recoverable, so no failure can lose the prior file. A
+            # pointer-collapse rewrite (CTL-243) archives nothing unless --drop-preamble asked: its
+            # archive_text equals the archive as it stands, so the archive is left untouched.
             write_atomic(plan["backup_path"], plan["backup_text"])
-            write_atomic(plan["archive_path"], plan["archive_text"])
+            if plan.get("pointers_collapsed") and not drop_preamble:
+                pass
+            else:
+                write_atomic(plan["archive_path"], plan["archive_text"])
             write_atomic(state_file, plan["after_text"])
         except OSError as error:
             raise Refusal(f"cannot atomically rotate {state_file}: {error}") from error

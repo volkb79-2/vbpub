@@ -620,6 +620,70 @@ def test_a_second_rotation_does_not_STACK_a_second_pointer(compact, state_dir):
     )
 
 
+# CTL-243 (2026-12-29): the compact write path strips pointer lines UNCONDITIONALLY, not only when
+# its own rotation branch fires. `ctl compact --self` always appends with rotate=False (CTL-182 F2),
+# so before this fix a STATE carrying stacked pointers (from the rotate fold under the append, or
+# from the old accumulate bug) was written back with the whole stack intact.
+STACKED_ROTATE_POINTER = (
+    "# Sections above this line were rotated to STATE-archive.md by ctl state rotate at "
+    "2026-12-28T17:00Z (exact text, in order; the live file keeps the sections the controller "
+    "named).\n\n"
+)
+STACKED_COMPACT_POINTER = (
+    "# Sections above this line were rotated to STATE-archive.md by ctl compact at "
+    "2026-12-25T16:13Z (exact text, in order; the live file is capped at 13424 B).\n\n"
+)
+
+
+def test_append_with_NO_rotation_collapses_STACKED_pointers_to_ONE(compact, state_dir):
+    """CTL-243: a STATE whose sections == keep set (under cap, no rotation) that carries stacked
+    rotate+compact pointers must leave EXACTLY ONE pointer after the `--self`-style append
+    (rotate=False), keeping the FIRST pointer verbatim (it names the archive the file points at)
+    and the title/authority text between pointers."""
+    state = state_dir / "STATE.md"
+    state.write_text(
+        STACKED_ROTATE_POINTER + STACKED_COMPACT_POINTER
+        + "# vbpub-ROLE STATE (fixture)\n\nRole: authority survives.\n\n"
+        + "## kept section\n\nkept body\n\n## newest\n\nnew body\n", encoding="utf-8")
+    archive = state_dir / "STATE-archive.md"
+    result = compact.append_state_section(
+        state, "## appended\n\nappended body\n", archive, rotate=False)
+    live = state.read_text(encoding="utf-8")
+    assert live.count("# Sections above this line were rotated to") == 1, (
+        "the stacked pointer lines were carried verbatim by the rotate=False append "
+        f"({live.count('# Sections above this line were rotated to')} pointers)")
+    assert "by ctl state rotate at 2026-12-28T17:00Z" in live, (
+        "the FIRST pointer must survive verbatim (the archive the live file already points at)")
+    assert "by ctl compact at" not in live, "a later stacked compact pointer survived the collapse"
+    assert "# vbpub-ROLE STATE (fixture)" in live and "Role: authority survives." in live, (
+        "the title/authority text between pointers was eaten by the collapse")
+    assert "kept body" in live and "appended body" in live
+    assert result["rotated"] == 0, "the fixture must not have rotated"
+    assert not archive.exists(), "nothing rotated, so no archive may be written"
+
+
+def test_rotation_strips_BOTH_pointer_wordings(compact, state_dir):
+    """CTL-243: a REAL rotation on a file carrying BOTH wordings (rotate's and compact's) must
+    strip every old pointer and emit exactly ONE pointer. Before the fix this path stripped only
+    the compact wording, so the rotate pointer survived each rotation."""
+    cap = compact.read_caps_cache["state"]
+    padding = "P" * (cap // 2)
+    state = state_dir / "STATE.md"
+    state.write_text(
+        STACKED_ROTATE_POINTER + STACKED_COMPACT_POINTER
+        + "# vbpub-ROLE STATE (fixture)\n\nRole: preamble survives.\n\n"
+        + f"## first section\n\n{padding}\n\n## second section\n\n{padding}\n", encoding="utf-8")
+    result = compact.append_state_section(
+        state, "## third section\n\n" + ("B" * 400) + "\n", state_dir / "STATE-archive.md")
+    assert result["rotated"] == 1, result
+    live = state.read_text(encoding="utf-8")
+    assert live.count("# Sections above this line were rotated to") == 1, (
+        "an old pointer wording survived a real rotation: "
+        f"{live.count('# Sections above this line were rotated to')}")
+    assert "by ctl state rotate at" not in live, "the rotate pointer was not stripped"
+    assert "# vbpub-ROLE STATE (fixture)" in live and "Role: preamble survives." in live
+
+
 def test_the_rotation_pointer_STRIP_never_spans_the_title(compact):
     """B1 (fresh review, 2026-12-25): MY OWN F1 FIX REINTRODUCED THE CTL-225 DATA LOSS.
 
@@ -2757,6 +2821,49 @@ def test_the_append_half_never_rotates_out_a_kept_section(compact, tmp_path, mon
     assert "FORWARD-MARKER" not in (directory / "STATE-archive.md").read_text(encoding="utf-8"), \
         "the --first section reached the archive in ONE --self call"
     assert launched
+
+
+def test_a_SELF_fold_whose_keep_set_is_the_WHOLE_stacked_file_collapses_to_ONE_pointer(
+        compact, tmp_path, monkeypatch):
+    """CTL-243: the measured failure -- a `ctl compact --self` fold whose --keep set equals the live
+    sections with stacked pointers reported `already_folded: true` and left every pointer stacked.
+    The fold must collapse them to ONE and the appended STATE must still carry exactly ONE pointer;
+    the title survives and a backup of the prior stacked file is written."""
+    directory = tmp_path / "role"
+    directory.mkdir()
+    stacked = (
+        STACKED_ROTATE_POINTER + STACKED_ROTATE_POINTER.replace("17:00Z", "16:34Z")
+        + "# vbpub-ROLE STATE (fixture)\n\nRole: authority survives.\n\n"
+        + "## 2026-12-18T09:00Z — FORWARD (the --first section)\n\nFORWARD-MARKER\n\n"
+        + "## 2026-12-24T09:00Z — KEEP-SMALL\n\nsmall\n"
+    )
+    (directory / "STATE.md").write_text(stacked, encoding="utf-8")
+    (directory / "HANDOFF.md").write_text("# handoff\n\n## RESUME HERE #3 (old)\n\nold.\n",
+                                          encoding="utf-8")
+    (directory / "blk.md").write_text("## RESUME HERE #4 (x)\n\nnew.\n", encoding="utf-8")
+    (directory / "sec.md").write_text("## newest\n\nnew section body\n", encoding="utf-8")
+    (directory / "prm.txt").write_text(f"FIRST ACTION: read {COMPACT}\n", encoding="utf-8")
+    monkeypatch.setenv("TMUX_PANE", "%test")
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    monkeypatch.setattr(compact.subprocess, "Popen", lambda *a, **kw: _SelfPopen(*a, **kw))
+    argv = ["--self", "--state-dir", str(directory),
+            "--guidance", "g.txt", "--prompt", "out-prompt.txt", "--log", "out-log.txt",
+            "--handover-block", str(directory / "blk.md"),
+            "--prompt-text", str(directory / "prm.txt"),
+            "--state-text", str(directory / "sec.md"),
+            "--defaults", str(DEFAULTS),
+            "--keep", "marker-prefix:## 2026-12-18T09:00Z",
+            "--keep", "marker-prefix:## 2026-12-24T09:00Z"]
+    result = compact.compact(compact.build_parser().parse_args(argv))
+    live = (directory / "STATE.md").read_text(encoding="utf-8")
+    assert live.count("# Sections above this line were rotated to") == 1, (
+        "the --self fold + append left stacked pointers: "
+        f"{live.count('# Sections above this line were rotated to')}")
+    assert "FORWARD-MARKER" in live and "new section body" in live
+    assert "# vbpub-ROLE STATE (fixture)" in live and "Role: authority survives." in live
+    assert result["fold"]["pointers_collapsed"] == 1
+    backups = list(directory.glob("STATE-backup-*-before-rotate.md"))
+    assert len(backups) == 1 and backups[0].read_text(encoding="utf-8") == stacked
 
 
 def test_an_identical_SELF_retry_reaches_the_pane_gate_not_the_fold(compact, tmp_path, monkeypatch):
