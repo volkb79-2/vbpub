@@ -850,6 +850,44 @@ def test_rotation_of_events_only_says_nothing_about_decisions(compact, state_dir
     assert result["decision_warning"] is None, result
 
 
+@pytest.mark.parametrize("heading", [
+    "## 2026-12-29T05:23Z — #146 boundary: forced-yield ctx ~387k; STATE fold kept all sections (rotate refused: #130 declares a binding decision)",
+    "## 2026-12-29T05:28Z — #148 boundary: pane deadlocked at ~414k (every prior section mentions \"decision\") so all sections kept",
+    "## 2026-12-29T06:40Z — #154 boundary: fold-guard over-match confirmed (DECISION_HEADING matches prose DECISIONS in long heading)",
+    "## 2026-12-29T04:10Z — #133 boundary: all agents merged+pushed; DECISIONS folded 5 seq 91",
+    "## BLOCK #9 — 2026-12-10 ~07:05Z — operator decisions taken, two fixes landed",
+    "## PKG-19 (CIU-183) MERGED — `06b5beecb`, gate PASS `binding: verified` on `73175cef3`",
+])
+def test_a_boundary_heading_that_merely_mentions_a_decision_word_does_not_declare_one(compact, heading):
+    """HA-48 (2026-12-29): the old DECISION_HEADING matched the word anywhere on the line.
+
+    Measured on the live harness-audit STATE.md: 7 of 9 sections warned `decision_warning` and
+    `ctl state rotate` refused to drop any of them, because a long boundary heading mentioned
+    "DECISIONS"/"decision"/"binding" in its prose. A heading DECLARES a decision only when the
+    word is its NAME near the start or opens a parenthetical — an event heading is not a rule.
+    """
+    assert compact.DECISION_HEADING.search(heading) is None, heading
+    assert compact.decision_warning(heading) is None, heading
+
+
+@pytest.mark.parametrize("heading", [
+    "## Decisions (binding)",
+    "## BINDING deployment rule",
+    "## Binding rules",
+    "## BINDING",
+    "## 2. MY DECISIONS — apply them, do not re-open them",
+    "## 0. Read this first (binding)",
+    "## Rulings by the main controller (binding; record them as decided, not as questions)",
+    "## 09:10Z — OPERATOR DECIDED ALL THREE (persisted before compaction)",
+    "## 2026-12-13 10:30Z — OPERATOR DECIDED THE RELEASE-SOURCE DESIGN (binding; full text)",
+    "## Boundary (DECIDED, U1 accepted 2026-12-18)",
+])
+def test_a_decision_named_heading_still_declares_one(compact, heading):
+    """The tightened rule keeps every leading-name and parenthetical form the old one matched."""
+    assert compact.DECISION_HEADING.search(heading), heading
+    assert compact.decision_warning(heading), heading
+
+
 def test_rotation_measures_the_cap_the_READER_APPLIES_not_the_declared_one(compact, state_dir):
     """CTL-148: the section this call writes lands at the END; the reader serves STATE from the HEAD.
 

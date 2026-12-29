@@ -325,6 +325,19 @@ hyg; lacks 'D3 ' 'a section citing a decision entry is a pointer, not a record'
 # D3 quiet: ordinary prose that merely uses "never"/"must not" is not a decision section.
 printf '## 2026-12-14 incident\n- the probe never returned; we must not use that socket\n' > "$S/agctl/STATE.md"
 hyg; lacks 'D3 ' 'a heading that does not declare a decision is quiet, whatever the body says'
+# D3 quiet (HA-48, 2026-12-29): a long boundary heading that merely MENTIONS the decision word in
+# its prose is not a decision section -- the old DECLARES regex matched it anywhere on the line,
+# which named 7 of 9 live harness-audit event sections as decision sections. The rule is
+# ctl-compact.DECISION_HEADING (authority) so the warning and D3 cannot drift.
+printf '## 2026-12-29T05:23Z — #146 boundary: STATE fold kept all sections (rotate refused: #130 declares a binding decision)\n' > "$S/agctl/STATE.md"
+hyg; lacks 'D3 ' 'a boundary heading that mentions a decision word is not a decision section'
+printf '## 2026-12-29T04:10Z — #133 boundary: all agents merged+pushed; DECISIONS folded 5 seq 91\n' > "$S/agctl/STATE.md"
+hyg; lacks 'D3 ' 'a boundary heading mentioning DECISIONS mid-line is not a decision section'
+# D3 still fires on the real leading-name and parenthetical forms.
+printf '## BINDING deployment rule\n- keep signed images only\n' > "$S/agctl/STATE.md"
+hyg; has 'D3 state/agctl/STATE.md:1: decision section with no decision-file entry' 'a BINDING-named heading still declares a decision'
+printf '## Boundary (DECIDED, U1 accepted)\n- choice recorded\n' > "$S/agctl/STATE.md"
+hyg; has 'D3 state/agctl/STATE.md:1: decision section with no decision-file entry' 'a parenthetical DECIDED still declares a decision'
 # D3/D1 quiet for a topic with no DECISIONS.md and no decision section, but D-rules still see the main dir.
 rm -f "$S/agctl/DECISIONS.md"; printf '## 2026-12-14 events only\n' > "$S/agctl/STATE.md"
 hyg; lacks 'D1 ' 'no decision file, nothing to report'; lacks 'D2 ' 'no decision file, nothing to report'

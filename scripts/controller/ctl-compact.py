@@ -1263,7 +1263,23 @@ def append_state_section(state: Path, section: str, archive: Path, decisions: Pa
     }
 
 
-DECISION_HEADING = re.compile(r"^#{2,4}\s*(?:.*\b)?(DECIDED|DECISION|DECISIONS|BINDING)\b", re.I | re.MULTILINE)
+# A heading DECLARES a decision when the decision word is the heading's NAME near its start
+# (after an optional ordinal `2.` and an optional date/time stamp), or opens a parenthetical
+# qualifier: `## Decisions (binding)`, `## BINDING deployment rule`, `## 2. MY DECISIONS — ...`,
+# `## 0. Read this first (binding)`, `## Boundary (DECIDED, U1 accepted)`. The previous pattern
+# `^#{2,4}\s*(?:.*\b)?(...)` matched the word ANYWHERE on the line, so a long boundary heading
+# that merely MENTIONS it in prose (`## 2026-12-29T05:23Z — #146 boundary: ... (rotate refused:
+# #130 declares a binding decision)`) counted as a decision section — measured 2026-12-29 (HA-48):
+# 7 of 9 live harness-audit sections warned and `ctl state rotate` could not drop any of them.
+DECISION_HEADING = re.compile(
+    r"^#{2,4}[ \t]+(?:[0-9]+[a-z]?[.)]?[ \t]+)?"
+    r"(?:(?:[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:Z)?)?"
+    r"|[0-9]{1,2}:[0-9]{2}Z?)[ \t]*[—–\-:|~]?[ \t]*)?"
+    r"(?:[^ \t\n—–]+[ \t]+){0,4}"
+    r"(?<![\w-])(DECIDED|DECISION|DECISIONS|BINDING)\b"
+    r"|^#{2,4}[ \t]+[^\n]*?\([ \t]*(DECIDED|DECISION|DECISIONS|BINDING)\b",
+    re.I | re.MULTILINE,
+)
 
 
 DEC_ID_RE = re.compile(r"\b[A-Z][A-Z0-9]*-[0-9]+\b")

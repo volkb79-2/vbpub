@@ -2881,6 +2881,9 @@ mutant("scripts/controller/ctl-hygiene.sh", "ctl-hygiene-state-default.sh",
 mutant("scripts/controller/ctl-hygiene.sh", "ctl-hygiene-heading-paren.sh",
        r'in_heading = {w for inner in re.findall(r"\(([^)]*)\)", line) for w in re.findall(r"[A-Z-]+", inner)}',
        'in_heading = set(re.findall(r"[A-Z-]+", line))')
+mutant("scripts/controller/ctl-hygiene.sh", "ctl-hygiene-d3-declares-anywhere.sh",
+       '        DECLARES = authority.DECISION_HEADING',
+       r'        DECLARES = re.compile(r"^#{2,4}\s*(?:.*\b)?(DECIDED|DECISION|DECISIONS|BINDING)\b", re.I)')
 doctor_with_lib_mutant("doctor-lib-readonly-mkdir",
                        '  [[ -n ${CONTROLLER_INIT_READONLY:-} ]] || mkdir -p -- "$CONTROLLER_LOGS_DIR"',
                        '  mkdir -p -- "$CONTROLLER_LOGS_DIR"')
@@ -3359,6 +3362,9 @@ topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-rotates-ne
 topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-rotates-descending.py",
     '    if rotate and order == "descending" and len(merged.encode()) > rotation_cap:',
     '    if False and order == "descending" and len(merged.encode()) > rotation_cap:')
+topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-decision-heading-anywhere.py",
+    r'r"(?:[^ \t\n—–]+[ \t]+){0,4}"',
+    r'r"(?:[^ \t\n—–]+[ \t]+)*"')
 
 # ctl-persistence.py: pointer left on a move, provable body required for release, front-matter kept.
 topic_python_mutant("scripts/controller/ctl-persistence.py", "ctl-persistence-plan-pointer-dropped.py",
