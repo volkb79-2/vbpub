@@ -28,6 +28,24 @@ no separate version number, so entries are grouped by the work that landed.
   frozen history and controller-owned status rows (`KNOWN_ISSUES_TODO_BACKLOG.md`,
   `REPORT-2026-12-28b-status.md`).
 
+### CTL-243: stacked STATE rotation-pointer lines are stripped unconditionally on the compact write path (2026-12-29)
+- `scripts/controller/ctl-compact.py`: the append path now strips rotation-pointer lines
+  UNCONDITIONALLY, not only inside the `rotate and len(merged) > cap` branch: a real rotation uses the
+  shared `PREAMBLE_POINTER_RE` (both wordings — `by ctl state rotate at` and `by ctl compact at`,
+  anchored single-line, no `DOTALL`; `ROTATION_POINTER_RE` stays as the compact-only contract pattern
+  the B1 witness pins), while a `rotate=False` append (always the case for `ctl compact --self`) or an
+  append with no rotation collapses a stacked preamble to the FIRST pointer verbatim via
+  `_collapse_preamble_pointers` (a clean file with 0 or 1 pointer is byte-identical).
+- `scripts/controller/ctl-state-rotate.py`: `PREAMBLE_POINTER_RE` now comes from `ctl-compact.py`
+  (one definition); a keep-everything fold on a file with two or more stacked pointer lines is NO
+  LONGER a `no_op`: it collapses the stack to the first pointer verbatim, writes a backup first
+  (`STATE-backup-…-before-rotate.md`), leaves the archive untouched unless `--drop-preamble`, and
+  reports `pointers_collapsed`; a clean file (0/1 pointer) is still a no-op and `--apply` on a no-op
+  still refuses (CTL-182 F3). The `fold` receipt gains `pointers_collapsed`.
+- Witnesses (`test-ctl-compact.py`, `test-ctl-state-rotate.py`, red at `bd57b4d54`) and mutants
+  (`ctl-compact-pointer-strip-skipped.py`, `ctl-compact-pointer-collapse-skipped.py`,
+  `ctl-state-rotate-noop-collapse-skipped.py`).
+
 ### Step 7G: mutation ownership extended to `agctl/src/agctl`; `test-mutation-runner.sh` red fix (2026-12-28)
 - `tests/test-config-centralized.sh` (mutation-ownership check) now covers every
   `agctl/src/agctl/**/*.py` production module (test-named files excluded) as well as

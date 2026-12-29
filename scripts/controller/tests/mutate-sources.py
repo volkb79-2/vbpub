@@ -3414,6 +3414,20 @@ topic_python_mutant("scripts/controller/ctl-state-rotate.py", "ctl-state-rotate-
 topic_python_mutant("scripts/controller/ctl-state-rotate.py", "ctl-state-rotate-pointer-stack.py",
     '        preamble, pointer_hits = PREAMBLE_POINTER_RE.subn("", preamble)',
     '        preamble, pointer_hits = preamble, 0')
+# CTL-243: the compact write path strips BOTH pointer wordings (rotate+compact) unconditionally;
+# neutering the shared strip leaves the stacked rotate pointers in the live file.
+topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-pointer-strip-skipped.py",
+    '        preamble, _old_pointers = _strip_preamble_pointers(preamble)',
+    '        preamble, _old_pointers = preamble, []')
+# CTL-243: the no-rotation append keeps only the FIRST pointer (collapse); disabling the collapse
+# re-stacks every pointer on the `--self` append path.
+topic_python_mutant("scripts/controller/ctl-compact.py", "ctl-compact-pointer-collapse-skipped.py",
+    '            body_preamble = _collapse_preamble_pointers(merged_body[:first_section.start()])',
+    '            body_preamble = merged_body[:first_section.start()]')
+# CTL-243: the no-op fold must not report no_op when it collapses stacked pointers.
+topic_python_mutant("scripts/controller/ctl-state-rotate.py", "ctl-state-rotate-noop-collapse-skipped.py",
+    '    collapse = nothing_to_rotate and len(pointer_lines) >= 2',
+    '    collapse = False')
 topic_shell_mutant("scripts/controller/ctl-session-dir.sh", "ctl-session-dir-containment-dropped.sh",
     'case $resolved in "$root_resolved"/?*) ;; *)',
     'case $resolved in *) ;; *)')

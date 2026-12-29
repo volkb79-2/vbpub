@@ -139,6 +139,65 @@ ROTATION_POINTER_RE = re.compile(
     re.MULTILINE,
 )
 
+# CTL-243 (2026-12-29): THE COMPACT WRITE PATH STRIPS EVERY POINTER WORDING, NOT ONLY ITS OWN.
+#
+# `ROTATION_POINTER_RE` above is kept as the compact-only contract pattern the B1 witness pins
+# (test_the_rotation_pointer_STRIP_never_spans_the_title) -- it deliberately matches only COMPACT's
+# wording. But a live STATE can carry BOTH wordings: `ctl compact --self` runs `ctl state rotate`
+# as its fold, and that verb writes `by ctl state rotate at ... (the live file keeps the sections
+# the controller named)`. Stripping only the compact wording leaves the rotate pointers stacked, so
+# the strip must cover both. This is the SAME pattern `ctl-state-rotate.py` uses (`PREAMBLE_POINTER_RE`
+# is imported from HERE by that module, one definition so the two verbs cannot drift).
+#
+# One anchored line, `re.MULTILINE`, NO `re.DOTALL` (the B1 trap: `.*?` across lines ate the title
+# and the Role: paragraph between two pointers). The stamp field is `[^\n]*?`, so it also matches
+# the frozen `PLAN_STAMP` placeholder. The trailing blank line is ACCEPTED, not demanded, so a
+# revision of the writer's wording cannot silently make the strip inert.
+PREAMBLE_POINTER_RE = re.compile(
+    r"^# Sections above this line were rotated to [^\n]*? by ctl (?:state rotate|compact) at "
+    r"[^\n]*? \(exact text, in order; the live file (?:keeps the sections the controller named"
+    r"|is capped at \d+ B)\)\.(?:\r?\n\r?\n|\r?\n)?",
+    re.MULTILINE,
+)
+
+
+def _strip_preamble_pointers(preamble: str) -> tuple[str, list[str]]:
+    """Strip EVERY rotation-pointer line from a preamble; return (stripped, pointer lines in order).
+
+    `pointer lines` are the exact matched lines (no trailing newline), first occurrence first.
+    Looping rather than one `subn` because a file already damaged by the stacking bug carries many
+    pointers (interleaved wordings included) and each must go, while text BETWEEN them -- the file
+    title and the `Role:` authority paragraph (B1, CTL-225) -- survives verbatim.
+    """
+    pointer_lines: list[str] = []
+    while True:
+        match = PREAMBLE_POINTER_RE.search(preamble)
+        if match is None:
+            return preamble, pointer_lines
+        pointer_lines.append(match.group(0).rstrip("\r\n"))
+        preamble = preamble[:match.start()] + preamble[match.end():]
+
+
+def _collapse_preamble_pointers(preamble: str) -> str:
+    """Drop every rotation-pointer line AFTER the first, keeping the first VERBATIM and in place.
+
+    Used by the compact APPEND when no rotation fires (CTL-243): the preamble must not carry a
+    stacked pointer block forward, but a file that has ONE pointer (or none) is left byte-for-byte
+    as it was -- the first pointer names the archive the live file already points at, so keeping it
+    verbatim is the canonical content (its stamp and archive name are not re-invented).
+    """
+    seen = False
+    parts: list[str] = []
+    cursor = 0
+    for match in PREAMBLE_POINTER_RE.finditer(preamble):
+        parts.append(preamble[cursor:match.start()])
+        if not seen:
+            seen = True
+            parts.append(match.group(0))
+        cursor = match.end()
+    parts.append(preamble[cursor:])
+    return "".join(parts)
+
 
 Refusal = _persist.Refusal
 state_front_matter = _persist.state_front_matter
@@ -1110,10 +1169,7 @@ def append_state_section(state: Path, section: str, archive: Path, decisions: Pa
         # rotation. The scan is of `merged_body`, so the front-matter block is never part of the
         # preamble: the block is carried FIRST, separate from it (R9).
         preamble = merged_body[:starts[0]] if starts else ""
-        while True:
-            preamble, hits = ROTATION_POINTER_RE.subn("", preamble)
-            if not hits:
-                break
+        preamble, _old_pointers = _strip_preamble_pointers(preamble)
         if not preamble.strip():
             preamble = ""                                   # a file that opens on its first heading
         elif not preamble.endswith("\n"):
@@ -1163,6 +1219,17 @@ def append_state_section(state: Path, section: str, archive: Path, decisions: Pa
             decision_note = decision_warning(removed, decisions)
         else:
             decision_note = None
+    if rotated == 0:
+        # CTL-243: the append path NEVER rotated, so the preamble was carried verbatim including
+        # EVERY stacked rotation-pointer line (both wordings) -- `ctl compact --self` passes
+        # rotate=False, so this is the path it ALWAYS takes. Strip the stack down to the ONE pointer
+        # that names the archive the live file already points at (kept verbatim, in place, never
+        # re-stamped); a clean file with 0 or 1 pointer is unchanged by this.
+        first_section = SECTION_RE.search(merged_body)
+        if first_section is not None:
+            body_preamble = _collapse_preamble_pointers(merged_body[:first_section.start()])
+            merged = compose_with_front_matter(new_block,
+                                               body_preamble + merged_body[first_section.start():])
     if write:
         write_atomic(state, merged)
     # The STATE slice is printed by the TOPIC read ONLY (main has no STATE slice, `read_state` is
@@ -1933,6 +2000,7 @@ def _compact_legacy(args: argparse.Namespace) -> dict[str, Any]:
             "already_folded": bool(plan["no_op"]),
             "planned_sections": plan["kept"],
             "rotated_sections": plan["rotated"],
+            "pointers_collapsed": int(plan.get("pointers_collapsed", 0)),
             "before": plan["before"],
             "after": plan["after"],
             "over": plan["over"],
@@ -2397,6 +2465,7 @@ def _executor_self_fold(args: argparse.Namespace, state: Path, archive: Path,
         "already_folded": bool(plan["no_op"]),
         "planned_sections": plan["kept"],
         "rotated_sections": plan["rotated"],
+        "pointers_collapsed": int(plan.get("pointers_collapsed", 0)),
         "before": plan["before"],
         "after": plan["after"],
         "over": plan["over"],

@@ -361,6 +361,55 @@ def test_interleaved_rotate_and_compact_pointers_and_title_survive(tmp_path):
     assert "old body" not in written
 
 
+def test_a_NO_OP_fold_with_stacked_pointers_collapses_to_ONE_not_no_op(tmp_path):
+    """CTL-243: a keep-set that IS the whole live file used to be reported `no_op: True` even when
+    the preamble carried stacked rotation pointers (57 lines on the harness-audit STATE), so
+    `ctl compact --self` folded nothing and the stack survived. The stack must collapse to ONE
+    pointer (the FIRST, verbatim, naming the archive the file already points at); the title and
+    Role paragraph survive; a backup is written; the archive is untouched (nothing rotated)."""
+    module = load_module("ctl243-1")
+    role = tmp_path / "role"
+    role.mkdir()
+    state = role / "STATE.md"
+    first = ROTATE_POINTER_WORDING.format(stamp="2026-12-28T17:00Z")
+    second = ROTATE_POINTER_WORDING.format(stamp="2026-12-28T16:34Z")
+    third = COMPACT_POINTER_WORDING.format(stamp="2026-12-25T16:13Z")
+    damaged = (
+        first + second + third
+        + "# vbpub-X STATE (fixture)\n\nRole: the X controller, owning everything.\n\n"
+        + "## 2026-12-14T09:12Z one\n\nfirst body\n\n"
+        + "## 2026-12-23T21:00Z two\n\nsecond body\n"
+    )
+    state.write_text(damaged, encoding="utf-8")
+    keep = ["marker-prefix:## 2026-12-14T09:12Z", "marker-prefix:## 2026-12-23T21:00Z"]
+    plan = module.plan_state_rotate(state, keep, [], 14000)
+    assert plan["no_op"] is False, (
+        "a stacked-pointer keep-everything file must NOT be a no-op (the stack must collapse)")
+    assert plan["rotated"] == []
+    assert plan["pointers_collapsed"] == 2, plan["receipt"]
+    live = plan["after_text"]
+    assert live.count("# Sections above this line were rotated to") == 1, (
+        "the stacked pointers were not collapsed to ONE: "
+        f"{live.count('# Sections above this line were rotated to')}")
+    assert first.strip() in live, "the FIRST pointer must survive verbatim (same archive + stamp)"
+    assert second.strip() not in live and third.strip() not in live
+    assert "# vbpub-X STATE (fixture)" in live
+    assert "Role: the X controller, owning everything." in live
+    # apply through the real plan/apply pair: backup written, archive untouched, STATE collapsed
+    module.rotate_state(state, keep, [], 14000, plan["plan_id"])
+    written = state.read_text(encoding="utf-8")
+    assert written == live
+    backups = sorted(role.glob("STATE-backup-*-before-rotate.md"))
+    assert len(backups) == 1 and backups[0].read_text(encoding="utf-8") == damaged
+    assert not (role / "STATE-archive.md").exists(), (
+        "a pointer-collapse rewrite rotated nothing, so it must not touch the archive")
+    # idempotent AFTER the collapse: the now-clean file is a genuine no-op again
+    again = module.plan_state_rotate(state, keep, [], 14000)
+    assert again["no_op"] is True, "the collapsed file must be a no-op on the retry (CTL-182 F3)"
+    with __import__("pytest").raises(module.Refusal, match="nothing would change"):
+        module.rotate_state(state, keep, [], 14000, again["plan_id"])
+
+
 def test_the_archive_never_carries_rotation_pointer_lines(tmp_path):
     """Pointer lines are bookkeeping, not state: a rotation replaces them, so they belong in
     NEITHER the archive NOR as an extra entry. Only the dropped SECTIONS move to the archive."""
