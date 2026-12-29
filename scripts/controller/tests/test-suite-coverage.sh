@@ -40,13 +40,19 @@ is_excluded() {
 # "0 unwired" -- a green witness over the wrong population. Measured 2026-12-23: I added
 # `test-ctl-state-edit.py` to the suite and this still reported 48 files.
 mapfile -t invoked < <(sed -e '/^\s*#/d' "$SUITE" | grep -oE 'test-[a-z0-9-]+\.(sh|py)' | sort -u)
+# CTL-244 (2026-12-29): grep -qx/qxF reads stdin from a LIST, and a `printf | grep -q` pipeline under
+# `set -o pipefail` races: grep exits at the first match, printf takes SIGPIPE (141), and pipefail
+# makes the pipeline status non-zero -- a false negative the guard reported as "no mutant". The
+# lists are joined ONCE into a newline string and matched with a here-string (the writer is the
+# shell, not a process that can be killed by the exiting grep).
+invoked_joined=$(printf '%s\n' "${invoked[@]}")
 
 unwired=0 excluded_count=0 checked=0
 for path in "$SCRIPT_DIR"/test-*.sh "$SCRIPT_DIR"/test-*.py; do
   name=${path##*/}
   [[ $name == test-suite-coverage.sh ]] && continue   # this witness does not run itself
   checked=$((checked + 1))
-  if printf '%s\n' "${invoked[@]}" | grep -qx -- "$name"; then
+  if grep -qx -- "$name" <<< "$invoked_joined"; then
     continue
   fi
   if reason=$(is_excluded "$name"); then
@@ -124,6 +130,7 @@ if [[ ${CONTROLLER_MUTATION_SCOPE:-} == auto ]]; then
     done < "$SCRIPT_DIR/mutation-ownership-exclusions.txt"
   fi
   changed_production=0
+  manifest_sources_joined=$(printf '%s\n' "${manifest_sources[@]}")
   while IFS= read -r changed; do
     [[ -n $changed ]] || continue
     # A DELETED file (the `ctl new` removal) owns no mutant and cannot: its diff path is gone from
@@ -145,13 +152,14 @@ if [[ ${CONTROLLER_MUTATION_SCOPE:-} == auto ]]; then
     normalized=$(realpath --relative-to="$REPO_ROOT" "$REPO_ROOT/$changed" 2>/dev/null || printf '%s' "$changed")
     [[ -e $REPO_ROOT/$normalized ]] || normalized=$changed
     changed_production=$((changed_production + 1))
-    if ! printf '%s\n' "${manifest_sources[@]}" | grep -qxF -- "$normalized"; then
+    if ! grep -qxF -- "$normalized" <<< "$manifest_sources_joined"; then
       exclusion_path=$normalized
       if [[ $normalized == scripts/controller/* ]]; then
         exclusion_path=${normalized#scripts/controller/}
       fi
-      if printf '%s\n' "${documented_exclusions[@]+"${documented_exclusions[@]}"}" | grep -qxF -- "$exclusion_path" \
-          || printf '%s\n' "${documented_exclusions[@]+"${documented_exclusions[@]}"}" | grep -qxF -- "$normalized"; then
+      exclusions_joined=$(printf '%s\n' "${documented_exclusions[@]+"${documented_exclusions[@]}"}")
+      if grep -qxF -- "$exclusion_path" <<< "$exclusions_joined" \
+          || grep -qxF -- "$normalized" <<< "$exclusions_joined"; then
         continue
       fi
       fail "changed production file has no mutant: $changed (searched for $normalized)"

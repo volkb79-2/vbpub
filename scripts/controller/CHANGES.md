@@ -6,6 +6,17 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### CTL-244: `test-suite-coverage.sh` auto-scope guard — SIGPIPE race fixed with here-strings (2026-12-29)
+- `scripts/controller/tests/test-suite-coverage.sh`: `printf '%s\n' "${arr[@]}" | grep -qx/qxF`
+  under `set -uo pipefail` is a race — `grep -q` exits at the first match, `printf` takes SIGPIPE
+  (141) and `pipefail` makes the pipeline non-zero, so an owned changed production file was
+  falsely reported `changed production file has no mutant` (measured 10/100 and 15/30 trials with
+  the same manifest; pre-existing since the guard landed). All four list greps (invoked-name
+  check line 49, manifest-source check line 148, documented-exclusion checks lines 153-154) now
+  join the list ONCE and match with a here-string (`grep -qxF -- "$x" <<< "$joined"`): the writer
+  is the shell, not a process the exiting grep can kill. Structural witness added in
+  `tests/test-mutation-runner.sh` (no `| grep -q` pipeline in the guard; comments stripped).
+
 ### CTL-241: `ctl decisions fold <ID> --rule-file PATH` shrinks ONE fold-candidate to rule + pointer (2026-12-29)
 - `scripts/controller/ctl-decisions.py` gains `fold <ID> --rule-file PATH` (or `-` for stdin): the
   CONTROLLER supplies the shortened rule text by file (the verb never authors decision prose); the

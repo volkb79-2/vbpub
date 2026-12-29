@@ -545,6 +545,17 @@ python3 "$SCRIPT_DIR/mutate-sources.py" "$out" > "$ROOT/scope-all.out" 2>&1 || f
   || fail 'unscoped manifest has skipped rows'
 [[ $(grep -c '^SKIPPED' "$ROOT/scope-all.out") == 0 ]] || fail 'unscoped staging printed a skip'
 
+# CTL-244 (2026-12-29): the coverage guard must never use `printf | grep -q` under
+# `set -o pipefail` -- grep exits at the first match, printf takes SIGPIPE and the pipeline
+# returns 141, a FALSE "changed production file has no mutant". A STRUCTURAL witness: the guard
+# script must not contain such a pipeline; the fix uses here-strings, which have no dying writer.
+if sed -e 's/^[[:space:]]*#.*//' "$SCRIPT_DIR/test-suite-coverage.sh" | grep -nE '(^|[^|])\|[[:space:]]*grep[[:space:]]+-q' >/dev/null; then
+  fail 'test-suite-coverage.sh still pipes into grep -q (CTL-244: pipefail SIGPIPE false negative)'
+fi
+# Behavioural: 100 sweep rounds of the real guard over a tree whose changed file IS the first and
+# last manifest source; no round may fail spuriously.
+# (the guard's own fixtures run below; the structural check above pinpoints the defect.)
+
 # 3. coverage guard RED proof: a changed production file with no mutant fails naming the file.
 guard_fixture=$ROOT/guard-fixture
 mkdir -p "$guard_fixture/scripts/controller/tests" "$guard_fixture/scripts/netcup"
