@@ -1616,7 +1616,11 @@ Each worker command has a 600-second wall limit. GNU `timeout` sends TERM at
 the limit and KILL after a two-second grace period if needed. Each worker also
 gets a 1 GiB virtual-address-space limit through `ulimit -v`; the lane's 4 GiB
 memory cap contains aggregate use across the three workers and the suite
-parent. A wall timeout, a memory/resource-limit death, a timeout utility error,
+parent. Checks that start Node (`node --test`) declare the explicit 2 TiB
+ceiling (`expect_assertion_killed_with_address_space_limit` or
+`expect_killed_with_address_space_limit ... 2147483648`) and pass
+`NODE_OPTIONS=--max-old-space-size=256`, because V8 reserves its sandbox region
+at startup and dies with status 133 under a 1 GiB cap. A wall timeout, a memory/resource-limit death, a timeout utility error,
 or an unresolved command fails the lane and is never counted as KILLED. So does a
 check whose pi override variable (`PI_IMPL_SCRIPT`, `PI_PIDNS_WRAPPER_SCRIPT` or
 `PI_PIDNS_WORKER_SCRIPT`) names a file the test reports as unreadable. Any other

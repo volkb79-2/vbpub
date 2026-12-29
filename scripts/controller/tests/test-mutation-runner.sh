@@ -254,6 +254,20 @@ contains "$ROOT/node-address-space.out" 'KILLED: default-after-node'
 contains "$ROOT/node-address-space.out" 'SUMMARY: PASS checks=2 reported=2 killed=2 elapsed_seconds='
 
 export CONTROLLER_MUTATION_JOBS=1
+mutation_runner_init "$ROOT/any-nonzero-address-space" \
+  || fail 'valid width 1 was refused for any-nonzero address-space case'
+{
+  # The any-nonzero policy keeps accepting a shell fail() exit (no TAP assertion)
+  # while the explicit large cap applies to this check only.
+  expect_killed_with_address_space_limit any-nonzero-node 2147483648 \
+    bash -c '[[ $(ulimit -v) == 2147483648 ]] || exit 91; printf "FAIL: shell refusal\n" >&2; exit 1'
+  if mutation_runner_finish; then any_nonzero_rc=0; else any_nonzero_rc=$?; fi
+} > "$ROOT/any-nonzero-address-space.out" 2>&1
+[[ $any_nonzero_rc == 0 ]] || fail 'any-nonzero address-space override failed'
+contains "$ROOT/any-nonzero-address-space.out" 'KILLED: any-nonzero-node'
+contains "$ROOT/any-nonzero-address-space.out" 'SUMMARY: PASS checks=1 reported=1 killed=1 elapsed_seconds='
+
+export CONTROLLER_MUTATION_JOBS=1
 mutation_runner_init "$ROOT/node-invalid-limit" || fail 'valid width 1 was refused for invalid node limit case'
 {
   # shellcheck disable=SC2016 # single quotes intentional: $1 expands in the child bash

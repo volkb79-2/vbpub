@@ -624,6 +624,21 @@ fi
   || fail 'the refused PI_CTL_PIDNS value was not named'
 grep -Fq "'of'" "$ROOT/pane-bad.out" \
   || fail 'the refused PI_CTL_PIDNS value was not shown'
+# The pane's OWN enum arm must refuse too, not only the toml projection: under the
+# legacy configuration source the projection is not consulted, and only the pane
+# case statement stands between a typo and the sandbox boundary. This arm fails
+# via shell fail() (not TAP), which is what the any-nonzero mutation policy sees.
+if env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" AGCTL_CONTROLLER_CONFIG_SOURCE=legacy PI_CTL_PIDNS=of \
+    PI_CTL_TEST_PI_ARGV="$PI_ARGV" PI_CTL_TEST_PI_KEYS="$PI_KEYS" \
+    PI_CTL_TEST_LOCK_PATH="$STATE_ROOT/locks/bad-legacy.lock" \
+    "$PANE_SCRIPT" bad opendesign_volker "$CONFIG_MODEL" high \
+      "$fresh_id" "$STATE_ROOT" "$PRIME" "$BIN/pi" "$ROOT/sessions" \
+      "$CONTROLLER_DIR/pi-pidns-extension.js" "$CONTROLLER_DIR/pi-ctl/extension.mjs" \
+      "$CONTROLLER_DIR/pi-pidns-bash" vbpub-bad > "$ROOT/pane-bad-legacy.out" 2>&1; then
+  fail 'the legacy pane path accepted a mistyped PI_CTL_PIDNS instead of refusing'
+fi
+grep -Fq 'PI_CTL_PIDNS=of; use on or off' "$ROOT/pane-bad-legacy.out" \
+  || fail 'the legacy pane path did not refuse the mistyped PI_CTL_PIDNS itself'
 if grep -aFq 'test-volker-secret-marker' "$PI_ARGV" "$ROOT/pane.out"; then fail 'volker key appeared in pi argv or output'; fi
 if grep -aFq 'test-github2-secret-marker' "$PI_ARGV" "$ROOT/pane.out"; then fail 'github2 key appeared in pi argv or output'; fi
 
