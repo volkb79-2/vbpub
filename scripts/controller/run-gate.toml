@@ -14,10 +14,22 @@ argv = ["bash", "-c", "cd {worktree}/scripts/controller && bash tests/run-suite.
 # figure (about 15 min for the 354-mutant controller-import branch) is the old
 # measurement. A run that needs more than this would be a real regression in the
 # suite's cost and should be investigated, not absorbed here.
-budget = "90m"
+# 2026-12-29 re-measure (CTL-245): the suite has GROWN into that 90m budget, not
+# regressed against it. Lane 9 rgw-20261229T094213-p1871733-suite-v1001 @949abf24a
+# was PASS in 87m15s of 90m (763 checks killed, mutation elapsed_seconds=3836);
+# lane 10 rgw-20261229T111147-p2091593-suite-v1001 @b066e6943 was killed at the
+# 90m hard cap with 742/765 checks KILLED, 0 SURVIVED, 0 FAIL (time cutoff only;
+# 742 done in 90m projects ~92.8m for all 765). The mutation phase is the
+# growth: 152 expect_killed occurrences at the 2026-11-24 calibration
+# (4f811596f) -> 256 at b066e6943 -> 262 at the B1 CTL-149 tip, where a 5-case
+# loop plus 4 single checks add 9 registered checks (~774). Budget = slowest
+# measured time x 1.6: 93.9m (B1's 774 checks) x 1.6 = 150m, so 150m;
+# stall_timeout matches because the lane is silent by construction through the
+# whole mutation phase.
+budget = "150m"
 # RG-320/RG-326: SILENT BY CONSTRUCTION while the controller test suite runs;
 # no <=300s output cadence is guaranteed; no bound is measured; see RG-326.
-stall_timeout = "90m"
+stall_timeout = "150m"
 
 # Each of the three mutation workers is capped at 1 GiB; reserve one GiB for
 # the lane parent and its baseline suite work. This table stays after every
