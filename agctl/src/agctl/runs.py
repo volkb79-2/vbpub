@@ -2,7 +2,7 @@
 
 This reader is pure file parsing. It opens nothing for writing, reads no stream, no prompt and
 no transcript, and never decides whether a lock is held (that is `sources`, which owns
-`/proc/locks`). Per run name it answers:
+the kernel `flock` probe). Per run name it answers:
 
 * the outcome, with the documented rule that any `REVIEW-*` token wins over `EXIT=0` (a review
   that modified the tree did not pass);
