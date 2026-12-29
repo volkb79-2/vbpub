@@ -99,6 +99,33 @@ def main() -> int:
         root = Path(scratch)
         short = root / "short.jsonl"
         write_jsonl(short, claude_records(10))
+        # The extract binary is CONFIGURATION (`CTL_EXTRACT_BIN` in `.env.controller` is
+        # `nyxloom-harness`), and the lane container does NOT carry that tool on PATH — a CLI arm
+        # that let the verb resolve the ambient binary failed there with "nyxloom-harness is not
+        # on PATH" (lane 6, 2026-12-29). These arms exercise the VERB's header/refusal contract, not
+        # the extractor, so they stub the binary the same way the --session-id arm below does: a
+        # non-empty transcript yields `--max-words` words of prose, an empty one yields nothing (the
+        # verb then refuses EMPTY).
+        fake_extract = root / "fake-extract-header"
+        fake_extract.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "if len(sys.argv) < 3 or sys.argv[1] != 'extract':\n"
+            "    sys.exit(2)\n"
+            "try:\n"
+            "    body = open(sys.argv[2], encoding='utf-8').read()\n"
+            "except OSError:\n"
+            "    sys.exit(1)\n"
+            "if not body.strip():\n"
+            "    sys.exit(0)\n"
+            "limit = 400\n"
+            "if '--max-words' in sys.argv:\n"
+            "    limit = int(sys.argv[sys.argv.index('--max-words') + 1])\n"
+            "print(' '.join(f'prose{n}' for n in range(limit)))\n",
+            encoding="utf-8",
+        )
+        fake_extract.chmod(0o755)
+        stub_env = {"CTL_EXTRACT_BIN": str(fake_extract)}
         # `--transcript` is an OVERRIDE for a NAMED role (`role` is required and labels the header),
         # so every arm passes one. A CLI that silently accepted a transcript with no role would print
         # an unlabelled prose block, which is worse on a resume than a refusal.
@@ -107,7 +134,7 @@ def main() -> int:
             ("header-tight-budget", ["harness-audit", "--transcript", str(short), "--words", "400", "--budget", "300"]),
             ("header-no-budget", ["harness-audit", "--transcript", str(short), "--words", "40"]),
         ):
-            outcome = run(args)
+            outcome = run(args, env=stub_env)
             check(label, outcome.returncode == 0,
                   f"rc={outcome.returncode} stderr={outcome.stderr.strip().splitlines()[-1:] }")
             check(f"{label}-served", bool(outcome.stdout.strip()),
@@ -119,7 +146,7 @@ def main() -> int:
         #    refuse with its own reason, never serve a blank block that reads as "nothing to say".
         empty = root / "empty.jsonl"
         write_jsonl(empty, [])
-        outcome = run(["harness-audit", "--transcript", str(empty)])
+        outcome = run(["harness-audit", "--transcript", str(empty)], env=stub_env)
         check("refuse-empty", outcome.returncode != 0, "an empty transcript must not serve as success")
         check("refuse-empty-names-it", "EMPTY" in outcome.stderr.upper(),
               f"the refusal must say EMPTY: {outcome.stderr.strip()[:200]}")
