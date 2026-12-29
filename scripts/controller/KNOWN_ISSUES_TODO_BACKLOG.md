@@ -5170,7 +5170,7 @@ that is worth reusing rather than re-capturing.
 
 ## CTL-160 — `codex-review.sh` and `h-codex-review.sh` are BYTE-IDENTICAL, so a fix applied to one is silently absent from the entry point `ctl review -H codex` uses
 
-**State: OPEN — measured 2026-12-23 while fixing CTL-146.**
+**State: FIXED 2026-12-11 (A3 MIGRATION `daeabbb19`, already merged) — re-measured 2026-12-29 at 6a9b228d7: `codex-review.sh` is git mode 120000 symlink -> `h-codex-review.sh` (`readlink` prints `h-codex-review.sh`), so the duplicate no longer exists and both entry points share one implementation; `tests/test-entrypoints.sh` accepts SAFE-ALIAS `h-<harness>-<role>.sh` symlinks whose target is executable, and `tests/test-doctrine-manifest.py` dereferences `codex-review.sh` via `is_file()`/`read_text()`. The ticket text below is the 2026-12-23 measurement that predates the A3 fix.**
 
 **The measurement.** `diff scripts/controller/codex-review.sh scripts/controller/h-codex-review.sh` exits
 0 — the files are byte-identical, both carry the same AGC-10 docstring, and both call
