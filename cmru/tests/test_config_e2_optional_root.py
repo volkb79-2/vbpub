@@ -177,6 +177,91 @@ def test_resolve_fails_closed_naming_the_missing_github_table(tmp_path, capsys):
     assert "[github]" in capsys.readouterr().err
 
 
+def test_tool_deps_fails_closed_naming_the_missing_github_table(tmp_path, capsys):
+    """E2′: tool-deps reads GitHub releases, so a resolve-only root refuses
+    (exit 2) naming [github] even when no project declares a tool dependency
+    and no --refresh was asked; it must never crash on the absent table."""
+    root = _root_resolve_only(tmp_path)
+    rc = cli.main(["tool-deps", "demo", "--config", str(root)])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "cmru tool-deps requires [github]" in err
+
+
+def test_tool_deps_refuses_a_resolve_only_root_without_a_selected_dependency(tmp_path, capsys):
+    """The guard stands on its own: with no dependency declared anywhere, a
+    resolve-only root is still refused at the [github] check (the crash this
+    test pins was ``github_config.owner`` on None)."""
+    from cmru import tool_deps
+
+    root = _root_resolve_only(tmp_path)
+    rc = tool_deps.tool_deps_main(["demo", "--json", "--config", str(root)])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "cmru tool-deps requires [github]" in err
+    assert "AttributeError" not in err
+
+
+def test_tool_deps_on_a_config_with_github_and_no_declared_dependency_is_a_no_op(monkeypatch, tmp_path, capsys):
+    """Control: the same verb on a config that DOES declare [github] still
+    reaches its ordinary no-op path (nothing invented, nothing refused)."""
+    project = cli.ProjectConfig("demo", {}, {}, prefix="demo-v", project_root=tmp_path)
+    github = cli.GitHubConfig("o", "r", "tok", "org")
+    loaded = (
+        tmp_path, {"demo": project}, ["demo"], ["demo"], [], "project-first", {},
+        cli.CleanupConfig([], [], [], []), github, cli.ReleaseEnvConfig({}, None),
+    )
+    monkeypatch.setattr(cli, "_resolve_config", lambda _arg: tmp_path / "cmru.orchestration.toml")
+    monkeypatch.setattr(cli, "load_config", lambda _path: loaded)
+    from cmru import tool_deps
+
+    assert tool_deps.tool_deps_main(["demo"]) == 0
+    assert "no project declares a tool dependency" in capsys.readouterr().out
+
+
+def test_apply_release_env_accepts_a_resolve_only_config_without_inventing_github_facts(monkeypatch):
+    """E2′: apply_release_env(github=None, ...) applies declared env and
+    reserved-key checks, and writes NO GITHUB_* repository facts."""
+    import os
+
+    for name in ("GITHUB_USERNAME", "GITHUB_REPO", "GITHUB_OWNER_TYPE", "REGISTRY",
+                 "GITHUB_PUSH_PAT", "GITHUB_TOKEN", "CMRU_GIT_AUTH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    cli.apply_release_env(None, cli.ReleaseEnvConfig({"CMRU_TEST_E2": "v"}, None))
+    assert os.environ["CMRU_TEST_E2"] == "v"
+    for name in ("GITHUB_USERNAME", "GITHUB_REPO", "GITHUB_OWNER_TYPE", "REGISTRY",
+                 "GITHUB_PUSH_PAT", "GITHUB_TOKEN", "CMRU_GIT_AUTH_TOKEN"):
+        assert name not in os.environ, name
+
+
+def test_orchestration_root_with_only_one_of_github_targets_is_refused(tmp_path, capsys):
+    """E2′ both-or-neither for the ORCHESTRATION root: [github] alone is
+    refused naming [targets] (the mirror of the project-config case)."""
+    path = _root_resolve_only(tmp_path)
+    text = path.read_text(encoding="utf-8").replace(
+        "schema_version = 1\n",
+        'schema_version = 1\n\n[github]\nowner = "o"\nrepo = "r"\nowner_type = "org"\n'
+        'token_source = "cmru"\n',
+    )
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(SystemExit) as error:
+        config.load_forge_config(path, require_orchestration=True)
+    assert error.value.code == 2
+    diagnostic = capsys.readouterr().err
+    assert "[targets] is missing" in diagnostic and "declare both" in diagnostic
+
+
+def test_orchestration_root_bad_schema_version_is_refused(tmp_path, capsys):
+    """E2′: the orchestration root keeps the strict schema_version = 1 gate."""
+    path = _root_resolve_only(tmp_path)
+    text = path.read_text(encoding="utf-8").replace("schema_version = 1\n", "schema_version = 2\n", 1)
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(SystemExit) as error:
+        config.load_forge_config(path, require_orchestration=True)
+    assert error.value.code == 2
+    assert "schema_version must be exactly 1" in capsys.readouterr().err
+
+
 def test_installer_render_fails_closed_naming_the_missing_github_table(tmp_path):
     cfg = _project_only(tmp_path)
     with pytest.raises(getpy.RenderError, match=r"\[github\] is required to render get\.py"):

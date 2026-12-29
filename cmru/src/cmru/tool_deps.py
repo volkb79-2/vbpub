@@ -636,20 +636,17 @@ def _run_tool_deps(args, runtime) -> None:
 
     selected = resolve_target(args.target, config_path, projects, project_order)
 
-    # E2′: a resolve-only config omits [github]; tool-deps reads GitHub
-    # releases for every declared dependency, so a declaration needs the table.
+    # E2′: a resolve-only config (no [github]/[targets]) loads for
+    # `cmru versions` only; tool-deps is a forge-reading verb, so it fails
+    # closed naming the missing table rather than inventing repository facts.
     if github_config is None:
-        needs_github = args.refresh or any(
-            getattr(projects[name], "tool_dependencies", ()) for name in selected
-        )
-        if needs_github:
-            from cmru.errors import UsageRefusal
+        from cmru.errors import UsageRefusal
 
-            raise UsageRefusal(
-                "cmru tool-deps requires [github] (owner, repo); this config omits it "
-                "(a resolve-only config declares only [versions]). Add [github] and "
-                "[targets] to the config."
-            )
+        raise UsageRefusal(
+            "cmru tool-deps requires [github] (owner, repo); this config omits it "
+            "(a resolve-only config declares only [versions]). Add [github] and "
+            "[targets] to the config."
+        )
 
     # S15.6/B2: a single-project load (`cmru.toml`, e.g. run from a project
     # directory, or `--config <project>/cmru.toml`) only EVER sees its own
