@@ -42,7 +42,8 @@ cp -- "$CONTROLLER_DIR/../../agctl/src/agctl/config.py" "$CONTROLLER_DIR/../../a
 
 # The toml configuration source reads agctl.controller_config from the agctl source beside
 # the kit: point the partial fixture tree at the checkout source root.
-ln -sfn "$CONTROLLER_DIR/../agctl/src" "$ROOT/repo/agctl/src"
+# The directory already exists (templates etc.), so copy the checkout source INTO it.
+cp -a "$CONTROLLER_DIR/../../agctl/src/." "$ROOT/repo/agctl/src/"
 # Fake claude + tmux recording argv; fake extract emits prose with a triple-backtick fence.
 cat > "$BIN/tmux" <<'TMUX'
 #!/usr/bin/env bash
