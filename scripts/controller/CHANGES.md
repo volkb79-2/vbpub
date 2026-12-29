@@ -6,6 +6,29 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### CTL-241: `ctl decisions fold <ID> --rule-file PATH` shrinks ONE fold-candidate to rule + pointer (2026-12-29)
+- `scripts/controller/ctl-decisions.py` gains `fold <ID> --rule-file PATH` (or `-` for stdin): the
+  CONTROLLER supplies the shortened rule text by file (the verb never authors decision prose); the
+  live `## DEC-NNN` entry keeps its heading + status/date metadata, receives the rule and a
+  `Pointer: folded to DECISIONS-archive.md by ctl decisions at …` line, and the FULL exact original
+  entry text is appended to `DECISIONS-archive.md` (same archive file and header convention as
+  `archive`; write order archive first, then live; no backup file, as for `archive`). Applies
+  immediately like `archive`/`declare` (no `--plan/--apply` pair).
+- Refusals leave both files byte-identical: unknown id, duplicate id, a `keep` entry (folding is
+  only for fold-candidate), a `retire` entry (point at `archive`), an already-folded entry, the
+  only entry in the file, missing/empty rule file, a rule that starts another entry heading or
+  carries a fold pointer, and the usual containment check (`resolve_targets`). `archive` still
+  refuses anything not retire-class; a folded entry classifies `folded` (counts gain `folded`,
+  `folded_ids` lists them) and `archive` does not rotate it.
+- `classify()`'s fold-candidate reason now names the verb (`ctl decisions fold <ID> --state-dir
+  DIR --rule-file PATH`); `scripts/controller/ctl` usage header lists `decisions fold`; the
+  controller-onboarding skill's persistence line names fold. Witnesses in
+  `tests/test-ctl-decisions.py` (happy path, keep-neighbour byte-identical, all refusals, CLI form,
+  stdin rule, front-matter block, real markdown metadata) and two mutants
+  (`ctl-decisions-fold-archive-skipped`, `ctl-decisions-fold-pointer-unrecognised`) wired in
+  `tests/test-mutations.sh`; `ctl-decisions.py` stays listed in
+  `tests/mutation-ownership-exclusions.txt` (reason updated: fold mutants wired, rest no row yet).
+
 ### Sol alignment: `review-sol` = `gpt-6.2-sol`/`medium`; effort claim rewritten (2026-12-29)
 - `.env.controller`: `CODEX_MODEL_SOL` and `CODEX_REVIEW_MODEL` are both `gpt-6.2-sol`,
   `CODEX_REVIEW_EFFORT=medium` (previously `gpt-6-sol` / `xhigh`). Adjacent comments state

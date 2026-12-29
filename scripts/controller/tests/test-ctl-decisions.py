@@ -7,13 +7,15 @@ deliberately will not touch — so before this verb it was the one file with no 
 resume-read.sh in HEAD mode (a file past its cap loses the OLDEST entry's tail). The operator's two
 constraints shape every test here:
 
-  * the CONTROLLER decides, the VERB executes — `archive <ID>` performs one named disposition for
-    one named id, and no form of it picks its own entrants;
+  * the CONTROLLER decides, the VERB executes — `archive <ID>` rotates one named retire-class entry
+    and `fold <ID> --rule-file PATH` folds one named fold-candidate entry to the controller-supplied
+    rule plus a pointer; no form of either picks its own entrants or authors the rule text;
   * the cap is ADVISORY — a byte count is a measurement beside the dispositions, never a reason.
 
 THE SINGLE MOST IMPORTANT WITNESS is `test_a_keep_entry_is_untouched_byte_for_byte`: DEC-001 §3.2
 says age is never a removal reason, so the verb must be physically unable to shrink or drop a
-still-binding entry, and a test that only asserted "the run succeeded" would not show that.
+still-binding entry, and a test that only asserted "the run succeeded" would not show that. Folding
+must never touch a keep entry either (`test_fold_leaves_every_other_entry_byte_identical`).
 
 SEAMS. Every path is injected (a fixture directory, `--decisions NAME`, `--repo DIR`) and the
 tracked-path predicate is injectable, because a witness that hard-codes the repository's real
@@ -33,7 +35,7 @@ from pathlib import Path
 import pytest
 
 HERE = Path(__file__).resolve().parent
-DECISIONS_SCRIPT = HERE.parent / "ctl-decisions.py"
+DECISIONS_SCRIPT = Path(os.environ.get("CTL_DECISIONS_SCRIPT") or (HERE.parent / "ctl-decisions.py"))
 DEFAULTS = HERE.parent / ".env.controller"
 HYGIENE = HERE.parent / "ctl-hygiene.sh"
 RESUME_READ = HERE.parent / "resume-read.sh"
@@ -139,7 +141,7 @@ def test_every_entry_is_classified_from_its_own_lines(decisions, tmp_path):
     state, live = write_state(tmp_path, LIVE)
     report = decisions.report(live, 4000, tracked=lambda path: False)
     assert dispositions(report) == {"DEC-003": "keep", "DEC-002": "retire", "DEC-001": "keep"}
-    assert report["counts"] == {"retire": 1, "fold-candidate": 0, "keep": 2}
+    assert report["counts"] == {"retire": 1, "fold-candidate": 0, "folded": 0, "keep": 2}
     assert report["retire_ids"] == ["DEC-002"]
     # The retire reason names the id the controller may rotate, i.e. the verb's own argument.
     retire = next(row for row in report["entries"] if row["id"] == "DEC-002")
@@ -197,7 +199,8 @@ def test_an_absent_decision_file_is_empty_not_an_error(decisions, tmp_path):
     state.mkdir()
     report = decisions.report(state / "DECISIONS.md", 4000)
     assert report["present"] is False and report["entries"] == []
-    assert report["counts"] == {"retire": 0, "fold-candidate": 0, "keep": 0}
+    assert report["counts"] == {"retire": 0, "fold-candidate": 0, "folded": 0, "keep": 0}
+    assert report["folded_ids"] == []
     assert report["error"] is None
 
 
@@ -331,6 +334,241 @@ def test_a_second_rotation_appends_to_the_archive_rather_than_replacing_it(decis
     archive_text = archive.read_text(encoding="utf-8")
     assert first in archive_text and second in archive_text, archive_text
     assert archive_text.index(first) < archive_text.index(second), "the archive is not in order"
+
+
+# ── CTL-241: `fold <ID> --rule-file PATH` shrinks ONE fold-candidate to rule + pointer ─────────
+# Two-entry fixture: DEC-004 names a tracked path (fold-candidate) and DEC-001 is a keep.
+FOLD_WITH_NEIGHBOUR = (
+    "# Decisions\n"
+    "\n"
+    "## DEC-004 folded into a product doc\n"
+    "status: binding\n"
+    "2026-12-10\n"
+    "The rule now lives in scripts/controller/docs/DESIGN-GUIDE.md, see the modes section.\n"
+    "## DEC-001 old, still binding\n"
+    "status: binding\n"
+    "2020-01-01\n"
+    "LIVE-RULE-ONE: a still-binding decision stays where it is.\n"
+)
+TRACKED_DOC = "scripts/controller/docs/DESIGN-GUIDE.md"
+SHORT_RULE = "The rule lives in docs/DESIGN-GUIDE.md; read the modes section there.\n"
+
+
+def tracked_doc(path: str) -> bool:
+    return path == TRACKED_DOC
+
+
+def test_fold_happy_path_keeps_rule_and_pointer_and_archives_the_full_original(decisions, tmp_path):
+    """ORACLE 1 (CTL-241): the live entry becomes heading + metadata + the controller's rule + a
+    fold pointer; DECISIONS-archive.md holds the ORIGINAL entry's exact bytes; `show` reports it
+    `folded` (never fold-candidate again) and `folded_ids` names it."""
+    state, live = write_state(tmp_path, FOLD_WITH_NEIGHBOUR)
+    archive = state / "DECISIONS-archive.md"
+    original = entry_text(decisions, FOLD_WITH_NEIGHBOUR, "DEC-004")
+    result = decisions.fold_entry(live, archive, "DEC-004", SHORT_RULE, tracked=tracked_doc)
+    assert result["entry"] == "DEC-004" and result["disposition"] == "fold-candidate"
+    assert result["bytes_before"] == len(original.encode())
+    archive_text = archive.read_text(encoding="utf-8")
+    assert original in archive_text, "the archive does not hold the entry's exact original text"
+    assert "Rotated out of DECISIONS.md by ctl decisions at " in archive_text
+    live_text = live.read_text(encoding="utf-8")
+    assert original not in live_text, "the full original is still in the live file"
+    assert "## DEC-004 folded into a product doc\n" in live_text
+    assert "status: binding\n" in live_text and "2026-12-10\n" in live_text
+    assert SHORT_RULE.rstrip("\n") in live_text
+    assert "Pointer: folded to DECISIONS-archive.md by ctl decisions at " in live_text
+    assert "the exact original entry text is in DECISIONS-archive.md" in live_text
+    report = decisions.report(live, 4000, tracked=tracked_doc)
+    assert dispositions(report) == {"DEC-004": "folded", "DEC-001": "keep"}
+    assert report["counts"] == {"retire": 0, "fold-candidate": 0, "folded": 1, "keep": 1}
+    assert report["folded_ids"] == ["DEC-004"]
+
+
+def test_fold_leaves_every_other_entry_byte_identical(decisions, tmp_path):
+    """The DEC-001 guarantee extends to folding: a keep neighbour keeps its exact bytes and the
+    archive never receives it."""
+    state, live = write_state(tmp_path, FOLD_WITH_NEIGHBOUR)
+    archive = state / "DECISIONS-archive.md"
+    one = entry_text(decisions, FOLD_WITH_NEIGHBOUR, "DEC-001")
+    decisions.fold_entry(live, archive, "DEC-004", SHORT_RULE, tracked=tracked_doc)
+    live_text = live.read_text(encoding="utf-8")
+    assert one in live_text, "a keep entry lost bytes next to the fold"
+    assert "LIVE-RULE-ONE" not in archive.read_text(encoding="utf-8")
+
+
+def test_fold_refusals_leave_both_files_byte_identical(decisions, tmp_path):
+    """Every refusal shape names its own reason and touches NOTHING: keep entry, unknown id,
+    duplicate id, retire entry, the only entry, empty rule, a rule that carries an entry heading
+    or a fold pointer."""
+    duplicate = FOLD_WITH_NEIGHBOUR + "## DEC-004 folded into a product doc\nstatus: binding\nSee " \
+        + TRACKED_DOC + "\n"
+    cases = [
+        (FOLD_WITH_NEIGHBOUR, "DEC-001", SHORT_RULE, "not fold-candidate", tracked_doc),
+        (FOLD_WITH_NEIGHBOUR, "DEC-999", SHORT_RULE, "no entry", tracked_doc),
+        (duplicate, "DEC-004", SHORT_RULE, "appears 2 times", tracked_doc),
+        (FOLD, "DEC-004", SHORT_RULE, "only entry", tracked_doc),
+        (LIVE, "DEC-002", SHORT_RULE, "retire-class", tracked_doc),
+        (FOLD_WITH_NEIGHBOUR, "DEC-004", "   \n\n", "empty", tracked_doc),
+        (FOLD_WITH_NEIGHBOUR, "DEC-004", "## DEC-009 sneaked in\nbody\n", "entry heading", tracked_doc),
+        (FOLD_WITH_NEIGHBOUR, "DEC-004",
+         "rule\nPointer: folded to DECISIONS-archive.md by ctl decisions at T (the exact original "
+         "entry text is in DECISIONS-archive.md; resume-read.sh does not print the archive).\n",
+         "already carries a fold pointer", tracked_doc),
+    ]
+    for index, (text, entry_id, rule, message, predicate) in enumerate(cases):
+        state, live = write_state(tmp_path, text, name=f"foldcase{index}")
+        archive = state / "DECISIONS-archive.md"
+        before = (digest(live), digest(archive))
+        with pytest.raises(decisions.Refusal, match=message):
+            decisions.fold_entry(live, archive, entry_id, rule, tracked=predicate)
+        assert (digest(live), digest(archive)) == before, f"{entry_id}: a refusal wrote a file"
+        assert not archive.exists()
+
+
+def test_fold_refuses_a_keep_entry_by_name_and_leaves_it_untouched(decisions, tmp_path):
+    """`keep` is explicitly REFUSED: folding is only for a fold-candidate."""
+    state, live = write_state(tmp_path, FOLD_WITH_NEIGHBOUR)
+    archive = state / "DECISIONS-archive.md"
+    before = digest(live)
+    with pytest.raises(decisions.Refusal, match="DEC-001 is not fold-candidate"):
+        decisions.fold_entry(live, archive, "DEC-001", SHORT_RULE, tracked=tracked_doc)
+    assert digest(live) == before and not archive.exists()
+
+
+def test_a_folded_entry_is_not_archivable_and_a_second_fold_is_refused(decisions, tmp_path):
+    """Folding is not retiring: after a fold the entry classifies `folded`, `archive` REFUSES it
+    (not retire-class), and a second `fold` refuses already-folded; both refusals touch neither
+    file."""
+    state, live = write_state(tmp_path, FOLD_WITH_NEIGHBOUR)
+    archive = state / "DECISIONS-archive.md"
+    decisions.fold_entry(live, archive, "DEC-004", SHORT_RULE, tracked=tracked_doc)
+    before = (digest(live), digest(archive))
+    with pytest.raises(decisions.Refusal, match="not retire-class"):
+        decisions.archive_entry(live, archive, "DEC-004", tracked=tracked_doc)
+    with pytest.raises(decisions.Refusal, match="already folded"):
+        decisions.fold_entry(live, archive, "DEC-004", SHORT_RULE, tracked=tracked_doc)
+    assert (digest(live), digest(archive)) == before
+    assert "The rule now lives in " + TRACKED_DOC not in live.read_text(encoding="utf-8")
+
+
+def test_a_fold_with_a_front_matter_block_keeps_the_block_first(decisions, tmp_path):
+    """CTL-233(5) shape: a file with a DECISIONS front-matter block keeps the block as its first
+    bytes and the folded entry after it; the archive never receives block bytes."""
+    state, live = write_state(tmp_path, FOLD_WITH_NEIGHBOUR)
+    archive = state / "DECISIONS-archive.md"
+    decisions.declare_front_matter(live, "descending")
+    block = decisions.render_decisions_front_matter("descending")
+    original = entry_text(decisions, FOLD_WITH_NEIGHBOUR, "DEC-004")
+    decisions.fold_entry(live, archive, "DEC-004", SHORT_RULE, tracked=tracked_doc)
+    live_text = live.read_text(encoding="utf-8")
+    assert live_text.startswith(block + "\n"), live_text[:200]
+    assert "Pointer: folded to DECISIONS-archive.md" in live_text
+    fm = decisions.parse_front_matter(live_text)
+    assert fm["present"] is True and fm["raw"]["decisions-order"] == "descending"
+    assert original in archive.read_text(encoding="utf-8")
+    assert "front-matter" not in archive.read_text(encoding="utf-8")
+
+
+def git_tracked_repo(root: Path, paths: tuple[str, ...] = (TRACKED_DOC,)) -> Path:
+    """A temporary git repo tracking `paths`: the CLI's tracked-path check needs a real `git ls-files`."""
+    repo = root / "docrepo"
+    for relative in paths:
+        target = repo / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("the doc\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, timeout=60)
+    subprocess.run(["git", "-C", str(repo), "add", *paths], check=True, timeout=60)
+    return repo
+
+
+def test_the_cli_fold_form_folds_one_named_entry_from_a_rule_file(decisions, tmp_path):
+    """CLI: `fold DEC-004 --state-dir DIR --rule-file PATH` (and `-` for stdin); the rule comes by
+    FILE, never as argv text; bare `fold` without an id is refused; empty rule file is refused."""
+    repo = git_tracked_repo(tmp_path)
+    state, live = write_state(tmp_path, FOLD_WITH_NEIGHBOUR)
+    rule_file = tmp_path / "rule.txt"
+    rule_file.write_text(SHORT_RULE, encoding="utf-8")
+    completed = run_cli("fold", "DEC-004", "--state-dir", str(state), "--repo", str(repo),
+                        "--rule-file", str(rule_file), "--defaults", str(DEFAULTS))
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert payload["schema"] == "agctl-decisions-fold-plan/1"
+    assert payload["entry"] == "DEC-004" and payload["disposition"] == "fold-candidate"
+    assert SHORT_RULE.rstrip("\n") in live.read_text(encoding="utf-8")
+    # bare fold without an id -> refused, nothing written
+    state2, live2 = write_state(tmp_path, FOLD_WITH_NEIGHBOUR, name="bare")
+    before = digest(live2)
+    refused = run_cli("fold", "--state-dir", str(state2), "--repo", str(repo),
+                      "--rule-file", str(rule_file), "--defaults", str(DEFAULTS))
+    assert refused.returncode == 2 and "fold needs the entry id" in refused.stderr
+    assert digest(live2) == before and not (state2 / "DECISIONS-archive.md").exists()
+    # empty rule file -> refused
+    empty = tmp_path / "empty-rule.txt"
+    empty.write_text(" \n", encoding="utf-8")
+    refused = run_cli("fold", "DEC-004", "--state-dir", str(state2), "--repo", str(repo),
+                      "--rule-file", str(empty), "--defaults", str(DEFAULTS))
+    assert refused.returncode == 2 and "empty" in refused.stderr
+    assert digest(live2) == before
+    # a name that leaves the state dir is refused by the same containment guard
+    escaped = run_cli("fold", "DEC-004", "--state-dir", str(state2), "--repo", str(repo),
+                      "--archive", "../escape.md", "--rule-file", str(rule_file),
+                      "--defaults", str(DEFAULTS))
+    assert escaped.returncode == 2 and "NOT inside the state directory" in escaped.stderr
+    assert digest(live2) == before and not (tmp_path / "escape.md").exists()
+    # a missing rule file is refused
+    missing = run_cli("fold", "DEC-004", "--state-dir", str(state2), "--repo", str(repo),
+                      "--rule-file", str(tmp_path / "nope.txt"), "--defaults", str(DEFAULTS))
+    assert missing.returncode == 2 and "rule file does not exist" in missing.stderr
+    assert digest(live2) == before
+
+
+def test_the_cli_fold_form_accepts_stdin_as_the_rule(decisions, tmp_path):
+    """`--rule-file -` reads the controller-supplied rule from stdin, never from argv."""
+    repo = git_tracked_repo(tmp_path)
+    state, live = write_state(tmp_path, FOLD_WITH_NEIGHBOUR)
+    completed = subprocess.run(
+        [sys.executable, str(DECISIONS_SCRIPT), "fold", "DEC-004", "--state-dir", str(state),
+         "--repo", str(repo), "--rule-file", "-", "--defaults", str(DEFAULTS)],
+        input=SHORT_RULE, capture_output=True, text=True, timeout=120)
+    assert completed.returncode == 0, completed.stderr
+    assert SHORT_RULE.rstrip("\n") in live.read_text(encoding="utf-8")
+
+
+def test_the_fold_candidate_reason_names_the_fold_verb(decisions, tmp_path):
+    """CTL-241(3): the fold-candidate reason names the verb that shrinks it."""
+    state, live = write_state(tmp_path, FOLD)
+    report = decisions.report(live, 4000, tracked=tracked_doc)
+    row = report["entries"][0]
+    assert row["disposition"] == "fold-candidate"
+    assert "ctl decisions fold DEC-004" in row["reason"], row["reason"]
+    assert "--rule-file" in row["reason"], row["reason"]
+
+
+def test_fold_carries_the_real_markdown_status_and_date_metadata(decisions, tmp_path):
+    """A real DECISIONS file's metadata is `- **status:** binding (operator …) · **date:** …`; a
+    folded entry keeps those lines so the file shape and the hygiene D2 date survive the fold."""
+    text = (
+        "# DECISIONS\n\n"
+        "## DEC-015 — auto-compact is DISABLED in every harness config\n"
+        "- **status:** binding (operator 2026-12-25) · **date:** 2026-12-25\n"
+        "- **Rules:** see docs/design/x.md\n\n"
+        "## DEC-018 — DB rejected for now\n"
+        "- **status:** binding (operator 2026-12-25) · **date:** 2026-12-25\n"
+        "- **Rule:** docs/design/x.md\n"
+    )
+    state, live = write_state(tmp_path, text)
+    archive = state / "DECISIONS-archive.md"
+    decisions.fold_entry(live, archive, "DEC-015", "The shortened rule.\n",
+                         tracked=lambda path: path == "docs/design/x.md")
+    live_text = live.read_text(encoding="utf-8")
+    folded = next(e for e in decisions.parse_entries(live_text) if e.id == "DEC-015")
+    assert folded.date == "2026-12-25", folded.text
+    assert "- **status:** binding (operator 2026-12-25) · **date:** 2026-12-25\n" in folded.text, \
+        folded.text
+    assert "\nThe shortened rule.\n" in folded.text
+    assert "Pointer: folded to DECISIONS-archive.md by ctl decisions at " in folded.text
+    neighbour = next(e for e in decisions.parse_entries(live_text) if e.id == "DEC-018")
+    assert neighbour.text == entry_text(decisions, text, "DEC-018")
 
 
 # ── the CLI: the read form writes nothing, the edit form needs an id, the names stay contained ──

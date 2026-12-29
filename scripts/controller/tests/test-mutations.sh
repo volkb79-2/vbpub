@@ -19,7 +19,7 @@ unset PI_IMPL_SCRIPT PI_PIDNS_WORKER_SCRIPT PI_PIDNS_WRAPPER_SCRIPT CODEX_REVIEW
 # widen every launch these mutants are judged through.
 unset PI_EXTRA_ARGS PI_REVIEW_MAX_SECONDS PI_REVIEW_MAX_STREAM_BYTES PI_REVIEW_POLL_SECONDS PI_REVIEW_KILL_WAIT_SECONDS
 # Test-side script seams (mutated copies are addressed explicitly, never inherited).
-unset CTL_STATE_EDIT_SCRIPT CTL_STATE_ROTATE_SCRIPT CTL_PERSISTENCE_SCRIPT CTL_COMPACT_SCRIPT CTL_RESUME_PROSE_SCRIPT CTL_READ_GEOMETRY_SCRIPT
+unset CTL_STATE_EDIT_SCRIPT CTL_STATE_ROTATE_SCRIPT CTL_PERSISTENCE_SCRIPT CTL_COMPACT_SCRIPT CTL_RESUME_PROSE_SCRIPT CTL_READ_GEOMETRY_SCRIPT CTL_DECISIONS_SCRIPT
 unset CTL_START_SCRIPT CLAUDE_WINDOW_SCRIPT CTL_SCRIPT CW_SCRIPT CTL_SESSION_DIR_SCRIPT PI_CTL_WAIT_SCRIPT
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd -P)
@@ -927,6 +927,11 @@ for state_rotate_mutant in resorts-order empty-allowed no-preamble pointer-stack
   expect_killed "ctl-state-rotate-$state_rotate_mutant" \
     env CTL_STATE_ROTATE_SCRIPT="$ROOT/mutants/scripts/controller/ctl-state-rotate-$state_rotate_mutant.py" \
       "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-state-rotate.py"
+done
+for decisions_mutant in fold-archive-skipped fold-pointer-unrecognised; do
+  expect_killed "ctl-decisions-$decisions_mutant" \
+    env CTL_DECISIONS_SCRIPT="$ROOT/mutants/scripts/controller/ctl-decisions-$decisions_mutant.py" \
+      "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-decisions.py"
 done
 for session_dir_mutant in containment-dropped slash-id-accepted old-row-kept no-seed; do
   expect_killed "ctl-session-dir-$session_dir_mutant" \

@@ -36,24 +36,31 @@ THE FOUR CONSTRAINTS THIS CODE OBEYS, each a consequence of those two messages:
      gains no reader here: a successor pays for closed decisions forever if it does. The live
      entry keeps the rule and a pointer for the fold case; readers follow the pointer by hand.
 
-THE THREE DISPOSITIONS, classified only from facts the file already carries:
+THE FOUR DISPOSITIONS, classified only from facts the file already carries:
 
   retire          the entry retired ITSELF: an `implemented-in:` / `revoked:` / `superseded-by:`
                   LINE, or a `status:` of revoked / superseded-by / implemented-in / implemented /
                   done. `archive <ID>` rotates it whole.
   fold-candidate  the body names a TRACKED path that exists, so the durable knowledge may already
-                  live in a product doc. REPORT ONLY: the controller decides whether to shrink the
-                  entry to the rule plus a pointer.
+                  live in a product doc. `fold <ID> --rule-file PATH` replaces the live entry with
+                  the controller-supplied shortened rule plus a pointer, archiving the exact
+                  original entry text in DECISIONS-archive.md. Only the CONTROLLER decides: the
+                  verb never writes the rule text itself.
+  folded          an entry that ALREADY carries a fold pointer: the shortened rule is live and the
+                  exact original text is in the archive the pointer names. Folding is not retiring,
+                  so `archive` does not rotate it.
   keep            everything else, INCLUDING every entry that is merely old. Age is never a
                   disposition (DEC-001 §3.2): a still-binding entry stays where it is.
 
-Exit codes: 0 the report was printed / the entry was rotated · 2 a refusal (bad arguments, a name
-that leaves the state dir, an unknown or ambiguous id, an entry that is not retire-class, the last
-entry) — and a refusal touches nothing, both files byte-identical.
+Exit codes: 0 the report was printed / the entry was rotated or folded · 2 a refusal (bad arguments,
+a name that leaves the state dir, an unknown or ambiguous id, an entry that is not the required
+class, the last entry, a missing or empty rule file) — and a refusal touches nothing, both files
+byte-identical.
 
 Usage:
     ctl decisions [--state-dir DIR] [--decisions NAME] [--archive NAME] [--repo DIR] [--defaults PATH]
     ctl decisions archive <ID> --state-dir DIR [...]
+    ctl decisions fold <ID> --state-dir DIR --rule-file PATH [...]
     ctl decisions declare --state-dir DIR [--decisions NAME] [--order ascending|descending]
                               [--remove-front-matter]
 """
@@ -107,6 +114,21 @@ POINTER_TEMPLATE = (
 POINTER_RE = re.compile(
     r"^# Decisions above this line were rotated to [^ ]+ by ctl decisions at [^ ]+ "
     r"\([^\n]*\)\. Moved: (?P<ids>[^\n]*?)\.\n"
+)
+
+# THE FOLD POINTER LINE. It sits INSIDE the folded entry (after the heading, metadata and the
+# controller-supplied rule) and names where the exact original text went. It is NOT the rotation
+# pointer above: rotation REMOVES a retired entry whole from the live file, while folding REPLACES
+# a fold-candidate entry with the rule the controller wrote and keeps it live. `classify()`
+# recognises this line so a folded entry is reported `folded` and never as a fold-candidate again.
+FOLD_POINTER_TEMPLATE = (
+    "Pointer: folded to {archive} by {verb} at {at} "
+    "(the exact original entry text is in {archive}; resume-read.sh does not print the archive).\n"
+)
+FOLD_POINTER_RE = re.compile(
+    r"^Pointer: folded to .+? by ctl decisions at \S+ "
+    r"\(the exact original entry text is in .+?; resume-read\.sh does not print the archive\)\.\r?\n",
+    re.MULTILINE,
 )
 
 # ── the sibling module this verb OWES its primitives to ──────────────────────────────────────────
@@ -387,11 +409,17 @@ def classify(entry: Entry, tracked: Callable[[str], bool]) -> tuple[str, str]:
         return "retire", (
             f"{which} — the entry retired itself, so `{VERB} archive {entry.id}` may rotate it "
             f"whole into {DECISION_ARCHIVE} (the archive is not printed on the resume path)")
+    if FOLD_POINTER_RE.search(entry.text):
+        return "folded", (
+            "the entry carries a fold pointer: the shortened rule is live and the exact original "
+            "text is in the archive the pointer names; folding is not retiring, so `archive` does "
+            "not rotate it")
     path = next((named for named in named_paths(entry.text) if tracked(named)), None)
     if path is not None:
         return "fold-candidate", (
             f"the body names the TRACKED path {path}; the durable knowledge may already live there "
-            "— folding is the controller's call (shrink the live entry to the rule plus a pointer); "
+            f"— `{VERB} fold {entry.id} --state-dir DIR --rule-file PATH` is the verb that shrinks "
+            "it to the controller-supplied rule plus a pointer (exact original text archived); "
             "this report does not do it")
     return "keep", (
         "no implemented-in/revoked/superseded-by line and no tracked path in the body; the live "
@@ -455,10 +483,13 @@ def report(decisions: Path, cap: int | None = None, *, repo: Path | None = None,
         fold_source = "injected predicate (the caller supplied the tracked-path test)"
     entries = parse_entries(text) if text is not None else []
     rows: list[dict[str, Any]] = []
-    counts = {"retire": 0, "fold-candidate": 0, "keep": 0}
+    counts = {"retire": 0, "fold-candidate": 0, "folded": 0, "keep": 0}
+    folded_ids: list[str] = []
     for entry in entries:
         disposition, reason = classify(entry, tracked)
         counts[disposition] += 1
+        if disposition == "folded":
+            folded_ids.append(entry.id)
         row = entry.as_dict()
         row["disposition"] = disposition
         row["reason"] = reason
@@ -481,6 +512,7 @@ def report(decisions: Path, cap: int | None = None, *, repo: Path | None = None,
         "entries": rows,
         "counts": counts,
         "retire_ids": [row["id"] for row in rows if row["disposition"] == "retire"],
+        "folded_ids": folded_ids,
     }
 
 
@@ -634,6 +666,178 @@ def archive_entry(decisions: Path, archive: Path, entry_id: str, *,
     return apply_archive_entries(plan)[0]
 
 
+# The metadata lines a fold keeps from the original entry: a `status:` line in the plain or the
+# `- **status:** … · **date:** …` markdown shape real DECISIONS files use, and a bare date line.
+# The controller supplies the RULE, not a re-authored decision header; copying these keeps the
+# file's shape and the hygiene D2 date so a folded entry is not reported as undated.
+FOLD_META_BOLD_STATUS = re.compile(r"^\s*(?:[-*]\s+)?\*\*status:?\*\*(?:\s|:|=|\(|$)", re.I)
+FOLD_META_DATE = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?date(?:\*\*)?\s*[:=]\s*\S", re.I)
+
+
+def _fold_meta_lines(entry_text: str) -> str:
+    """The entry heading plus its leading status/date metadata lines, copied verbatim."""
+    lines = entry_text.splitlines(keepends=True)
+    heading = lines[0] if lines else ""
+    if heading and not heading.endswith(("\n", "\r\n")):
+        heading += "\n"
+    meta: list[str] = []
+    seen_meta = False
+    for line in lines[1:]:
+        if KEY_LINE.match(line):
+            break
+        stripped = line.strip()
+        is_meta = (STATUS_LINE.match(line) or FOLD_META_BOLD_STATUS.match(line)
+                   or FOLD_META_DATE.match(line)
+                   or (ENTRY_DATE.search(line)
+                       and ENTRY_DATE.sub("", stripped).strip() in ("", "·")))
+        if not stripped and not seen_meta:
+            continue          # a blank line between the heading and its status/date metadata
+        if not is_meta:
+            break
+        seen_meta = True
+        meta.append(line)
+    return heading + "".join(meta)
+
+
+def _rule_body(rule_text: str) -> str:
+    """Validate the controller-supplied rule; it must be non-empty and must not author a pointer."""
+    if not rule_text.strip():
+        raise Refusal(
+            "the fold rule text is empty; the controller supplies the shortened rule by file, and "
+            "an empty rule would leave a heading and a pointer with no decision in between")
+    prose = rule_text.rstrip("\n")
+    if not prose.endswith("\n"):
+        prose += "\n"
+    if FOLD_POINTER_RE.search(prose) or "Pointer: folded to " in prose:
+        raise Refusal(
+            "the fold rule text already carries a fold pointer line; the verb adds the pointer "
+            "itself and the controller supplies the rule only")
+    if ENTRY_HEADING.search(prose):
+        raise Refusal(
+            "the fold rule text starts another `## <ID>` entry heading; the rule is the body of "
+            "one entry, not a second entry (that would change the file's entry count)")
+    return prose
+
+
+def plan_fold_entry(decisions: Path, archive: Path, entry_id: str, rule_text: str, *,
+                    tracked: Callable[[str], bool] | None = None) -> dict[str, Any]:
+    """Validate and simulate folding ONE fold-candidate entry; WRITE NOTHING.
+
+    The live entry keeps its heading id + status/date metadata + the controller-supplied rule +
+    a pointer line naming the archive. The FULL exact original entry text is appended to the
+    archive (same archive file and same header convention as `archive`, one history readers find).
+    Every refusal is decided here, before the first write: unknown id, ambiguous id, a `keep`
+    entry (fold is only for fold-candidate), a `retire` entry (use `archive`), an already-folded
+    entry, the only entry in the file, missing/empty rule text, a rule that carries an entry
+    heading or pointer. A refusal leaves both files byte-identical.
+    """
+    try:
+        text = decisions.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise Refusal(f"there is no decision file at {decisions}; nothing to fold") from None
+    except OSError as error:
+        raise Refusal(f"cannot read {decisions}: {error}") from error
+    if tracked is None:
+        tracked, _ = tracked_checker(git_root(decisions.parent))
+    decisions_front_matter(text, decisions)
+    fm = parse_front_matter(text)
+    live_body = body_without_front_matter(text, fm)
+    block = ""
+    if fm["present"]:
+        block = fm["block"]
+        if not block.endswith(("\n\n", "\r\n\r\n")):
+            block += "\r\n" if block.endswith("\r\n") else "\n"
+    entries = parse_entries(live_body)
+    matches = [entry for entry in entries if entry.id == entry_id]
+    if not matches:
+        held = ", ".join(entry.id for entry in entries) or "no ids at all"
+        raise Refusal(
+            f"no entry {entry_id} in {decisions} (it holds: {held}); the id must be one the live "
+            "file carries, and a verb that guesses which entry to fold is a pruner")
+    if len(matches) > 1:
+        raise Refusal(
+            f"{entry_id} appears {len(matches)} times in {decisions}; folding one of two entries "
+            "with the same id would leave the other looking like the record")
+    entry = matches[0]
+    disposition, reason = classify(entry, tracked)
+    if disposition == "retire":
+        raise Refusal(
+            f"{entry_id} is retire-class (disposition: retire — {reason}); use `{VERB} archive "
+            f"{entry_id}` to rotate it whole, not fold")
+    if disposition == "folded":
+        raise Refusal(
+            f"{entry_id} is already folded (disposition: folded — {reason}); folding it again "
+            "would replace a pointer with another pointer")
+    if disposition != "fold-candidate":
+        raise Refusal(
+            f"{entry_id} is not fold-candidate (disposition: {disposition} — {reason}); folding is "
+            "only for an entry whose body names a TRACKED path (the durable knowledge may already "
+            "live there). A still-binding entry that names no tracked path is `keep` and stays live "
+            "(DEC-001)")
+    if len(entries) == 1:
+        raise Refusal(
+            f"{entry_id} is the only entry in {decisions}; folding it would leave the live file "
+            "with no decision in it, which a successor reads as 'none were ever made'")
+    prose = _rule_body(rule_text)
+    at = now_utc()
+    nl = "\r\n" if "\r\n" in entry.text else "\n"
+    meta = _fold_meta_lines(entry.text).replace("\r\n", "\n").replace("\n", nl)
+    if not meta.endswith(nl):
+        meta += nl
+    pointer = FOLD_POINTER_TEMPLATE.format(archive=archive.name, verb=VERB, at=at) \
+        .replace("\n", nl)
+    rule = prose.replace("\r\n", "\n").replace("\n", nl)
+    # the shortened live entry: heading + status/date metadata + the controller's rule + pointer.
+    # `entry.end` runs to the next `## ` heading (the parser's rule), so the replacement keeps the
+    # entry span exact and never consumes a neighbour. Trailing blank lines between entries are
+    # kept: the pointer line already ends in one newline, so any extra blank lines follow it.
+    tail_newlines = entry.text[len(entry.text.rstrip("\n")):]
+    trailing_blank = tail_newlines[1:] if len(tail_newlines) > 1 else ""
+    replacement = meta + rule + pointer + trailing_blank
+    live_new_body = live_body[:entry.start] + replacement + live_body[entry.end:]
+    live_new = block + live_new_body
+    # archive the exact original entry text, with the same header convention as `archive`
+    try:
+        archive_text = archive.read_text(encoding="utf-8") if archive.exists() else ""
+    except OSError as error:
+        raise Refusal(f"cannot read the archive {archive}: {error}") from error
+    archive_new = archive_text + archive_header(decisions, at) + entry.text
+    return {
+        "schema": "agctl-decisions-fold-plan/1",
+        "at": at,
+        "entry": entry.id,
+        "disposition": disposition,
+        "bytes_before": entry.size,
+        "bytes_after": len(replacement.encode()),
+        "decisions_path": str(decisions),
+        "decisions_bytes_before": len(text.encode()),
+        "decisions_bytes": len(live_new.encode()),
+        "archive_path": str(archive),
+        "archive_bytes": len(archive_new.encode()),
+        "pointer": pointer.rstrip("\r\n"),
+        "rule": prose.rstrip("\n"),
+        "decisions_text": live_new,
+        "archive_text": archive_new,
+    }
+
+
+def apply_fold_entry(plan: dict[str, Any]) -> dict[str, Any]:
+    """Write a fold plan: archive first, then the live file (the same order as `archive`)."""
+    state = Path(plan["decisions_path"])
+    archive = Path(plan["archive_path"])
+    write_atomic(archive, plan["archive_text"])
+    write_atomic(state, plan["decisions_text"])
+    return {key: value for key, value in plan.items()
+            if key not in ("decisions_text", "archive_text")}
+
+
+def fold_entry(decisions: Path, archive: Path, entry_id: str, rule_text: str, *,
+               tracked: Callable[[str], bool] | None = None) -> dict[str, Any]:
+    """Fold EXACTLY ONE fold-candidate entry to rule + pointer, archiving the whole original."""
+    plan = plan_fold_entry(decisions, archive, entry_id, rule_text, tracked=tracked)
+    return apply_fold_entry(plan)
+
+
 def resolve_targets(state_dir: Path, names: dict[str, str]) -> dict[str, Path]:
     """Resolve the two names; prove containment AND distinctness (the guard ctl-compact.py:609 owns).
 
@@ -663,19 +867,29 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=VERB,
         description="The decision file's life cycle: print the disposition report for one state "
-                    "directory (KEEP / FOLD-CANDIDATE / RETIRE), or rotate ONE named retire-class "
-                    "entry, whole and losslessly, into its archive. The controller decides; this "
-                    "verb executes. The cap is advisory and nothing acts on a byte count.",
-    epilog="exit 0 the report was printed or the entry rotated · 2 a refusal (nothing written). "
-           "The archive is not printed by resume-read.sh: a successor reads the live file, which "
-           "keeps a pointer naming what moved.")
-    parser.add_argument("command", nargs="?", default="show", choices=("show", "archive", "declare"),
+                    "directory (KEEP / FOLD-CANDIDATE / FOLDED / RETIRE), rotate ONE named "
+                    "retire-class entry whole into its archive, or fold ONE named fold-candidate "
+                    "entry to the controller-supplied rule plus a pointer (exact original text "
+                    "archived). The controller decides; this verb executes. The cap is advisory "
+                    "and nothing acts on a byte count.",
+    epilog="exit 0 the report was printed or the entry rotated/folded · 2 a refusal (nothing "
+           "written). The archive is not printed by resume-read.sh: a successor reads the live "
+           "file, which keeps a pointer naming what moved.")
+    parser.add_argument("command", nargs="?", default="show",
+                        choices=("show", "archive", "fold", "declare"),
                         help="show (default): print the report, write nothing · archive <ID>: "
-                             "rotate that one entry · declare: write/rewrite/remove the "
-                             "DECISIONS front-matter block (decisions-order)")
+                             "rotate that one retire-class entry · fold <ID> --rule-file PATH: "
+                             "shrink that one fold-candidate entry to the controller-supplied rule "
+                             "plus a pointer, archiving the whole original · declare: "
+                             "write/rewrite/remove the DECISIONS front-matter block (decisions-order)")
     parser.add_argument("entry", nargs="?", default=None, metavar="ID",
-                        help="the entry id `archive` rotates (DEC-003); there is no bulk form and "
-                             "no --retired: a verb that picks which entries move is a pruner")
+                        help="the entry id `archive` rotates or `fold` folds (DEC-003); there is no "
+                             "bulk form and no --retired: a verb that picks which entries move is a "
+                             "pruner")
+    parser.add_argument("--rule-file", default=None, metavar="PATH",
+                        help="`fold` only: READ the shortened rule text from this file (or `-` for "
+                             "stdin). The CONTROLLER authors the rule; the verb never writes "
+                             "decision prose of its own")
     parser.add_argument("--order", choices=DECISIONS_ORDER_VALUES, metavar="ORDER",
                         help="the `declare` ordering the DECISIONS front-matter block carries: "
                              f"{DECISIONS_ORDER_VALUES_TEXT}. REQUIRED on a blockless file; "
@@ -695,6 +909,27 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--defaults", default=str(SCRIPT_DIR / ".env.controller"), metavar="PATH",
                         help="the committed controller defaults the advisory cap comes from")
     return parser
+
+
+def read_rule_text(path_value: str) -> str:
+    """Read the controller-supplied rule: a file path, or `-` for stdin. Refuses missing/empty."""
+    if path_value == "-":
+        text = sys.stdin.read()
+        label = "stdin"
+    else:
+        path = Path(path_value).expanduser()
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise Refusal(f"the rule file does not exist: {path}") from None
+        except IsADirectoryError:
+            raise Refusal(f"the rule file is a directory, not a file: {path}") from None
+        except OSError as error:
+            raise Refusal(f"cannot read the rule file {path}: {error}") from error
+        label = str(path)
+    if not text.strip():
+        raise Refusal(f"the rule file {label} is empty; a fold needs the shortened rule text")
+    return text
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -718,15 +953,34 @@ def main(argv: list[str] | None = None) -> int:
             # The report says which key is missing rather than inventing a number to compare with.
             cap_note = str(missing)
         if args.command == "archive":
-            if args.order or args.remove_front_matter:
-                raise Refusal("--order/--remove-front-matter belong to `declare`, not `archive`")
+            if args.order or args.remove_front_matter or args.rule_file:
+                raise Refusal(
+                    "--order/--remove-front-matter belong to `declare`, --rule-file to `fold`; "
+                    "not `archive`")
             if not args.entry:
                 raise Refusal(
                     "archive needs the entry id to rotate (`archive DEC-003`); the controller "
                     "decides WHICH entry retires, and a bare archive would have this verb pick")
             result = archive_entry(targets["decisions"], targets["archive"], args.entry,
                                    tracked=tracked)
+        elif args.command == "fold":
+            if args.order or args.remove_front_matter:
+                raise Refusal("--order/--remove-front-matter belong to `declare`, not `fold`")
+            if not args.entry:
+                raise Refusal(
+                    "fold needs the entry id to fold (`fold DEC-003 --rule-file PATH`); the "
+                    "controller decides WHICH entry folds, and a bare fold would have this verb "
+                    "pick")
+            if not args.rule_file:
+                raise Refusal(
+                    "fold needs --rule-file PATH (or `-` for stdin): the CONTROLLER supplies the "
+                    "shortened rule; this verb never authors decision text")
+            rule_text = read_rule_text(args.rule_file)
+            result = fold_entry(targets["decisions"], targets["archive"], args.entry, rule_text,
+                                tracked=tracked)
         elif args.command == "declare":
+            if args.rule_file:
+                raise Refusal("--rule-file belongs to `fold`, not `declare`")
             if args.entry:
                 raise Refusal(
                     f"`declare` takes no entry id (got {args.entry!r}); it declares the file's "
@@ -736,12 +990,15 @@ def main(argv: list[str] | None = None) -> int:
             print(result["receipt"])
             return 0
         else:
-            if args.order or args.remove_front_matter:
-                raise Refusal("--order/--remove-front-matter belong to `declare`, not `show`")
+            if args.order or args.remove_front_matter or args.rule_file:
+                raise Refusal(
+                    "--order/--remove-front-matter belong to `declare`, --rule-file to `fold`; "
+                    "not `show`")
             if args.entry:
                 raise Refusal(
                     f"the read form takes no entry id (got {args.entry!r}); `show` prints the "
-                    "report for the whole file, and `archive <ID>` performs one disposition")
+                    "report for the whole file, and `archive <ID>`/`fold <ID>` performs one "
+                    "disposition")
             result = report(targets["decisions"], cap, repo=repo, archive=targets["archive"],
                             tracked=tracked, cap_note=cap_note)
     except Refusal as error:

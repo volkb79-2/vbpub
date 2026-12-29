@@ -66,13 +66,17 @@
 #   state rotate                   write a FRESH STATE keeping only the sections named; the rest to the
 #                                  archive, with a backup. The file half of a compaction, no pane
 #   decisions                      the decision file's lifecycle (AGC-60): print the disposition
-#                                  report for one state directory — KEEP / FOLD-CANDIDATE / RETIRE per
-#                                  entry, from the entry's own lines, never from age — and write
-#                                  nothing. The cap is ADVISORY: nothing acts on a byte count.
+#                                  report for one state directory — KEEP / FOLD-CANDIDATE / FOLDED /
+#                                  RETIRE per entry, from the entry's own lines, never from age —
+#                                  and write nothing. The cap is ADVISORY: nothing acts on a byte count.
 #   decisions archive <ID>         rotate exactly ONE retire-class entry, whole and losslessly, into
 #                                  DECISIONS-archive.md and leave a pointer naming it. The
 #                                  CONTROLLER picks the id; there is no bulk form and no --retired.
 #                                  `ctl compact` reports the same dispositions in its receipt.
+#   decisions fold <ID> --rule-file PATH
+#                                  shrink exactly ONE fold-candidate entry to the CONTROLLER-supplied
+#                                  rule plus a fold pointer; the exact original entry text goes to
+#                                  DECISIONS-archive.md (CTL-241). No bulk form; fold is not retire.
 #   persistence                    the pre-compaction READ GEOMETRY of every persistence file a
 #                                  successor's read slices (plan.yaml, STATE.md, the NEWEST handoff
 #                                  block, DECISIONS.md): bytes, the DECLARED and the EFFECTIVE cap,
