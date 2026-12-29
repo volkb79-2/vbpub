@@ -518,7 +518,8 @@ fi
 mkdir -p "$ROOT/flat"
 cp -- "$SCRIPT" "$ROOT/flat/resume-read.sh"
 cp -- "$CONTROLLER_DIR/lib.sh" "$CONTROLLER_DIR/.env.controller" "$ROOT/flat/"
-env RESUME_READ_STATE="$STATE" RESUME_READ_REPO="$ROOT/repo" bash "$ROOT/flat/resume-read.sh" main \
+# The flat tree has no agctl/src beside it; the toml source reads it through AGCTL_SRC.
+env RESUME_READ_STATE="$STATE" RESUME_READ_REPO="$ROOT/repo" AGCTL_SRC="$CONTROLLER_DIR/../../agctl/src" bash "$ROOT/flat/resume-read.sh" main \
   > "$O" 2> "$ROOT/err" || fail 'a read whose plan derivation cannot run did not exit 0'
 contains "$O" 'plan: unavailable for role main' 'a read that cannot derive the plan path says so'
 not_contains "$O" '[PLAN (the plan this role owns)]' 'it prints no plan slice it could not locate'
