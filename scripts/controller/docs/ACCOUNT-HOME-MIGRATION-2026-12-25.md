@@ -8,6 +8,22 @@ The operator's original ask: "migrate and verify existing other controller roles
 `~/.codex2` was deleted (2.7 GB, `rm -rf`, verified gone). This is the record of what was graded,
 what was edited, and why the rest was deliberately left alone.
 
+## The operator ruling (2026-12-25, verbatim — the durable home for harness-audit DEC-010)
+
+> "ensure there are no more references to `~/.codex2` - and also remove the now unsed direcotry.
+> ` both variables in ~/.controller/.env.controller.local` - for openai subscription use the
+> default should be pi (not codex) , and use account github2 now."
+
+Asked what to do with the 2.7 GB of unique data in the directory: **"Delete it outright now"**; on
+the references: **"Functional + non-history docs"**.
+
+Rule as it stands: the openai subscription default is harness PI and account `github2`; `~/.codex2`
+is DELETED and no live reference may point at it; account homes live in
+`agctl/src/agctl/accounts.defaults.toml` (codex: github2 `~/.codex-github2`, volker
+`~/.codex-volker`; pi: `~/.pi-codex-github2`, `~/.pi-codex-volker`); the default route is
+`impl-github2-luna` (pi, github2, gpt-6-luna) in `agctl/src/agctl/routes.defaults.toml`; dated
+`.codex2` mentions in history stay. `harness-audit` DECISIONS DEC-010 pointed here for the wording.
+
 ## The grading rule (measured, not assumed)
 
 A stale `.codex2` is NOT one hazard — it is three, and they differ by HOW the line is consumed.

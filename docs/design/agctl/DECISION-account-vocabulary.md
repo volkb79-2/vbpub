@@ -23,9 +23,12 @@ Clarifications the operator gave when asked:
   ids** — *"i used names as identifiers relating to the email used in the account name. i just needed
   to differentiate accounts at a provider."* A bare id is ambiguous across providers and must REFUSE.
 - **Credential home is PER HARNESS under one account key**: one account key `provider/account` carries
-  `[[account.credential]]` blocks, one per harness — one `openai/github2` subscription needs `~/.codex2`
-  for the `codex` harness but `~/.pi-codex-github2` for the `pi` harness (pi keys `auth.json` by
-  provider id). **The harness is an axis of the CREDENTIAL, not of the identity.** 9 label rows
+  `[[account.credential]]` blocks, one per harness — the openai `github2` subscription's credential
+  home is `~/.codex-github2` for the `codex` harness and `~/.pi-codex-github2` for the `pi` harness
+  (pi keys `auth.json` by provider id), per `agctl/src/agctl/accounts.defaults.toml`; the old
+  `~/.codex2` home was deleted 2026-12-25 (the operator ruling is the ACCOUNT-HOME migration record,
+  `scripts/controller/docs/ACCOUNT-HOME-MIGRATION-2026-12-25.md`, and `harness-audit` DEC-010).
+  **The harness is an axis of the CREDENTIAL, not of the identity.** 9 label rows
   collapse to 6 keys.
 - **`openrouter` is DECLARED NOW, honestly unready**: zero credentials on this host, accounts report the
   credential-not-ready status, no route uses it yet.
