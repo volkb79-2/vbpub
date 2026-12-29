@@ -23,8 +23,10 @@ model = "gpt-6-luna"
 effort = "xhigh"
 harnesses = ["pi"]
 
-# The rare second-opinion / escalation route. It deliberately does not scale with higher
-# effort, so it states `medium` while its provider documents `xhigh`.
+# The rare second-opinion / escalation route. Effort follows task complexity: OpenAI models
+# DO scale with more effort, but cost rises with it, so `medium` is the baseline here and a
+# harder task gets higher effort (`xhigh`) as a per-launch override, never a second default.
+# This pair matches `.env.controller`'s CODEX_REVIEW_MODEL / CODEX_REVIEW_EFFORT.
 [[route]]
 id = "review-sol"
 provider = "openai-codex"

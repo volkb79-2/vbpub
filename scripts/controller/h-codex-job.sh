@@ -341,14 +341,17 @@ if [[ $pick_enabled == on && $mode == new ]] \
       fi
       if (( pick_model_override == 1 )); then
         # review-sol's routes.defaults.toml entry states the pair (gpt-6.2-sol,
-        # medium); the sol route's config default (CODEX_MODEL_SOL) may differ,
-        # so the picked pair is used for THIS launch only and the divergence is
-        # announced below rather than silently resolved in either direction.
+        # medium), the same pair the sol route's config default carries
+        # (CODEX_MODEL_SOL / CODEX_REVIEW_EFFORT). The picked pair is used for
+        # THIS launch only; an explanation line names it only when it actually
+        # differs from that configured default.
         CODEX_MODEL=$pick_model
         CODEX_EFFORT=$pick_effort
         export CODEX_MODEL CODEX_EFFORT
-        printf 'codex-job: picked route %s launches model %s effort %s for this launch (the configured route default stays %s/%s)\n' \
-          "$pick_route_id" "$pick_model" "$pick_effort" "$CODEX_MODEL_SOL" "$CODEX_REVIEW_EFFORT" >&2
+        if [[ $pick_model != "$CODEX_MODEL_SOL" || $pick_effort != "$CODEX_REVIEW_EFFORT" ]]; then
+          printf 'codex-job: picked route %s launches model %s effort %s for this launch (the configured route default stays %s/%s)\n' \
+            "$pick_route_id" "$pick_model" "$pick_effort" "$CODEX_MODEL_SOL" "$CODEX_REVIEW_EFFORT" >&2
+        fi
       fi
       pick_receipt=$(controller_pick_receipt "$pick_json")
       [[ -z $pick_receipt ]] || printf '%s\n' "$pick_receipt" >&2
@@ -374,7 +377,7 @@ case $route in
   sol)
     route_home=${CODEX_HOME_OVERRIDE:-${CODEX_HOME_REVIEW:-"$HOME/.codex-github2"}}
     default_model=${CODEX_MODEL_SOL:?CODEX_MODEL_SOL is not set: it comes from scripts/controller/.env.controller (the sol route model id)}
-    default_effort=xhigh
+    default_effort=${CODEX_REVIEW_EFFORT:?CODEX_REVIEW_EFFORT is not set: it comes from scripts/controller/.env.controller (the sol route effort)}
     auto_default=0
     ;;
   deepseek)

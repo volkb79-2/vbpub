@@ -6,6 +6,28 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Sol alignment: `review-sol` = `gpt-6.2-sol`/`medium`; effort claim rewritten (2026-12-29)
+- `.env.controller`: `CODEX_MODEL_SOL` and `CODEX_REVIEW_MODEL` are both `gpt-6.2-sol`,
+  `CODEX_REVIEW_EFFORT=medium` (previously `gpt-6-sol` / `xhigh`). Adjacent comments state
+  the operator ruling: OpenAI models scale with effort but cost rises with it, so effort
+  follows task complexity — `medium` is the baseline and `xhigh` is a per-launch override
+  (`CODEX_EFFORT` / `CODEX_REVIEW_EFFORT` caller env or picker `--effort`). `CTL_MODEL_WINDOW_OPENAI`
+  unchanged (separate key).
+- `h-codex-job.sh` (`codex-impl.sh` symlink): the `sol)` arm's static `default_effort` is now
+  `${CODEX_REVIEW_EFFORT:?}` (from config, not a literal `xhigh`); the review-sol picker block
+  prints the divergence line only when the picked pair actually differs from the configured
+  `CODEX_MODEL_SOL`/`CODEX_REVIEW_EFFORT` (the aligned pair prints none).
+- `agctl/src/agctl/routes.defaults.toml`: `review-sol` block comment rewritten from the wrong
+  "does not scale with higher effort" claim to the cost/complexity policy; route values unchanged.
+- Tests: `test-ctl-pick-jobs.sh` c8 asserts no divergence line for the equal pair and adds c8b
+  (fake picker with a differing pair → line announced); `test-wrappers.sh` reads
+  `CODEX_REVIEW_MODEL` from `.env.controller` instead of the stale `gpt-6-sol` literal.
+- Docs synced: `AGENTS.md`, `scripts/controller/README.md`, `scripts/controller/docs/CONFIGURATION.md`,
+  `agctl/docs/DESIGN-GUIDE.md`, `docs/design/agctl/DESIGN.md`, `agctl/examples/context/agctl-selection.toml`.
+- Not touched: trailer literals (`Co-Authored-By: Codex gpt-6-sol …`), `CTL_MODEL_WINDOW_OPENAI`,
+  frozen history and controller-owned status rows (`KNOWN_ISSUES_TODO_BACKLOG.md`,
+  `REPORT-2026-12-28b-status.md`).
+
 ### Step 7G: mutation ownership extended to `agctl/src/agctl`; `test-mutation-runner.sh` red fix (2026-12-28)
 - `tests/test-config-centralized.sh` (mutation-ownership check) now covers every
   `agctl/src/agctl/**/*.py` production module (test-named files excluded) as well as
