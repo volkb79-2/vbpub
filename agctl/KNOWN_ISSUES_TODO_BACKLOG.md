@@ -5508,7 +5508,8 @@ Required additions (shape, not implementation):
 
 ## AGC-85 — `agctl estate` reports a LIVE gate slot as `LEASES 0: none`, because `sources.py` reads `/proc/locks` — the method AGC-56 already proved unusable
 
-**State: OPEN — measured 2026-12-23, during a peer escalation from `vbpub-rollback`.**
+**State: FIXED 2026-12-29 — `315712451` (worktree `.worktrees/agc85-flock-probe-20261229`),**
+worked from the 2026-12-29 measure (a live held `v1001.slot1` with zero `/proc/locks` FLOCK rows).
 
 **The measurement, and it is the whole ticket.** `agctl`'s estate header line read `LEASES 0: none` while
 `remote-gate.sh status --occupancy r1002` reported `r1002 slot2: HELD pid=2224891 run=rgw-20261222T232013-
