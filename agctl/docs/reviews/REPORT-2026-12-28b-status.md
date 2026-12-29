@@ -110,30 +110,38 @@ head with `git merge-base --is-ancestor <sha> origin/main` unless noted.
     `agctl.harnesses.pi`, `agctl handle` CLI); docs `d9dad64fd`.
   - Deploy ownership: `0e1607bbb` (CTL-158: PEP 440 dev installer,
     `[project.auto_install]`, ctl-doctor agctl wheel/deploy checks).
-  - **Live rollout 2026-12-29 (N3 items 2–3 DONE)**: `/opt/mdt/venv` now holds the
-    non-editable wheel `agctl-0.1.dev20000+gbd57b4d54` in site-packages (installed
+  - **Live rollout 2026-12-29 (N3 items 2–3 DONE, rebuilt at main `9308293e3`)**: `/opt/mdt/venv`
+    holds the non-editable wheel `agctl-0.1.dev20009+g9308293e3` in site-packages (installed
     via cmru's own `rollout._install_local` + the shipped
     `rollout-cockpit-tools.sh`, one-time installed to `/home/vscode/controller/bin/`;
     recorded in `/opt/mdt/venv/.cockpit-tool-rollouts.json`) — the full
     `cmru build agctl` path is blocked in this container because the
     `tester-unified:local` image is absent from the Docker daemon (its run-tests
     lane exits 125), so the wheel was built with `python -m build --wheel
-    --no-isolation --skip-dependency-check` from main `bd57b4d54`.
-    `/opt/mdt/controller/0.1.dev20000+gbd57b4d54` built by
-    `build-deploy-tree.sh` (verify PASS, 122 files) and `current` symlinked to it;
-    `ctl-doctor.sh` reports `OK agctl: … site-packages/agctl (version …)` and
-    `OK agctl-deploy: … matches installed agctl`. Remaining items 4–8 are still
-    open: wheels.list needs an `agctl-v*` release (none yet); remote_rollout hook
-    files not installed in controller bin; first cmru/cli-extended releases, full
-    gate and container rebuild all still blocked by the missing tester image.
-- **3. Convert consumers and flip host source** — CONVERTED; HOST CANARY + FLIP IN
-  PROGRESS under operator GO (2026-12-29): host `~/.config/agctl/controller.toml`
+    --no-isolation --skip-dependency-check` from `agctl/` of a detached worktree at
+    `9308293e3`. `/opt/mdt/controller/0.1.dev20009+g9308293e3` built by
+    `build-deploy-tree.sh` (verify PASS, 122 files) and `current` symlinked to it
+    (older trees `0.1.dev20000+gbd57b4d54`, `0.1.dev20003+gfc64446e8` kept as rollback);
+    `ctl-doctor.sh` reports `OK agctl: … site-packages/agctl (version 0.1.dev20009+g9308293e3)`
+    and `OK agctl-deploy: current -> 0.1.dev20009+g9308293e3 … matches installed agctl`.
+    Remaining items 4–8 are still open: wheels.list needs an `agctl-v*` release (none yet);
+    remote_rollout hook files not installed in controller bin and hosts v1001/r1002 need
+    `mdt-cockpit-runner`; first cmru/cli-extended releases, full gate and container rebuild
+    all still blocked by the missing tester image.
+- **3. Convert consumers and flip host source** — DONE 2026-12-29 under operator GO
+  ("do step 1-6, proceed with everything", 2026-12-29): host `~/.config/agctl/controller.toml`
   written (`schema_version = 1`; gate slots 3 + gate.remote slots 8/budget/python)
   and external keys moved to the caller-env home `~/.config/mdt-cockpit/shell.env`
   (sourced by the cockpit profile; legacy `~/controller/.env.controller.local`
-  kept for rollback) — legacy-vs-TOML effective config identical except two
+  moved aside 2026-12-29 to `~/controller/.env.controller.local.bak-20261229T0301Z`,
+  kept as rollback) — legacy-vs-TOML effective config identical except two
   equivalent representations; Node leg shows the host layer. The default flip
-  (`lib.sh` `controller_config_source()` → `toml`) is in flight.
+  (`lib.sh` `controller_config_source()` → `toml`) LANDED as Step 6
+  (`25fb021dc` + fixes `6e78b0358`, `df6337533`, merge `9308293e3`), live-proven:
+  after the legacy file moved aside `ctl-doctor.sh` has no SHADOWS WARN (only the same
+  two FAILs as before: `hosts:main` host-sat-hosts.json missing, `tester-unified:local`
+  image missing) and `source scripts/controller/lib.sh; controller_config_source` prints
+  `toml` with the caller env sourced.
   - Merges `527488c22` (estate/ctl-compact/ctl-resume-prose/ctx-hooks read typed
     snapshot), `197a595f5` (policy helpers, ctl-decisions cap, ctl-doctor, pi
     wrapper), `21a9cb7d8` (Node readers on typed JSON projection +
@@ -219,4 +227,21 @@ head with `git merge-base --is-ancestor <sha> origin/main` unless noted.
   test-codex-parity PASS, test-controller-config PASS, test-config-centralized
   PASS, test-suite-coverage PASS (unscoped + auto scope), mutate-sources all rc 0,
   agctl pytest test_routes/test_provider_route_cli/test_controller_config 157
-  passed, doctrine manifest rc 0.
+  passed, doctrine manifest rc 0. Step 6 worktree checks at `df6337533` (2026-12-29 02:56Z):
+  test-resume-read, test-wrappers, test-claude-window, test-codex-window, test-pi-ctl,
+  test-ctl-start, test-build-deploy-tree, test-pi-rpc PASS; test-controller-config default
+  and LEGACY=1 PASS; test-config-centralized, test-suite-coverage (unscoped + auto),
+  doctrine, mutate-sources all rc 0 (777 rows). Merged-tree checks at `9308293e3` (after
+  CTL-243 `598a906e8` + Step 6): test-ctl-compact/test-ctl-state-rotate/test-ctl-decisions
+  181 passed, test-compact-resume, test-controller-config (default + LEGACY=1),
+  test-config-centralized, test-suite-coverage, test-wrappers, test-ctl-pick-jobs, doctrine
+  PASS, mutate-sources all rc 0 (780 rows). CTL-243 worktree checks at `598a906e8`:
+  pytest 181 passed, test-compact-resume, test-config-centralized, test-suite-coverage
+  PASS, doctrine rc 0, mutate-sources all rc 0 (777 rows), 3 mutants killed. CTL-241
+  worktree checks at `236a1b66f`: test-ctl-decisions 41 passed, test-ctl-compact +
+  test-ctl-state-rotate 181 passed, test-compact-resume, test-config-centralized,
+  test-suite-coverage, doctrine PASS, mutate-sources all rc 0 (777 rows), 2 mutants
+  killed. Merged-tree checks at `ea36f481d` (CTL-241 merged): pytest 191 passed,
+  test-compact-resume, test-config-centralized, test-suite-coverage, doctrine PASS,
+  mutate-sources all rc 0 (782 rows). CTL-244 OPEN (flaky SIGPIPE in
+  test-suite-coverage auto guard; pre-existing, reproduced 15/30).
