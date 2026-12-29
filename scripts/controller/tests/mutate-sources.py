@@ -1185,6 +1185,16 @@ mutant("scripts/controller/lib.sh", "controller-config-literal-ansi-c.sh",
 mutant("scripts/controller/lib.sh", "controller-config-swallow-host-refusal.sh",
        '    controller_apply_config_file "$host_file" 1 || return 2',
        '    controller_apply_config_file "$host_file" 1 || true')
+# Step 6 (2026-12-29): the host-configuration source default is `toml` since the
+# canary passed, with `AGCTL_CONTROLLER_CONFIG_LEGACY=1` as the documented rollback.
+# A mutant restoring the pre-flip default, or dropping the rollback, must be killed
+# by the default-source witnesses in test-controller-config.sh.
+mutant("scripts/controller/lib.sh", "controller-config-source-default-legacy.sh",
+       '  if [[ -z $source ]]; then\n    source=toml\n  fi',
+       '  if [[ -z $source ]]; then\n    source=legacy\n  fi')
+mutant("scripts/controller/lib.sh", "controller-config-source-drop-legacy-override.sh",
+       '  if [[ ${AGCTL_CONTROLLER_CONFIG_LEGACY-} == 1 ]]; then\n    source=legacy\n  fi\n',
+       '')
 # AGC-30 finding 9. Each of these restores one measured defect, so a surviving
 # mutant means the witnesses beside test-controller-config.sh do not bind that
 # half of the fix.

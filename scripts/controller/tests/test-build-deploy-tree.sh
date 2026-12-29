@@ -510,7 +510,7 @@ else
 fi
 # lib.sh derives the defaults file from ITS OWN directory: a miss is a WARNING, not a
 # refusal (lib.sh:394), so this must be asserted on the message, not the exit code.
-if HOME=$ROOT/libhome bash -c '. "$1/lib.sh"; controller_init' _ "$TREE1/bin" \
+if HOME=$ROOT/libhome AGCTL_SRC="$REPO_ROOT/agctl/src" bash -c '. "$1/lib.sh"; controller_init' _ "$TREE1/bin" \
      >"$ROOT/lib.out" 2>"$ROOT/lib.err"; then :; else bad 'lib.sh could not be sourced from the deployed bin/'; fi
 if grep -q 'committed default set is missing' "$ROOT/lib.err"; then
   bad 'lib.sh did not find .env.controller beside itself (it ran on steam)'

@@ -6,6 +6,32 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Step 6: controller host-configuration source default flipped `legacy` -> `toml` (2026-12-29)
+- `lib.sh` `controller_config_source()`: the default host configuration source is `toml`
+  (was `legacy`) since 2026-12-29, after the CONFIGURATION.md canary steps 1–5 passed on the
+  host (`~/.config/agctl/controller.toml` exists; external keys in the caller environment).
+  `AGCTL_CONTROLLER_CONFIG_LEGACY=1` remains the documented rollback override; an explicit
+  `AGCTL_CONTROLLER_CONFIG_SOURCE` (or an empty one, which falls back to the default) and an
+  unknown value's refusal (exit 2) are unchanged. `ctl-doctor.sh`'s invalid-source hint now
+  names `toml` as the default and the rollback.
+- Tests: `test-controller-config.sh` keeps the legacy `.env.controller.local` grammar cases
+  through `AGCTL_CONTROLLER_CONFIG_LEGACY=1` and adds default-mode witnesses (source prints
+  `toml`; `AGCTL_CONTROLLER_CONFIG_LEGACY=1` forces `legacy`; unknown value refuses; a
+  legacy-only host is refused by default naming the old path and the rollback; a host TOML
+  SHADOWS a legacy host file with a WARNING; the projection supplies the committed defaults
+  with no host file). The suite is hermetic (scratch `HOME`/`XDG_CONFIG_HOME`, no ambient
+  `AGCTL_CONTROLLER_CONFIG_*`/`AGCTL_CONTROLLER_TOML`). Test suites that legitimately exercise
+  legacy host-file fixtures (`controller.local.env` with derivation/external-class keys) opt
+  into `AGCTL_CONTROLLER_CONFIG_LEGACY=1`; tests whose copied kit needs the typed projection
+  point `AGCTL_SRC` at the checkout `agctl/src` (claude-window, codex-window, ctl-start,
+  build-deploy-tree's deployed `lib.sh` source check).
+- Mutants: `controller-config-source-default-legacy.sh` and
+  `controller-config-source-drop-legacy-override.sh`, killed through
+  `test-controller-config.sh` (wired in `test-mutations.sh`).
+- Docs: `docs/CONFIGURATION.md` (default flipped, canary steps kept as history, rollback),
+  `README.md`, `agctl/docs/CONSUMERS.md`, `docs/design/agctl/DESIGN.md`,
+  `agctl/src/agctl/controller.defaults.toml` header.
+
 ### Step 7G: mutation ownership extended to `agctl/src/agctl`; `test-mutation-runner.sh` red fix (2026-12-28)
 - `tests/test-config-centralized.sh` (mutation-ownership check) now covers every
   `agctl/src/agctl/**/*.py` production module (test-named files excluded) as well as

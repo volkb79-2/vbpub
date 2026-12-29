@@ -616,8 +616,14 @@ if env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_PIDNS=of \
       "$CONTROLLER_DIR/pi-pidns-bash" vbpub-bad > "$ROOT/pane-bad.out" 2>&1; then
   fail 'a mistyped PI_CTL_PIDNS was accepted instead of refused'
 fi
-grep -Fq 'PI_CTL_PIDNS=of' "$ROOT/pane-bad.out" \
+# Under the toml configuration source (default since 2026-12-29) the typed
+# projection refuses the enum value before the pane sees it, naming the key and
+# the value; the point of the witness is that the bad value is REFUSED and NAMED,
+# whichever layer refuses it.
+{ grep -Fq 'PI_CTL_PIDNS=of' "$ROOT/pane-bad.out" || grep -Fq 'environment PI_CTL_PIDNS' "$ROOT/pane-bad.out"; } \
   || fail 'the refused PI_CTL_PIDNS value was not named'
+grep -Fq "'of'" "$ROOT/pane-bad.out" \
+  || fail 'the refused PI_CTL_PIDNS value was not shown'
 if grep -aFq 'test-volker-secret-marker' "$PI_ARGV" "$ROOT/pane.out"; then fail 'volker key appeared in pi argv or output'; fi
 if grep -aFq 'test-github2-secret-marker' "$PI_ARGV" "$ROOT/pane.out"; then fail 'github2 key appeared in pi argv or output'; fi
 

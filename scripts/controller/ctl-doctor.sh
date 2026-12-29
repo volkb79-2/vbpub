@@ -212,7 +212,7 @@ if [[ ! -d $home_in ]]; then
 fi
 record OK home "CONTROLLER_HOME exists: $home_in"
 config_source=$(controller_config_source) || {
-  record FAIL env-file "AGCTL_CONTROLLER_CONFIG_SOURCE is not legacy or toml: '${AGCTL_CONTROLLER_CONFIG_SOURCE-}'" "export AGCTL_CONTROLLER_CONFIG_SOURCE=legacy or toml (unset = legacy until the controller flips it)"
+  record FAIL env-file "AGCTL_CONTROLLER_CONFIG_SOURCE is not legacy or toml: '${AGCTL_CONTROLLER_CONFIG_SOURCE-}'" "export AGCTL_CONTROLLER_CONFIG_SOURCE=legacy or toml (unset = toml since 2026-12-29; rollback AGCTL_CONTROLLER_CONFIG_LEGACY=1)"
   report
 }
 if [[ $config_source == toml ]]; then

@@ -571,6 +571,14 @@ expect_killed controller-config-literal-ansi-c \
 expect_killed controller-config-swallow-host-refusal \
   env CONTROLLER_LIB_SCRIPT="$ROOT/mutants/scripts/controller/controller-config-swallow-host-refusal.sh" \
     bash "$SCRIPT_DIR/test-controller-config.sh"
+# Step 6 (2026-12-29): the default configuration source is `toml`, with the
+# AGCTL_CONTROLLER_CONFIG_LEGACY=1 rollback. Each mutant restores one measured defect.
+expect_killed controller-config-source-default-legacy \
+  env CONTROLLER_LIB_SCRIPT="$ROOT/mutants/scripts/controller/controller-config-source-default-legacy.sh" \
+    bash "$SCRIPT_DIR/test-controller-config.sh"
+expect_killed controller-config-source-drop-legacy-override \
+  env CONTROLLER_LIB_SCRIPT="$ROOT/mutants/scripts/controller/controller-config-source-drop-legacy-override.sh" \
+    bash "$SCRIPT_DIR/test-controller-config.sh"
 # The thinking default lives in the centralised config set now, so this mutant is a
 # VARIANT DIRECTORY (wrapper + lib.sh + .env.controller), addressed as <dir>/pi-impl.sh
 # like the lib-wrapper mutants above -- not a single .sh beside the others.

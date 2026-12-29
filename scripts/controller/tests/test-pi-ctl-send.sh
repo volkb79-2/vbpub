@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # pi-ctl-send.sh: one peer message, written the way the extension would write it.
 set -uo pipefail
+unset AGCTL_CONTROLLER_CONFIG_SOURCE AGCTL_CONTROLLER_CONFIG_LEGACY AGCTL_CONTROLLER_TOML
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 CONTROLLER_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
 SEND=${PI_CTL_SEND_SCRIPT:-$CONTROLLER_DIR/pi-ctl-send.sh}
@@ -33,7 +34,8 @@ DEFAULT_SENDER=$(awk -F= '$1 == "PI_CTL_SEND_FROM" { print substr($0, length("PI
 run_send() {
   local cwd=$1
   shift
-  local -a envs=(HOME="$ROOT/home" PATH="/usr/bin:/bin" PI_CTL_ROOT="$STATE")
+  # controller.local.env host fixture (PI_CTL_SEND_FROM) is read through the legacy loader.
+  local -a envs=(HOME="$ROOT/home" PATH="/usr/bin:/bin" PI_CTL_ROOT="$STATE" AGCTL_CONTROLLER_CONFIG_LEGACY=1)
   while (($#)); do
     [[ $1 == -- ]] && { shift; break; }
     envs+=("$1")

@@ -2,6 +2,7 @@
 set -uo pipefail
 # Every check builds its own controller root; the caller's ambient configuration must not decide anything.
 unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CONTROLLER_HOSTS_FILE CONTROLLER_BACKUP_DIR
+unset AGCTL_CONTROLLER_CONFIG_SOURCE AGCTL_CONTROLLER_CONFIG_LEGACY AGCTL_CONTROLLER_TOML
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 BACKUP=${CTL_STATE_BACKUP_SCRIPT:-$SCRIPT_DIR/../ctl-state-backup.sh}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-state-backup-test.XXXXXX")
@@ -30,7 +31,7 @@ fixture() {
   printf 'w\n' > "$H/remote-gate-work/wt/f"; printf 'log\n' > "$H/logs/x.log"
   for ext in thread state.md 'done' jsonl err; do printf 'r\n' > "$H/runs/a.$ext"; done
 }
-run_backup() { env -i HOME="$ROOT/home" PATH="$PATH" CONTROLLER_HOME="$H" CONTROLLER_REPO="$R" CONTROLLER_BACKUP_DIR="${BKV-$B}" "$BASH" "$BACKUP" "$@" > "$ROOT/out" 2> "$ROOT/err"; RC=$?; }
+run_backup() { env -i HOME="$ROOT/home" PATH="$PATH" AGCTL_CONTROLLER_CONFIG_LEGACY=1 CONTROLLER_HOME="$H" CONTROLLER_REPO="$R" CONTROLLER_BACKUP_DIR="${BKV-$B}" "$BASH" "$BACKUP" "$@" > "$ROOT/out" 2> "$ROOT/err"; RC=$?; }
 expect_rc() { [[ $RC == "$1" ]] || { cat "$ROOT/out" "$ROOT/err" >&2; fail "$2: exit $RC, wanted $1"; }; }
 said() { grep -qF -- "$1" "$ROOT/out" "$ROOT/err" || { cat "$ROOT/out" "$ROOT/err" >&2; fail "$2 (missing: $1)"; }; }
 EXPECT='home/.env.controller.local

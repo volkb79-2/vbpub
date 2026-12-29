@@ -55,25 +55,32 @@ and [deployed use](docs/CONSUMERS.md#use-a-deployed-controller-against-a-checkou
 ## Set up once
 
 ```bash
-mkdir -p "$HOME/controller"
-cp scripts/controller/.env.controller.local.example "$HOME/controller/.env.controller.local"
+mkdir -p "$HOME/controller" "$HOME/.config/agctl"
 cp scripts/controller/hosts.local.json.example "$HOME/controller/hosts.local.json"
-chmod 600 "$HOME/controller/.env.controller.local" "$HOME/controller/hosts.local.json"
+chmod 600 "$HOME/controller/hosts.local.json"
+# host settings: the ONE typed file ~/.config/agctl/controller.toml
+#   (schema_version = 1; run `agctl config import-preview` to convert an existing
+#    ~/controller/.env.controller.local; bootstrap/external keys live in the caller environment)
 ```
 
 Fill in the controller environment, host SSH argv, remote `guard` (and the provider
-identity command only if you want the opt-in provider API check), and account homes. `.env.controller.local` holds only YOUR overrides the shipped
-defaults are in `scripts/controller/.env.controller` (committed, versioned) and are
-read first, so a key you do not set there is already configured. Precedence is
-caller environment > `.env.controller.local` > `.env.controller` (the legacy
-`controller.local.env` is read once with a WARNING); the full table,
-including the keys that deliberately live elsewhere (per-route Codex values, the
-gate profile, the gate slots, the gate host pool, the context-policy thresholds),
-is in `docs/CONFIGURATION.md`. `tests/test-config-centralized.sh` fails the suite
-when a key in `.env.controller` is not classified/schema-bound in
-`controller-key-map.toml` and `controller.defaults.toml`, when a key is named by
-no script and marked `# @external` by nobody (live consumer), or when a production
-file under `scripts/controller/` has no mutant row and no documented exclusion
+identity command only if you want the opt-in provider API check), and account homes. Since
+2026-12-29 the host override is the TYPED ONE FILE `~/.config/agctl/controller.toml`
+(`schema_version = 1`, the default `toml` source; a legacy-only host that carries only
+`~/.controller/.env.controller.local` is refused). Bootstrap/external keys such as
+`CONTROLLER_HOME`, `CONTROLLER_REPO`, `CONTROLLER_HOSTS_FILE`, `CONTROLLER_REMOTE_GATE_HOSTS`
+and `CODEX_HOME_*` live in the caller environment, not in `controller.toml`. The committed
+defaults are in `scripts/controller/.env.controller` (derivation-class keys) and
+`agctl/src/agctl/controller.defaults.toml` (setting keys); precedence is caller environment
+> host `controller.toml` > shipped defaults. The legacy `.env.controller.local`
+(`.env.controller.local.example` shows its assignment shape) is read only through the
+documented rollback `AGCTL_CONTROLLER_CONFIG_LEGACY=1`. The full table, including the keys
+that deliberately live elsewhere (per-route Codex values, the gate profile, the gate slots,
+the gate host pool, the context-policy thresholds), is in `docs/CONFIGURATION.md`.
+`tests/test-config-centralized.sh` fails the suite when a key in `.env.controller` is not
+classified/schema-bound in `controller-key-map.toml` and `controller.defaults.toml`, when a
+key is named by no script and marked `# @external` by nobody (live consumer), or when a
+production file under `scripts/controller/` has no mutant row and no documented exclusion
 (mutation ownership).
 remote guard, and queue lane assignments. These local files are ignored by
 Git. Never put a credential value in a command line, report, or tracked file.
@@ -90,9 +97,12 @@ For the host-table schema and the additional `queue_lanes` field, see
 `scripts/controller/ctl-doctor.sh [--json] [--scan <dir>]...` checks a controller
 machine without changing it and exits non-zero on any failure. Each finding is one
 `OK|WARN|FAIL|INFO <check>: <message>` line, with an indented `fix:` line under
-every WARN and FAIL. It checks: `$CONTROLLER_HOME` and the host override file
-(the new name, the legacy name while it is still accepted, or the explicit
-`CONTROLLER_CONFIG_HOST_FILE`)
+every WARN and FAIL. It checks: `$CONTROLLER_HOME` and the host override — since
+2026-12-29 the default `toml` source checks the typed `~/.config/agctl/controller.toml`
+(or explicit `AGCTL_CONTROLLER_TOML`) through the agctl snapshot and refuses a host carrying
+only a legacy `.env.controller.local`/`controller.local.env`; with the rollback
+`AGCTL_CONTROLLER_CONFIG_LEGACY=1` it checks the legacy host file (the new name, the legacy
+name while it is still accepted, or the explicit `CONTROLLER_CONFIG_HOST_FILE`)
 (the env file is PARSED as NAME=value assignments by `lib.sh` like for every
 controller tool: the doctor flags any other line, and the loader now refuses it
 with the file and line instead of skipping it; a value whose expansion fails is

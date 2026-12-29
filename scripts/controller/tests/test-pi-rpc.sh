@@ -106,6 +106,10 @@ CTL=$TEST_CONTROLLER/pi-run-ctl.sh
 # The copied kit has no agctl/src beside it; the wrapper's policy read (lib.sh
 # controller_policy_threshold -> agctl.controller_config snapshot) resolves it
 # through AGCTL_SRC.
+unset AGCTL_CONTROLLER_CONFIG_SOURCE AGCTL_CONTROLLER_CONFIG_LEGACY AGCTL_CONTROLLER_TOML
+# The fixture host file is the LEGACY controller.local.env (derivation-class PI_ROUTE/PI_MODEL/
+# PI_THINKING/PI_SESSION_DIR have no controller.toml key); run through the rollback switch.
+export AGCTL_CONTROLLER_CONFIG_LEGACY=1
 AGCTL_SRC=$(cd -- "$SCRIPT_DIR/../../../agctl/src" && pwd -P)
 export AGCTL_SRC
 SHIM_DIR=$TEST_CONTROLLER/pi-shims

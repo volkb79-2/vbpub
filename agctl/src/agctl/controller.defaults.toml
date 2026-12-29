@@ -14,10 +14,11 @@
 # (providers.toml, accounts.toml, routes.toml, models.toml); an operational choice here
 # names a route (`[launch].controller_route = "od-eco"`), never a model id.
 #
-# SHADOW MODE (step 1): the shell launchers still read scripts/controller/.env.controller
-# and `$CONTROLLER_HOME/.env.controller.local` through lib.sh. Nothing reads this file at
-# launch time yet; `agctl config show` / `agctl config import-preview` compare and report.
-# The legacy env-key -> TOML-key mapping is agctl's controller-key-map.toml.
+# The shell launchers read this file through the typed snapshot since 2026-12-29 (the host
+# configuration source default `toml`; before that it was shadow mode, step 1). Host settings
+# live in ~/.config/agctl/controller.toml; the legacy shell host file is read only through the
+# documented rollback `AGCTL_CONTROLLER_CONFIG_LEGACY=1`. The env-key -> TOML-key mapping is
+# agctl's controller-key-map.toml.
 #
 # Multiline `*_TEXT` values are TOML literal multiline strings: byte-exact, trailing
 # newlines included when the closing delimiter is on its own line.

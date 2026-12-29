@@ -15,6 +15,11 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 CONTROLLER_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
 SCRIPT=${RESUME_READ_SCRIPT:-$SCRIPT_DIR/../resume-read.sh}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-resume-read-test.XXXXXX")
+# Hermetic configuration home: the default `toml` source must not read this
+# developer host's ~/.config/agctl/controller.toml.
+export HOME="$ROOT/home" XDG_CONFIG_HOME="$ROOT/xdg"
+mkdir -p "$ROOT/home" "$ROOT/xdg"
+unset AGCTL_CONTROLLER_CONFIG_SOURCE AGCTL_CONTROLLER_CONFIG_LEGACY AGCTL_CONTROLLER_TOML
 cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -724,7 +729,9 @@ rr main RESUME_READ_CAP_PRIME=100000
 # inline). Without the load the cap stayed 3000 and the slice was not cut at 50.
 mkdir -p "$ROOT/host"
 printf 'RESUME_READ_CAP_PRIME=50\n' > "$ROOT/host/controller.local.env"
-rr main CONTROLLER_HOME="$ROOT/host"
+# controller.local.env is the LEGACY host-file name: the host fixture runs the
+# documented legacy rollback loader; the default toml source would refuse it.
+rr main AGCTL_CONTROLLER_CONFIG_LEGACY=1 CONTROLLER_HOME="$ROOT/host"
 contains "$O" "[PRIME] ($size B, cap 50 B) ==" 'a cap from controller.local.env is applied'
 not_contains "$O" 'TAILPART' 'the host-configured cap cuts the slice'
 

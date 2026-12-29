@@ -4,6 +4,11 @@ All notable changes to `agctl` are recorded here.
 
 ## [Unreleased]
 
+- Step 6: the controller host-configuration source default is `toml` since 2026-12-29 (was
+  legacy; `lib.sh` `controller_config_source()`); the `controller.defaults.toml` header now
+  describes the typed host `~/.config/agctl/controller.toml` as the live source rather than
+  shadow mode, and `docs/CONSUMERS.md` / `docs/design/agctl/DESIGN.md` state the flip and the
+  `AGCTL_CONTROLLER_CONFIG_LEGACY=1` rollback.
 - Step 7 (7A/7B/7C): `agctl.controller.templates` is composed by the `h-*-job.sh` wrappers via
   `scripts/controller/ctl-templates.py` (7A, `a7ba43d2e`); `ctl compact` executes through
   `agctl.controller.compaction.compact()` with detached `spawn_helper`/`launched-detached`
