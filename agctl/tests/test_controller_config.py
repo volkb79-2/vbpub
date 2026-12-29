@@ -213,6 +213,11 @@ def test_env_bad_values_refuse_naming_the_variable(tmp_path):
         cc._parse_env_value(
             cc.load_key_map().by_env("PI_TRANSPORT"), "bad", "transport.pi_transport"
         )
+    # Canonical decimal only: a leading zero must not re-parse as a different slot count.
+    # The legacy shell guard for CONTROLLER_GATE_SLOTS matches ^[12345678]$ and refused '08';
+    # the typed layer ran int('08') and accepted it as 8 (measured 2026-12-29, gate-slots lane).
+    with pytest.raises(ConfigError, match="CONTROLLER_GATE_SLOTS.*must be an integer"):
+        _snap(tmp_path, env={"CONTROLLER_GATE_SLOTS": "08"})
 
 
 def test_empty_caller_value_inherits_or_clears_per_key_map(tmp_path):
