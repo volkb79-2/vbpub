@@ -243,8 +243,16 @@ head with `git merge-base --is-ancestor <sha> origin/main` unless noted.
   test-suite-coverage, doctrine PASS, mutate-sources all rc 0 (777 rows), 2 mutants
   killed. Merged-tree checks at `ea36f481d` (CTL-241 merged): pytest 191 passed,
   test-compact-resume, test-config-centralized, test-suite-coverage, doctrine PASS,
-  mutate-sources all rc 0 (782 rows). CTL-244 OPEN (flaky SIGPIPE in
-  test-suite-coverage auto guard; pre-existing, reproduced 15/30).
+  mutate-sources all rc 0 (782 rows). CTL-244 FIXED `ebf622724` (here-strings replace the four
+  `printf | grep -q` list checks in test-suite-coverage.sh; structural witness in
+  test-mutation-runner.sh; pipe form measured 10/100 false negatives vs 0/100 here-string;
+  test-mutation-runner PASS). Step-6 wording follow-up `80ae2b77c` (controller_config snapshot
+  header / agctl config CLI help / README / module docstring now say the typed snapshot is live
+  since 2026-12-29, not "shadow mode"; agctl pytest 1520 passed; test_controller_config.py:589
+  asserts the new header). STATE.md rotated 2026-12-29 04:00Z: 17,402 → 7,215 B (5 kept
+  sections; 3 moved to STATE-archive.md, backup STATE-backup-2026-12-29T0359Z-before-rotate.md);
+  plan.yaml collapsed to 1,361 B (within the 1,438 B effective cap; closed-item detail lives in
+  plan-archive.yaml / STATE-archive.md).
   Final-main live check at `56b35a113` (2026-12-29 03:14Z): wheel
   `agctl-0.1.dev20013+g56b35a113` installed and verified, deploy tree
   `/opt/mdt/controller/0.1.dev20013+g56b35a113` built + `--verify` PASS (122 files),
