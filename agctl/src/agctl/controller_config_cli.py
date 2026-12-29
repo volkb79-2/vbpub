@@ -1,4 +1,4 @@
-"""``agctl config`` — the read-only shadow view of controller configuration.
+"""``agctl config`` — the read-only view of controller configuration (live since 2026-12-29).
 
 `show` renders the effective snapshot (each key with its layer, source and controlling
 derivation); `import-preview` validates a legacy `.env.controller.local` read-only and
@@ -89,14 +89,14 @@ def build_config_cli(parent_identity: CliIdentity):
     identity = CliIdentity(
         parent_identity.name,
         parent_identity.version,
-        "agent control: controller configuration (shadow)",
+        "agent control: controller configuration",
         PROG,
     )
     registry = CliRegistry(
         identity,
         prog=f"{PROG} config",
         description=(
-            "Read-only shadow view of controller configuration: effective snapshot with "
+            "Read-only view of controller configuration (live since 2026-12-29): effective snapshot with "
             "source per key, legacy host-file import preview, typed projections."
         ),
         logging_logger=PROG,
@@ -107,7 +107,7 @@ def build_config_cli(parent_identity: CliIdentity):
         VerbSpec(
             "show",
             description="print the effective controller configuration: each key with its layer, "
-            "source path or env var, and controlling derivation (read-only, shadow mode)",
+            "source path or env var, and controlling derivation (read-only)",
             group=VerbGroup.EXPLORATION.value,
             examples=(
                 "agctl config show",

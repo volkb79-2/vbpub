@@ -1,4 +1,4 @@
-"""The controller configuration reader, in shadow mode.
+"""The controller configuration reader (live since 2026-12-29; shadow view in step 1).
 
 Covers the closed schema, schema_version refusal, typed validation, precedence
 (cli > env > host > wheel), empty inherit vs clear, repeated assignments in the legacy
@@ -586,7 +586,7 @@ def test_json_projection_is_schema_versioned_with_source_per_key(tmp_path):
 
     again = json.loads(json.dumps(cc.json_projection(snap2)))
     assert again["fields"]["context.texts.how"]["value"] == "a\nb\n"
-    assert cc.render_snapshot(snap).startswith("controller config (schema 1; shadow mode")
+    assert cc.render_snapshot(snap).startswith("controller config (schema 1; live since 2026-12-29")
     assert "bytes (multiline)" in cc.render_snapshot(snap2)
 
 

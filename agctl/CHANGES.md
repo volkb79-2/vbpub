@@ -4,6 +4,11 @@ All notable changes to `agctl` are recorded here.
 
 ## [Unreleased]
 
+- Step 6 wording follow-up (2026-12-29): the controller-config snapshot header, `agctl config`
+  CLI/help text, `agctl/README.md` and the module docstring no longer say "shadow mode" — the
+  typed snapshot is live since 2026-12-29 (launchers read it through `lib.sh`, default `toml`;
+  legacy `.env.controller.local` only under `AGCTL_CONTROLLER_CONFIG_LEGACY=1`). No behaviour
+  change; `test_controller_config.py:589` asserts the new header.
 - Step 6: the controller host-configuration source default is `toml` since 2026-12-29 (was
   legacy; `lib.sh` `controller_config_source()`); the `controller.defaults.toml` header now
   describes the typed host `~/.config/agctl/controller.toml` as the live source rather than

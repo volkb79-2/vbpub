@@ -1558,7 +1558,7 @@ def build_cli(cli_identity: CliIdentity | None = None):
     registry.register(
         VerbSpec(
             "config",
-            description="read-only shadow view of controller configuration: effective snapshot "
+            description="read-only view of controller configuration (live since 2026-12-29): effective snapshot "
             "with source per key, legacy host-file import preview, typed projections",
             delegate=build_config_cli(resolved_identity),
         )

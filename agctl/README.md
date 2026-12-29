@@ -1,11 +1,14 @@
 # agctl — agent control
-## Controller configuration (shadow)
+## Controller configuration (live since 2026-12-29)
 
-`agctl config show` prints the effective shadow controller configuration per key with its
+`agctl config show` prints the effective controller configuration per key with its
 layer and source (`controller.defaults.toml` < `~/.config/agctl/controller.toml` < caller
 environment < `--set`); `agctl config import-preview` validates a legacy `.env.controller.local`
 without evaluating it; `agctl config projection --format nul|json` emits the typed projection.
-Launchers are unchanged in this step (see `docs/CONSUMERS.md`).
+The shell and Node launchers read this typed snapshot (Step 6, 2026-12-29: the default host
+configuration source is `toml`; the legacy host file is read only under
+`AGCTL_CONTROLLER_CONFIG_LEGACY=1`; see `docs/CONSUMERS.md` and
+`scripts/controller/docs/CONFIGURATION.md`).
 
 
 `agctl` gives a controller the estate picture in one read-only command: which package is in

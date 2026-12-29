@@ -1,4 +1,4 @@
-"""The controller's configuration reader, in SHADOW mode (step 1 of the config migration).
+"""The controller's configuration reader — the live evaluator since 2026-12-29 (Step 6).
 
 Design authority: `agctl/docs/reviews/REVIEW-2026-12-28b-holistic-architecture.md`
 ("One evaluator with named schemas") and `REVIEW-2026-12-28-holistic-controller-config.md`.
@@ -10,10 +10,12 @@ that; selected CLI overrides override everything. `agctl.toml` stays strict and 
 for agctl's own settings; provider, account, route and model FACTS stay in their own
 registries (a controller choice names a route id, never a model id).
 
-Shadow mode means: the shell launchers still read `scripts/controller/.env.controller` and
-`$CONTROLLER_HOME/.env.controller.local` through `lib.sh`; nothing here runs a launch.
-This module is read-only: it validates, reports provenance, previews the legacy host file
-and projects a typed snapshot for consumers yet to be converted (step 3).
+Since 2026-12-29 the shell launchers read this typed snapshot through `lib.sh`
+(`controller_config_source` defaults to `toml`; the legacy host file
+`$CONTROLLER_HOME/.env.controller.local` is read ONLY under the rollback
+`AGCTL_CONTROLLER_CONFIG_LEGACY=1`). Before that the module was the shadow view (step 1 of
+the config migration). This module is read-only: it validates, reports provenance, previews
+the legacy host file and projects a typed snapshot for the bash/node consumers.
 
 Rules the module keeps:
 * The schema is CLOSED: unknown tables or keys refuse, naming the file and the key; a
@@ -1248,7 +1250,7 @@ def render_snapshot(snap: Snapshot) -> str:
     """Human-readable effective snapshot: one row per key with layer and source."""
 
     lines = [
-        f"controller config (schema {snap.schema_version}; shadow mode — launchers still read .env.controller)",
+        f"controller config (schema {snap.schema_version}; live since 2026-12-29 — the shell launchers read this snapshot through lib.sh; legacy .env.controller.local only through AGCTL_CONTROLLER_CONFIG_LEGACY=1)",
         f"key map: {snap.key_map_path}",
     ]
     for layer in snap.layers:
