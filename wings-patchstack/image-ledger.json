@@ -1,17 +1,4 @@
 {
-  "schema_version": 2,
-  "legacy_unrecorded": [
-    {
-      "reason": "Predates the provenance ledger; series digest and image ID were not recorded.",
-      "suffix": "cgroup.4",
-      "upstream": "1.13.3"
-    },
-    {
-      "reason": "Pre-ledger local tag observed on 2026-10-30 in running container <compose-project>-wings-1. Image ID sha256:abd25f6ee6fadd865ba06d2b2192bfb466b5b5e0280751b78de76f273abf5468; image labels are absent, so its original series digest remains unknown. Binary SHA-256 8d41e704662c815c67ef3427dc92757a2c25c8685afb1db0346aca0e893a080f was reproduced byte-for-byte from the current v1.13.3 series using Go 1.24.11 and the Dockerfile build recipe with VERSION=1.13.3-cgroup.6.",
-      "suffix": "cgroup.6",
-      "upstream": "1.13.3"
-    }
-  ],
   "builds": [
     {
       "built_at": "2026-10-30T12:28:42Z",
@@ -36,12 +23,33 @@
       "series_digest": "a7459f0b0497b44a7e30550f89b0422224ad04115f91e7ec517f07608f5dda8f",
       "suffix": "cgroup.1",
       "upstream": "1.13.6"
+    },
+    {
+      "built_at": "2026-12-29T03:45:19Z",
+      "image_id": "sha256:fc2cbff097dc00cbde458a77ed9935f867bab0af2419e11d68d7e14c928c565e",
+      "image_label_series_digest": "a7459f0b0497b44a7e30550f89b0422224ad04115f91e7ec517f07608f5dda8f",
+      "series_digest": "a7459f0b0497b44a7e30550f89b0422224ad04115f91e7ec517f07608f5dda8f",
+      "suffix": "cgroup.2",
+      "upstream": "1.13.6"
     }
   ],
   "current_series": {
-    "upstream_version": "1.13.6",
+    "series_digest": "a7459f0b0497b44a7e30550f89b0422224ad04115f91e7ec517f07608f5dda8f",
     "upstream_commit": "4ff4cae99a0c84c3823013ec91d381701d232a2d",
-    "series_digest": "a7459f0b0497b44a7e30550f89b0422224ad04115f91e7ec517f07608f5dda8f"
+    "upstream_version": "1.13.6"
   },
-  "reservations": []
+  "legacy_unrecorded": [
+    {
+      "reason": "Predates the provenance ledger; series digest and image ID were not recorded.",
+      "suffix": "cgroup.4",
+      "upstream": "1.13.3"
+    },
+    {
+      "reason": "Pre-ledger local tag observed on 2026-10-30 in running container <compose-project>-wings-1. Image ID sha256:abd25f6ee6fadd865ba06d2b2192bfb466b5b5e0280751b78de76f273abf5468; image labels are absent, so its original series digest remains unknown. Binary SHA-256 8d41e704662c815c67ef3427dc92757a2c25c8685afb1db0346aca0e893a080f was reproduced byte-for-byte from the current v1.13.3 series using Go 1.24.11 and the Dockerfile build recipe with VERSION=1.13.3-cgroup.6.",
+      "suffix": "cgroup.6",
+      "upstream": "1.13.3"
+    }
+  ],
+  "reservations": [],
+  "schema_version": 2
 }
