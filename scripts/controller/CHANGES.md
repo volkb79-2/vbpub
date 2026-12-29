@@ -22,7 +22,9 @@ no separate version number, so entries are grouped by the work that landed.
   `test-pi-ctl.sh` gains a legacy-source (`AGCTL_CONTROLLER_CONFIG_SOURCE=legacy`) arm that proves
   the pane's own enum refusal, and the typo-accepted mutant now dies on that shell `fail()`.
 - New witness in `test-mutation-runner.sh` (`any-nonzero-address-space`) pins the helper + policy.
-  README documents the Node ceiling rule.
+  README documents the Node ceiling rule. The witness's `bash -c '...$(ulimit -v)...'` line carries
+  `# shellcheck disable=SC2016` like its siblings (lane 8 `rgw-20261229T093356-p1858198-suite-v1001`
+  failed at the lint gate on that one missing comment, before any test ran).
 
 ### Controller suite shellcheck lint gate green again (2026-12-29)
 - Pre-existing shellcheck findings on `main` made `tests/run-suite.sh` exit at the lint gate

@@ -259,6 +259,7 @@ mutation_runner_init "$ROOT/any-nonzero-address-space" \
 {
   # The any-nonzero policy keeps accepting a shell fail() exit (no TAP assertion)
   # while the explicit large cap applies to this check only.
+  # shellcheck disable=SC2016 # the expression runs in the bounded child shell
   expect_killed_with_address_space_limit any-nonzero-node 2147483648 \
     bash -c '[[ $(ulimit -v) == 2147483648 ]] || exit 91; printf "FAIL: shell refusal\n" >&2; exit 1'
   if mutation_runner_finish; then any_nonzero_rc=0; else any_nonzero_rc=$?; fi
