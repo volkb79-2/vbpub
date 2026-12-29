@@ -22,7 +22,7 @@ cli-extended-drift.sh	diagnostic wrapper; no lane mutant row yet	controller-suit
 codex-models.sh	model catalogue lookup used by wrappers; no lane mutant row yet	controller-suite
 codex-tmux.sh	codex pane launcher; exercised via wrappers but no lane mutant row yet	controller-suite
 controller-config-projection.mjs	Node projection reader; exercised by test-controller-config-diff.mjs; no lane mutant row yet	controller-suite
-ctl-decisions.py	decisions disposition verb; exercised by pytest test-ctl-decisions.py; no lane mutant row yet	controller-suite
+ctl-decisions.py	decisions disposition verb; exercised by pytest test-ctl-decisions.py; fold mutants wired (CTL-241), rest no mutant row yet	controller-suite
 ctl-handoff.py	handoff slicing verb; exercised by pytest test-ctl-handoff.py; no lane mutant row yet	controller-suite
 ctl-hop-off.py	hop-off marker verb; exercised by pytest test-ctl-hop-off.py; no lane mutant row yet	controller-suite
 ctl-keepalive.sh	keepalive loop; exercised by test-ctl-keepalive.sh; no lane mutant row yet	controller-suite

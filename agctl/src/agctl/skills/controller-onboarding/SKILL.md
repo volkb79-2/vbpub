@@ -184,8 +184,10 @@ not two opinions to arbitrate.
   handover, prime vs STATE, plan vs STATE, or state vs the extract — reconcile it from evidence and
   fix the wrong one. Choosing the newer-sounding side is the defect this estate keeps re-shipping.
 - **Never hand-edit persistence files.** `ctl compact` writes handover + state + prompt in one call;
-  `ctl handoff --block-file` prepends one block; `ctl decisions archive <ID>` rotates one entry.
-  A hand rewrite (`>{ }`, `tail -n +2`) has already chopped blocks and half-written handovers.
+  `ctl handoff --block-file` prepends one block; `ctl decisions archive <ID>` rotates one entry;
+  `ctl decisions fold <ID> --rule-file PATH` shrinks one fold-candidate entry to your rule plus a
+  pointer (exact original text archived). A hand rewrite (`>{ }`, `tail -n +2`) has already chopped
+  blocks and half-written handovers.
 - **`ctl state prune` is DESTRUCTIVE and must never be run mechanically.** It removes whole sections
   the caller names; since CTL-133 it **appends the removed text to `STATE-archive.md` in the same
   atomic apply** (archive written first), so a deliberate removal stays recoverable — but it still

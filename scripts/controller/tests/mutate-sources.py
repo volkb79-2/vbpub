@@ -3414,6 +3414,15 @@ topic_python_mutant("scripts/controller/ctl-state-rotate.py", "ctl-state-rotate-
 topic_python_mutant("scripts/controller/ctl-state-rotate.py", "ctl-state-rotate-pointer-stack.py",
     '        preamble, pointer_hits = PREAMBLE_POINTER_RE.subn("", preamble)',
     '        preamble, pointer_hits = preamble, 0')
+
+# CTL-241: `ctl decisions fold` must archive the exact original entry text (archive first) and the
+# folded entry classifies `folded` (the fold pointer is recognised), never fold-candidate again.
+topic_python_mutant("scripts/controller/ctl-decisions.py", "ctl-decisions-fold-archive-skipped.py",
+    '    write_atomic(archive, plan["archive_text"])\n    write_atomic(state, plan["decisions_text"])',
+    '    pass\n    write_atomic(state, plan["decisions_text"])')
+topic_python_mutant("scripts/controller/ctl-decisions.py", "ctl-decisions-fold-pointer-unrecognised.py",
+    '    if FOLD_POINTER_RE.search(entry.text):',
+    '    if False:')
 topic_shell_mutant("scripts/controller/ctl-session-dir.sh", "ctl-session-dir-containment-dropped.sh",
     'case $resolved in "$root_resolved"/?*) ;; *)',
     'case $resolved in *) ;; *)')
