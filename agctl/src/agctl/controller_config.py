@@ -631,7 +631,10 @@ def _merge_into(
 def _parse_env_value(entry: KeyEntry, raw: str, key: str) -> Any:
     kind, values = _leaf_spec(key)
     if kind in (INT, INT0):
-        if not re.fullmatch(r"[0-9]+", raw):
+        # Canonical decimal only: no sign, whitespace or leading zeros. Shell guards in the
+        # launchers match `^[12345678]$` (gate-run.sh CONTROLLER_GATE_SLOTS), and accepting
+        # `08` as 8 here would silently widen a value the legacy loader refused.
+        if not re.fullmatch(r"0|[1-9][0-9]*", raw):
             raise ConfigError(f"environment {entry.env}: {key} must be an integer, found {raw!r}")
         return int(raw)
     if kind == BOOL:

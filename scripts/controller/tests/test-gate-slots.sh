@@ -19,6 +19,14 @@ cleanup() {
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 contains() { grep -qF -- "$2" "$1" || fail "$3 (missing: $2)"; }
+# Either the launcher's own slot guard or the typed configuration layer's refusal, because the
+# TOML config source (default since Step 6) validates gate.slots at controller_init first; both
+# name CONTROLLER_GATE_SLOTS and refuse with exit 2 before any lock or run-gate.
+contains_slot_refusal() {
+  grep -qF -- 'CONTROLLER_GATE_SLOTS must be an integer from 1 to 8' "$1" \
+    || grep -qF -- 'environment CONTROLLER_GATE_SLOTS: gate.slots must be' "$1" \
+    || fail "$2 (missing: CONTROLLER_GATE_SLOTS slot-count refusal)"
+}
 not_contains() {
   [[ -e $1 ]] || return 0
   grep -qF -- "$2" "$1"
@@ -248,7 +256,7 @@ for bad in 0 9 10 x 2.5 -1 08 '+2' ' 3' '3 '; do
   gate "$CASE/out" "${env_lines[@]}" CONTROLLER_GATE_SLOTS="$bad"
   rc=$?
   [[ $rc == 2 ]] || fail "CONTROLLER_GATE_SLOTS='$bad' must exit 2, got $rc"
-  contains "$CASE/out" 'CONTROLLER_GATE_SLOTS must be an integer from 1 to 8' "CONTROLLER_GATE_SLOTS='$bad' names the rule"
+  contains_slot_refusal "$CASE/out" "CONTROLLER_GATE_SLOTS='$bad' names the rule"
   [[ $(log_lines) == 0 ]] || fail "run-gate started with CONTROLLER_GATE_SLOTS='$bad'"
   [[ ! -e $(lock_of "$CASE" 1) ]] || fail "a lock file was created with CONTROLLER_GATE_SLOTS='$bad'"
 done
@@ -273,8 +281,7 @@ check_locale_safe_slot_digits() {
   mapfile -t env_lines < <(slot_env "$CASE" 2)
   gate "$CASE/out" "${env_lines[@]}" LC_ALL="$utf8_locale" CONTROLLER_GATE_SLOTS="$arabic_three" || rc=$?
   [[ $rc == 2 ]] || fail "a non-ASCII digit under LC_ALL=$utf8_locale must exit 2, got $rc"
-  contains "$CASE/out" 'CONTROLLER_GATE_SLOTS must be an integer from 1 to 8' \
-    'a non-ASCII digit under a Unicode locale names the slot-count rule'
+  contains_slot_refusal "$CASE/out" 'a non-ASCII digit under a Unicode locale names the slot-count rule'
   [[ $(log_lines) == 0 ]] || fail 'run-gate started with a non-ASCII slot count'
   [[ ! -e $(lock_of "$CASE" 1) ]] || fail 'a lock file was created with a non-ASCII slot count'
 }
