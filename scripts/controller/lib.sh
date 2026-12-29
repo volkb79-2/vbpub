@@ -567,6 +567,7 @@ PY
     if [[ -v $key && -n ${!key-} && ${layers[$key]-} != env ]]; then continue; fi
     layer=${layers[$key]-wheel}
     printf -v "$key" '%s' "$value"
+    # shellcheck disable=SC2163 # a dynamic key name, which shellcheck cannot see through
     export "$key"
     if [[ $layer == host ]]; then
       CONTROLLER_CONFIG_HOST_KEYS="${CONTROLLER_CONFIG_HOST_KEYS-} $key"
@@ -641,6 +642,7 @@ controller_load_config() {
     fi
     if [[ -n $legacy_present ]]; then
       printf 'controller: ERROR: this host carries ONLY the legacy host file %s; the TOML configuration source requires ~/.config/agctl/controller.toml (or AGCTL_CONTROLLER_TOML)\n' "$legacy_present" >&2
+      # shellcheck disable=SC2016 # the backticks and $-names are prose in the message, not expansions
       printf 'controller: ERROR: export it to the caller environment, import the setting keys with `agctl config import-preview` (read-only) and write ~/.config/agctl/controller.toml; bootstrap/external keys (CONTROLLER_HOME/REPO/PROGRAM_DIR, CONTROLLER_HOSTS_FILE, CONTROLLER_REMOTE_GATE_HOSTS, CODEX_HOME_*, ...) come from the caller environment, never from controller.toml; rollback: AGCTL_CONTROLLER_CONFIG_LEGACY=1\n' >&2
       return 2
     fi

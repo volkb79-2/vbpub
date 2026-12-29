@@ -408,7 +408,6 @@ if [[ $account_explicit == 1 || -n $pick_effort || -n $pick_model || -n $pick_hi
   [[ -n $pick_effort ]] && ov_reason="${ov_reason:+$ov_reason; }explicit --effort $pick_effort"
   [[ -n $pick_hint ]] && ov_reason="${ov_reason:+$ov_reason; }hint $pick_hint"
   [[ -n $pick_route ]] && ov_reason="${ov_reason:+$ov_reason; }explicit --route $pick_route"
-  [[ -n $pick_model ]] && pick_receipt_line=override || pick_receipt_line=override
   if [[ -n $ov_reason && -z $pick_receipt ]]; then
     printf 'receipt: pick role=%s route=%s account=%s model=%s effort=%s source=override reason=%s\n' \
       "$pick_role" "${pick_route:--}" "$account" "${pick_model:--}" "${pick_effort:--}" "$ov_reason" >&2
