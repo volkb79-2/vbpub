@@ -724,8 +724,13 @@ expect_killed pi-extra-args-not-restored \
   env PI_TEST_FOCUS=extra-args-empty PI_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/pi-extra-args-not-restored.sh" bash "$SCRIPT_DIR/test-pi-impl.sh"
 # A mistyped PI_CTL_PIDNS must refuse the launch; accepting it would move the
 # sandbox boundary silently in whichever direction the typo resembled.
-expect_killed pi-ctl-pidns-typo-accepted \
-  env PI_CTL_PANE_SCRIPT="$ROOT/mutants/scripts/controller/pi-ctl-pidns-typo-accepted.sh" bash "$SCRIPT_DIR/test-pi-ctl.sh"
+# The kill comes from the shell `fail()` on the legacy-source arm (not a TAP
+# assertion), so the policy stays any-nonzero; the 2 TiB address-space ceiling
+# + heap option are needed because test-pi-ctl.sh ends with `node --test`.
+expect_killed_with_address_space_limit pi-ctl-pidns-typo-accepted 2147483648 \
+  env NODE_OPTIONS=--max-old-space-size=256 \
+    PI_CTL_PANE_SCRIPT="$ROOT/mutants/scripts/controller/pi-ctl-pidns-typo-accepted.sh" \
+    bash "$SCRIPT_DIR/test-pi-ctl.sh"
 expect_killed push-pipeline-exit-propagation \
   env PUSH_IMAGE_SCRIPT="$ROOT/mutants/scripts/controller/push-image-status.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
 for skills_mutant in skills-stamp-ownership skills-modified-clobber skills-stale-detection \
@@ -838,7 +843,9 @@ done
 # 320 GiB of guards, and also covers the pointer-compression cage, code range,
 # external/trusted pointer tables and Wasm guard mappings. NODE_OPTIONS caps
 # each Node process's old space at 256 MiB; the lane's existing cgroup memory
-# ceiling remains the real-memory cap. Only the pi-ctl mutant checks below get the larger cap.
+# ceiling remains the real-memory cap. Node-invoking checks get the larger cap
+# (the pi-ctl mutants below, pi-ctl-pidns-typo-accepted above, and
+# context-policy-grace-one-short below).
 # See Node's test isolation and CLI docs, and V8's sandbox layout:
 # https://nodejs.org/api/test.html#child-process-option-inheritance
 # https://nodejs.org/api/cli.html#--max-old-space-size-size-in-mib
@@ -1004,8 +1011,11 @@ for wait_mutant in composer-probe-skipped receipt-not-published failed-final-ok;
 done
 
 # Step 6 slice 3b: the Node mirror of the shared context policy (scripts/controller/context-policy.mjs).
-expect_killed context-policy-grace-one-short \
-  env CONTEXT_POLICY_MODULE="$ROOT/mutants/scripts/controller/context-policy-grace-one-short.mjs" \
+# It is a TAP/assert check (node --test) and needs the 2 TiB address-space
+# ceiling + heap option: the default 1 GiB cap dies at V8 startup (status 133).
+expect_assertion_killed_with_address_space_limit context-policy-grace-one-short 2147483648 \
+  env NODE_OPTIONS=--max-old-space-size=256 \
+    CONTEXT_POLICY_MODULE="$ROOT/mutants/scripts/controller/context-policy-grace-one-short.mjs" \
     node --test --test-timeout=60000 --test-reporter=tap "$SCRIPT_DIR/test-context-adapter-parity.mjs"
 # CTL-239 (S3): the pane-died exit hook and harness-exited predicate in lib.sh, judged through
 # the real-tmux scratch-socket witness with the mutated lib beside ctl-pane.sh.

@@ -739,6 +739,17 @@ expect_assertion_killed_with_address_space_limit() {
     "$MUTATION_RUNNER_MEMORY_LIMIT_KB" "$@"
 }
 
+expect_killed_with_address_space_limit() {
+  local label=${1-} memory_limit_kb=${2-}
+  if (( $# < 3 )); then
+    mutation_runner_fail "${label:-<missing-label>}" 'check needs a limit and command'
+    return 0
+  fi
+  shift 2
+  mutation_runner_register_check "$label" "$memory_limit_kb" any-nonzero \
+    "$MUTATION_RUNNER_MEMORY_LIMIT_KB" "$@"
+}
+
 mutation_runner_print_failure_entry() {
   local index=$1 label log
   label=${MUTATION_RUNNER_FAILURE_LABELS[index]}

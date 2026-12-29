@@ -6,6 +6,24 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Node-invoking mutation checks use the 2 TiB address-space ceiling (2026-12-29)
+- Lane 7 `rgw-20261229T072829-p1515023-suite-v1001` FAIL exit 1: 761/763 killed, only two
+  checks failing — `pi-ctl-pidns-typo-accepted` and `context-policy-grace-one-short` — both
+  Node-invoking checks registered with the default 1 GiB `ulimit -v` and dying at V8 startup
+  (status 133, `Fatal process out of memory: SegmentedTable::InitializeTable`). Both now use the
+  2 TiB ceiling (`2147483648` KiB) + `NODE_OPTIONS=--max-old-space-size=256`, as the pi-ctl
+  core mutants already did.
+- `context-policy-grace-one-short` is TAP/assert (`node --test`) so it is registered with
+  `expect_assertion_killed_with_address_space_limit` (assertion-only policy).
+- `pi-ctl-pidns-typo-accepted` is a shell `fail()` kill (not TAP) and was found to SURVIVE at
+  2 GiB because under the default toml configuration source the typed projection refuses the bad
+  `PI_CTL_PIDNS` value before the pane's own case arm runs. New helper
+  `expect_killed_with_address_space_limit` keeps the any-nonzero policy with the explicit ceiling;
+  `test-pi-ctl.sh` gains a legacy-source (`AGCTL_CONTROLLER_CONFIG_SOURCE=legacy`) arm that proves
+  the pane's own enum refusal, and the typo-accepted mutant now dies on that shell `fail()`.
+- New witness in `test-mutation-runner.sh` (`any-nonzero-address-space`) pins the helper + policy.
+  README documents the Node ceiling rule.
+
 ### Controller suite shellcheck lint gate green again (2026-12-29)
 - Pre-existing shellcheck findings on `main` made `tests/run-suite.sh` exit at the lint gate
   before ANY test ran (measured on a remote-gate smoke lane on v1001, `scripts/controller:suite`
