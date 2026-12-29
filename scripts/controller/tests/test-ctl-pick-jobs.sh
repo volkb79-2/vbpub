@@ -35,6 +35,7 @@ if [[ $CONTROLLER_DIR == "/" || ! -f $CONTROLLER_DIR/lib.sh || ! -f $REPO_ROOT/a
 fi
 pass() { printf 'PASS pick-jobs: %s\n' "$*"; }
 contains() { grep -qF -- "$2" "$1" || fail "$3 (missing: $2)"; }
+not_contains() { ! grep -qF -- "$2" "$1" || fail "$3 (unexpected: $2)"; }
 
 # Hermetic environment: no ambient controller config, no live picker seams.
 unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CONTROLLER_HOSTS_FILE
@@ -96,7 +97,8 @@ elif behavior == "od":
     doc.update(route="od-eco", account="opendesign:volker")
 elif behavior == "review-sol":
     doc.update(route="review-sol", provider="openai-codex", account="codex:github2",
-               model="gpt-6.2-sol", effort="medium")
+               model=os.environ.get("PICK_MODEL", "gpt-6.2-sol"),
+               effort=os.environ.get("PICK_EFFORT", "medium"))
 elif behavior == "codex":
     doc.update(route="impl-github2-luna", provider="openai-codex", account="codex:github2",
                model="gpt-6-luna", effort="xhigh")
@@ -347,8 +349,19 @@ contains "$ROOT/c8-sol.codex.log" 'model_reasoning_effort="medium"' 'the picked 
 contains "$CONTROLLER_ROOT/runs/c8-sol.done" 'EFFORT=medium' 'the done marker does not record the picked effort'
 contains "$ROOT/c8-sol.err" 'receipt: pick role=reviewer route=review-sol account=codex:github2 model=gpt-6.2-sol effort=medium' \
   'the review-sol picker receipt is missing'
-contains "$ROOT/c8-sol.err" 'launches model gpt-6.2-sol effort medium for this launch (the configured route default stays gpt-6-sol/xhigh)' \
-  'the review-sol divergence from the configured route default is not announced'
+# The picked review-sol pair equals the configured sol route default
+# (.env.controller CODEX_MODEL_SOL / CODEX_REVIEW_EFFORT, the same pair
+# routes.defaults.toml states), so there is NO divergence line to announce.
+not_contains "$ROOT/c8-sol.err" 'launches model' \
+  'the review-sol pick matches the configured route default, so no divergence line may be printed'
+
+# 8b. Fake picker: a review-sol pair that DOES differ from the configured default is announced.
+use_fake_picker review-sol
+PICK_BEHAVIOR=review-sol PICK_MODEL=other-model PICK_EFFORT=high codex_run c8b-diverge AGENT_ROLE=reviewer \
+  || fail "codex reviewer-picker divergence launch failed: $(cat "$ROOT/c8b-diverge.err")"
+contains "$ROOT/c8b-diverge.codex.log" '-m other-model' 'the fake review-sol pick did not reach codex argv'
+contains "$ROOT/c8b-diverge.err" 'the configured route default stays gpt-6.2-sol/medium' \
+  'a picked review-sol pair differing from the configured default must be announced'
 
 # 9. Fake picker: od-eco -> pinned deepseek-volker (never the automatic `deepseek` route).
 use_fake_picker od

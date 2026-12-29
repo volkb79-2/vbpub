@@ -467,10 +467,14 @@ check_codex_model_config() {
   }
   config_luna=$(sed -n 's/^CODEX_MODEL_LUNA=//p' "$SCRIPT_DIR/../.env.controller")
   config_sol=$(sed -n 's/^CODEX_MODEL_SOL=//p' "$SCRIPT_DIR/../.env.controller")
+  config_review_effort=$(sed -n 's/^CODEX_REVIEW_EFFORT=//p' "$SCRIPT_DIR/../.env.controller")
   [[ -n $config_luna ]] || fail 'CODEX_MODEL_LUNA is absent from .env.controller: the luna route has no model'
   [[ -n $config_sol ]] || fail 'CODEX_MODEL_SOL is absent from .env.controller: the sol route has no model'
+  [[ -n $config_review_effort ]] || fail 'CODEX_REVIEW_EFFORT is absent from .env.controller: the sol route has no effort'
   contains "$ROOT/route-home-luna.log" "-m $config_luna " 'the luna route launches the configured CODEX_MODEL_LUNA'
   contains "$ROOT/route-home-sol.log" "-m $config_sol " 'the sol route launches the configured CODEX_MODEL_SOL'
+  contains "$ROOT/route-home-sol.log" "model_reasoning_effort=\"$config_review_effort\"" \
+    'the sol route launches the configured CODEX_REVIEW_EFFORT'
   # DISCRIMINATION: a value the wrapper could not have invented proves the id in
   # argv CAME from config; the arm above alone would pass on any matching literal.
   model_launch route-home-luna-config luna "$ROOT/route-home-luna-config.log" \
@@ -481,6 +485,10 @@ check_codex_model_config() {
     env CODEX_MODEL_SOL=config-witness-sol
   contains "$ROOT/route-home-sol-config.log" '-m config-witness-sol ' \
     'the sol model id comes FROM CONFIG, not from a literal in the wrapper'
+  model_launch route-home-sol-effort sol "$ROOT/route-home-sol-effort.log" \
+    env CODEX_REVIEW_EFFORT=low
+  contains "$ROOT/route-home-sol-effort.log" 'model_reasoning_effort="low"' \
+    'the sol effort comes FROM CONFIG, not from a literal in the wrapper'
   # MISSING KEY: a controller tree whose `.env.controller` lacks the line must
   # refuse naming the missing variable, before codex runs. The tree mirrors the
   # siblings a luna/sol preflight reads (the same shape the pi suite uses).
@@ -520,6 +528,21 @@ check_codex_model_config() {
   contains "$ROOT/missing-sol-model.out" 'CODEX_MODEL_SOL is not set' \
     'the missing sol model refusal names CODEX_MODEL_SOL'
   [[ ! -s $ROOT/missing-sol-model.log ]] || fail 'codex ran although CODEX_MODEL_SOL was missing'
+  grep -v '^CODEX_REVIEW_EFFORT=' "$SCRIPT_DIR/../.env.controller" > "$mutilated/.env.controller"
+  rc=0
+  if PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
+    CODEX_ROUTE=sol CODEX_HOME_REVIEW="$ROOT/codex-review" CODEX_SQLITE_HOME="$ROOT/sqlite" \
+    CODEX_LOG="$ROOT/missing-sol-effort.log" \
+    "$mutilated/codex-impl.sh" "$ROOT/worktree" "$ROOT/brief.md" missing-sol-effort \
+    > "$ROOT/missing-sol-effort.out" 2>&1; then
+    fail 'a sol launch with CODEX_REVIEW_EFFORT absent from config was accepted'
+  else
+    rc=$?
+  fi
+  [[ $rc == 1 ]] || fail "the missing CODEX_REVIEW_EFFORT refusal exited $rc, expected the :? abort (1)"
+  contains "$ROOT/missing-sol-effort.out" 'CODEX_REVIEW_EFFORT is not set' \
+    'the missing sol effort refusal names CODEX_REVIEW_EFFORT'
+  [[ ! -s $ROOT/missing-sol-effort.log ]] || fail 'codex ran although CODEX_REVIEW_EFFORT was missing'
 }
 check_codex_model_config
 
@@ -1379,7 +1402,7 @@ fi
 review_log_start=$(wc -l < "$CODEX_LOG")
 if PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
   CODEX_HOME_REVIEW="$ROOT/codex-review" CODEX_HOME_OVERRIDE="$ROOT/codex-hijack" \
-  CODEX_RUN_MODE=implementer CODEX_REVIEW_EFFORT=medium CODEX_AUTO_CONTINUE=1 \
+  CODEX_RUN_MODE=implementer CODEX_REVIEW_EFFORT=high CODEX_AUTO_CONTINUE=1 \
   FAKE_CODEX_REASONING=1 FAKE_CODEX_RESUME_SEQUENCE=reasoning-text \
   CODEX_INPUT_LOG="$ROOT/review-input.log" CODEX_LOG="$CODEX_LOG" \
   "$SCRIPT_DIR/../codex-review.sh" "$ROOT/worktree" "$ROOT/brief.md" review-run > "$ROOT/review.out" 2>&1; then :; else fail 'Codex review wrapper failed'; fi
@@ -1387,9 +1410,11 @@ review_log_end=$(wc -l < "$CODEX_LOG")
 sed -n "$((review_log_start + 1)),${review_log_end}p" "$CODEX_LOG" > "$ROOT/review-codex-call.log"
 contains "$CODEX_LOG" "HOME=$ROOT/codex-review" 'review uses its separately configured profile'
 not_contains "$CODEX_LOG" "HOME=$ROOT/codex-hijack" 'review ignores a caller CODEX_HOME_OVERRIDE'
-contains "$CODEX_LOG" 'gpt-6-sol' 'review uses the independent review model default'
+config_review=$(sed -n 's/^CODEX_REVIEW_MODEL=//p' "$SCRIPT_DIR/../.env.controller")
+[[ -n $config_review ]] || fail 'CODEX_REVIEW_MODEL is absent from .env.controller: the review route has no model'
+contains "$CODEX_LOG" "$config_review" 'review uses the independent review model default'
 contains "$ROOT/controller/runs/review-run.route" sol 'the review wrapper records the sol route'
-contains "$ROOT/controller/runs/review-run.done" 'EFFORT=medium' 'review wrapper honors the caller-selected medium effort'
+contains "$ROOT/controller/runs/review-run.done" 'EFFORT=high' 'review wrapper honors the caller-selected effort override'
 contains "$ROOT/controller/runs/review-run.done" 'AUTORESUME=1' 'review fixture reaches one auto-resume'
 [[ $(grep -cF -- '--ephemeral' "$ROOT/review-codex-call.log") == 2 ]] \
   || fail 'the primary review launch and its auto-resume must both be ephemeral'

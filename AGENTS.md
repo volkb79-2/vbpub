@@ -87,22 +87,24 @@ Use `scripts/controller/codex-impl.sh` with `CODEX_ROUTE=luna`,
 pi review on the other Open Design account. The wrapper owns the profile-home and
 shared-session details. Do not export a Codex home by hand. Ordinary tasks use
 GPT-6-Luna at xhigh when that is the operator's route; programmatic reviews and
-plans use GPT-6-Sol at xhigh when directed.
+plans use GPT-6-Sol with the configured route pair (currently `gpt-6.2-sol`/`medium`;
+operator ruling 2026-12-29: OpenAI models scale with effort, but cost rises with it, so
+effort follows task complexity — `xhigh` is a per-launch special-case override when directed).
 
 | Route | Launch | Model / effort | Remaining limits |
 |---|---|---|---|
 | `luna` | `CODEX_ROUTE=luna scripts/controller/codex-impl.sh <worktree> <brief> <run>` | `CODEX_MODEL_LUNA` in `.env.controller` (currently `gpt-6-luna`) / `xhigh` | `scripts/controller/ctl-limits.sh --route luna` |
 | `deepseek-volker` | `CODEX_ROUTE=deepseek-volker scripts/controller/codex-impl.sh <worktree> <brief> <run>` | `deepseek-v4.1-flash-eco-1214` / `high` | `scripts/controller/ctl-limits.sh --route deepseek-volker` |
 | `deepseek-github2` | `CODEX_ROUTE=deepseek-github2 scripts/controller/codex-impl.sh <worktree> <brief> <run>` | `deepseek-v4.1-flash-eco-1214` / `high` | `scripts/controller/ctl-limits.sh --route deepseek-github2` |
-| `sol/review` | `scripts/controller/codex-review.sh <worktree> <brief> <run>` | `CODEX_REVIEW_MODEL` in `.env.controller` (currently `gpt-6-sol`) / `xhigh` | `scripts/controller/ctl-limits.sh --route sol` |
+| `sol/review` | `scripts/controller/codex-review.sh <worktree> <brief> <run>` | `CODEX_REVIEW_MODEL` in `.env.controller` (currently `gpt-6.2-sol`) / `CODEX_REVIEW_EFFORT` in `.env.controller` (currently `medium`; `xhigh` is a per-launch override via `CODEX_REVIEW_EFFORT` in the caller env) | `scripts/controller/ctl-limits.sh --route sol` |
 
 `ctl-limits.sh` is read-only and informational: a run proceeds until the
 provider's limit actually hits, and the controller chooses the route.
 
 ```bash
 printf '%s' "$PROMPT" |
-  codex exec -m gpt-6-sol \
-    -c 'model_reasoning_effort="xhigh"' \
+  codex exec -m gpt-6.2-sol \
+    -c 'model_reasoning_effort="medium"' \
     -
 ```
 
@@ -158,8 +160,8 @@ Example, from the review worktree:
 git rev-parse HEAD
 git status --short
 printf '%s' "$PROMPT" |
-  codex exec -m gpt-6-sol \
-    -c 'model_reasoning_effort="xhigh"' \
+  codex exec -m gpt-6.2-sol \
+    -c 'model_reasoning_effort="medium"' \
     --sandbox danger-full-access --ephemeral \
     -C "$PWD" -o /tmp/codex-review.md -
 git rev-parse HEAD

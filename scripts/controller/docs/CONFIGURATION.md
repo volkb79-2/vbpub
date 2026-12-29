@@ -285,9 +285,9 @@ Useful settings:
 | `CODEX_HOME_LUNA`, `CODEX_HOME_DEEPSEEK_VOLKER`, `CODEX_HOME_DEEPSEEK_GITHUB2`, `CODEX_HOME_REVIEW` | Explicit Codex config homes for Luna, the two pinned Open Design accounts, and review. |
 | `CODEX_HOME_OVERRIDE` | Optional home override honoured by `codex-impl.sh` on Luna and an explicit Sol route; `codex-review.sh` deliberately gives `CODEX_HOME_REVIEW` precedence. |
 | `CODEX_SQLITE_HOME` | Shared Codex session database path. |
-| `CODEX_EFFORT` | Optional Codex reasoning effort: `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; DeepSeek routes default to `max`, Luna and Sol to `xhigh`. |
+| `CODEX_EFFORT` | Optional Codex reasoning effort: `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; DeepSeek routes default to `high`, Luna to `xhigh`, and Sol to `CODEX_REVIEW_EFFORT` (currently `medium`, from `.env.controller`). Effort follows task complexity: OpenAI models scale with effort, but cost rises with it, so `xhigh` is a per-launch override, not a second default. |
 | `CODEX_AUTO_CONTINUE` | Optional non-negative Codex resume count after a reasoning-only completed turn; defaults to `0` for Luna and `2` for DeepSeek. |
-| `CODEX_MODEL_LUNA`, `CODEX_MODEL_SOL` | The model ids the `luna` and `sol` Codex routes launch with, in `.env.controller` (currently `gpt-6-luna` / `gpt-6-sol`; operator rule 2026-12-25: a model id lives in CONFIG only). `h-codex-job.sh` reads them with `${CODEX_MODEL_LUNA:?}` / `${CODEX_MODEL_SOL:?}`, so a missing key REFUSES rather than launching on a literal. An explicit `CODEX_MODEL` in the environment is still the per-launch override (`codex-review.sh` pins it to `CODEX_REVIEW_MODEL`). |
+| `CODEX_MODEL_LUNA`, `CODEX_MODEL_SOL` | The model ids the `luna` and `sol` Codex routes launch with, in `.env.controller` (currently `gpt-6-luna` / `gpt-6.2-sol`; operator rule 2026-12-25: a model id lives in CONFIG only). `h-codex-job.sh` reads them with `${CODEX_MODEL_LUNA:?}` / `${CODEX_MODEL_SOL:?}`, so a missing key REFUSES rather than launching on a literal. An explicit `CODEX_MODEL` in the environment is still the per-launch override (`codex-review.sh` pins it to `CODEX_REVIEW_MODEL`). `CODEX_MODEL_SOL` equals `CODEX_REVIEW_MODEL` — one review-sol pair. |
 | `PI_SUB_MODEL` | The last-resort model id for the OpenAI-subscription pi route (`openai-codex-volker`, `openai-codex-github2`), in `.env.controller` (currently `gpt-6-luna`), read by `h-pi-job.sh` with `${PI_SUB_MODEL:?}` (a missing key REFUSES on that fallback path). Precedence, highest first: `PI_COROUTE_MODEL`, the agent dir's `settings.json` `defaultModel`, then `PI_SUB_MODEL`. |
 | `CONTROLLER_OD_STATE` | Optional absolute path for key-free Open Design account state; defaults to `$CONTROLLER_RUNS_DIR/opendesign-accounts.json`. |
 | `PI_THINKING` | Optional Pi thinking level; the DeepSeek Pi routes default to `high`, from `.env.controller` (the single source: `PI_CTL_THINKING` and `PI_THINKING` are both set there, so controller and implementer launchers cannot drift). Pi records no thinking level in its `.done` marker. |
@@ -548,7 +548,7 @@ property of the model, measured in `model-defaults.json`; a role key exists only
 | `PI_ROUTE` / `PI_MODEL` | deepseek-pi-volker / deepseek… | `CTL_ACCOUNT_JOB_OPENDESIGN` / `CTL_MODEL_JOB_OPENDESIGN` | pending |
 | `PI_THINKING` / `PI_COROUTE_THINKING` | high / xhigh | `CTL_EFFORT_JOB_OPENDESIGN` (override) | pending |
 | `CODEX_ROUTE` | luna | `CTL_MODEL_JOB_OPENAI` (model id today: `CODEX_MODEL_LUNA` / `CODEX_MODEL_SOL` in `.env.controller`) | pending |
-| `CODEX_REVIEW_MODEL` / `CODEX_REVIEW_EFFORT` | gpt-6-sol / xhigh | `CTL_MODEL_REVIEW_OPENAI` / `CTL_EFFORT_REVIEW_OPENAI` | pending |
+| `CODEX_REVIEW_MODEL` / `CODEX_REVIEW_EFFORT` | gpt-6.2-sol / medium | `CTL_MODEL_REVIEW_OPENAI` / `CTL_EFFORT_REVIEW_OPENAI` | pending |
 | `OPENCODE_PROVIDER` | opendesign_github2 | `CTL_ACCOUNT_JOB_OPENDESIGN=github2` | pending |
 
 The `pending` rows are a MIGRATION package, not half-renamed now: each consumer name appears in

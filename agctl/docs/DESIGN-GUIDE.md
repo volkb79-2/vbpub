@@ -474,11 +474,15 @@ nothing to rank. The shipped `selection.defaults.toml` is a default in the only 
 a policy choice correct in the absence of information, read through the SAME resolver as every
 other file and named in a `[WARN]` line when used. The alternative (an inline policy table in
 `config.py`) was rejected because it would be un-overridable, un-reviewable data in code. One
-home, however, is the `routes.defaults.toml` fact `review-sol` = `gpt-6.2-sol`/`medium`: it does
-not match `.env.controller`'s `CODEX_MODEL_SOL=gpt-6-sol`/`CODEX_REVIEW_EFFORT=xhigh`. Neither
-side is "fixed" to the other without an operator decision; the picker applies the policy pair
-for the launch it picks and the codex wrapper prints a divergence line, so the difference is
-visible on every such launch instead of buried in two files that disagree.
+home, however, is the `routes.defaults.toml` fact `review-sol` = `gpt-6.2-sol`/`medium`: since
+the 2026-12-29 alignment it AGREES with `.env.controller`'s `CODEX_MODEL_SOL=gpt-6.2-sol` and
+`CODEX_REVIEW_EFFORT=medium` (both configs carry the same review-sol pair). The operator ruling
+behind the pair: OpenAI models do scale with more effort, but cost rises with it, so effort
+follows task complexity — `medium` is the baseline, and a harder task gets higher effort
+(`xhigh`) as a per-launch override (`CODEX_EFFORT` / `CODEX_REVIEW_EFFORT` in the caller env or
+the picker's `--effort`), never as a second static default. The picker applies the policy pair
+for the launch it picks; the codex job wrapper prints a divergence line only when a picked pair
+actually differs from that configured default (so the normal equal pair prints none).
 
 The picker (`ctl pick`, DESIGN §16.2) is probe-free by construction: a selector that probed for
 allowance would spend the very window it is choosing against. It reads only already-collected

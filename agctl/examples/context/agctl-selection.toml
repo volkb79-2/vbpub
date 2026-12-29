@@ -18,6 +18,6 @@ min_effort = "xhigh"
 [[selection]]
 role = "review"
 routes = ["review-sol"]
-# A review route deliberately does not scale with higher effort, so the floor is lower than
-# the impl policy's without being an oversight.
+# A review route's effort follows task complexity (OpenAI models scale with effort, but cost
+# rises with it), so the baseline floor is `medium`; `xhigh` is a per-launch special case.
 min_effort = "medium"

@@ -975,7 +975,7 @@ there is a real gap, not a preference.
 | job | route | launcher | provider / account | model (default) | effort | `start_job` |
 |---|---|---|---|---|---|---|
 | implementation, large | `luna` | `codex-impl.sh` | Codex / `codex:github2` (`~/.codex-github2`, plus plan) | `CODEX_MODEL_LUNA` in `.env.controller` (currently `gpt-6-luna`) | `xhigh` | `luna` |
-| review, independent | `sol` | `codex-review.sh` | Codex / `CODEX_HOME_REVIEW` (committed default `~/.codex` = `codex:volker`, free plan) | `CODEX_REVIEW_MODEL` in `.env.controller` (currently `gpt-6-sol`; the `sol` implementer route uses `CODEX_MODEL_SOL`) | `xhigh` | `sol` |
+| review, independent | `sol` | `codex-review.sh` | Codex / `CODEX_HOME_REVIEW` (committed default `~/.codex` = `codex:volker`, free plan) | `CODEX_REVIEW_MODEL` in `.env.controller` (currently `gpt-6.2-sol`, the same model as `CODEX_MODEL_SOL`) | `CODEX_REVIEW_EFFORT` in `.env.controller` (currently `medium`; effort follows task complexity — `xhigh` is a per-launch override via `CODEX_REVIEW_EFFORT`/`CODEX_EFFORT` or the picker `--effort`) | `sol` |
 | implementation, cheap | `deepseek-volker`, `deepseek-github2` | `codex-impl.sh` | Open Design gateway / pinned key | `deepseek-v4.1-flash-eco-1214` | `high` | same names |
 | implementation, pi | `deepseek-pi`, `deepseek-pi-<account>` | `pi-impl.sh` | pi / Open Design (`opendesign_volker`, `opendesign_github2`) | `deepseek-v4.1-flash-eco-1214` | `high` (committed default) | `deepseek-pi`, `deepseek-pi-volker`, `deepseek-pi-github2` |
 | review, pi | `deepseek-pi-<the other account>` | `pi-review.sh` | pi / Open Design | `deepseek-v4.1-flash-eco-1214` | inherited | not exposed (`start_job` has no `pi-review` account enum for it) |
