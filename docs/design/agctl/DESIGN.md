@@ -77,7 +77,7 @@ The launch identity is the operator's tuple `(harness, provider/account, model, 
 - A provider or account credential table may name a `key_var` already present in the inherited environment and may additionally name an `env_file` from which that variable can be read. An inherited value wins; otherwise the optional configured file is consulted. Without `env_file`, resolution uses the process environment only. For a service with distinct account credentials (such as OpenDesign), the account credential table supplies its account-specific variable and may inherit or override the provider's `env_file`; it does not create another service/provider identity. The configured file is trusted, sourceable shell-style configuration. Only the selected key is passed to the harness; values are never printed or placed in run records.
 - Configuration is strict and additive: the local registries add or override named entries but do not replace a provider or route by accident. Unknown keys, missing references, duplicate identities and invalid values fail at load with the file, table and field named. An alias never silently fails over to another account during a launch.
 
-### 5.1a Controller configuration (`controller.toml`, shadow mode)
+### 5.1a Controller configuration (`controller.toml`, the host source since 2026-12-29)
 
 Controller operational policy (pane, transport, relaunch, launch, dispatch, messaging,
 monitors, wakeups, paths, status, gate, release, dev, opendesign, context, readback) has a
@@ -92,9 +92,10 @@ clears, and keeps `@source` as migration traceability. A snapshot reports each k
 layer, source path or env name and controlling derivation (`agctl config show`; `ctl config`
 appends it); projections are NUL-delimited Bash scalars or schema-versioned JSON. The
 legacy `.env.controller.local` gets a read-only import preview that never evaluates shell
-text and redacts secret-shaped values. **Status (Step 3)**: the default stays the legacy
-shell layer (`controller_load_config` in `lib.sh`); `AGCTL_CONTROLLER_CONFIG_SOURCE=toml`
-switches Bash to the snapshot's NUL projection; Python readers (`ctl-compact.py`,
+text and redacts secret-shaped values. **Status (Step 3, flipped 2026-12-29)**: the default
+is the typed host TOML layer (`AGCTL_CONTROLLER_CONFIG_SOURCE=toml`); the legacy shell layer
+is the documented rollback `AGCTL_CONTROLLER_CONFIG_LEGACY=1`; Bash reads the snapshot's NUL
+projection; Python readers (`ctl-compact.py`,
 `ctl-resume-prose.py`, `hooks/ctx-hooks.py`, `agctl estate`) read `snapshot` in-process; Node
 readers (`pi-ctl/core.mjs`, `pi-ctx-extension.js`, `pi-ctx-note-extension.js`) read the JSON
 projection through `scripts/controller/controller-config-projection.mjs`

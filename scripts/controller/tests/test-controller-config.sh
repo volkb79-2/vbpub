@@ -29,6 +29,12 @@ unset RUN_GATE_PROFILE CONTROLLER_CONFIG_HOST_FILE
 # line and fails a grammar case for the wrong reason. CONTROLLER_LIB_SCRIPT is
 # deliberately NOT touched: it is the mutation seam this file is judged through.
 unset CONTROLLER_PROGRAM_DIR
+# The host configuration source default is `toml` since 2026-12-29: an ambient
+# ~/.config/agctl/controller.toml must not decide what this suite measures. Every
+# case below runs hermetic through hermetic_cfg (scratch HOME + XDG_CONFIG_HOME and
+# explicit AGCTL_CONTROLLER_TOML/AGCTL_CONTROLLER_CONFIG_*), and the legacy-parser
+# cases opt into AGCTL_CONTROLLER_CONFIG_LEGACY=1 explicitly.
+unset AGCTL_CONTROLLER_CONFIG_SOURCE AGCTL_CONTROLLER_CONFIG_LEGACY AGCTL_CONTROLLER_TOML
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 CONTROLLER_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
 LIB=${CONTROLLER_LIB_SCRIPT:-$CONTROLLER_DIR/lib.sh}
@@ -37,6 +43,12 @@ ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-config-test.XXXXXX")
 cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# Hermetic host config for this suite: scratch HOME and XDG_CONFIG_HOME (so the
+# developer host's real ~/.config/agctl/controller.toml is never read), and no
+# explicit AGCTL_CONTROLLER_TOML unless a case supplies its own.
+mkdir -p "$ROOT/xdg" "$ROOT/home"
+export HOME="$ROOT/home" XDG_CONFIG_HOME="$ROOT/xdg"
+unset AGCTL_CONTROLLER_CONFIG_SOURCE AGCTL_CONTROLLER_CONFIG_LEGACY AGCTL_CONTROLLER_TOML
 # The committed value of a key, read from the file the loader reads. This is not
 # the round trip it looks like: the EXPECTATION comes from the file, while the
 # case reads the LOADED variable, so a default the loader drops or overwrites is
@@ -107,6 +119,13 @@ RESULT_LINE='THINKING=default MODEL=default PIDNS=default TRANSPORT=default ROUT
   [[ $PI_CTL_THINKING == caller-max ]] \
     || { echo "FAIL: the caller's PI_CTL_THINKING=caller-max was overwritten by the default ($PI_CTL_THINKING)" >&2; exit 1; }
 ) || fail 'a caller value did not beat the committed default'
+
+# Cases 3 through 9e below exercise the LEGACY shell host-file grammar
+# (`.env.controller.local` / `controller.local.env`). The default source is `toml`
+# since 2026-12-29; the legacy parser stays covered through the documented rollback
+# switch `AGCTL_CONTROLLER_CONFIG_LEGACY=1`, which these cases opt into explicitly.
+# The default-source (toml) witnesses are appended after 9e, with the override unset.
+export AGCTL_CONTROLLER_CONFIG_LEGACY=1
 
 # 3. The HOST file beats the committed default (else the host override could
 #    not change anything the default names) ...
@@ -561,4 +580,109 @@ printf '%s\n' \
     || { echo "FAIL: a parameter reference to an earlier key stopped expanding ($CONTROLLER_LOGS_DIR)" >&2; exit 1; }
 ) || fail 'the defined grammar refused the shape real host files use'
 
-echo 'PASS controller-config: committed defaults, caller>host>default precedence, uninterpretable lines and values refused, no inline config in the entrypoints, bwrap off by default, literal single quotes, failing substitutions refused and not repeated, a defined expansion grammar'
+# 10. The DEFAULT source is `toml` since 2026-12-29 (canary steps 1-5 passed;
+#     legacy is the rollback). These witnesses run with no override exported and
+#     with the hermetic HOME/XDG_CONFIG_HOME set at the top of this file, so the
+#     developer host's ~/.config/agctl/controller.toml is never consulted.
+unset AGCTL_CONTROLLER_CONFIG_LEGACY AGCTL_CONTROLLER_CONFIG_SOURCE AGCTL_CONTROLLER_TOML
+
+# 10a. With nothing set, controller_config_source prints `toml` -- and the same
+#      through the host TOML (explicit AGCTL_CONTROLLER_TOML or the XPATH home).
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  [[ $(controller_config_source) == toml ]] \
+    || { echo "FAIL: the default configuration source is not toml (got '$(controller_config_source)')" >&2; exit 1; }
+  mkdir -p "$ROOT/host10"
+  printf 'schema_version = 1\n' > "$ROOT/host10/controller.toml"
+  AGCTL_CONTROLLER_TOML=$ROOT/host10/controller.toml
+  [[ $(controller_config_source) == toml ]] \
+    || { echo 'FAIL: an explicit AGCTL_CONTROLLER_TOML did not select the toml source' >&2; exit 1; }
+  # The explicit empty value falls back to the default (toml), like the other
+  # config-loading rules (an empty caller value means "use the configured value").
+  AGCTL_CONTROLLER_CONFIG_SOURCE=
+  [[ $(controller_config_source) == toml ]] \
+    || { echo 'FAIL: an explicitly empty AGCTL_CONTROLLER_CONFIG_SOURCE did not fall back to toml' >&2; exit 1; }
+) || fail 'the default configuration source is not toml'
+
+# 10b. The rollback override forces `legacy` regardless of AGCTL_CONTROLLER_CONFIG_SOURCE.
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  AGCTL_CONTROLLER_CONFIG_SOURCE=toml AGCTL_CONTROLLER_CONFIG_LEGACY=1
+  [[ $(controller_config_source) == legacy ]] \
+    || { echo 'FAIL: AGCTL_CONTROLLER_CONFIG_LEGACY=1 did not force legacy' >&2; exit 1; }
+  unset AGCTL_CONTROLLER_CONFIG_LEGACY
+  AGCTL_CONTROLLER_CONFIG_SOURCE=legacy
+  [[ $(controller_config_source) == legacy ]] \
+    || { echo 'FAIL: AGCTL_CONTROLLER_CONFIG_SOURCE=legacy did not select legacy' >&2; exit 1; }
+) || fail 'the rollback switch did not force legacy'
+
+# 10c. An UNKNOWN source value is still a refusal (return 2), never a silent choice.
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  AGCTL_CONTROLLER_CONFIG_SOURCE=bogus
+  status=0
+  controller_config_source >/dev/null 2>&1 || status=$?
+  [[ $status == 2 ]] || { echo "FAIL: an unknown source value returned $status, expected 2" >&2; exit 1; }
+) || fail 'an unknown configuration source value was accepted'
+
+# 10d. A legacy-only host (only $CONTROLLER_HOME/.env.controller.local, no TOML)
+#      is REFUSED in the default toml mode with status 2, naming the old path and
+#      the rollback switch: the two formats are never merged or guessed.
+mkdir -p "$ROOT/h10d"
+printf 'PI_CTL_MODEL=legacy-model\n' > "$ROOT/h10d/.env.controller.local"
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h10d
+  status=0
+  output=$(controller_load_config 2>&1) || status=$?
+  [[ $status == 2 ]] || { echo "FAIL: a legacy-only host in toml mode returned $status, expected 2: $output" >&2; exit 1; }
+  [[ $output == *"$ROOT/h10d/.env.controller.local"* ]] \
+    || { echo "FAIL: the legacy-only refusal did not name the old path: $output" >&2; exit 1; }
+  [[ $output == *'AGCTL_CONTROLLER_CONFIG_LEGACY=1'* ]] \
+    || { echo "FAIL: the legacy-only refusal did not name the rollback switch: $output" >&2; exit 1; }
+) || fail 'a legacy-only host was not refused in the default toml mode'
+
+# 10e. A host TOML SHADOWS a legacy host file with a WARNING naming both, and the
+#      TOML value wins (the two files are never merged). The warning is on stderr.
+mkdir -p "$ROOT/h10e"
+printf 'schema_version = 1\n\n[messaging]\nsend_from = "toml-host"\n' > "$ROOT/h10e/controller.toml"
+printf 'PI_CTL_SEND_FROM=legacy-host\n' > "$ROOT/h10e/.env.controller.local"
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h10e
+  export AGCTL_CONTROLLER_TOML=$ROOT/h10e/controller.toml
+  controller_load_config 2>"$ROOT/h10e.stderr"
+  [[ $PI_CTL_SEND_FROM == toml-host ]] \
+    || { echo "FAIL: the host TOML did not beat the legacy host file or was not read ($PI_CTL_SEND_FROM)" >&2; exit 1; }
+  grep -qF "$ROOT/h10e/controller.toml SHADOWS the legacy host file $ROOT/h10e/.env.controller.local" "$ROOT/h10e.stderr" \
+    || { echo "FAIL: a host TOML over a legacy host file did not WARN naming both: $(cat "$ROOT/h10e.stderr")" >&2; exit 1; }
+) || fail 'a host TOML over a legacy host file did not shadow it with a WARNING'
+
+# 10f. The projection supplies the committed defaults through the typed snapshot
+#      even with no host file: a key classed as a derivation (not a TOML setting)
+#      still comes from the committed .env.controller fallback, and the setting
+#      keys come from the wheel defaults.
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h10f
+  mkdir -p "$CONTROLLER_HOME"
+  controller_load_config
+  [[ -n ${PI_CTL_THINKING-} && -n ${PI_TRANSPORT-} ]] \
+    || { echo 'FAIL: the toml projection did not supply the committed default settings' >&2; exit 1; }
+  [[ $PI_TRANSPORT == "$(committed PI_TRANSPORT)" ]] \
+    || { echo "FAIL: the toml projection PI_TRANSPORT ($PI_TRANSPORT) differs from the committed default ($(committed PI_TRANSPORT))" >&2; exit 1; }
+) || fail 'the toml projection did not supply the committed defaults without a host file'
+
+echo 'PASS controller-config: committed defaults, caller>host>default precedence, uninterpretable lines and values refused, no inline config in the entrypoints, bwrap off by default, literal single quotes, failing substitutions refused and not repeated, a defined expansion grammar, default source toml with legacy rollback and legacy-only refusal, host TOML shadows legacy'

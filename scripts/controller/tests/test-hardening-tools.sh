@@ -6,6 +6,11 @@ set -uo pipefail
 # a check reads or writes. Relying on the caller ("run it with env -u") moved the
 # same defect into the operator's shell, where it read as a product bug.
 unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CONTROLLER_HOSTS_FILE
+# Legacy host-file fixtures (controller.local.env: CONTROLLER_RUNS_DIR, RESUME_EXCLUDE_PREFIXES,
+# CONTROLLER_RUN_TOKEN) are derivation/external-class keys with no controller.toml key; the
+# loader runs through the documented rollback switch.
+unset AGCTL_CONTROLLER_CONFIG_SOURCE AGCTL_CONTROLLER_CONFIG_LEGACY AGCTL_CONTROLLER_TOML
+export AGCTL_CONTROLLER_CONFIG_LEGACY=1
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 CODEX_IMPL=${CODEX_IMPL_SCRIPT:-$SCRIPT_DIR/../codex-impl.sh}
 RESUME_SRC=${RESUME_USAGE_LIMITED_SCRIPT:-$SCRIPT_DIR/../resume-usage-limited.sh}

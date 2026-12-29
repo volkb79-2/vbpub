@@ -431,9 +431,10 @@ controller_source_env_files() {
 
 controller_config_source() {
   # The staged switch for the host configuration source. Prints `legacy` or `toml`.
-  # Default `legacy` (NOT flipped yet: the shell launchers keep reading
-  # .env.controller/.env.controller.local until the controller flips it after the
-  # canary). `AGCTL_CONTROLLER_CONFIG_SOURCE` selects explicitly; the rollback
+  # Default `toml` since 2026-12-29 (flipped after the CONFIGURATION.md canary
+  # steps 1-5 passed: the shell launchers read the typed host override
+  # ~/.config/agctl/controller.toml, or AGCTL_CONTROLLER_TOML, through the agctl
+  # projection). `AGCTL_CONTROLLER_CONFIG_SOURCE` selects explicitly; the rollback
   # override `AGCTL_CONTROLLER_CONFIG_LEGACY=1` forces `legacy` regardless (a host
   # can always step back without editing anything else). An unknown value is a
   # REFUSAL (return 2), never a silent choice.
@@ -442,7 +443,7 @@ controller_config_source() {
     source=legacy
   fi
   if [[ -z $source ]]; then
-    source=legacy
+    source=toml
   fi
   case $source in
     legacy|toml) printf '%s\n' "$source" ;;
@@ -602,7 +603,8 @@ controller_load_config() {
   #     destination and `agctl config import-preview`; bootstrap/external keys come
   #     from the caller environment;
   #   * `AGCTL_CONTROLLER_CONFIG_LEGACY=1` rolls back to this legacy path.
-  # The default stays `legacy` until the controller flips it after the canary.
+  # The default is `toml` since 2026-12-29 (canary steps 1-5 passed; legacy is the
+  # rollback, not the default).
   #
   # A missing default set is reported, not tolerated silently: without it a script
   # would fall back to whatever literal it still carries, which is the sprawl this

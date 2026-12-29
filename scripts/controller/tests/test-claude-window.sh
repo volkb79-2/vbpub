@@ -130,7 +130,7 @@ run() { # rest = verb argv; CW_ACCOUNT overrides the default label for one call
   local -a role_env=()
   [[ -n ${CW_TOPIC-} ]] && role_env=("CTX_TOPIC=$CW_TOPIC")
   : > "$CW_ARGV"; : > "$CW_SETOPT"; rm -f "$ROOT"/claude*.argv "$ROOT"/claudod.account "$ROOT"/captures
-  env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" \
+  env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" AGCTL_SRC="$CONTROLLER_DIR/../../agctl/src" \
     CTL_ACCOUNT_WINDOW_CLAUDE="${CW_ACCOUNT:-anthropic:subscription}" CTL_CLAUDE_WINDOW_READY_SECONDS="${CW_TIMEOUT:-5}" \
     CTL_PICK="${CW_PICK:-off}" \
     CTL_SOURCE_FILES="$ROOT/home/.env.ai" CW_ARGV="$CW_ARGV" CW_SETOPT="$CW_SETOPT" \
@@ -206,7 +206,7 @@ grep -Fq 'exited before showing its prompt box' "$ROOT/err4" || fail 'the death 
 
 # 5. Not inside tmux: a usage refusal, nothing created.
 : > "$CW_ARGV"
-if env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" \
+if env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" AGCTL_SRC="$CONTROLLER_DIR/../../agctl/src" \
   CTL_ACCOUNT_WINDOW_CLAUDE=anthropic:subscription CTL_CLAUDE_WINDOW_READY_SECONDS=5 \
   CTL_SOURCE_FILES="$ROOT/home/.env.ai" CW_ARGV="$CW_ARGV" CW_SETOPT="$CW_SETOPT" \
   CW_SESSION_RC=1 \
@@ -401,7 +401,7 @@ export CW_PICK_SCRIPT=$pick_dir/claude-window.sh
 # explicitly rather than relying on the copy; the production file carries it (CTL_PICK=on).
 run_pick() {
   : > "$CW_ARGV"; : > "$CW_SETOPT"; rm -f "$ROOT"/claude*.argv "$ROOT"/claudod.account
-  env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" \
+  env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" AGCTL_SRC="$CONTROLLER_DIR/../../agctl/src" \
     CTL_ACCOUNT_WINDOW_CLAUDE=anthropic:subscription CTL_CLAUDE_WINDOW_READY_SECONDS=5 \
     CTL_PICK=on \
     CTL_SOURCE_FILES="$ROOT/home/.env.ai" CW_ARGV="$CW_ARGV" CW_SETOPT="$CW_SETOPT" \
@@ -427,7 +427,7 @@ grep -q '^receipt: pick .*source=override reason=.*explicit --account opendesign
   || fail "the explicit --account override was not explained: $(cat "$ROOT/err21")"
 # Picker unavailable: CTL_PICK=off keeps the static default (plain claude for the subscription).
 : > "$CW_ARGV"
-env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" \
+env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" AGCTL_SRC="$CONTROLLER_DIR/../../agctl/src" \
   CTL_ACCOUNT_WINDOW_CLAUDE=anthropic:subscription CTL_CLAUDE_WINDOW_READY_SECONDS=5 CTL_PICK=off \
   CTL_SOURCE_FILES="$ROOT/home/.env.ai" CW_ARGV="$CW_ARGV" CW_SETOPT="$CW_SETOPT" \
   CW_CLAUDE_ARGV="$CW_CLAUDE_ARGV" CW_CLAUDOD_ARGV="$CW_CLAUDOD_ARGV" \

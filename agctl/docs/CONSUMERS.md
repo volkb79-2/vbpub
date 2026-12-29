@@ -1,10 +1,12 @@
 # agctl — adopting context economics and the provider/route registries
-## Controller configuration (shadow): `agctl config show`
+## Controller configuration: `agctl config show`
 
 The controller's operational settings resolve from `controller.defaults.toml` (wheel),
 `~/.config/agctl/controller.toml` (one host override, or `AGCTL_CONTROLLER_TOML`), the
 caller environment (documented env names such as `PI_TRANSPORT`) and `--set KEY=VALUE`,
-in that order of precedence. Nothing launches from this yet (shadow mode); it reports.
+in that order of precedence. Since 2026-12-29 the shell launchers read this typed host
+override by default; the legacy `.env.controller.local` host file is read only through
+the documented rollback `AGCTL_CONTROLLER_CONFIG_LEGACY=1`.
 
 ```bash
 agctl config show                         # every key: value, layer, source, derivation

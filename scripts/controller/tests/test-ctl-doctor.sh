@@ -3,6 +3,7 @@
 set -uo pipefail
 # Every check builds its own controller root; the caller's ambient configuration must not decide anything.
 unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CONTROLLER_HOSTS_FILE
+unset AGCTL_CONTROLLER_CONFIG_SOURCE AGCTL_CONTROLLER_CONFIG_LEGACY AGCTL_CONTROLLER_TOML
 unset CONTROLLER_REMOTE_GATE_HOSTS CONTROLLER_REMOTE_HOSTS_FILE RUN_GATE_PROFILE RUN_GATE_TESTER_UNIFIED_IMAGE
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 DOCTOR=${CTL_DOCTOR_SCRIPT:-$SCRIPT_DIR/../ctl-doctor.sh}
@@ -100,6 +101,7 @@ run_doctor() {
   while [[ $# -gt 0 && $1 != -- ]]; do extra+=("$1"); shift; done
   shift
   env -i HOME="$ROOT/home" PATH="${TOOLS_IN_USE:-$TOOLS}" CONTROLLER_HOME="$H" CONTROLLER_REPO="$REPO" DOCKER_MODE=present DOCKER_LOG="$ROOT/docker.log" \
+    AGCTL_CONTROLLER_CONFIG_LEGACY=1 \
     CTL_HYGIENE_SCRIPT=/dev/null HYGIENE_MEMORY_DIR="$ROOT/no-memory" HYGIENE_STATE_DIR="$ROOT/no-state" \
     HYGIENE_REPO="$REPO" HYGIENE_TODAY=2026-11-24 KEEPALIVE_PROC="$ROOT/proc" \
     AGCTL_RESOLVE_CMD="${AGCTL_RESOLVE_CMD:-echo $REPO/agctl/src/agctl}" \

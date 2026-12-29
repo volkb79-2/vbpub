@@ -82,7 +82,7 @@ that derives it or validates it elsewhere:
   launchers and through the JSON projection by `pi-ctx-extension.js`
 - platform variables and test seams — the two classes above
 
-## Controller configuration in `controller.toml` — SHADOW (step 1, not yet read by launchers)
+## Controller configuration in `controller.toml` — the host source since 2026-12-29
 
 `agctl` now carries the controller's operational settings as a typed TOML schema, and
 every reader can compare old and new effective values before anything flips:
@@ -127,11 +127,14 @@ The import preview parses the host file WITHOUT evaluating it: an assignment is 
 and a value carrying `$(...)`, backticks or shell variable expansion is flagged for human
 resolution (executable/unsupported expressions are never run); non-assignment lines are
 problems, not assignments; repeated assignments are all listed (last wins at load).
-**Shadow mode (current default)**: launchers still read `.env.controller` and
-`.env.controller.local` through `lib.sh` unless the caller sets
-`AGCTL_CONTROLLER_CONFIG_SOURCE=toml`; the default has NOT been flipped. Conversion of
-consumers and the host flip are steps 2–3 of the migration review
-(`agctl/docs/reviews/REVIEW-2026-12-28b-holistic-architecture.md`).
+**Default flipped 2026-12-29**: launchers read `.env.controller` and the host override
+through the typed `controller.toml` source by default (`AGCTL_CONTROLLER_CONFIG_SOURCE=toml`,
+the flipped default after canary steps 1–5 passed on the host: `~/.config/agctl/controller.toml`
+exists and the external keys live in the caller environment). The legacy shell host file is
+read only through the documented rollback `AGCTL_CONTROLLER_CONFIG_LEGACY=1`; a host carrying
+ONLY `.env.controller.local` is refused in the default mode. Conversion of consumers is
+tracked in the migration review (`agctl/docs/reviews/REVIEW-2026-12-28b-holistic-architecture.md`)
+and its consumers table below.
 
 ### Consumer projections (Step 3)
 
@@ -144,7 +147,7 @@ and texts:
 
 | consumer | projection | entry |
 |---|---|---|
-| Bash (`lib.sh`, `ctl-doctor.sh`, `ctl-keepalive.sh`, `ctl-decisions.py`) | NUL-delimited `KEY=value` records (+ `@layer=KEY:<layer>` provenance) | `controller_config_load_projection` in `lib.sh` (`AGCTL_CONTROLLER_CONFIG_SOURCE=toml`; rollback `AGCTL_CONTROLLER_CONFIG_LEGACY=1`) |
+| Bash (`lib.sh`, `ctl-doctor.sh`, `ctl-keepalive.sh`, `ctl-decisions.py`) | NUL-delimited `KEY=value` records (+ `@layer=KEY:<layer>` provenance) | `controller_config_load_projection` in `lib.sh` (default `toml` since 2026-12-29; rollback `AGCTL_CONTROLLER_CONFIG_LEGACY=1`) |
 | Python (`ctl-compact.py`, `ctl-resume-prose.py`, `hooks/ctx-hooks.py`, `agctl estate`) | `Snapshot` in-process (`agctl.controller_config.snapshot`) | stdlib-only import from THIS checkout's `agctl/src` (or an installed wheel) |
 | Node (`pi-ctl/core.mjs`, `pi-ctx-extension.js`, `pi-ctx-note-extension.js`) | schema-versioned JSON document `agctl-controller-config/1` | `scripts/controller/controller-config-projection.mjs` |
 
@@ -197,12 +200,12 @@ loader or deploy list names it:
 | tests-as-oracle: `pi-ctl/test-core.mjs`, `test-pi-ctx.mjs`, `test-pi-ctx-note.mjs`, `test-codex-parity.sh`, `test-pi-impl.sh` | CONVERTED to the typed snapshot/projection |
 | `build-deploy-tree.sh` `runtime_required_files` + `LAYOUT_REFS` | CONVERTED (no `context-policy.json`) |
 
-**Rollback.** Set `AGCTL_CONTROLLER_CONFIG_LEGACY=1` to force the legacy shell layers
-regardless of `AGCTL_CONTROLLER_CONFIG_SOURCE`; Node readers revert by unsetting
+**Rollback.** The default is `toml` since 2026-12-29; set `AGCTL_CONTROLLER_CONFIG_LEGACY=1` to
+force the legacy shell layers regardless of `AGCTL_CONTROLLER_CONFIG_SOURCE`; Node readers revert by unsetting
 `AGCTL_CONTROLLER_CONFIG_JSON`/`AGCTL_SRC` (or removing a pinned projection file). Never
 edit the committed default.
 
-### Canary live steps (controller, on the host; do NOT flip the default before these pass)
+### Canary live steps (controller, on the host; DONE 2026-12-29, flipped — kept as history)
 
 1. `agctl config import-preview` (read-only) and resolve NEEDS HUMAN lines (the `$VAR`
    expansions and `CTL_MODEL_WINDOW_OPENAI`, `CONTROLLER_REMOTE_GATE_HOSTS`).
@@ -224,9 +227,9 @@ edit the committed default.
    and every value is `wheel`; after the host file is written, any key the host names reads
    `host`. In a deployed tree `origin` is `bin/controller-config.json` (wheel defaults only)
    unless `AGCTL_CONTROLLER_CONFIG_JSON` pins a projection.
-6. Only then flip the default in `lib.sh` to `toml` (second commit) and have the controller
-   restart/respawn new panes so the new loader applies. Keep `AGCTL_CONTROLLER_CONFIG_LEGACY=1`
-   for rollback.
+6. Flipped: the default in `lib.sh` is `toml` since 2026-12-29 (canary steps 1–5 passed on
+   the host). The controller restarts/respawns new panes so the new loader applies; keep
+   `AGCTL_CONTROLLER_CONFIG_LEGACY=1` for rollback.
 
 ## `.env.controller.local` (and the legacy `controller.local.env`)
 

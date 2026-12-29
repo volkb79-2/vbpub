@@ -52,6 +52,10 @@ cat > "$ROOT/repo/scripts/controller/model-defaults.json" <<JSON
 {"accounts": {"codex:github2": {"home": "$ROOT/home/.codex-github2", "provider": "openai-codex"}}}
 JSON
 mkdir -p "$ROOT/home/.codex-github2"
+# The toml configuration source reads agctl.controller_config from the agctl source beside
+# the kit: point the partial fixture tree at the checkout source root.
+# The directory already exists (templates etc.), so copy the checkout source INTO it.
+cp -a "$CONTROLLER_DIR/../../agctl/src/." "$ROOT/repo/agctl/src/"
 chmod +x "$ROOT/repo/scripts/controller/codex-window.sh" "$ROOT/repo/scripts/controller/ctl"
 
 # Fake tmux: records argv; display-message answers; capture-pane renders the measured Codex

@@ -165,6 +165,10 @@ exit "${FAKE_PI_RC:-0}"
 SH
 chmod +x "$ROOT/bin/pi"
 
+unset AGCTL_CONTROLLER_CONFIG_SOURCE AGCTL_CONTROLLER_CONFIG_LEGACY AGCTL_CONTROLLER_TOML
+# The fixture host file is the LEGACY controller.local.env (derivation-class PI_ROUTE/PI_MODEL/
+# PI_THINKING/PI_SESSION_DIR have no controller.toml key); run through the rollback switch.
+export AGCTL_CONTROLLER_CONFIG_LEGACY=1
 export CONTROLLER_HOME=$CONTROLLER_ROOT CONTROLLER_REPO=$WORKTREE
 export PI_ARGV_LOG PI_PROMPT_LOG
 PI_ARGV_LOG0=$ROOT/pi-argv0.log
