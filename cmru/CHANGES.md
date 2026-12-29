@@ -33,14 +33,46 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: pending release notes begin -->
 
+<!-- cmru: pending release notes end -->
+
+<!-- cmru: release history -->
+
+## [8.3.0] - 2026-12-29
+<!-- cmru: generated -->
+<!-- cmru: source-end=d47d9b0ff8848914da4cf0a107f6197ffd2cee2d -->
+
+### Added
+- feat(cmru): DEC-022 --root install root and movable get.py instance (28f81db58)
+- feat(cmru): make [github] and [targets] optional for resolve-only configs (E2') (2f61ca362)
+- feat(tls-edge): nginx-mariadb consumer stack (nested CIU root) with cmru-resolved pins (8e0edc89c)
+
+### Fixed
+- fix(cmru): tool-deps refuses a resolve-only config naming [github] instead of crashing on github_config.owner (c29b56616)
+- fix(cmru): address DEC-022 review2 findings (moved-root repair, adapter apply, systemd quoting) (9000df1d7)
+- fix(nginx-mariadb): target the instance root in the auto-update timer (23233a226)
+- fix(cmru): check [cleanup] at the loader's end so earlier orchestrator errors keep their order (E2′) (75fc459ce)
+- fix(controller): the staleness notes NAME the handover they read -- a CTX_ROLE-less pane was quoting main's frozen file (CTL-161) (96ced19ee)
+
+### Documentation
+- docs(controller,cmru,mdt-cockpit): record what the CTL-158 deploy half landed and what remains (docs + backlog) (ab30d6615)
+- docs(cmru): file KI-257 -- an r2 shard cannot name its own evidence path (a1e2d0eb6)
+- docs(cmru): KI-253 half FIXED -- the config half carried 8.2.2 to 5/5 PASS (e647697f2)
+- docs(cmru): file KI-254 -- a read-only dry-run takes the EXCLUSIVE release lock (6f7e532e2)
+
+### Testing
+- test(cmru): internal dev-version install reaches installer with PEP 440 local tag (30d9d18e8)
+- test(cmru): encode rollback witness adapter fixture bytes (960a54ab9)
+- test(cmru): expect newline-terminated adapter scope witness lines (5d657cc6d)
+- test(cmru): newline-terminate adapter scope witness log lines (6eec4b804)
+- test(cmru): keep the get.py render fixture's github field; fix refresh-hint docstring (E2′) (e67f24ac4)
+- test(cmru): pin the E2′ both-or-neither refusal for one-table project configs (cdb0d75b0)
+
+<!-- cmru: pending release notes begin -->
 ### Added
 - Resolve-only configs (E2′): `[github]` and `[targets]` are optional together in `cmru.toml` and `cmru.orchestration.toml`; `cmru versions preview|resolve|adopt` work without them, and verbs that need forge or registry facts fail closed naming the missing table.
 - fix(cmru): `tool-deps` now refuses a resolve-only config (`[github]` omitted) unconditionally, naming the missing table; it previously crashed with `AttributeError` on `github_config.owner` when no selected project declared a tool dependency and no `--refresh` was given. Witnesses cover the orchestration root both-or-neither and schema_version gates and the `apply_release_env(None, …)` resolve-only path.
 - `get.py` install root is no longer baked (DEC-022): `--root PATH` selects any absolute normalised root on `install|update|status|rollback` (with `--root` and no `--scope`, the scope derives from the effective uid: system for root, user otherwise; without `--root`, `--scope` defaults to `system`), `install_dir_system` stays the default of `--scope system`, the adapter receives the resolved scope as `CMRU_INSTALLER_SCOPE`, `stable_dir` stub launchers are self-locating (relative, symlink-invocation safe), a stub whose content no longer matches the rendered stub is rewritten by update, and a moved install root is repaired in place by the next install/update/rollback (venv script paths rewritten before the adapter runs, adapter `apply` run unconditionally on the same-tag path — idempotent by contract — so a retry after a failed apply completes, and rollback repairs the venvs before invoking adapter `rollback`).
-
 <!-- cmru: pending release notes end -->
-
-<!-- cmru: release history -->
 
 ## [8.2.2] - 2026-12-22
 <!-- cmru: generated -->
