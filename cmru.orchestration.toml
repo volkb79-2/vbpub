@@ -38,8 +38,8 @@ registry = ["ghcr.io"]
 #   agctl <- cli-extended  (declared release order)
 #   tls-edge <- cli-extended  (declared release order)
 #   iogovmon <- none  (declared release order)
-#   mdt-cockpit <- cli-extended, ciu, cmru, pwmcp, topos, nyxloom, run-gate-project, cgprofile, augeaswrap  (declared release order)
-#     consumes first-party wheels: cli-extended, ciu, cmru, topos, run-gate-project, cgprofile, augeaswrap, nyxloom
+#   mdt-cockpit <- cli-extended, ciu, cmru, pwmcp, topos, nyxloom, run-gate-project, cgprofile, augeaswrap, agctl  (declared release order)
+#     consumes first-party wheels: cli-extended, ciu, cmru, topos, run-gate-project, cgprofile, augeaswrap, nyxloom, agctl
 #   mdt-vsc-companion <- mdt-cockpit  (declared release order)
 #   tester-base <- none  (declared release order)
 #   tester-unified <- tester-base  (declared release order)
@@ -239,7 +239,7 @@ depends_on = ["cli-extended"]
 [orchestration.project.mdt-cockpit]
 config = "mdt-cockpit/cmru.toml"
 # The fork uses the same first-party CIU and CLI tooling in its image.
-depends_on = ["cli-extended", "ciu", "cmru", "pwmcp", "topos", "nyxloom", "run-gate-project", "cgprofile", "augeaswrap"]
+depends_on = ["cli-extended", "ciu", "cmru", "pwmcp", "topos", "nyxloom", "run-gate-project", "cgprofile", "augeaswrap", "agctl"]
 
 # The VS Code Companion is a separately versioned VSIX release. It consumes
 # mdt-tmux from the cockpit and is released after that project.
