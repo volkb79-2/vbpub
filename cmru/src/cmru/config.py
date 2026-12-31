@@ -1439,7 +1439,7 @@ def _validate_runner_steps(raw_steps: object) -> dict[str, dict]:
     known_step_keys = {
         "commands", "bake_set_prefix", "bake_set_vars", "no_cache_env", "clean_dirs",
         "required_env", "login", "env", "env_command", "quiet",
-        "no_progress_timeout_seconds",
+        "no_progress_timeout_seconds", "progress_paths",
     }
     result: dict[str, dict] = {}
     for step_name, step in raw_steps.items():
@@ -1452,6 +1452,8 @@ def _validate_runner_steps(raw_steps: object) -> dict[str, dict]:
                 step["no_progress_timeout_seconds"],
                 f"{where}.no_progress_timeout_seconds",
             )
+        if "progress_paths" in step:
+            _string_list(step["progress_paths"], f"{where}.progress_paths")
         commands = step.get("commands")
         if not isinstance(commands, list) or not commands:
             _error(f"{where}.commands must be a non-empty list")

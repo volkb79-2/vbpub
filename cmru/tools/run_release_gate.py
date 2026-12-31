@@ -23,7 +23,8 @@ import zipfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Iterator, Mapping
+from time import sleep as _sleep_seconds
+from typing import Iterator, Mapping, Sequence
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -61,6 +62,16 @@ _GATE_REEXEC_ENV = "_CMRU_RELEASE_GATE_REEXEC"
 # transaction.INTERNAL_PYTHON_ENV and the CMRU_RELEASE_GATE_COMMIT that cli.py injects.
 _INTERNAL_PYTHON_ENV = "CMRU_INTERNAL_PYTHON"
 _GATE_COMMIT_ENV = "CMRU_RELEASE_GATE_COMMIT"
+#: The release-gate step's declared progress file (cmru.toml [steps.run-tests]
+#: progress_paths). It grows only on a nested lane start/end or when the
+#: nested lane's own progress file really grows, never on a timer.
+RELEASE_GATE_PROGRESS_FILE = Path(".assay") / "progress-release-gate.jsonl"
+_PROGRESS_POLL_SECONDS = 1.0
+_LANE_PROGRESS_FILES = {
+    "assay": ("cmru/.assay/progress-cmru.jsonl",),
+    "mutation": ("cmru/.assay/progress-mutation-cmru.jsonl",),
+}
+_PROGRESS_TAIL_BYTES = 65536
 
 
 class GateInterrupted(SystemExit):
@@ -1178,6 +1189,87 @@ def _record_postponement(
     return marker, deferral
 
 
+def _progress_timestamp() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _progress_file_size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _last_progress_event(path: Path) -> object:
+    """Read the newest complete JSON line from a nested progress file."""
+    try:
+        with path.open("rb") as stream:
+            stream.seek(0, os.SEEK_END)
+            size = stream.tell()
+            stream.seek(max(0, size - _PROGRESS_TAIL_BYTES))
+            data = stream.read()
+    except OSError:
+        return None
+    for raw in reversed(data.splitlines()):
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            return json.loads(line.decode("utf-8", "replace"))
+        except ValueError:
+            return line.decode("utf-8", "replace")[:500]
+    return None
+
+
+class _LaneProgressForwarder:
+    """Append real nested-lane progress to the step's declared progress file.
+
+    Writes a start line, then one line per observed size growth of a nested
+    progress file, then an end line. A nested file that stops growing produces
+    no output: there is no timer heartbeat here.
+    """
+
+    def __init__(self, output_path: Path, lane: str, source_paths: Sequence[Path]):
+        self.output_path = output_path
+        self.lane = lane
+        self.source_paths = tuple(source_paths)
+        self._sizes = {path: _progress_file_size(path) for path in self.source_paths}
+
+    def _append(self, record: dict[str, object]) -> None:
+        self.output_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.output_path.open("a", encoding="utf-8") as stream:
+            json.dump(record, stream, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+
+    def _record(self, size: int, event: object) -> dict[str, object]:
+        return {
+            "lane": self.lane,
+            "at": _progress_timestamp(),
+            "size": size,
+            "event": event,
+        }
+
+    def start(self) -> None:
+        self._append(self._record(sum(self._sizes.values()), "lane_start"))
+
+    def poll(self) -> bool:
+        observed = False
+        for source in self.source_paths:
+            size = _progress_file_size(source)
+            if size <= self._sizes[source]:
+                continue
+            self._sizes[source] = size
+            self._append(self._record(size, _last_progress_event(source)))
+            observed = True
+        return observed
+
+    def finish(self, returncode: int | None) -> None:
+        record = self._record(sum(self._sizes.values()), "lane_end")
+        record["returncode"] = returncode
+        self._append(record)
+
+
 def _invoke_lane(
     repo_root: Path,
     lane: str,
@@ -1189,26 +1281,41 @@ def _invoke_lane(
     started = time.time_ns()
     lane_environment = dict(environment)
     executable = lane_environment.pop(_RUN_GATE_EXECUTABLE_ENV, "run-gate")
-    process = subprocess.Popen(
-        [executable, "--worktree", str(worktree_root), lane],
-        cwd=repo_root / "cmru",
-        env=lane_environment,
+    output_path = repo_root / "cmru" / RELEASE_GATE_PROGRESS_FILE
+    source_paths = tuple(
+        worktree_root / relative
+        for relative in _LANE_PROGRESS_FILES.get(lane, ())
     )
+    forwarder = _LaneProgressForwarder(output_path, lane, source_paths)
+    forwarder.start()
+    returncode: int | None = None
     try:
-        returncode = process.wait()
-    except (GateInterrupted, KeyboardInterrupt) as exc:
-        signum = exc.signum if isinstance(exc, GateInterrupted) else signal.SIGTERM
-        if process.poll() is None:
-            try:
-                process.send_signal(signum)
-            except ProcessLookupError:
-                pass
-            try:
-                process.wait(timeout=35)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-        raise
+        process = subprocess.Popen(
+            [executable, "--worktree", str(worktree_root), lane],
+            cwd=repo_root / "cmru",
+            env=lane_environment,
+        )
+        try:
+            returncode = process.poll()
+            while returncode is None:
+                _sleep_seconds(_PROGRESS_POLL_SECONDS)
+                forwarder.poll()
+                returncode = process.poll()
+        except (GateInterrupted, KeyboardInterrupt) as exc:
+            signum = exc.signum if isinstance(exc, GateInterrupted) else signal.SIGTERM
+            if process.poll() is None:
+                try:
+                    process.send_signal(signum)
+                except ProcessLookupError:
+                    pass
+                try:
+                    process.wait(timeout=35)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            raise
+    finally:
+        forwarder.finish(returncode)
     if returncode:
         _report_lane_failure(worktree_root / "cmru", lane, started)
     return returncode

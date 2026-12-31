@@ -987,8 +987,10 @@ also removes it from CMRU's mutation and coverage input lists.
 ## Step supervision is bounded and comes from cli-extended
 
 CMRU does not keep a second implementation of child supervision. A project command is started in
-its own session through `cli_extended.procio.run_streaming`, with `progress_paths=()` and the
-resolved no-progress bound. The 1800-second default is finite and has no off value. The optional
+its own session through `cli_extended.procio.run_streaming`, with the step's declared
+`progress_paths` (default empty) and the resolved no-progress bound. A declared path is resolved
+against the command's `cwd`; its size or mtime growth resets the bound, so a silent-on-stdout
+child can progress through files while a stopped file still lets the watchdog fire. The 1800-second default is finite and has no off value. The optional
 top-level `[runner] no_progress_timeout_seconds` supplies a project value; the optional
 `steps.<name>.no_progress_timeout_seconds` wins over it. The strict loader accepts only that
 runner key, requires a non-boolean finite number greater than zero at either level, and reports

@@ -774,6 +774,13 @@ values are refused with exit 2, and watchdog failure diagnostics name the exact 
 won. Both keys are optional: an existing revision-5 `cmru.toml` still loads and passes
 `cmru standards` without adding them.
 
+A step can also declare `progress_paths = [".assay/progress-release-gate.jsonl"]`
+inside `[steps.<name>]`: a list of non-empty strings, with relative paths
+resolved against the command's `cwd`. Growth (size or mtime) of any declared
+path counts as progress for the same inactivity bound, so a child that is silent
+on stdout but alive is not killed. There is no timer fallback: if the declared
+file does not grow, the bound still fires. Bad shapes are refused with exit 2.
+
 A command ends when its own child exits. If a descendant keeps the inherited output pipe open,
 CMRU drains for two seconds, prints one `[WARN] ...` on stdout, writes one `[cmru] ...` to the
 step log, keeps the child's exit code, and never mirrors the warning into the aggregate log. A

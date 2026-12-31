@@ -2644,6 +2644,7 @@ may use the runner controls below. No second runner config exists:
 ```toml
 commands      = [{ label = "build", argv = ["docker", "buildx", "bake", "all"], cwd = "." }]
 no_progress_timeout_seconds = 3600
+progress_paths = [".assay/progress-release-gate.jsonl"]
 login         = { registry = "ghcr.io", username_env = "GITHUB_USERNAME", token_env = "GITHUB_PUSH_PAT", required = true }
 required_env  = ["GITHUB_TOKEN"]
 clean_dirs    = ["dist/"]
@@ -2664,7 +2665,10 @@ runner.no_progress_timeout_seconds must be a finite number of seconds greater th
 steps.<step>.no_progress_timeout_seconds must be a finite number of seconds greater than 0; got <value>
 ```
 
-Unknown `[runner]` keys are refused. Every parsed step carries both the resolved duration and
+Unknown `[runner]` keys are refused. A step's optional `progress_paths` is a
+list of non-empty strings; relative paths resolve against the command's `cwd`
+and their growth counts as progress for the inactivity bound, while an invalid
+shape exits 2. Every parsed step carries both the resolved duration and
 the exact winning source key: `steps.<name>.no_progress_timeout_seconds`,
 `runner.no_progress_timeout_seconds`, or
 `default runner.no_progress_timeout_seconds`. Direct `run_command` calls without parsed step

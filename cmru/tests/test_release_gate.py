@@ -880,6 +880,106 @@ def test_passing_lane_and_verdicts_without_tails_stay_silent(tmp_path, monkeypat
     assert capsys.readouterr().err == ""
 
 
+def test_lane_progress_forwarder_writes_only_when_the_nested_file_grows(tmp_path):
+    source = tmp_path / "snapshot" / "cmru" / ".assay" / "progress-cmru.jsonl"
+    output = tmp_path / "source" / "cmru" / ".assay" / "progress-release-gate.jsonl"
+    forwarder = run_release_gate._LaneProgressForwarder(output, "assay", (source,))
+    forwarder.start()
+
+    def records():
+        return [
+            json.loads(line)
+            for line in output.read_text(encoding="utf-8").splitlines()
+        ]
+
+    assert [record["event"] for record in records()] == ["lane_start"]
+    assert records()[0]["lane"] == "assay"
+
+    assert forwarder.poll() is False
+    assert forwarder.poll() is False
+    assert len(records()) == 1, "no growth must append nothing"
+
+    source.parent.mkdir(parents=True)
+    first_event = {"event": "test", "index": 1}
+    source.write_text(json.dumps(first_event) + "\n", encoding="utf-8")
+    assert forwarder.poll() is True
+    after_first = records()
+    assert len(after_first) == 2
+    assert after_first[-1]["event"] == first_event
+    assert after_first[-1]["size"] == source.stat().st_size
+    assert after_first[-1]["lane"] == "assay"
+
+    assert forwarder.poll() is False
+    assert len(records()) == 2
+
+    second_event = {"event": "test", "index": 2}
+    with source.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(second_event) + "\n")
+    assert forwarder.poll() is True
+    assert records()[-1]["event"] == second_event
+
+    forwarder.finish(0)
+    finished = records()[-1]
+    assert finished["event"] == "lane_end"
+    assert finished["returncode"] == 0
+
+
+def test_invoke_lane_forwards_real_nested_progress_growth_to_the_source_project(
+    tmp_path, monkeypatch,
+):
+    repo = tmp_path / "source"
+    (repo / "cmru").mkdir(parents=True)
+    snapshot = tmp_path / "snapshot"
+    progress = snapshot / "cmru" / ".assay" / "progress-cmru.jsonl"
+    monkeypatch.setattr(run_release_gate, "_sleep_seconds", lambda _seconds: None)
+
+    polls = {"count": 0}
+
+    class FakeProcess:
+        def poll(self):
+            polls["count"] += 1
+            if polls["count"] == 1:
+                progress.parent.mkdir(parents=True)
+                progress.write_text(
+                    json.dumps({"event": "test", "index": 7}) + "\n",
+                    encoding="utf-8",
+                )
+                return None
+            return 0
+
+        def wait(self, timeout=None):
+            raise AssertionError("poll loop must own the wait")
+
+        def send_signal(self, _signum):
+            raise AssertionError("unexpected signal")
+
+        def kill(self):
+            raise AssertionError("unexpected kill")
+
+    monkeypatch.setattr(
+        run_release_gate.subprocess, "Popen", lambda *_args, **_kwargs: FakeProcess(),
+    )
+    assert run_release_gate._invoke_lane(repo, "assay", {}, snapshot) == 0
+    output = repo / "cmru" / ".assay" / "progress-release-gate.jsonl"
+    records = [
+        json.loads(line)
+        for line in output.read_text(encoding="utf-8").splitlines()
+    ]
+    assert [record["event"] for record in records] == [
+        "lane_start",
+        {"event": "test", "index": 7},
+        "lane_end",
+    ]
+
+
+def test_cmru_run_tests_declares_the_release_gate_progress_file():
+    project = tomllib.loads((ROOT / "cmru.toml").read_text(encoding="utf-8"))
+    step = project["steps"]["run-tests"]
+    assert step["progress_paths"] == [
+        run_release_gate.RELEASE_GATE_PROGRESS_FILE.as_posix(),
+    ]
+
+
 # --- --postpone-mutation (PROVISIONAL gate, KI-62) ---------------------------
 
 

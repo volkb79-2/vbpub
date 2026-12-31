@@ -42,6 +42,7 @@ class StepConfig:
     quiet: bool = False  # suppress live line-by-line stdout tee; log file only + tail-on-failure
     no_progress_timeout_seconds: float = DEFAULT_NO_PROGRESS_TIMEOUT_SECONDS
     no_progress_timeout_source: str = DEFAULT_NO_PROGRESS_TIMEOUT_SOURCE
+    progress_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -243,6 +244,14 @@ def parse_step(config: dict, step_name: str) -> StepConfig:
             f"got {timeout_value!r}"
         )
 
+    progress_paths = step.get("progress_paths", [])
+    if not isinstance(progress_paths, list) or not all(
+        isinstance(item, str) and item for item in progress_paths
+    ):
+        raise ValueError(
+            f"steps.{step_name}.progress_paths must be a list of non-empty strings"
+        )
+
     return StepConfig(
         name=step_name,
         commands=commands,
@@ -257,6 +266,7 @@ def parse_step(config: dict, step_name: str) -> StepConfig:
         quiet=quiet,
         no_progress_timeout_seconds=float(timeout_value),
         no_progress_timeout_source=timeout_source,
+        progress_paths=tuple(progress_paths),
     )
 
 
@@ -421,6 +431,7 @@ def run_command(
     mirror_handle=None,
     no_progress_timeout_seconds: float = DEFAULT_NO_PROGRESS_TIMEOUT_SECONDS,
     no_progress_timeout_source: str = DEFAULT_NO_PROGRESS_TIMEOUT_SOURCE,
+    progress_paths: Iterable[Path] = (),
 ) -> CommandResult:
     """Run argv, streaming its combined stdout/stderr into log_handle.
 
@@ -432,6 +443,7 @@ def run_command(
         mirror_handle=mirror_handle,
         no_progress_timeout_seconds=no_progress_timeout_seconds,
         no_progress_timeout_source=no_progress_timeout_source,
+        progress_paths=tuple(progress_paths),
     )
 
 
@@ -445,6 +457,7 @@ def _run_command(
     mirror_handle,
     no_progress_timeout_seconds: float,
     no_progress_timeout_source: str,
+    progress_paths: tuple[Path, ...],
 ) -> CommandResult:
     """Stream the command's combined stdout/stderr into log_handle through procio.
 
@@ -491,7 +504,7 @@ def _run_command(
         on_line=receive_line,
         drain_seconds=OUTPUT_DRAIN_SECONDS,
         no_progress_seconds=no_progress_timeout_seconds,
-        progress_paths=(),
+        progress_paths=progress_paths,
         term_grace_seconds=GROUP_TERM_GRACE_SECONDS,
     )
     exit_code = result.returncode
@@ -657,6 +670,10 @@ def _execute_step(
                         mirror_handle=aggregate_handle,
                         no_progress_timeout_seconds=step.no_progress_timeout_seconds,
                         no_progress_timeout_source=step.no_progress_timeout_source,
+                        progress_paths=[
+                            resolve_path(cwd, raw)
+                            for raw in step.progress_paths
+                        ],
                     )
                 except subprocess.CalledProcessError as exc:
                     # A failing project step is an expected outcome, not an

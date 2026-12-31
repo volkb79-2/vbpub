@@ -565,7 +565,13 @@ The optional top-level `[runner]` table currently owns one control:
 The optional key of the same name on a step wins; otherwise the project value applies. Both
 values must be numeric, not boolean, finite, and greater than zero, and unknown `[runner]` keys
 are refused with exit 2. The timeout is an inactivity bound, not a maximum runtime. Its failure
-diagnostic names the exact source key that won. A project may omit both levels:
+diagnostic names the exact source key that won. An optional
+`steps.<name>.progress_paths` is a list of non-empty path strings whose file
+size or mtime growth also counts as progress; relative paths resolve against
+that command's `cwd`. This lets a step whose child is silent on stdout (for
+example a release gate forwarding its nested lane's progress) stay alive on
+real work, while a file that never grows leaves the timeout unchanged. Invalid
+values are refused with exit 2. A project may omit both levels:
 revision 5 remains unchanged, and `cmru standards` remains valid for existing projects.
 `steps.clean` receives only this resolved timeout and source through the cleanup-specific
 contract; cleanup's quiet output, environment, command/cwd mapping and `logs` root do not change.
