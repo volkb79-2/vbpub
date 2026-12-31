@@ -176,9 +176,9 @@ def _module_aliases(tree: ast.Module, file_parts):
         targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
         names = {target.id for target in targets if isinstance(target, ast.Name)}
         if _is_git_skipif_node(statement.value, aliases, file_parts, skipif_names):
-            skipif_names.update(names)
             if "pytestmark" in names:
                 module_marker = True
+            skipif_names.update(names - {"pytestmark"})
         elif "pytestmark" in names:
             module_marker = False
     return aliases, skipif_names, module_marker
@@ -768,6 +768,22 @@ def test_guards_must_dominate_on_the_git_absent_or_present_path(body):
     (
         "REPO_ROOT = Path(__file__).resolve().parents[2]\n"
         'pytestmark = pytest.mark.skipif(False, reason="never")\n'
+        "def test_it():\n"
+        '    subprocess.run(["git", "ls-files"], cwd=REPO_ROOT, check=True)\n',
+        False,
+    ),
+    (
+        "REPO_ROOT = Path(__file__).resolve().parents[2]\n"
+        'no_git = pytest.mark.skipif(not (REPO_ROOT / ".git").exists(), reason="no .git")\n'
+        "@no_git\n"
+        "def test_it():\n"
+        '    subprocess.run(["git", "ls-files"], cwd=REPO_ROOT, check=True)\n',
+        True,
+    ),
+    (
+        "REPO_ROOT = Path(__file__).resolve().parents[2]\n"
+        "not_windows = pytest.mark.skipif(False, reason=\"never\")\n"
+        "@not_windows\n"
         "def test_it():\n"
         '    subprocess.run(["git", "ls-files"], cwd=REPO_ROOT, check=True)\n',
         False,

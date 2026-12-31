@@ -162,6 +162,26 @@ def test_main_refuses_a_workspace_that_is_a_regular_file(tmp_path, monkeypatch, 
     assert "workspace must be absent or empty" in capsys.readouterr().err
 
 
+def test_main_refuses_an_unreadable_workspace(tmp_path, monkeypatch, capsys):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    original = Path.iterdir
+
+    def unreadable(path):
+        if path == workspace:
+            raise PermissionError("permission denied")
+        return original(path)
+
+    monkeypatch.setattr(Path, "iterdir", unreadable)
+    monkeypatch.setattr(
+        r2_preflight, "copy_project_fixture",
+        lambda **_kwargs: pytest.fail("copy_project_fixture must not run"),
+    )
+
+    assert r2_preflight.main(["--repo-root", str(tmp_path), "--workspace", str(workspace)]) == 2
+    assert "workspace is unreadable" in capsys.readouterr().err
+
+
 def test_main_accepts_an_existing_empty_workspace(tmp_path, monkeypatch):
     workspace = tmp_path / "ws"
     workspace.mkdir()
@@ -187,6 +207,22 @@ def test_main_turns_a_fixture_copy_refusal_into_exit_two(tmp_path, monkeypatch, 
         "--repo-root", str(tmp_path), "--workspace", str(tmp_path / "ws"),
     ]) == 2
     assert "fixture copy failed" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("missing", ["pytest", "cli_extended"])
+def test_interpreter_check_names_a_missing_module(missing, monkeypatch):
+    real_find_spec = r2_preflight.importlib.util.find_spec
+
+    def find_spec(name, *args, **kwargs):
+        if name == missing:
+            return None
+        return real_find_spec(name, *args, **kwargs)
+
+    monkeypatch.setattr(r2_preflight.importlib.util, "find_spec", find_spec)
+    problem = r2_preflight._interpreter_error()
+    assert problem is not None
+    assert missing in problem
+    assert "cannot import" in problem
 
 
 def test_main_checks_the_interpreter_before_copying(tmp_path, monkeypatch, capsys):
