@@ -126,11 +126,8 @@ def test_hook_source_override_is_removed_from_the_child_environment(tmp_path, mo
     )
     calls = []
     monkeypatch.setattr(r2_preflight.subprocess, "run", _run_recorder(0, calls))
-    original = os.environ.get("HOOK_ROLLOUT_SOURCE_ROOT")
     monkeypatch.setenv("HOOK_ROLLOUT_SOURCE_ROOT", str(tmp_path))
 
     assert r2_preflight.main(["--repo-root", str(tmp_path), "--workspace", str(workspace)]) == 0
     assert "HOOK_ROLLOUT_SOURCE_ROOT" not in calls[0][2]
     assert os.environ.get("HOOK_ROLLOUT_SOURCE_ROOT") == str(tmp_path)
-    if original is None:
-        monkeypatch.delenv("HOOK_ROLLOUT_SOURCE_ROOT", raising=False)
