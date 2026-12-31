@@ -6534,7 +6534,7 @@ implementer with the next R2.
 
 ## CMRU-7 — `cmru build` cannot complete for any project whose `run-tests` step calls a run-gate lane that REQUIRES a comparison base: the isolated snapshot worktree has no upstream, so the lane returns `NOT_RUN / reason no-base` and the build step exits 3
 
-**State: FIXED at `dba686c14` (pending controller integration).** Measured 2026-12-23 while producing a dev wheel for `nyxloom` (audit of session
+**State: FIX ROUND PENDING controller integration (fix commit `bb78946e0`; the earlier `dba686c14`/`4af402d9f` change did NOT meet acceptance and was BLOCKED in review).** Measured 2026-12-23 while producing a dev wheel for `nyxloom` (audit of session
 `5c5f14c4`). Filed in cmru because the DEFECT is the build transaction's snapshot, not the lane and not
 the project (operator-confirmed: not agctl/controller territory).
 
@@ -6555,30 +6555,46 @@ project using the same `run-tests` idiom is affected; `cmru handler wheel-build`
 works, which is what let the audit proceed — but the DOCUMENTED command (`cmru build`, then deploy)
 cannot produce an artifact.
 
-**Fix shape.** In the build transaction, hand the lane its base explicitly. Options: (a) cmru sets the
-snapshot worktree's upstream to the commit it was cut from (`git branch --set-upstream-to` the source
-branch) before running project steps; or (b) cmru passes `--base <snapshot-commit^>` (or the declared
-project base) to any `run-tests` argv that invokes `run-gate`, so the lane judges the built tree against
-its own parent. (a) is preferred: it fixes every step uniformly, not just run-gate, and the lane's own
-`--base` semantics stay the caller's to spell.
+**Fix shape.** In the build transaction, hand the lane its base explicitly. Options: (a) cmru gives
+the snapshot worktree the source branch's **configured upstream ref** (what `@{upstream}` resolves to
+in the ordinary checkout, for example `origin/main` while local `main` is ahead of it) via
+`git branch --set-upstream-to` before running project steps — NOT the source branch itself, because
+the snapshot's HEAD is that branch's tip, so tracking it makes `merge-base HEAD @{upstream}` equal
+HEAD and assay refuses `NO_MEASUREMENT / BASE_IS_HEAD`; or (b) cmru passes `--base <snapshot-commit^>`
+(or the declared project base) to any `run-tests` argv that invokes `run-gate`, so the lane judges
+the built tree against its own parent. (a) is preferred: it fixes every step uniformly, not just
+run-gate, and the lane's own `--base` semantics stay the caller's to spell.
 
-**Acceptance.** `cmru build` completes for `nyxloom` (and for any project with a `run-gate` run-tests
-step) from a clean snapshot, producing a wheel in `dist/` and a lane verdict that is not `NOT_RUN /
-no-base`. A regression test drives a snapshot worktree with no upstream and asserts the build reaches
-the build step. Positive control: today's `cmru build` fails with exit 3 at `run-tests`.
+**Acceptance.** `cmru build` completes for a project whose source branch tracks an upstream ahead of
+which it is (e.g. nyxloom's branch tracking `origin/main` and ahead of it) from a clean snapshot,
+producing a wheel in `dist/` and a lane verdict that is neither `NOT_RUN / no-base` nor
+`NO_MEASUREMENT / BASE_IS_HEAD`. A source branch that is NOT ahead of its upstream, a detached HEAD,
+a source branch with no configured upstream, and `--from-origin-main` (whose snapshot equals fetched
+`origin/main`) legitimately have no changed-line delta; `cmru build` warns and those need an explicit
+`--base`. A regression test drives the build over a real Git repo whose source branch is ahead of its
+configured upstream and asserts the snapshot's `@{upstream}` and fork point match the source checkout's.
+Positive control: at base `ede98b0b5` the snapshot has no upstream and fails with exit 3 at `run-tests`;
+at `4af402d9f` it tracks the source branch itself and fails with `BASE_IS_HEAD` (exit 3).
 
 **Operator-facing consequence.** Until this lands, "build a dev wheel and deploy it" — the operator's
 own ask that CTL-158 targets — has no documented command that completes; the wheel must be built with
 `cmru handler wheel-build` by hand.
 
-**Resolution.** `cmru build` now records the snapshot branch's Git upstream before the child runs:
-the checked-out local branch for the default HEAD source, and `origin/main` for `--from-origin-main`.
-A detached HEAD source has no branch to track, so cmru prints a warning and leaves the snapshot
-without an upstream (lanes needing a comparison base then need `--base`). `create_workspace` accepts
-the optional upstream ref and rolls the workspace back if setting it fails. Witnesses in
-`cmru/tests/test_cmru7_build_upstream.py`: `test_build_snapshot_tracks_source_branch_before_steps_run`,
-`test_build_snapshot_from_origin_main_tracks_origin_main`,
+**Resolution.** For a default HEAD build, `cmru build` now resolves the checked-out branch
+(`local_head_branch`, which raises on Git failure rather than treating it as detached) and its
+configured upstream ref (`local_branch_upstream_ref` via `git for-each-ref`) and passes that ref to
+`create_workspace(..., upstream_ref=...)`, which sets `git branch --set-upstream-to=<ref>` and rolls
+the workspace back (including the `cmru-build-*` branch) if setting it fails. A detached HEAD source
+or a branch with no configured upstream warns that the snapshot has no usable upstream; so does
+`--from-origin-main`, which leaves the snapshot without an upstream because the snapshot is the
+fetched `origin/main` itself and self-tracking would be `BASE_IS_HEAD`. In those cases lanes deriving
+a comparison base from `@{upstream}` or a delta to `origin/main` need an explicit `--base`. Witnesses
+in `cmru/tests/test_cmru7_build_upstream.py`:
+`test_build_snapshot_inherits_source_upstream_and_fork_point`,
+`test_build_snapshot_from_origin_main_warns_and_has_no_upstream`,
+`test_build_source_branch_without_upstream_warns_and_sets_none`,
 `test_build_detached_source_has_no_upstream_and_warns`,
+`test_local_head_branch_raises_on_git_failure`,
 `test_create_workspace_rolls_back_when_setting_upstream_fails`. Documented in `cmru/docs/SPEC.md`
 (S3.5), `cmru/docs/CONSUMERS.md` and `cmru/CHANGES.md`.
 
