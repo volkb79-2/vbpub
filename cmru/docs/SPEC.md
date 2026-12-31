@@ -2839,7 +2839,19 @@ incomplete; the candidate worktree is retained for inspection. `cmru build` MUST
 the invoking checkout or worktree is on (`git rev-parse HEAD`, pushed or not; KI-95). A build
 never publishes, so it performs no fetch and no local-ahead check by default.
 `--from-origin-main` MUST instead fetch `origin/main`, apply the local-ahead refusal and
-behind warning, and build that snapshot. Uncommitted changes under a selected project's path
+behind warning, and build that snapshot. For a default HEAD build, the build snapshot branch MUST
+inherit the source branch's configured upstream ref before any project step runs (what
+`@{upstream}` resolves to in the source checkout, for example `origin/main` while the local branch
+is ahead of it), so `git merge-base HEAD @{upstream}` in the snapshot reproduces the ordinary
+checkout's fork point. The snapshot MUST NOT track the source branch itself: its HEAD is that
+branch's tip, so `merge-base` would equal HEAD and an assay changed-line lane would refuse with
+`NO_MEASUREMENT / BASE_IS_HEAD`. When the source has no usable upstream — a detached HEAD or a
+source branch with no configured upstream — or the build is `--from-origin-main` (whose snapshot is
+the fetched `origin/main` itself), CMRU MUST leave the snapshot without an upstream and warn that
+lanes deriving a comparison base from `@{upstream}` or a delta to `origin/main` need an explicit
+`--base`. A source branch that is not ahead of its configured upstream likewise has no changed-line
+delta (`merge-base` equals the snapshot HEAD), so such a lane still needs an explicit `--base`.
+Uncommitted changes under a selected project's path
 MUST be refused (naming `--allow-uncommitted`); `--allow-uncommitted` MUST build the committed
 state without them. On child success it MUST copy that project's logs to
 `<project>/logs/<commit-date>_<full-commit>/` and every declared

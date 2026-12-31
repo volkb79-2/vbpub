@@ -42,6 +42,7 @@ def _common_patches(monkeypatch, tmp_path, projects):
     monkeypatch.setattr(cli.transaction, "fetch_origin_main", lambda *_, **__: "b" * 40)
     monkeypatch.setattr(cli.transaction, "local_main_divergence_report", lambda *_, **__: transaction.MainDivergence())
     monkeypatch.setattr(cli.transaction, "local_head_commit", lambda *_, **__: "b" * 40)
+    monkeypatch.setattr(cli.transaction, "local_head_branch", lambda *_, **__: None)
     monkeypatch.setattr(
         cli, "_project_config_paths_at_snapshot",
         lambda _root, _base, _config, _configs, names, **_kwargs: {

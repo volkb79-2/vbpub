@@ -553,6 +553,28 @@ def local_head_commit(repo_root: Path) -> str:
     return _git(repo_root, "rev-parse", "HEAD")
 
 
+def local_head_branch(repo_root: Path) -> str | None:
+    """Return the checked-out local branch name, or ``None`` when HEAD is detached.
+
+    A Git failure is not a detached HEAD: :func:`_git` raises with the command's
+    status and stderr instead of collapsing it into ``None``.
+    """
+    return _git(repo_root, "branch", "--show-current") or None
+
+
+def local_branch_upstream_ref(repo_root: Path, branch: str) -> str | None:
+    """Return ``branch``'s configured upstream ref, or ``None`` when it has none.
+
+    The result is the full remote-tracking or local ref stored in the branch's
+    upstream configuration (for example ``refs/remotes/origin/main``), not the
+    branch itself; a build snapshot that tracks it reproduces the ordinary
+    checkout's fork point.
+    """
+    return _git(
+        repo_root, "for-each-ref", "--format=%(upstream)", f"refs/heads/{branch}",
+    ) or None
+
+
 def ahead_paths(
     repo_root: Path, *, ref: str = "main", against: str = "origin/main",
     paths: Sequence[str] = (),
@@ -740,6 +762,17 @@ def _new_transaction_branch(
     return f"{head}{scope_token}{tail}"
 
 
+def _discard_failed_workspace(context: object, shared: Any) -> None:
+    """Best-effort removal of a workspace whose post-allocation step failed."""
+    try:
+        with without_publisher_tokens():
+            shared.remove_workspace(context, force=True)
+    except _DOMAIN_ERRORS:
+        # Best-effort cleanup: the failure raised by the caller is the error
+        # worth reporting, not a failed removal of its worktree.
+        pass
+
+
 def _worktree_dirname(branch: str) -> str:
     """The worktree directory basename for ``branch`` (KI-16).
 
@@ -758,6 +791,7 @@ def create_workspace(
     require_remote_branch_absent: bool = False,
     feature_source: bool = False,
     source_mode: str | None = None,
+    upstream_ref: str | None = None,
 ) -> ReleaseWorkspace:
     """Create a worktree at one already-fetched authoritative remote commit.
 
@@ -766,7 +800,10 @@ def create_workspace(
     retained as a PR branch, while a normal build is retained for inspection
     and must never be mistaken for a failed, resumable release attempt.
     ``scope`` is the target value when the run is scoped, else ``None`` (recorded
-    as ``all``) -- see :func:`_new_transaction_branch`.
+    as ``all``) -- see :func:`_new_transaction_branch`. When ``upstream_ref`` is
+    given, the snapshot branch is set to track that source ref (the source
+    branch's configured upstream ref for a HEAD build) before the workspace is
+    returned for project steps.
 
     Discovery, resume, and cleanup recognise a transaction branch through
     :func:`_is_release_branch` / :func:`_is_build_branch`, which accept BOTH the
@@ -847,17 +884,25 @@ def create_workspace(
             check=False,
         )
         if checkout.returncode:
-            try:
-                with without_publisher_tokens():
-                    shared.remove_workspace(context, force=True)
-            except _DOMAIN_ERRORS:
-                # Best-effort cleanup: the reset failure raised below is the
-                # error worth reporting, not a failed removal of its worktree.
-                pass
+            _discard_failed_workspace(context, shared)
             raise RuntimeError(
                 f"git reset --hard {base} failed ({checkout.returncode}): "
                 f"{(checkout.stderr or checkout.stdout).strip()}"
             )
+        if upstream_ref is not None:
+            upstream = run_local_git(
+                path, "branch", f"--set-upstream-to={upstream_ref}", branch,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            if upstream.returncode:
+                _discard_failed_workspace(context, shared)
+                raise RuntimeError(
+                    f"git branch --set-upstream-to={upstream_ref} {branch} failed "
+                    f"({upstream.returncode}): "
+                    f"{(upstream.stderr or upstream.stdout).strip()}"
+                )
         return ReleaseWorkspace(
             repo_root=source_root, path=path, branch=branch, base=base, context=context,
         )

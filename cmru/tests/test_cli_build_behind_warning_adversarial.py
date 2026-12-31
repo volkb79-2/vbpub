@@ -48,7 +48,9 @@ def test_build_warns_when_local_main_is_behind_but_uses_fetched_origin(monkeypat
     assert workspace_args == {
         "base": "b" * 40, "purpose": "build", "scope": "demo",
         "source_git_root": tmp_path, "source_mode": "origin-main",
+        "upstream_ref": None,
     }
     output = capsys.readouterr().out
     assert "2 commit(s) behind origin/main" in output
     assert "uses fetched origin/main bbbbbbbbbbbb" in output
+    assert "--from-origin-main builds the fetched origin/main snapshot itself" in output
