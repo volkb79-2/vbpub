@@ -886,3 +886,136 @@ def test_release_snapshot_config_carries_vendored_probe_fields(tmp_path, monkeyp
     assert project.github_repo == ("demo" if loaded else "")
     assert project.asset_suffix == (".tar.xz" if installer else "")
     assert project.manifest_name == ("manifest.json" if installer else "")
+
+
+# ---------------------------------------------------------------------------
+# Targeted release child: scoped configs must still resolve the provider (KI-249 fix)
+# ---------------------------------------------------------------------------
+
+def _release_child_project_doc(name: str, prefix: str, extra: str = "") -> str:
+    return (
+        f"""schema_version = 1
+[runtime]
+kind = "none"
+[project]
+id = "{name}"
+description = "{name}"
+template_revision = 2
+prefix = "{prefix}"
+artifacts = ["wheel"]
+scm_dist = "{name}"
+"""
+        + extra
+        + """
+[project.version]
+strategy = "scm"
+bump = "conventional"
+
+[project.release]
+git_tag = true
+build_step = "build"
+
+[steps.run-tests]
+quiet = true
+commands = [ { label = "test", argv = ["true"], cwd = "." } ]
+
+[steps.build]
+quiet = true
+commands = [ { label = "build", argv = ["true"], cwd = "." } ]
+
+[steps.push]
+quiet = true
+commands = [ { label = "push", argv = ["true"], cwd = "." } ]
+"""
+    )
+
+
+def test_scoped_release_child_plan_includes_project_for_moved_provider(tmp_path, monkeypatch, capsys):
+    """The real child load_config with only the consumer selected still probes ciu."""
+    from cmru import credential_handoff
+
+    orchestration = tmp_path / "cmru.orchestration.toml"
+    orchestration.write_text(
+        """schema_version = 1
+[github]
+owner = "o"
+repo = "r"
+owner_type = "user"
+token_source = "cmru"
+[targets]
+host = "github"
+registry = []
+[orchestration]
+project_order = ["ciu", "wp-aio"]
+default_projects = ["ciu", "wp-aio"]
+default_steps = ["run-tests", "build", "push"]
+execution_mode = "project-first"
+[orchestration.project.ciu]
+config = "ciu/cmru.toml"
+depends_on = []
+[orchestration.project.wp-aio]
+config = "wp-aio/cmru.toml"
+depends_on = []
+[cleanup]
+release_tag_prefixes = ["*"]
+keep_release_tags = []
+ghcr_packages = ["*"]
+ghcr_delete_packages = []
+""",
+        encoding="utf-8",
+    )
+    ciu_doc = tmp_path / "ciu" / "cmru.toml"
+    ciu_doc.parent.mkdir()
+    ciu_doc.write_text(_release_child_project_doc("ciu", "ciu-v"), encoding="utf-8")
+    consumer_extra = (
+        '[project.installer]\n'
+        'install_dir_system = "/opt/wp-aio"\n'
+        'install_dir_user = "wp-aio-data"\n'
+        'asset_suffix = ".tar.xz"\n'
+        'manifest_name = "manifest.json"\n\n'
+        + _vendored_toml("ciu", "ciu")
+    )
+    wp_doc = tmp_path / "wp-aio" / "cmru.toml"
+    wp_doc.parent.mkdir()
+    wp_doc.write_text(
+        _release_child_project_doc("wp-aio", "wp-aio-v", consumer_extra), encoding="utf-8",
+    )
+    candidate = tmp_path / "candidate"
+    candidate_wp = candidate / "wp-aio" / "cmru.toml"
+    candidate_wp.parent.mkdir(parents=True)
+    candidate_wp.write_text(wp_doc.read_text(encoding="utf-8"), encoding="utf-8")
+
+    monkeypatch.setattr(cli.transaction, "is_transaction_child", lambda _root: True)
+    monkeypatch.setenv(cli.transaction.CHILD_ENV, "1")
+    monkeypatch.setenv("CMRU_WORKSPACE_PATH", str(candidate))
+    monkeypatch.setenv("CMRU_SOURCE_GIT_ROOT", str(tmp_path))
+    monkeypatch.setenv("CMRU_TRANSACTION_PROJECTS", "wp-aio")
+    monkeypatch.setattr(
+        credential_handoff, "_CACHE",
+        credential_handoff.CredentialHandoff(root="test-credential"),
+    )
+
+    _root, projects, *_rest = cli.load_config(orchestration)
+    assert list(projects) == ["wp-aio"]
+
+    bundle_bytes = _bundle_tar(_manifest_for({"ciu": "7.29.0"}))
+    _network(monkeypatch, bundle_bytes=bundle_bytes)
+    monkeypatch.setattr(version, "_latest_tag_for_prefix", lambda *_a, **_k: "wp-aio-v0.1.0")
+    monkeypatch.setattr(version, "_git_log", lambda *_a, **_k: [])
+    monkeypatch.setattr(version, "_git", lambda *_a, **_k: "a" * 40)
+    monkeypatch.setattr(version, "_tag_head_relationship", lambda *_a, **_k: "behind")
+
+    changed = detect_changed_projects(
+        Path("."), projects,
+        require_pushed_baseline=True, check_tag_at_head=True,
+        known_projects=projects,
+        known_project_names=cli._known_project_scope_names(projects),
+    )
+    out = capsys.readouterr().out
+    assert [entry[0] for entry in changed] == ["wp-aio"]
+    assert changed[0][2:] == ("wp-aio-v0.1.0", "patch")
+    assert (
+        "[INFO] Vendored provider moved: wp-aio "
+        "(vendored ciu 7.29.0 -> 7.30.0 since wp-aio-v0.1.0)"
+    ) in out
+    assert "no commits under" not in out

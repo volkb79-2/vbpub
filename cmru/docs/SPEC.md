@@ -2393,6 +2393,9 @@ reads the staged `*.whl` filenames and records the unique version per declared d
 the bundle's `manifest.json` as a top-level `"vendored": {"<provider-project>": "<version>"}`
 map (S9.5). A declared distribution with no staged wheel, or with two different versions, is
 refused rather than recorded ambiguously. The key is omitted when no provider is declared.
+The record is written only when the bundle configuration declares `[manifest].name`; without a
+bundle manifest there is nowhere to record the vendored versions, so that prerequisite is a
+silent no-op rather than a diagnostic.
 
 **Plan-time probe.** In `version.detect_changed_projects`, only for a project whose commit scan
 since its last tag found no commits under its own paths and that declares vendored providers,
@@ -2416,6 +2419,18 @@ its exact unchanged/skip behaviour. Every probe failure (no network, no previous
 or manifest, no provider configuration, malformed data) is advisory: that provider is skipped
 and the project falls back to the ordinary unchanged/skip decision, so a release plan never
 fails and an offline `status` preview never crashes.
+
+The probe is inert (also silently, falling back to the ordinary unchanged decision) unless the
+estate root declares `[github]` and the declaring project configures `[project.installer]` with
+both `asset_suffix` and `manifest_name`; those are prerequisites for reading the previous
+release's bundle manifest. The provider prefix comes from the full orchestration project facts,
+so a targeted release child that loads only the selected consumer still resolves a provider
+outside that selection. The probe also runs during read-only previews (`cmru status`,
+`cmru changelog`): per declared provider it can make up to three sequential GitHub requests
+(release list, release-by-tag, asset download), each bounded by `tool_deps.DEFAULT_TIMEOUT`
+(10 s), so an unreachable network can add tens of seconds of advisory latency per provider to a
+preview (multiple providers are probed sequentially). Nothing about that latency changes the
+decision: failure is advisory and never blocks.
 
 **S2.7 — Version policy and generated state** (`[versions]`). Both
 `cmru.orchestration.toml` and `cmru.toml` MAY declare `[versions]` with a positive
@@ -3567,7 +3582,7 @@ covered by the existing subtree mount.
 | `[stage].argv` | array of strings | Optional (KI-126). One command run after vendor, before the manifest. Tokens: `{bundle_dir}`, `{variant}`, `{python_version}` only; any other field, format spec or conversion is refused. Runs with `bundle_dir` as its working directory, or with `project_root` when `[exec].prefix` is set. A non-zero exit fails the build and no archive is written. |
 | `[exec].prefix` | array of strings | Optional (KI-126). A runner prefix (for example `["docker","exec","-w","{root}","{container}"]`) put in front of the vendor and stage commands ONLY; copy, manifest and archive stay on the controller. Tokens: `{root}`, `{container}`. With a prefix, paths passed to the commands are relative to `project_root` (the runner must see the same tree there) and a path outside it is refused. |
 | `[exec].env` | table | Required for every token the prefix uses: maps `root` / `container` to the NAME of the environment variable holding the value; an unset variable is an error. No container name or host path is stored in the file. |
-| `[manifest].name` | string | Optional table (KI-126); name defaults to `manifest.json`, single filename not excluded from the archive. When present, the installer manifest is written LAST (after vendor and stage) so it covers every archive-eligible file in the tree; it needs the project name and release tag (`bundle-build` supplies the canonical tag). A suffix-excluded file left by stage without an exact `[archive].keep` entry fails closed; excluded name and cache paths are omitted from both archive and manifest. | When the cmru project declares `[[project.vendored]]`, bundle-build also writes the opt-in `vendored` map into that manifest (S2.6b, S9.5).
+| `[manifest].name` | string | Optional table (KI-126); name defaults to `manifest.json`, single filename not excluded from the archive. When present, the installer manifest is written LAST (after vendor and stage) so it covers every archive-eligible file in the tree; it needs the project name and release tag (`bundle-build` supplies the canonical tag). A suffix-excluded file left by stage without an exact `[archive].keep` entry fails closed; excluded name and cache paths are omitted from both archive and manifest. When the cmru project declares `[[project.vendored]]`, bundle-build also writes the opt-in `vendored` map into that manifest (S2.6b, S9.5). |
 
 For example, a project with no client wheel can start with:
 

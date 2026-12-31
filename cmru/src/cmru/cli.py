@@ -133,6 +133,10 @@ class ProjectConfig(ResolvesLazyTokens):
     # Scope names from the full orchestration registry, retained when a
     # release child loads only selected projects from its candidate tree.
     known_project_names: frozenset[str] = frozenset()
+    # Full-estate parsed project facts (name -> ProjectS2Config, at least
+    # ``prefix``), retained under the same transaction scoping so a vendored
+    # provider outside the selected project set can still be resolved (KI-249).
+    known_project_facts: Mapping[str, object] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -824,6 +828,7 @@ def load_config(
         ]
     else:
         selected_project_names = list(forge.projects)
+    known_project_facts: dict[str, object] = dict(forge.projects)
     projects: dict[str, ProjectConfig] = {}
     for name in selected_project_names:
         parsed = forge.projects[name]
@@ -915,6 +920,7 @@ def load_config(
             remote_rollout=getattr(parsed, "remote_rollout", {}),
             runtime_kind=parsed.runtime_kind,
             known_project_names=known_project_names,
+            known_project_facts=known_project_facts,
         )
 
     cleanup_raw = forge.cleanup

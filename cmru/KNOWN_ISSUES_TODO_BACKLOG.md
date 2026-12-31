@@ -5780,8 +5780,9 @@ merely reported. Reported by the `wp-aio` controller; filed here so the owner is
 `distribution`) is parsed strictly in `config.py` (`972747783`). `handler bundle-build` passes
 the declarations through `bundle.run_bundle` / `write_bundle_manifest`; after copy/vendor/stage,
 `_bundled_vendored_versions` reads the staged `*.whl` filenames (normalised `-`/`_`/case),
-refuses a missing or ambiguous wheel, and writes the opt-in top-level `{"vu": ...}` `vendored`
-map into the bundle manifest only when declared (`manifest.py`). `version.detect_changed_projects`
+refuses a missing or ambiguous wheel, and writes the opt-in top-level
+`{"vendored": {"<provider-project>": "<version>"}}` map into the bundle manifest only when
+declared (`manifest.py`). `version.detect_changed_projects`
 probes only projects with no commits under their own paths since their last tag and with
 vendored declarations: it resolves each provider's newest non-draft/non-prerelease release via
 `tool_deps.resolve_latest_release` (timeout through `tool_deps.urlopen`), fetches the previous
@@ -5796,6 +5797,19 @@ Witnesses in `cmru/tests/test_ki249_vendored_signal.py` cover the 7.29.0 -> 7.30
 `wp-aio/` untouched, silence on match/newer, undeclared behaviour, all `_parse_vendored` errors,
 build-time record and manifest read-back, and every probe failure branch; the targeted and
 full-suite coverage runs leave no new missing lines/branches in the changed files.
+
+**Fix round 2026-12-31 (review CHANGES REQUIRED).** The blocking defect was that a targeted
+release child loads only the selected consumer, so the provider was absent from the scoped
+`configs` passed as `known_projects` and the probe silently skipped it (`cmru release wp-aio
+--dry-run` still skipped while `cmru status wp-aio` saw the move). `load_config` now retains the
+full-estate parsed project facts on every `ProjectConfig` (`known_project_facts`), and
+`_vendored_provider_moves` falls back to those facts when the scoped mapping lacks the provider
+(an explicit `known_projects` entry still wins, and lighter records with `.prefix` are accepted).
+The new witness `test_scoped_release_child_plan_includes_project_for_moved_provider` drives the
+real child `load_config` with `CMRU_TRANSACTION_PROJECTS=wp-aio` and the release child's
+`detect_changed_projects` call; it fails at `246ed84b2` and passes with the fix. This round also
+fixed the SPEC table row, corrected this record's manifest-map typo, and documented the silent
+prerequisites and advisory preview latency.
 
 **Operator's words (verbatim):** *"cmru should have derived a newer ciu version being available and
 used it — even though code in wp-aio did not change. We vendor ciu and it got a new version!"*

@@ -781,9 +781,15 @@ def _vendored_provider_moves(
     manifest_name = getattr(project, "manifest_name", "")
     if not owner or not repo or not asset_suffix or not manifest_name:
         return []
+    # A transaction-scoped release child loads only the selected projects, so a
+    # vendored provider outside that scope is absent from ``known_projects``;
+    # fall back to the full-estate facts retained on the consumer config.
+    facts = getattr(project, "known_project_facts", None) or {}
     moves: List[tuple[str, str, str]] = []
     for declaration in declarations:
         provider = known_projects.get(declaration.project)
+        if provider is None:
+            provider = facts.get(declaration.project)
         if provider is None:
             continue
         prefix = getattr(provider, "prefix", None)

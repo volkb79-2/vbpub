@@ -59,7 +59,10 @@ recorded version with the provider's newest published release:
 
 1. Resolve the provider's newest non-draft, non-prerelease release from the
    provider project's `prefix`, using `tool_deps.resolve_latest_release`
-   (per-request timeout; the existing `tool_deps.urlopen` seam).
+   (per-request timeout; the existing `tool_deps.urlopen` seam). The prefix is
+   taken from full-estate orchestration facts retained on the consumer config,
+   so a transaction-scoped release child that loads only the selected consumer
+   still resolves a provider outside that selection.
 2. Fetch the previous project release's bundle manifest from GitHub: the
    release-by-tag API gives its assets; the smallest/lexicographic
    `<tag>*<installer.asset_suffix>` bundle is downloaded and its
