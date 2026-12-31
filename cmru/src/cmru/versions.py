@@ -3643,6 +3643,8 @@ def _versions_drift(
         for target_id, declaration in sorted(_project_local_versions(forge, name).items()):
             if not isinstance(declaration, dict):
                 continue
+            if target_ids is not None and target_id not in target_ids:
+                continue
             source_table = declaration.get("github-release")
             if not isinstance(source_table, dict):
                 continue

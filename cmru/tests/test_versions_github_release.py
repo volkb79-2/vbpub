@@ -457,3 +457,95 @@ def test_drift_refuses_an_empty_check_rather_than_passing_it(tmp_path, monkeypat
     # Not one docker call: an unverifiable selection refuses BEFORE inspecting an image.
     assert calls == []
 
+
+
+def _drift_target_block(name: str, label: str, sha: str) -> str:
+    tag = "cli-extended-v0.8.1"
+    asset = "cli_extended-0.8.1-py3-none-any.whl"
+    return f'''
+[versions.targets."github-release.{name}"]
+mode = "single"
+constraint = ">=0.8.0,<0.9.0"
+
+[versions.targets."github-release.{name}".github-release]
+repository = "{REPOSITORY}"
+release_tag = "cli-extended-v{{version}}"
+asset = "cli_extended-{{version}}-py3-none-any.whl"
+internal = true
+label = "{label}"
+
+[versions.targets."github-release.{name}".resolved]
+version = "0.8.1"
+resolved_at = "2026-12-22T00:00:00Z"
+age_cutoff = "2026-12-22T00:00:00Z"
+age_window_days = 0
+internal = true
+resolved_regime = "released"
+
+[versions.targets."github-release.{name}".resolved.sources.github-release]
+version = "0.8.1"
+released_at = "2026-12-18T20:44:10Z"
+age_source = "github-release-published-at"
+tag = "{tag}"
+asset = "{asset}"
+url = "https://github.com/{REPOSITORY}/releases/download/{tag}/{asset}"
+sha256 = "{sha}"
+'''
+
+
+def _selection_estate(tmp_path: Path) -> Path:
+    """Three declared github-release targets; only `one`'s label is in the image."""
+    root_path = _estate(tmp_path)
+    project_text = PROJECT.split(RESOLVED_TARGET)[0] + (
+        _drift_target_block("one", LABEL, SHA256)
+        + _drift_target_block("two", "org.vbpub.wheel-two.sha256", "b" * 64)
+        + _drift_target_block("three", "org.vbpub.wheel-three.sha256", "c" * 64)
+    )
+    (tmp_path / "demo" / "cmru.toml").write_text(project_text, encoding="utf-8")
+    return root_path
+
+
+def test_drift_target_selection_checks_only_the_requested_matching_target(
+    tmp_path, monkeypatch, capsys,
+):
+    forge = load_forge_config(_selection_estate(tmp_path))
+    _fake_docker(monkeypatch, stdout=json.dumps({LABEL: SHA256}))
+    assert versions._versions_drift(
+        forge, ["demo"], "tester-unified:local", {"github-release.one"},
+    ) is None
+    output = capsys.readouterr().out
+    assert "MATCH demo/github-release.one" in output
+    assert "github-release.two" not in output
+    assert "github-release.three" not in output
+    assert "DRIFT" not in output
+
+
+def test_drift_target_selection_refuses_only_the_requested_drifted_target(
+    tmp_path, monkeypatch, capsys,
+):
+    forge = load_forge_config(_selection_estate(tmp_path))
+    _fake_docker(monkeypatch, stdout=json.dumps({LABEL: SHA256}))
+    with pytest.raises(versions.VersionsRefusedError, match="do not match"):
+        versions._versions_drift(
+            forge, ["demo"], "tester-unified:local", {"github-release.two"},
+        )
+    output = capsys.readouterr().out
+    assert "DRIFT demo/github-release.two" in output
+    assert "github-release.one" not in output
+    assert "github-release.three" not in output
+
+
+def test_drift_target_selection_checks_the_union_and_leaves_others_unchecked(
+    tmp_path, monkeypatch, capsys,
+):
+    forge = load_forge_config(_selection_estate(tmp_path))
+    _fake_docker(monkeypatch, stdout=json.dumps({LABEL: SHA256}))
+    with pytest.raises(versions.VersionsRefusedError, match="do not match"):
+        versions._versions_drift(
+            forge, ["demo"], "tester-unified:local",
+            {"github-release.one", "github-release.two"},
+        )
+    output = capsys.readouterr().out
+    assert "MATCH demo/github-release.one" in output
+    assert "DRIFT demo/github-release.two" in output
+    assert "github-release.three" not in output
