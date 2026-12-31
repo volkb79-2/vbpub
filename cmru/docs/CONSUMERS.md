@@ -2599,7 +2599,9 @@ to in your checkout, e.g. `origin/main` while your local branch is ahead of it),
 fork point. A detached HEAD source, a source branch with no configured upstream, and
 `--from-origin-main` (whose snapshot is the fetched `origin/main` itself) have no usable upstream;
 `cmru build` warns in each case and such a step needs an explicit `--base`. The snapshot never
-tracks the source branch itself, because its HEAD is that branch's tip. It records its outputs with a source identity and SHA-256 inventory. To publish
+tracks the source branch itself, because its HEAD is that branch's tip. If your source branch is
+not ahead of its configured upstream, there is no changed-line delta either and the step still
+needs `--base`. It records its outputs with a source identity and SHA-256 inventory. To publish
 those exact retained bytes, use the ID printed by `cmru build`:
 
 ```sh

@@ -6534,7 +6534,7 @@ implementer with the next R2.
 
 ## CMRU-7 — `cmru build` cannot complete for any project whose `run-tests` step calls a run-gate lane that REQUIRES a comparison base: the isolated snapshot worktree has no upstream, so the lane returns `NOT_RUN / reason no-base` and the build step exits 3
 
-**State: FIX ROUND PENDING controller integration (fix commit `bb78946e0`; the earlier `dba686c14`/`4af402d9f` change did NOT meet acceptance and was BLOCKED in review).** Measured 2026-12-23 while producing a dev wheel for `nyxloom` (audit of session
+**State: FIX ROUND PENDING controller integration (head `abb743083` + docs update; code fix `bb78946e0`; the earlier `dba686c14`/`4af402d9f` change did NOT meet acceptance and was BLOCKED in review).** Measured 2026-12-23 while producing a dev wheel for `nyxloom` (audit of session
 `5c5f14c4`). Filed in cmru because the DEFECT is the build transaction's snapshot, not the lane and not
 the project (operator-confirmed: not agctl/controller territory).
 

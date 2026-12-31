@@ -2849,7 +2849,8 @@ branch's tip, so `merge-base` would equal HEAD and an assay changed-line lane wo
 source branch with no configured upstream — or the build is `--from-origin-main` (whose snapshot is
 the fetched `origin/main` itself), CMRU MUST leave the snapshot without an upstream and warn that
 lanes deriving a comparison base from `@{upstream}` or a delta to `origin/main` need an explicit
-`--base`.
+`--base`. A source branch that is not ahead of its configured upstream likewise has no changed-line
+delta (`merge-base` equals the snapshot HEAD), so such a lane still needs an explicit `--base`.
 Uncommitted changes under a selected project's path
 MUST be refused (naming `--allow-uncommitted`); `--allow-uncommitted` MUST build the committed
 state without them. On child success it MUST copy that project's logs to
