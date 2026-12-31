@@ -37,6 +37,44 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: release history -->
 
+## [8.4.0] - 2026-12-31
+<!-- cmru: generated -->
+<!-- cmru: source-end=e3a6566798c43ca594748aa5715529faa49cd534 -->
+
+### Added
+- feat(cmru): `label` is optional on a github-release source, so the drift SKIPPED branch is live (KI-256, KI-250) (949e42978)
+- feat(cmru): `cmru versions drift` compares an image label with the committed pin (KI-250) (25a6ef0d2)
+- feat(cmru): resolve a GitHub Release wheel as a real source kind (KI-250) (3dd4df2a0)
+
+### Fixed
+- fix(cmru): watchdog sees real nested lane progress, not console silence (KI-253) (3acd58da3)
+- fix(cmru): r2 shards name their own evidence and progress paths (KI-257) (91b0f66fa)
+- fix(cmru): release --dry-run no longer takes the exclusive release lock (KI-254) (f8e134cd7)
+- fix(cmru): versions drift --target narrows the comparison to the requested ids (KI-255) (28c0655fa)
+- fix(cmru): the full-tests lane reports every red, and the skill stops claiming --json (KI-250) (a32fd8361)
+
+### Documentation
+- docs(cmru): record KI-253 structural fix at 3acd58da3 with its witnesses (d9e53f87a)
+- docs(cmru): record KI-257 fixed at 91b0f66fa with its witnesses (d1d1afb64)
+- docs(cmru): record KI-254 fixed at f8e134cd7 with its witnesses (00035de8d)
+- docs(cmru): record KI-255 fixed at 28c0655fa with its witnesses (3f51014c2)
+- docs(cmru): KI-255 -- `versions drift --target` is validated, not applied, and the docs say so (KI-250) (8fe565bde)
+- docs(cmru): the wheel-pin example is ONE loadable document, and the block inventory says so (KI-250) (7ba3ed023)
+- docs(cmru): register `versions drift` in the CLI surface, the review catalog and the semantics table (KI-250) (6408f19a9)
+- docs(cmru,tester-unified): the wheel pin is resolved, recorded and checked (KI-250) (d4f6eb5f3)
+
+### Testing
+- test(cmru): witness KI-259 R1 coverage gaps in github-release/drift code (e3a656679)
+- test(cmru): cover the r2 prelude's whole-campaign path too (self-review) (2416eeba7)
+- test(cmru): boundary witnesses for the 22 KI-250 R2 survivors (40bea3af2)
+- test(cmru): the three reds the full suite found behind `-x` (KI-250) (d2536880d)
+- test(cmru): the shared wheel-source fixture names the label the schema requires (KI-250) (a44a2166b)
+- test(cmru): wire the mismatched-sidecar case, and drop the fixture that cannot load (KI-250) (6a0a203e2)
+- test(cmru): the second stale sentence of the internal=true refusal (KI-250) (cee9ed5c6)
+- test(cmru): the internal=true refusal now NAMES the declaring table (KI-250) (453e114a0)
+- test(cmru,tester-unified): witnesses for the wheel source, the record-driven pin and drift (KI-250) (65e4ed48c)
+
+
 ## [8.3.0] - 2026-12-29
 <!-- cmru: generated -->
 <!-- cmru: source-end=d47d9b0ff8848914da4cf0a107f6197ffd2cee2d -->
