@@ -85,16 +85,25 @@ ready — run the campaign-shaped pre-flight from the repository root:
 python3 cmru/tools/r2_preflight.py
 ```
 
-It copies the fixture through `cmru/tools/project_fixture.py::copy_project_fixture`
+It copies the fixture through `<repo-root>/cmru/tools/project_fixture.py::copy_project_fixture`
 (the same closure the campaign uses) into a fresh temporary workspace, removes
-`HOOK_ROLLOUT_SOURCE_ROOT`, and runs the copied suite with the campaign control's
-fail-fast contract: `pytest tests/ -q -x -p no:estate_test_policy
---cli-case-partial`, with `PYTHONPATH="src:../libraries/worktree/src"` and
-`PYTHONDONTWRITEBYTECODE=1`. The copied tree has no `.git`, exactly like the
-campaign's control. `--workspace PATH` selects an absent or empty workspace and
-`--repo-root PATH` another checkout root. It costs about 60 seconds on an idle
-host and exits 0 only when the copied suite's control passes; any copied-suite
-failure or fixture-copy error is nonzero.
+`HOOK_ROLLOUT_SOURCE_ROOT`, and runs the copied suite fail-fast: `pytest tests/ -q
+-x -p no:estate_test_policy`, with `PYTHONPATH="src:../libraries/worktree/src"` and
+`PYTHONDONTWRITEBYTECODE=1`. That matches the campaign control's `pytest tests -q
+--maxfail=1` strict cli-case collection (`-x` is the same fail-fast contract, and
+the copied `pyproject.toml` addopts already disables `estate_test_policy`). The
+copied tree has no `.git`, exactly like the campaign's control. The default
+workspace is removed when the pre-flight exits (on pass, failure, or copy error);
+`--workspace PATH` selects an absent or empty workspace kept as supplied (a
+non-directory or non-empty path exits 2), and `--repo-root PATH` selects another
+checkout root and loads its `cmru/tools/project_fixture.py` closure. The copied
+suite runs under this script's interpreter, which must have `pytest` and
+`cli_extended` installed: use `/opt/mdt/venv/bin/python3` on a cockpit or
+`/opt/tester-venv/bin/python` in tester-unified; a missing module is a clean exit
+2 before copying. It runs the whole copied suite, so it takes several minutes —
+up to ~15 min on a loaded host (a measured run was ~903 s; campaign full-suite
+controls have run ~390–690 s). It exits 0 only when the copied suite's control
+passes; any copied-suite failure or fixture-copy error is nonzero.
 
 `-x` is deliberate: the campaign control also runs fail-fast, so one failure is
 fatal. A green `full-tests` gate is never evidence for a fixture or tooling
@@ -103,7 +112,7 @@ not. `cmru/tests/test_r2_preflight_canary.py` guards the same boundary on every
 test run — a test function that resolves the repository root and calls Git must
 carry a runtime `.git` guard (`pytest.skip` under
 `if not (repo_root / ".git").exists()`) or a `pytest.mark.skipif` / module
-`pytestmark` marker.
+`pytestmark` marker whose condition tests `.git`.
 
 ### Split, collect, resume, and merge the T3 R2 lane
 

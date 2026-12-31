@@ -27,7 +27,7 @@ absence) or that branch is deleted; `cmru/src` + schema, owes an R2 | — |
 | KI-254 | **FIXED at `f8e134cd7`**: a READ-ONLY `cmru release --dry-run` no longer takes the exclusive release lock (the launcher uses `contextlib.nullcontext()` for dry-run and keeps `release_lock` for mutating releases, which still refuses exit 4). Witnesses in `cmru/tests/test_cli_release_dry_run_lock.py`: `test_release_dry_run_plans_while_the_exclusive_release_lock_is_held`, `test_real_release_still_refuses_while_the_exclusive_lock_is_held` (KI-254) | `f8e134cd7` |
 | KI-253 | **FIXED at `3acd58da3`** (config half at `ae320a297`). `StepConfig.progress_paths` (validated list of non-empty strings, relative to command cwd) reaches `procio.run_streaming`, and `run_release_gate.py` forwards real nested-lane progress growth to `.assay/progress-release-gate.jsonl` (no timer heartbeat); `[steps.run-tests]` declares that path. Witnesses: `cmru/tests/test_runner_progress_paths.py::test_declared_progress_path_growth_keeps_a_silent_step_alive`, `::test_hung_step_with_a_static_declared_progress_path_is_still_killed`, `::test_step_progress_paths_refuse_invalid_values`; `cmru/tests/test_release_gate.py::test_lane_progress_forwarder_writes_only_when_the_nested_file_grows`, `::test_invoke_lane_forwards_real_nested_progress_growth_to_the_source_project`, `::test_cmru_run_tests_declares_the_release_gate_progress_file` | `ae320a297`, `3acd58da3` |
 | KI-245 | FIXED IN THIS BRANCH (filed 2026-12-16 from the same campaign's attempt 3: both local shards ended `shard_outcome=failed` with FOUR surviving mutants, all in `cmru/src/cmru/rollout.py` — `:71 boolop-swap And->Or`, `:124 boolop-swap Or->And`, `:158 compare-swap NotEq->Eq`, `:257 boolop-swap Or->And`. Each escaped for a structural reason a naive replacement test would repeat: a precedence flip `(A and B) or C` whose existing negative controls all falsify the third term; a `or`->`and` chain that only refuses when all three faults coincide AND whose only passing test is satisfied by a downstream guard; an inverted skip whose existing assertion is identical down both branches; and an f-string swap where only the message's second line was ever matched. `cmru/tests/test_rollout_operator_pins.py` pins all nine cases by calling the seam directly, and every mutant was applied in place and measured to fail its pins. Detail section has the per-site escape analysis) | `fcfa409e8` |
-| KI-244 | FIXED IN THIS BRANCH (filed 2026-12-16: a fixture-shape defect is INVISIBLE to the full-tests gate, because the gate judges a real git checkout while the mutation campaign judges a `git ls-files` copy with no `.git`. `cmru/tools/r2_preflight.py` is now the documented, scripted campaign-shaped pre-flight in `docs/CONTRIBUTING.md` §1 (copies with `project_fixture.copy_project_fixture`, runs the copied suite fail-fast with `-x`, exits 0 only when the control passes), and `tests/test_r2_preflight_canary.py` fails when a real-root test needing Git has no runtime `.git` guard or skip marker; the one unguarded existing real-root Git test (`test_w2_integ.py::test_estate_python_callers_import_only_what_cmru_exports`) gained its `.git` guard. Witnesses: `tests/test_r2_preflight_canary.py::test_every_real_root_git_test_is_guarded_or_skipped`, `::test_unguarded_parents_two_git_test_is_flagged`, `::test_repository_sweep_fails_on_unguarded_module_and_passes_with_guard`, `tests/test_r2_preflight.py`; measured 4 flagged functions) | `45c8a5fab`, `8939bbeaa` |
+| KI-244 | FIXED IN THIS BRANCH (filed 2026-12-16: a fixture-shape defect is INVISIBLE to the full-tests gate, because the gate judges a real git checkout while the mutation campaign judges a `git ls-files` copy with no `.git`. `cmru/tools/r2_preflight.py` is now the documented, scripted campaign-shaped pre-flight in `docs/CONTRIBUTING.md` §1 (copies with `project_fixture.copy_project_fixture`, runs the copied suite fail-fast with `-x`, exits 0 only when the control passes), and `tests/test_r2_preflight_canary.py` fails when a real-root test needing Git has no runtime `.git` guard or skip marker; the one unguarded existing real-root Git test (`test_w2_integ.py::test_estate_python_callers_import_only_what_cmru_exports`) gained its `.git` guard. Witnesses: `tests/test_r2_preflight_canary.py::test_every_real_root_git_test_is_guarded_or_skipped`, `::test_unguarded_parents_two_git_test_is_flagged`, `::test_repository_sweep_fails_on_unguarded_module_and_passes_with_guard`, `tests/test_r2_preflight.py`; measured 4 flagged functions. Fix round `6aba4a151`, `21220282e`: canary dominance/skipif/spelling holes closed (witnesses `test_guards_must_dominate_on_the_git_absent_or_present_path`, `test_module_root_git_guard_classification`, `test_fixture_helpers_and_non_git_or_tmp_commands`); pre-flight drops `--cli-case-partial`, cleans its default workspace, validates `--workspace`, loads closure from `--repo-root`, checks the interpreter (witnesses `test_main_removes_the_default_workspace_on_pass_and_on_failure`, `test_main_refuses_a_workspace_that_is_a_regular_file`, `test_main_loads_copy_project_fixture_from_the_selected_repo_root`, `test_main_checks_the_interpreter_before_copying`)) | `45c8a5fab`, `8939bbeaa`, `6aba4a151`, `21220282e` |
 | KI-243 | FIXED IN THIS BRANCH (filed 2026-12-15 after the cmru-v8.2.0 R2 campaign produced 8 shards / 8 FAIL / 0 outcomes: the mutation fixture omitted the two exact rollout-hook source files. `ROOT_CMRU_ARTIFACTS` now carries them; the positive copied-suite guard runs with `HOOK_ROLLOUT_SOURCE_ROOT` unset; the negative control omits one file and asserts the hook's setup refusal; and the fixture-closure scan parses the hook so a new source dependency is caught before R2. The copied-tree guards skip only when `.git` is absent, because that fixture cannot rebuild itself. The 8-shard R2 rerun remains campaign-level confirmation. Fixture/tooling only; no product source change or release is needed) | `f4b2203c2`, `34dee1b2b`, `177361a29`, `c75e4bd8b`, `2eec8a570` |
 | KI-239 | CLOSED/FIXED at `da1bbca49` (operator decision: option (b)). Current-main cleanup now fast-forwards only when local `main` is strictly behind; ahead or diverged local `main` is refused before any Git mutation with exact counts and remedies, and the unreachable rebase conflict cleanup is removed. Remote `assay-r0-r1` PASS is bound to `da1bbca49d8637caf31561de47c3e312e704564a` with R1 100.0% and empty missing line/branch lists. | `3dc5f5d5c`, `da1bbca49` |
 | KI-238 | FIXED IN THIS BRANCH (filed and fixed 2026-12-10 after the 8.1.0 release refused for a SHARED-checkout reason: `assert_local_main_not_ahead` refused whenever `refs/heads/main` was ahead of `origin/main`, but that ref is one object-store-wide ref any concurrent session advances, and the release never reads it — its worktree is reset to a fetched `origin/main` and `--ahead-check-ref` was the only escape. Ahead is now an advisory `MainDivergence` report that names the ahead files when they touch a released project's paths, and the check is fail-open; `--ahead-check-ref` is kept unchanged) | — |
@@ -5366,7 +5366,26 @@ functions: the two KI-243 guards and the fixture-closure check use runtime `.git
 guards, and `tests/test_w2_integ.py::test_estate_python_callers_import_only_what_cmru_exports`
 now skips when `.git` is absent. Witnesses: `tests/test_r2_preflight_canary.py::test_every_real_root_git_test_is_guarded_or_skipped`,
 `::test_unguarded_parents_two_git_test_is_flagged`, `::test_repository_sweep_fails_on_unguarded_module_and_passes_with_guard`,
-and `tests/test_r2_preflight.py`. The historical analysis and original close condition follow.
+and `tests/test_r2_preflight.py`.
+
+Fix round `6aba4a151` and `21220282e`: the canary now requires a dominating `.git`
+guard (an enclosing `.git` `if` on the right branch, or an earlier block-local
+`if not .git` with an unconditional exit) with the existence predicate applied to
+`.git` itself, requires `.git`-conditioned `skipif`/`pytestmark` markers, and
+recognises `os.chdir(root)`, imported `subprocess` aliases, string/list-alias Git
+commands and helper indirection. The pre-flight drops `--cli-case-partial` (strict
+cli-case collection matching the campaign control), removes its default temporary
+workspace on every exit, refuses a non-directory `--workspace`, loads the closure
+from `--repo-root`'s own `project_fixture.py`, and checks that the interpreter can
+import `pytest` and `cli_extended` before copying. New witnesses include
+`tests/test_r2_preflight_canary.py::test_guards_must_dominate_on_the_git_absent_or_present_path`,
+`::test_module_root_git_guard_classification`,
+`::test_fixture_helpers_and_non_git_or_tmp_commands`, and
+`tests/test_r2_preflight.py::test_main_removes_the_default_workspace_on_pass_and_on_failure`,
+`::test_main_refuses_a_workspace_that_is_a_regular_file`,
+`::test_main_loads_copy_project_fixture_from_the_selected_repo_root`,
+`::test_main_checks_the_interpreter_before_copying`. The historical analysis and
+original close condition follow.
 Found while running the `cmru-v8.2.0` distribution campaign, after three attempts and ~40 minutes of
 mutation time that produced **zero outcomes**.
 
@@ -5393,15 +5412,17 @@ true at `06c55cd32` and the campaign still failed, because the *guard added to p
 `.git` dependency. A guard that cannot run under the control is not a guard for the control.
 
 **The original close condition (the remedy is now scripted, documented and pinned).** Before every
-R2 launch, run the campaign-shaped pre-flight — it costs about 60 s and would have prevented both
-losses. The script wraps this exact fixture copy and fail-fast pytest call:
+R2 launch, run the campaign-shaped pre-flight — it runs the whole copied suite, taking several
+minutes and up to ~15 min on a loaded host (a measured run was ~903 s; campaign full-suite
+controls have run ~390–690 s), and would have prevented both losses. The script wraps this exact
+fixture copy and fail-fast pytest call:
 ```
 python3 -I -c "import sys; sys.path.insert(0,'cmru/tools'); from pathlib import Path; import \
   project_fixture as pf; pf.copy_project_fixture(repo_root=Path('.').resolve(), \
   project_root=Path('.').resolve()/'cmru', workspace=Path('/tmp/preflight/ws'))"
 cd /tmp/preflight/ws/cmru && env -u HOOK_ROLLOUT_SOURCE_ROOT \
   PYTHONPATH="src:../libraries/worktree/src" PYTHONDONTWRITEBYTECODE=1 \
-  /opt/mdt/venv/bin/python -m pytest tests/ -q -x -p no:estate_test_policy --cli-case-partial
+  /opt/mdt/venv/bin/python -m pytest tests/ -q -x -p no:estate_test_policy
 ```
 The control runs with `-x`, so one failure is fatal: the pre-flight must use `-x` too.
 Every existing real-root test in `tests/test_project_fixture.py` already handled this
