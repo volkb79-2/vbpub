@@ -2592,7 +2592,11 @@ is coordinated in order but is not one atomic Git commit.
 `cmru build X` runs prepare/gate/build in a retained `cmru-build-…` worktree
 on the commit your checkout (or feature-branch worktree) is on, pushed or not;
 `--from-origin-main` builds fetched `origin/main` instead and `--allow-uncommitted`
-builds the committed state past uncommitted edits to the project. It records its outputs with a source identity and SHA-256 inventory. To publish
+builds the committed state past uncommitted edits to the project. The snapshot branch tracks
+its source ref as its Git upstream before project steps run (the checked-out local branch, or
+`origin/main` with `--from-origin-main`), so a `run-gate <lane>` step that derives its comparison
+base from `@{upstream}` sees one; a detached HEAD source has no branch to track and `cmru build`
+warns, so such a step needs an explicit `--base`. It records its outputs with a source identity and SHA-256 inventory. To publish
 those exact retained bytes, use the ID printed by `cmru build`:
 
 ```sh

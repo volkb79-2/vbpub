@@ -6534,7 +6534,7 @@ implementer with the next R2.
 
 ## CMRU-7 — `cmru build` cannot complete for any project whose `run-tests` step calls a run-gate lane that REQUIRES a comparison base: the isolated snapshot worktree has no upstream, so the lane returns `NOT_RUN / reason no-base` and the build step exits 3
 
-**State: OPEN.** Measured 2026-12-23 while producing a dev wheel for `nyxloom` (audit of session
+**State: FIXED at `dba686c14` (pending controller integration).** Measured 2026-12-23 while producing a dev wheel for `nyxloom` (audit of session
 `5c5f14c4`). Filed in cmru because the DEFECT is the build transaction's snapshot, not the lane and not
 the project (operator-confirmed: not agctl/controller territory).
 
@@ -6570,6 +6570,17 @@ the build step. Positive control: today's `cmru build` fails with exit 3 at `run
 **Operator-facing consequence.** Until this lands, "build a dev wheel and deploy it" — the operator's
 own ask that CTL-158 targets — has no documented command that completes; the wheel must be built with
 `cmru handler wheel-build` by hand.
+
+**Resolution.** `cmru build` now records the snapshot branch's Git upstream before the child runs:
+the checked-out local branch for the default HEAD source, and `origin/main` for `--from-origin-main`.
+A detached HEAD source has no branch to track, so cmru prints a warning and leaves the snapshot
+without an upstream (lanes needing a comparison base then need `--base`). `create_workspace` accepts
+the optional upstream ref and rolls the workspace back if setting it fails. Witnesses in
+`cmru/tests/test_cmru7_build_upstream.py`: `test_build_snapshot_tracks_source_branch_before_steps_run`,
+`test_build_snapshot_from_origin_main_tracks_origin_main`,
+`test_build_detached_source_has_no_upstream_and_warns`,
+`test_create_workspace_rolls_back_when_setting_upstream_fails`. Documented in `cmru/docs/SPEC.md`
+(S3.5), `cmru/docs/CONSUMERS.md` and `cmru/CHANGES.md`.
 
 ## KI-258 - a major-line `versions.targets."oci.*"` constraint hides newer upstream major lines
 
