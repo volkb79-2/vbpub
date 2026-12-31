@@ -6534,7 +6534,7 @@ implementer with the next R2.
 
 ## CMRU-7 — `cmru build` cannot complete for any project whose `run-tests` step calls a run-gate lane that REQUIRES a comparison base: the isolated snapshot worktree has no upstream, so the lane returns `NOT_RUN / reason no-base` and the build step exits 3
 
-**State: FIX ROUND PENDING controller integration (head `abb743083` + docs update; code fix `bb78946e0`; the earlier `dba686c14`/`4af402d9f` change did NOT meet acceptance and was BLOCKED in review).** Measured 2026-12-23 while producing a dev wheel for `nyxloom` (audit of session
+**State: FIX ROUND PENDING controller integration (head `68ba30d24` + docs update; earlier code fix `bb78946e0`; the earlier `dba686c14`/`4af402d9f` change did NOT meet acceptance and was BLOCKED in review). Follow-up nit round 2026-12-31 (`68ba30d24`): a dangling configured upstream warns and leaves the snapshot untracked instead of aborting the build, and the acceptance wording now separates the merely-not-ahead case from the no-usable-upstream cases.** Measured 2026-12-23 while producing a dev wheel for `nyxloom` (audit of session
 `5c5f14c4`). Filed in cmru because the DEFECT is the build transaction's snapshot, not the lane and not
 the project (operator-confirmed: not agctl/controller territory).
 
@@ -6568,10 +6568,12 @@ run-gate, and the lane's own `--base` semantics stay the caller's to spell.
 **Acceptance.** `cmru build` completes for a project whose source branch tracks an upstream ahead of
 which it is (e.g. nyxloom's branch tracking `origin/main` and ahead of it) from a clean snapshot,
 producing a wheel in `dist/` and a lane verdict that is neither `NOT_RUN / no-base` nor
-`NO_MEASUREMENT / BASE_IS_HEAD`. A source branch that is NOT ahead of its upstream, a detached HEAD,
-a source branch with no configured upstream, and `--from-origin-main` (whose snapshot equals fetched
-`origin/main`) legitimately have no changed-line delta; `cmru build` warns and those need an explicit
-`--base`. A regression test drives the build over a real Git repo whose source branch is ahead of its
+`NO_MEASUREMENT / BASE_IS_HEAD`. A source branch that is NOT ahead of its upstream legitimately has
+no changed-line delta and needs an explicit `--base` (no warning is emitted for that case alone). A
+detached HEAD, a source branch with no configured upstream or whose configured upstream ref does not
+resolve to a commit, and `--from-origin-main` (whose snapshot equals fetched `origin/main`) have no
+usable upstream and no changed-line delta; `cmru build` warns in those cases and they need an
+explicit `--base`. A regression test drives the build over a real Git repo whose source branch is ahead of its
 configured upstream and asserts the snapshot's `@{upstream}` and fork point match the source checkout's.
 Positive control: at base `ede98b0b5` the snapshot has no upstream and fails with exit 3 at `run-tests`;
 at `4af402d9f` it tracks the source branch itself and fails with `BASE_IS_HEAD` (exit 3).
@@ -6582,10 +6584,14 @@ own ask that CTL-158 targets — has no documented command that completes; the w
 
 **Resolution.** For a default HEAD build, `cmru build` now resolves the checked-out branch
 (`local_head_branch`, which raises on Git failure rather than treating it as detached) and its
-configured upstream ref (`local_branch_upstream_ref` via `git for-each-ref`) and passes that ref to
+configured upstream ref (`local_branch_upstream_ref` via `git for-each-ref`), verifies that ref
+resolves to a commit (`git rev-parse --verify --quiet <ref>^{commit}`; non-resolution is no usable
+upstream, while another Git failure raises), and passes that ref to
 `create_workspace(..., upstream_ref=...)`, which sets `git branch --set-upstream-to=<ref>` and rolls
-the workspace back (including the `cmru-build-*` branch) if setting it fails. A detached HEAD source
-or a branch with no configured upstream warns that the snapshot has no usable upstream; so does
+the workspace back (including the `cmru-build-*` branch) if setting it fails. A detached HEAD source,
+a branch with no configured upstream, or a branch whose configured upstream ref does not resolve to
+a commit (for example a pruned remote-tracking ref whose branch config remains) warns that the
+snapshot has no usable upstream and leaves it untracked instead of aborting the build; so does
 `--from-origin-main`, which leaves the snapshot without an upstream because the snapshot is the
 fetched `origin/main` itself and self-tracking would be `BASE_IS_HEAD`. In those cases lanes deriving
 a comparison base from `@{upstream}` or a delta to `origin/main` need an explicit `--base`. Witnesses
@@ -6594,9 +6600,15 @@ in `cmru/tests/test_cmru7_build_upstream.py`:
 `test_build_snapshot_from_origin_main_warns_and_has_no_upstream`,
 `test_build_source_branch_without_upstream_warns_and_sets_none`,
 `test_build_detached_source_has_no_upstream_and_warns`,
+`test_build_dangling_configured_upstream_warns_and_has_no_upstream`,
 `test_local_head_branch_raises_on_git_failure`,
+`test_local_branch_upstream_ref_raises_on_rev_parse_failure`,
 `test_create_workspace_rolls_back_when_setting_upstream_fails`. Documented in `cmru/docs/SPEC.md`
-(S3.5), `cmru/docs/CONSUMERS.md` and `cmru/CHANGES.md`.
+(S3.5), `cmru/docs/CONSUMERS.md` and `cmru/CHANGES.md`. Follow-up nit round 2026-12-31
+(`68ba30d24`): `local_branch_upstream_ref` verifies the configured ref resolves to a commit
+(`rev-parse --verify --quiet <ref>^{commit}`), so a dangling configured upstream warns and leaves
+the snapshot untracked rather than aborting the build (`test_build_dangling_configured_upstream_warns_and_has_no_upstream`),
+while a Git failure raises (`test_local_branch_upstream_ref_raises_on_rev_parse_failure`).
 
 ## KI-258 - a major-line `versions.targets."oci.*"` constraint hides newer upstream major lines
 
