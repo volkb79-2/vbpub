@@ -76,6 +76,35 @@ completed killed results and retries survivors or interrupted candidates. **Read
 file rather than reasoning about a survivor:** it records each mutation's path,
 operator, exact `Op->Op` description, outcome, and termination reason.
 
+### Campaign-shaped pre-flight before every R2 launch
+
+Before launching an R2 shard — and before treating any fixture or tooling change as
+ready — run the campaign-shaped pre-flight from the repository root:
+
+```bash
+python3 cmru/tools/r2_preflight.py
+```
+
+It copies the fixture through `cmru/tools/project_fixture.py::copy_project_fixture`
+(the same closure the campaign uses) into a fresh temporary workspace, removes
+`HOOK_ROLLOUT_SOURCE_ROOT`, and runs the copied suite with the campaign control's
+fail-fast contract: `pytest tests/ -q -x -p no:estate_test_policy
+--cli-case-partial`, with `PYTHONPATH="src:../libraries/worktree/src"` and
+`PYTHONDONTWRITEBYTECODE=1`. The copied tree has no `.git`, exactly like the
+campaign's control. `--workspace PATH` selects an absent or empty workspace and
+`--repo-root PATH` another checkout root. It costs about 60 seconds on an idle
+host and exits 0 only when the copied suite's control passes; any copied-suite
+failure or fixture-copy error is nonzero.
+
+`-x` is deliberate: the campaign control also runs fail-fast, so one failure is
+fatal. A green `full-tests` gate is never evidence for a fixture or tooling
+change: `full-tests` runs in a real checkout, while the campaign control does
+not. `cmru/tests/test_r2_preflight_canary.py` guards the same boundary on every
+test run — a test function that resolves the repository root and calls Git must
+carry a runtime `.git` guard (`pytest.skip` under
+`if not (repo_root / ".git").exists()`) or a `pytest.mark.skipif` / module
+`pytestmark` marker.
+
 ### Split, collect, resume, and merge the T3 R2 lane
 
 The lane accepts zero-based `--shard INDEX/COUNT`, partitioned round-robin over
