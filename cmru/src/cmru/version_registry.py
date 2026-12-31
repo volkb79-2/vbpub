@@ -180,6 +180,21 @@ class Candidate:
     sha256: str | None = None
 
 
+class CandidateTable(dict):
+    """Candidate mapping plus the newest stable version the raw listing offered.
+
+    KI-258: an OCI scan filters tags page by page by template and constraint.
+    The newest stable template-matching version is captured on the same pass
+    (no second listing, no manifest read outside the constraint) so preview and
+    resolve can report that a newer upstream line exists outside the declared
+    constraint.
+    """
+
+    def __init__(self, *args, observed_newest_stable: str | None = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.observed_newest_stable = observed_newest_stable
+
+
 def _iso_datetime(value: object, where: str) -> datetime:
     if not isinstance(value, str) or not value.strip():
         raise RegistryError(f"{where} has no release timestamp")
@@ -393,11 +408,8 @@ def validate_constraint(constraint: str) -> None:
     _constraint_parts(constraint)
 
 
-def version_satisfies(version: str, constraint: str) -> bool:
-    key = _semver_key(version)
-    if key is None:
-        return False
-    for operator, bound in _constraint_parts(constraint):
+def _key_satisfies(key: tuple, parts: list[tuple[str, tuple]]) -> bool:
+    for operator, bound in parts:
         if operator == ">=" and not key >= bound:
             return False
         if operator == ">" and not key > bound:
@@ -411,6 +423,39 @@ def version_satisfies(version: str, constraint: str) -> bool:
         if operator == "!=" and not key != bound:
             return False
     return True
+
+
+def version_satisfies(version: str, constraint: str) -> bool:
+    key = _semver_key(version)
+    if key is None:
+        return False
+    return _key_satisfies(key, _constraint_parts(constraint))
+
+
+def constraint_is_line_range(constraint: str) -> bool:
+    """Whether the constraint brackets a version line with lower and upper bounds.
+
+    KI-258's nudge applies only to a range such as ``>=8.5.0,<9.0.0-0`` (or an
+    expanded caret/tilde range): a bare ``*``, an exact ``==`` or a one-sided
+    ``<=`` ceiling has no line shape to move away from.
+    """
+    parts = _constraint_parts(constraint)
+    has_lower = any(operator in {">", ">="} for operator, _bound in parts)
+    has_upper = any(operator in {"<", "<="} for operator, _bound in parts)
+    return has_lower and has_upper
+
+
+def version_exceeds_upper_bound(version: str, constraint: str) -> bool:
+    """Whether a stable spelling sits above one of the constraint's upper bounds."""
+    key = _semver_key(version)
+    if key is None or key[3] != 1:
+        return False
+    for operator, bound in _constraint_parts(constraint):
+        if operator == "<" and key >= bound:
+            return True
+        if operator == "<=" and key > bound:
+            return True
+    return False
 
 
 def normalized_version(version: str) -> str:
@@ -1080,14 +1125,30 @@ def oci_matching_tag_count(source: Mapping[str, str], constraint: str) -> int:
 
 def _collect_oci_matches(
     client: _OCIClient, source: Mapping[str, str], constraint: str,
-) -> list[tuple[str, str]]:
-    """Matched ``(tag, version)`` pairs, filtered page by page under the match ceiling."""
-    _pattern, match = _oci_tag_matcher(source["tag"], constraint)
+) -> tuple[list[tuple[str, str]], str | None]:
+    """Matched ``(tag, version)`` pairs plus the newest stable template match.
+
+    Both come from one page pass: the constraint is checked separately so the
+    KI-258 nudge can see a newer stable line the constraint excludes without a
+    second listing or any manifest read for it.
+    """
+    _pattern, match = _oci_tag_matcher(source["tag"], "*")
+    parts = _constraint_parts(constraint)
     matched: list[tuple[str, str]] = []
+    newest_stable: str | None = None
+    newest_stable_key: tuple | None = None
     for page in client.iter_pages():
         for raw in page:
             version = match(raw)
             if version is None:
+                continue
+            key = _semver_key(version)
+            if key is not None and key[3] == 1 and (
+                newest_stable_key is None or key > newest_stable_key
+            ):
+                newest_stable_key = key
+                newest_stable = version
+            if key is None or not _key_satisfies(key, parts):
                 continue
             matched.append((raw, version))
             if len(matched) > MAX_OCI_TAG_MATCHES:
@@ -1098,7 +1159,7 @@ def _collect_oci_matches(
                 )
     if not matched:
         raise RegistryError(f"OCI image {source['image']} has no tags matching its template and constraint")
-    return matched
+    return matched, newest_stable
 
 
 def oci_candidates(
@@ -1115,8 +1176,8 @@ def oci_candidates(
     """
     registry, repository = _oci_identity(source["image"])
     client = _OCIClient(registry, repository, source)
-    result: dict[str, Candidate] = {}
-    matched = _collect_oci_matches(client, source, constraint)
+    matched, newest_stable = _collect_oci_matches(client, source, constraint)
+    result: dict[str, Candidate] = CandidateTable(observed_newest_stable=newest_stable)
     if cutoff is not None:
         ordered = sorted(matched, key=lambda item: _semver_key(item[1]), reverse=True)
         for _key, group in groupby(ordered, key=lambda item: _semver_key(item[1])):

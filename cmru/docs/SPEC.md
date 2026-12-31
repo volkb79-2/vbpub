@@ -2550,6 +2550,19 @@ generated result plus native outputs: Python constraints, npm direct versions/ov
 lockfile, Go `go.mod`/`go.sum`, OCI JSON, and any configured strict Jinja2 output. `cmru versions
 preview` performs a fresh read-only comparison and explains candidates declined by the age cutoff;
 it reports the candidates the resolver examined, not tags an early stop never read.
+For an OCI target whose constraint is a lower+upper range (`>=8.5.0,<9.0.0-0`, and expanded
+caret/tilde ranges), a newer stable version outside the constraint is an INFO-level nudge on
+stderr rather than a refusal: the note names that version and the declared constraint, leaves the
+selected version and exit status unchanged, and reuses the listing pass already performed without
+fetching a manifest for the outside version. An in-constraint newer version declined by the age
+cutoff is reported as "visible, not yet eligible". A target reports at most one note, for the
+newest such stable version: when the listing offers both an age-ineligible in-constraint version
+and an out-of-constraint newer stable version, the newer of the two wins and the other is not
+named. `--quiet` mutes the console note; `preview --json` carries it as the per-target
+`newer_line` field when present (`version`, `constraint`, `status`, and `eligible_from` when
+age-ineligible), omits the key for a target with no note, and it is not written into the
+committed `resolved` record.
+A constraint with no lower+upper line shape (`*`, exact `==`, a `<=`-only ceiling) emits no note.
 These actions are not run implicitly by build, release, gates, or scheduling. A release resolves
 versions only when `release --resolve-versions` is explicitly requested.
 
