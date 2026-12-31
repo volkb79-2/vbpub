@@ -48,6 +48,7 @@ def test_build_warns_when_local_main_is_behind_but_uses_fetched_origin(monkeypat
     assert workspace_args == {
         "base": "b" * 40, "purpose": "build", "scope": "demo",
         "source_git_root": tmp_path, "source_mode": "origin-main",
+        "upstream_ref": "origin/main",
     }
     output = capsys.readouterr().out
     assert "2 commit(s) behind origin/main" in output

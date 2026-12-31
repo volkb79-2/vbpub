@@ -6654,6 +6654,7 @@ def _dispatch(args, runtime):
                         )
                     if from_origin_main:
                         base = transaction.fetch_origin_main(transaction_root, git_auth=git_auth)
+                        upstream_ref = "origin/main"
                         # KI-238: advisory only; this branch builds the fetched
                         # origin/main snapshot, while the comparison remains advisory.
                         _report_main_divergence(
@@ -6670,6 +6671,14 @@ def _dispatch(args, runtime):
                         # source_mode) and `publish --build-output` refuses it unless the
                         # commit is contained in a freshly fetched origin/main (H1).
                         base = transaction.local_head_commit(transaction_root)
+                        upstream_ref = transaction.local_head_branch(transaction_root)
+                        if upstream_ref is None:
+                            log_warn(
+                                "Build source is a detached HEAD; the snapshot has no source "
+                                "branch to track as its upstream. Lanes that require a comparison "
+                                "base need --base, or build from a branch or with "
+                                "--from-origin-main."
+                            )
                         outside = _dirty_tracked_outside_projects(transaction_root, configs, names)
                         if outside:
                             shown = ", ".join(outside[:10]) + (
@@ -6692,6 +6701,7 @@ def _dispatch(args, runtime):
                         repo_root, base=base, purpose="build", scope=','.join(names),
                         source_git_root=transaction_root,
                         source_mode="origin-main" if from_origin_main else "head",
+                        upstream_ref=upstream_ref,
                     )
                     log_info(
                         f"Build transaction {workspace.branch}: snapshot {workspace.base[:12]} "
