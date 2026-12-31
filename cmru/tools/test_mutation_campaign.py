@@ -1428,12 +1428,13 @@ def _r2_lane_command() -> tuple[dict, str]:
     return lane, "\n".join(lane["argv"])
 
 
-def _r2_lane_shard_paths(shard_arg: str) -> tuple[str, str]:
+def _r2_lane_shard_paths(shard_arg: str | None) -> tuple[str, str]:
     _lane, command = _r2_lane_command()
     match = re.search(r"<<'PY'\n(.*?)\nPY\n", command, re.DOTALL)
     assert match is not None, "r2 lane prelude python block is missing"
+    lane_args = [] if shard_arg is None else ["--shard", shard_arg]
     result = subprocess.run(
-        [sys.executable, "-c", match.group(1), "--shard", shard_arg],
+        [sys.executable, "-c", match.group(1), *lane_args],
         cwd=REPO_ROOT / "cmru",
         capture_output=True, text=True, check=True,
     )
@@ -1471,6 +1472,10 @@ def test_r2_lane_guard_runs_before_expensive_steps_and_forwards_only_a_shard():
 
 
 def test_r2_lane_prelude_derives_whole_and_shard_paths_from_the_real_helper():
+    assert _r2_lane_shard_paths(None) == (
+        ".assay/mutation-cmru.json",
+        ".assay/progress-mutation-cmru.jsonl",
+    )
     assert _r2_lane_shard_paths("2/8") == (
         ".assay/mutation-cmru-shard2of8.json",
         ".assay/progress-mutation-cmru-shard2of8.jsonl",
