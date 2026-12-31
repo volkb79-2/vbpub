@@ -888,6 +888,37 @@ def test_release_snapshot_config_carries_vendored_probe_fields(tmp_path, monkeyp
     assert project.manifest_name == ("manifest.json" if installer else "")
 
 
+def test_snapshot_preflight_config_resolves_provider_outside_known_projects(
+    tmp_path, monkeypatch, capsys,
+):
+    """The release-gate snapshot carries full-estate facts for out-of-family providers."""
+    text = _project_doc(installer=True, vendored=True)
+    monkeypatch.setattr(
+        cli, "_cmru_snapshot_config_text",
+        lambda *_a, **_k: (Path("alpha/cmru.toml"), text),
+    )
+    provider = _provider("ciu-v")
+    loaded_consumer = SimpleNamespace(
+        name="cmru", github_owner="o", github_repo="r",
+        known_project_facts={"ciu": provider},
+    )
+    snapshot = cli._project_config_for_release_snapshot(
+        tmp_path, "d" * 40, tmp_path / "cmru.orchestration.toml",
+        {"cmru": loaded_consumer},
+    )
+    assert snapshot.known_project_facts["ciu"] is provider
+    bundle_bytes = _bundle_tar(_manifest_for({"ciu": "7.29.0"}))
+    calls = _network(monkeypatch, bundle_bytes=bundle_bytes)
+    changed = _detect(monkeypatch, snapshot, known={"wp-aio": snapshot})
+    out = capsys.readouterr().out
+    assert [entry[0] for entry in changed] == ["wp-aio"]
+    assert (
+        "[INFO] Vendored provider moved: wp-aio "
+        "(vendored ciu 7.29.0 -> 7.30.0 since wp-aio-v0.1.0)"
+    ) in out
+    assert any("/releases?" in url for url, _timeout in calls)
+
+
 # ---------------------------------------------------------------------------
 # Targeted release child: scoped configs must still resolve the provider (KI-249 fix)
 # ---------------------------------------------------------------------------

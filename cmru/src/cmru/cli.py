@@ -7762,6 +7762,14 @@ def _project_config_for_release_snapshot(
     # [github] is a central orchestration fact, never inside a project document;
     # carry it from the loaded project record so the vendored probe can reach it.
     loaded = configs.get("cmru")
+    # The snapshot is built from one source document, but the vendored probe
+    # must still resolve a provider outside the snapshot's Git family (KI-249).
+    snapshot_facts: dict[str, object] = {}
+    for loaded_name, loaded_config in configs.items():
+        snapshot_facts.update(
+            getattr(loaded_config, "known_project_facts", None) or {}
+        )
+        snapshot_facts[loaded_name] = loaded_config
     return ProjectConfig(
         name="cmru", env=parsed.env, steps={}, template_revision=parsed.template_revision,
         prefix=parsed.prefix, scm_dist=parsed.scm_dist, cwd=cwd, version=version,
@@ -7780,6 +7788,7 @@ def _project_config_for_release_snapshot(
         ),
         auto_install=getattr(parsed, "auto_install", {}),
         remote_rollout=getattr(parsed, "remote_rollout", {}),
+        known_project_facts=snapshot_facts,
     )
 
 
