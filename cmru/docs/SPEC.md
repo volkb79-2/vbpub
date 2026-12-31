@@ -2427,7 +2427,8 @@ release's bundle manifest. The provider prefix comes from the full orchestration
 so a targeted release child that loads only the selected consumer still resolves a provider
 outside that selection. The probe also runs during read-only previews (`cmru status`,
 `cmru changelog`): per declared provider it can make up to three sequential GitHub requests
-(release list, release-by-tag, asset download), each bounded by `tool_deps.DEFAULT_TIMEOUT`
+(release list, release-by-tag, asset download) plus one request per additional 100 releases
+listed, each bounded by `tool_deps.DEFAULT_TIMEOUT`
 (10 s), so an unreachable network can add tens of seconds of advisory latency per provider to a
 preview (multiple providers are probed sequentially). Nothing about that latency changes the
 decision: failure is advisory and never blocks.
@@ -3595,7 +3596,7 @@ covered by the existing subtree mount.
 | `[stage].argv` | array of strings | Optional (KI-126). One command run after vendor, before the manifest. Tokens: `{bundle_dir}`, `{variant}`, `{python_version}` only; any other field, format spec or conversion is refused. Runs with `bundle_dir` as its working directory, or with `project_root` when `[exec].prefix` is set. A non-zero exit fails the build and no archive is written. |
 | `[exec].prefix` | array of strings | Optional (KI-126). A runner prefix (for example `["docker","exec","-w","{root}","{container}"]`) put in front of the vendor and stage commands ONLY; copy, manifest and archive stay on the controller. Tokens: `{root}`, `{container}`. With a prefix, paths passed to the commands are relative to `project_root` (the runner must see the same tree there) and a path outside it is refused. |
 | `[exec].env` | table | Required for every token the prefix uses: maps `root` / `container` to the NAME of the environment variable holding the value; an unset variable is an error. No container name or host path is stored in the file. |
-| `[manifest].name` | string | Optional table (KI-126); name defaults to `manifest.json`, single filename not excluded from the archive. When present, the installer manifest is written LAST (after vendor and stage) so it covers every archive-eligible file in the tree; it needs the project name and release tag (`bundle-build` supplies the canonical tag). A suffix-excluded file left by stage without an exact `[archive].keep` entry fails closed; excluded name and cache paths are omitted from both archive and manifest. When the cmru project declares `[[project.vendored]]`, bundle-build also writes the opt-in `vendored` map into that manifest (S2.6b, S9.5). |
+| `[manifest].name` | string | Optional table (KI-126); name defaults to `manifest.json`, single filename not excluded from the archive. When present, the installer manifest is written LAST (after vendor and stage) so it covers every archive-eligible file in the tree; it needs the project name and release tag (`bundle-build` supplies the canonical tag). A suffix-excluded file left by stage without an exact `[archive].keep` entry fails closed; excluded name and cache paths are omitted from both archive and manifest. When the declaring project declares `[[project.vendored]]`, bundle-build also writes the opt-in `vendored` map into that manifest (S2.6b, S9.5). |
 
 For example, a project with no client wheel can start with:
 
