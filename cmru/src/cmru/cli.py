@@ -122,6 +122,12 @@ class ProjectConfig(ResolvesLazyTokens):
     # First-party artifacts this project's own tests/tooling consume (S15). Empty ⇒
     # no declared tool dependency (today's behaviour, unchanged).
     tool_dependencies: tuple = ()
+    # Unpinned first-party providers vendored into the bundle (KI-249).
+    vendored: tuple = ()
+    github_owner: str = ""
+    github_repo: str = ""
+    asset_suffix: str = ""
+    manifest_name: str = ""
     auto_install: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     remote_rollout: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     # Scope names from the full orchestration registry, retained when a
@@ -897,6 +903,13 @@ def load_config(
                 if forge.github is not None else ""
             ),
             tool_dependencies=tuple(parsed.tool_dependencies),
+            vendored=tuple(parsed.vendored),
+            github_owner=forge.github.owner if forge.github is not None else "",
+            github_repo=forge.github.repo if forge.github is not None else "",
+            asset_suffix=parsed.installer.asset_suffix if parsed.installer is not None else "",
+            manifest_name=(
+                parsed.installer.manifest_name if parsed.installer is not None else ""
+            ),
             auto_install=getattr(parsed, "auto_install", {}),
             remote_rollout=getattr(parsed, "remote_rollout", {}),
             runtime_kind=parsed.runtime_kind,
@@ -7747,6 +7760,13 @@ def _project_config_for_release_snapshot(
         artifact_dirs=tuple(parsed.artifact_dirs), evidence_paths=tuple(parsed.evidence_paths),
         build_step=parsed.build_step, record_step=parsed.record_step,
         runtime_kind=parsed.runtime_kind, tool_dependencies=tuple(parsed.tool_dependencies),
+        vendored=tuple(parsed.vendored),
+        github_owner=_github.owner if _github is not None else "",
+        github_repo=_github.repo if _github is not None else "",
+        asset_suffix=parsed.installer.asset_suffix if parsed.installer is not None else "",
+        manifest_name=(
+            parsed.installer.manifest_name if parsed.installer is not None else ""
+        ),
         auto_install=getattr(parsed, "auto_install", {}),
         remote_rollout=getattr(parsed, "remote_rollout", {}),
     )

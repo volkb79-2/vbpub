@@ -19,7 +19,7 @@ import re
 import stat
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 
 from cmru.release import sha256_file
 
@@ -149,6 +149,7 @@ def build_bundle_manifest(
     bundle_root: Path,
     exclude: Iterable[str] = ("manifest.json", "manifest.json.minisig"),
     exclude_path: Optional[Callable[[str], bool]] = None,
+    vendored: Optional[Mapping[str, str]] = None,
 ) -> Dict[str, Any]:
     """The schema-1 manifest for a plain bundle (no wheels): what a project whose release
     is a tarball of files (tls-edge) needs for the hardened ``get.py``.
@@ -156,14 +157,21 @@ def build_bundle_manifest(
     ``{"schema_version": 1, "project", "tag", "created", "files"}`` -- ``files`` covers
     every regular file in ``bundle_root`` (see ``bundle_files``), which is exactly what
     the installer demands: it refuses any bundle member the manifest does not list.
-    Deterministic given SOURCE_DATE_EPOCH and the tree."""
-    return {
+    Deterministic given SOURCE_DATE_EPOCH and the tree.
+
+    ``vendored`` (KI-249) records the provider versions this bundle actually vendored,
+    ``{"<provider-project>": "<version>"}``. It is added only when non-empty so a
+    project that declares no ``[[project.vendored]]`` keeps the exact original bytes."""
+    manifest: Dict[str, Any] = {
         "schema_version": 1,
         "project": project,
         "tag": tag,
         "created": _iso8601_from_epoch(_epoch()),
         "files": bundle_files(bundle_root, exclude, exclude_path=exclude_path),
     }
+    if vendored:
+        manifest["vendored"] = dict(sorted(vendored.items()))
+    return manifest
 
 
 def build_manifest(
