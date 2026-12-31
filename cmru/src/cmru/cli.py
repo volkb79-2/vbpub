@@ -122,11 +122,21 @@ class ProjectConfig(ResolvesLazyTokens):
     # First-party artifacts this project's own tests/tooling consume (S15). Empty ⇒
     # no declared tool dependency (today's behaviour, unchanged).
     tool_dependencies: tuple = ()
+    # Unpinned first-party providers vendored into the bundle (KI-249).
+    vendored: tuple = ()
+    github_owner: str = ""
+    github_repo: str = ""
+    asset_suffix: str = ""
+    manifest_name: str = ""
     auto_install: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     remote_rollout: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     # Scope names from the full orchestration registry, retained when a
     # release child loads only selected projects from its candidate tree.
     known_project_names: frozenset[str] = frozenset()
+    # Full-estate parsed project facts (name -> ProjectS2Config, at least
+    # ``prefix``), retained under the same transaction scoping so a vendored
+    # provider outside the selected project set can still be resolved (KI-249).
+    known_project_facts: Mapping[str, object] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -818,9 +828,11 @@ def load_config(
         ]
     else:
         selected_project_names = list(forge.projects)
+    known_project_facts: dict[str, object] = dict(forge.projects)
     projects: dict[str, ProjectConfig] = {}
     for name in selected_project_names:
         parsed = forge.projects[name]
+        installer = getattr(parsed, "installer", None)
         source_project_config_path = orchestration.project_configs[name]
         try:
             configured_project_root = source_project_config_path.parent.resolve()
@@ -897,10 +909,18 @@ def load_config(
                 if forge.github is not None else ""
             ),
             tool_dependencies=tuple(parsed.tool_dependencies),
+            vendored=tuple(getattr(parsed, "vendored", ())),
+            github_owner=forge.github.owner if forge.github is not None else "",
+            github_repo=forge.github.repo if forge.github is not None else "",
+            asset_suffix=installer.asset_suffix if installer is not None else "",
+            manifest_name=(
+                installer.manifest_name if installer is not None else ""
+            ),
             auto_install=getattr(parsed, "auto_install", {}),
             remote_rollout=getattr(parsed, "remote_rollout", {}),
             runtime_kind=parsed.runtime_kind,
             known_project_names=known_project_names,
+            known_project_facts=known_project_facts,
         )
 
     cleanup_raw = forge.cleanup
@@ -7727,6 +7747,7 @@ def _project_config_for_release_snapshot(
         )
     document = tomllib.loads(content)
     project_raw = document["project"]
+    installer = getattr(parsed, "installer", None)
     version = _parse_version_spec(project_raw.get("version"), "cmru")
     artifacts, git_tag, commit_generated = _parse_release_policy(
         project_raw, "cmru", version,
@@ -7738,6 +7759,9 @@ def _project_config_for_release_snapshot(
         (project_rel / Path(path)).as_posix() if project_rel.parts else path
         for path in extra_paths
     ]
+    # [github] is a central orchestration fact, never inside a project document;
+    # carry it from the loaded project record so the vendored probe can reach it.
+    loaded = configs.get("cmru")
     return ProjectConfig(
         name="cmru", env=parsed.env, steps={}, template_revision=parsed.template_revision,
         prefix=parsed.prefix, scm_dist=parsed.scm_dist, cwd=cwd, version=version,
@@ -7747,6 +7771,13 @@ def _project_config_for_release_snapshot(
         artifact_dirs=tuple(parsed.artifact_dirs), evidence_paths=tuple(parsed.evidence_paths),
         build_step=parsed.build_step, record_step=parsed.record_step,
         runtime_kind=parsed.runtime_kind, tool_dependencies=tuple(parsed.tool_dependencies),
+        vendored=tuple(getattr(parsed, "vendored", ())),
+        github_owner=getattr(loaded, "github_owner", ""),
+        github_repo=getattr(loaded, "github_repo", ""),
+        asset_suffix=installer.asset_suffix if installer is not None else "",
+        manifest_name=(
+            installer.manifest_name if installer is not None else ""
+        ),
         auto_install=getattr(parsed, "auto_install", {}),
         remote_rollout=getattr(parsed, "remote_rollout", {}),
     )

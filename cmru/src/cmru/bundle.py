@@ -1155,7 +1155,47 @@ def _validate_final_bundle_tree(config: BundleConfig) -> None:
         )
 
 
-def write_bundle_manifest(config: BundleConfig, *, project: str, tag: str) -> Path:
+def _normalise_distribution(value: str) -> str:
+    return re.sub(r"[-_.]+", "-", value).lower()
+
+
+def _bundled_vendored_versions(bundle_root: Path, vendored) -> dict[str, str]:
+    """Provider project -> vendored wheel version found in the final bundle tree (KI-249).
+
+    The bundle-build path is the only place that knows what the build actually fetched
+    (``[stage]`` may fetch the newest provider release), so the version is read from
+    the staged ``*.whl`` filenames and recorded in the manifest for the next release
+    plan to compare. A declared distribution with no wheel, or two different versions
+    of it, is refused rather than recorded ambiguously."""
+    by_distribution: dict[str, set[str]] = {}
+    for wheel in sorted(bundle_root.rglob("*.whl")):
+        parts = wheel.stem.split("-")
+        if len(parts) < 2 or not parts[0] or not parts[1]:
+            continue
+        distribution = _normalise_distribution(parts[0])
+        by_distribution.setdefault(distribution, set()).add(parts[1])
+    recorded: dict[str, str] = {}
+    for declaration in vendored:
+        wanted = _normalise_distribution(declaration.distribution)
+        versions = by_distribution.get(wanted, set())
+        if not versions:
+            raise ValueError(
+                f"bundle has no wheel for declared vendored distribution "
+                f"{declaration.distribution!r} ({declaration.project})"
+            )
+        if len(versions) > 1:
+            raise ValueError(
+                f"bundle has multiple versions of declared vendored distribution "
+                f"{declaration.distribution!r} ({declaration.project}): "
+                + ", ".join(sorted(versions))
+            )
+        recorded[declaration.project] = next(iter(versions))
+    return recorded
+
+
+def write_bundle_manifest(
+    config: BundleConfig, *, project: str, tag: str, vendored=(),
+) -> Path:
     """Write the installer manifest over the FINAL bundle tree (after vendor and stage)."""
     from cmru.manifest import bundle_tag_problem, build_bundle_manifest, write_manifest
 
@@ -1164,12 +1204,16 @@ def write_bundle_manifest(config: BundleConfig, *, project: str, tag: str) -> Pa
     if problem:
         raise ValueError(problem)
     _validate_final_bundle_tree(config)
+    vendored_versions = (
+        _bundled_vendored_versions(config.bundle_dir, vendored) if vendored else None
+    )
     manifest = build_bundle_manifest(
         project=project, tag=tag, bundle_root=config.bundle_dir,
         exclude=(config.manifest_name, config.manifest_name + ".minisig"),
         exclude_path=lambda rel: _is_excluded(
             rel, config.archive_keep, config.extra_secret_names,
         ),
+        vendored=vendored_versions,
     )
     return write_manifest(manifest, config.bundle_dir / config.manifest_name)
 
@@ -1275,6 +1319,7 @@ def run_bundle(
     manifest_project: Optional[str] = None,
     manifest_tag: Optional[str] = None,
     version_fallback: Optional[str] = None,
+    vendored=(),
     runner: Optional[Runner] = None,
     environ: Optional[Mapping[str, str]] = None,
 ) -> Path:
@@ -1326,7 +1371,12 @@ def run_bundle(
     run_stage(config, variant, run, environment)
     _validate_final_bundle_tree(config)
     if config.manifest_name is not None:
-        write_bundle_manifest(config, project=manifest_project, tag=manifest_tag)
+        if vendored:
+            write_bundle_manifest(
+                config, project=manifest_project, tag=manifest_tag, vendored=vendored,
+            )
+        else:
+            write_bundle_manifest(config, project=manifest_project, tag=manifest_tag)
         _verify_manifest_inventory(config)
     archive = create_archive(
         config,

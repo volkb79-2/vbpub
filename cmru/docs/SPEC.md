@@ -2367,6 +2367,71 @@ document stays portable to a fresh repository root, S2's own design
 constraint) — that cross-project check is performed by `cmru.dependencies`'
 `build_report`, alongside the analogous check for `depends_on` (S15.1).
 
+**S2.6b — Vendored providers** (`[[project.vendored]]`, KI-249). A project declares a
+first-party provider whose wheel is vendored UNPINNED at build time. Unlike S2.6
+`tool_dependencies` (an exact `version` + `sha256` pin whose contract is "release even if the
+provider moved"), this is the signal for a provider release that the bundle build fetches
+automatically:
+
+```toml
+[[project.vendored]]
+project = "ciu"          # first-party project whose releases are vendored
+distribution = "ciu"     # wheel distribution name inside the bundle
+```
+
+Validated strictly at config load (exit 2): the field is an array of tables; unknown keys are
+rejected; `project` and `distribution` are required; `project` MUST be a lowercase project
+identifier, MUST NOT equal the declaring project, and MUST be unique within the array;
+`distribution` MUST be a non-empty single-line string (leading/trailing whitespace is
+stripped). `distribution` is normalised across `-`/`_` and case when matching wheels. A
+project that declares nothing keeps byte-identical behaviour and manifests. No CLI option or
+verb is added.
+
+**Build-time record.** `cmru handler bundle-build` passes the declarations through
+`bundle.run_bundle` / `bundle.write_bundle_manifest`; after copy/vendor/stage, bundle-build
+reads the staged `*.whl` filenames and records the unique version per declared distribution in
+the bundle's `manifest.json` as a top-level `"vendored": {"<provider-project>": "<version>"}`
+map (S9.5). A declared distribution with no staged wheel, or with two different versions, is
+refused rather than recorded ambiguously. The key is omitted when no provider is declared.
+The record is written only when the bundle configuration declares `[manifest].name`; without a
+bundle manifest there is nowhere to record the vendored versions, so that prerequisite is a
+silent no-op rather than a diagnostic.
+
+**Plan-time probe.** In `version.detect_changed_projects`, only for a project whose commit scan
+since its last tag found no commits under its own paths and that declares vendored providers,
+CMRU resolves each provider's highest non-draft, non-prerelease release from the provider
+project's `prefix` (`tool_deps.resolve_latest_release`, per-request timeout through the
+`tool_deps.urlopen` seam), fetches the previous project release's bundle manifest from GitHub
+(the release-by-tag API's assets; the lexicographically smallest `<tag>*<installer.asset_suffix>`
+bundle is downloaded and its `installer.manifest_name` member parsed), and reads the recorded
+version from `manifest["vendored"][provider]` (or, for an older manifest without that field,
+from the `files` map's wheel filename for the declared distribution). When the recorded version
+is less than the provider's newest release (semver via `release._semver_key`), the project is
+INCLUDED and prints exactly:
+
+```text
+[INFO] Vendored provider moved: <name> (vendored <provider> <old> -> <new> since <last_tag>)
+```
+
+The ordinary "no commits under X/" skip line is not printed for that project. When the recorded
+version equals or exceeds the newest release, the probe prints nothing and the project keeps
+its exact unchanged/skip behaviour. Every probe failure (no network, no previous release, asset
+or manifest, no provider configuration, malformed data) is advisory: that provider is skipped
+and the project falls back to the ordinary unchanged/skip decision, so a release plan never
+fails and an offline `status` preview never crashes.
+
+The probe is inert (also silently, falling back to the ordinary unchanged decision) unless the
+estate root declares `[github]` and the declaring project configures `[project.installer]` with
+both `asset_suffix` and `manifest_name`; those are prerequisites for reading the previous
+release's bundle manifest. The provider prefix comes from the full orchestration project facts,
+so a targeted release child that loads only the selected consumer still resolves a provider
+outside that selection. The probe also runs during read-only previews (`cmru status`,
+`cmru changelog`): per declared provider it can make up to three sequential GitHub requests
+(release list, release-by-tag, asset download), each bounded by `tool_deps.DEFAULT_TIMEOUT`
+(10 s), so an unreachable network can add tens of seconds of advisory latency per provider to a
+preview (multiple providers are probed sequentially). Nothing about that latency changes the
+decision: failure is advisory and never blocks.
+
 **S2.7 — Version policy and generated state** (`[versions]`). Both
 `cmru.orchestration.toml` and `cmru.toml` MAY declare `[versions]` with a positive
 `age_window_days` (default 14), `targets`, optional `outputs`, and optional `discovery`. The
@@ -3530,7 +3595,7 @@ covered by the existing subtree mount.
 | `[stage].argv` | array of strings | Optional (KI-126). One command run after vendor, before the manifest. Tokens: `{bundle_dir}`, `{variant}`, `{python_version}` only; any other field, format spec or conversion is refused. Runs with `bundle_dir` as its working directory, or with `project_root` when `[exec].prefix` is set. A non-zero exit fails the build and no archive is written. |
 | `[exec].prefix` | array of strings | Optional (KI-126). A runner prefix (for example `["docker","exec","-w","{root}","{container}"]`) put in front of the vendor and stage commands ONLY; copy, manifest and archive stay on the controller. Tokens: `{root}`, `{container}`. With a prefix, paths passed to the commands are relative to `project_root` (the runner must see the same tree there) and a path outside it is refused. |
 | `[exec].env` | table | Required for every token the prefix uses: maps `root` / `container` to the NAME of the environment variable holding the value; an unset variable is an error. No container name or host path is stored in the file. |
-| `[manifest].name` | string | Optional table (KI-126); name defaults to `manifest.json`, single filename not excluded from the archive. When present, the installer manifest is written LAST (after vendor and stage) so it covers every archive-eligible file in the tree; it needs the project name and release tag (`bundle-build` supplies the canonical tag). A suffix-excluded file left by stage without an exact `[archive].keep` entry fails closed; excluded name and cache paths are omitted from both archive and manifest. |
+| `[manifest].name` | string | Optional table (KI-126); name defaults to `manifest.json`, single filename not excluded from the archive. When present, the installer manifest is written LAST (after vendor and stage) so it covers every archive-eligible file in the tree; it needs the project name and release tag (`bundle-build` supplies the canonical tag). A suffix-excluded file left by stage without an exact `[archive].keep` entry fails closed; excluded name and cache paths are omitted from both archive and manifest. When the cmru project declares `[[project.vendored]]`, bundle-build also writes the opt-in `vendored` map into that manifest (S2.6b, S9.5). |
 
 For example, a project with no client wheel can start with:
 
@@ -3641,6 +3706,12 @@ Two builds of the same inputs MUST produce byte-identical `manifest.json`. The `
 field is derived from `SOURCE_DATE_EPOCH` (`datetime.fromtimestamp(epoch, tz=UTC)`), never
 wall-clock time.
 
+A bundle manifest MAY carry a top-level `"vendored": {"<provider-project>": "<version>"}` map
+(KI-249, S2.6b) recording the provider versions this build actually vendored; it is emitted
+only when the project declares at least one `[[project.vendored]]` provider and is absent from
+manifests of projects that declare none. The map participates in canonical serialization
+(key-sorted) and is not part of the installer's `files` membership check.
+
 ---
 
 ## S10 — Validation Catalog
@@ -3674,6 +3745,7 @@ _This section enumerates all config validation rules. Each rule references the s
 | V27 | `[[project.tool_dependencies]].project` names a real first-party project in the loaded estate (cross-project check, `cmru.dependencies.build_report`, S15.1) | 2 |
 | V28 | A tool dependency (S15) whose integrity, authenticity, or (absent `--allow-stale-tool-deps`) freshness check fails MUST refuse `cmru release`; `cmru tool-deps` exits the same way on demand | 2 |
 | V29 | `[versions]` keys, modes, source tables, timestamp state, and exact-override requirements validate strictly (S2.7) | 2 |
+| V30 | `[[project.vendored]]` entries have `project` (lowercase project identifier, not the declaring project, unique) and `distribution` (non-empty single-line string); unknown keys are rejected (S2.6b) | 2 |
 
 ---
 

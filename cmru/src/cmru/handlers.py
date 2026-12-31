@@ -1090,6 +1090,7 @@ def cmd_bundle_build(args: argparse.Namespace) -> None:
             bundle.run_bundle(
                 bundle_config, variant=variant, manifest_project=args.name, manifest_tag=tag,
                 version_fallback=version_fallback,
+                vendored=getattr(project, "vendored", ()),
             )
             for variant in selected
         ]

@@ -710,6 +710,46 @@ development version outside the handler. Archive, manifest, and copy all use
 the same filtering policy; a successful manifest therefore describes the files
 the archive includes.
 
+### Vendored providers and the bundle manifest signal (KI-249)
+
+If a project's bundle fetches a first-party provider's wheel at build time without an exact
+pin (for example, wp-aio vendoring the newest `ciu` wheel), declare the provider in that
+project's `cmru.toml`:
+
+```text
+[[project.vendored]]
+project = "ciu"          # first-party project whose releases are vendored
+distribution = "ciu"     # wheel distribution name inside the bundle
+```
+
+`bundle-build` reads the staged `*.whl` filenames (normalising `-`/`_`/case) and records the
+unique version per declared provider in the bundle's `manifest.json` as a top-level map
+`"vendored": {"ciu": "7.30.0"}`. The key is omitted when nothing is declared; a missing wheel
+or two different versions for one declared distribution refuses the build. This only happens
+when the bundle config declares `[manifest].name` — without that table no manifest is written
+and nothing records the vendored versions.
+
+On the next release plan, a project whose own paths have no commits since its last tag but
+whose recorded vendored version is older than the provider's newest published release is
+INCLUDED instead of skipped and prints
+`[INFO] Vendored provider moved: <project> (vendored <provider> <old> -> <new> since <last-tag>)`.
+If the recorded version still equals the provider's newest release the plan prints nothing and
+skips exactly as before. The probe needs the previous release's bundle manifest on GitHub; any
+probe failure (offline host, missing release/asset/manifest, unknown provider, malformed data)
+is advisory and falls back to the ordinary unchanged decision. Older manifests without the
+`vendored` map are read through the `files` map's wheel filename.
+
+Two prerequisites make the signal effective, both currently silent when missing: the estate
+root must declare `[github]`, and the declaring project's `cmru.toml` must configure
+`[project.installer]` `asset_suffix` and `manifest_name` (needed to locate and read the previous
+release's bundle manifest); the build side additionally needs `[manifest].name` in the bundle
+config. A targeted `cmru release <consumer>` uses the full orchestration project facts, so the
+provider does not have to be in the selected release scope. The probe also runs during read-only
+`cmru status` / `cmru changelog` previews and can issue up to three sequential GitHub requests per
+declared provider (release list, release-by-tag, asset download), each with a 10-second timeout;
+an unreachable network can therefore add tens of seconds per provider to a preview, always
+advisory.
+
 A real `wheel-build` handler invocation requires a Git worktree and a configured
 `CMRU_WHEEL_BUILDER_IMAGE`. It reads an explicit environment value first, then derives
 the value from the nearest enclosing orchestration config or standalone project config;

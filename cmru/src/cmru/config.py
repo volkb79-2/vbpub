@@ -392,6 +392,19 @@ class ToolDependency:
 
 
 @dataclass(frozen=True)
+class VendoredProvider:
+    """A first-party provider whose wheel is vendored UNPINNED at build time (KI-249).
+
+    Unlike ``ToolDependency`` (an exact ``version`` + ``sha256`` pin), this names the
+    provider project whose published release is whatever the bundle build fetched
+    last; the exact vendored version is recorded in the bundle manifest at build time
+    so the next release plan can see that the provider moved.
+    """
+    project: str       # first-party project in this estate whose release is vendored
+    distribution: str  # wheel distribution name inside the bundle
+
+
+@dataclass(frozen=True)
 class ProjectS2Config:
     name: str
     template_revision: Optional[int]
@@ -408,6 +421,8 @@ class ProjectS2Config:
     # First-party artifacts this project's tests/tooling consume (S15). Empty ⇒ no
     # declared tool dependency (today's behaviour, unchanged).
     tool_dependencies: List[ToolDependency] = field(default_factory=list)
+    # Unpinned first-party providers vendored into the bundle at build time (KI-249).
+    vendored: List[VendoredProvider] = field(default_factory=list)
     # Project-relative nested wheel pyproject.toml files whose first-party
     # requirements the dependency preflight also checks (KI-83).
     wheel_pyprojects: List[str] = field(default_factory=list)
@@ -936,6 +951,46 @@ def _parse_variants(name: str, raw: dict) -> List[VariantConfig]:
 # as early as possible, rather than let a malformed value reach verification later.
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _KNOWN_TOOL_DEPENDENCY_KEYS = {"project", "version", "path", "sha256"}
+_KNOWN_VENDORED_KEYS = {"project", "distribution"}
+
+
+def _parse_vendored(name: str, raw: dict) -> List[VendoredProvider]:
+    """Parse ``[[project.vendored]]`` -- fail-fast, unknown keys rejected (KI-249)."""
+    items = raw.get("vendored")
+    if items is None:
+        return []
+    if not isinstance(items, list):
+        _error(f"project.{name}.vendored must be an array of tables")
+    declarations: List[VendoredProvider] = []
+    seen: set[str] = set()
+    for index, item in enumerate(items):
+        where = f"project.{name}.vendored[{index}]"
+        if not isinstance(item, dict):
+            _error(f"{where} must be a table")
+        unknown = sorted(set(item) - _KNOWN_VENDORED_KEYS)
+        if unknown:
+            _error(f"{where}: unknown keys {unknown} (V09)")
+        provider = _require(item, "project", where)
+        distribution = _require(item, "distribution", where)
+        if not isinstance(provider, str) or not re.fullmatch(r"[a-z][a-z0-9-]*", provider):
+            _error(f"{where}.project must be a lowercase project identifier")
+        if provider == name:
+            _error(f"{where}: project {name!r} may not declare a vendored provider on itself")
+        if (
+            not isinstance(distribution, str)
+            or not distribution.strip()
+            or any(ch in distribution for ch in "\0\n\r")
+        ):
+            _error(f"{where}.distribution must be a non-empty single-line string")
+        if provider in seen:
+            _error(
+                f"project.{name}.vendored: duplicate declaration for project {provider!r}"
+            )
+        seen.add(provider)
+        declarations.append(
+            VendoredProvider(project=provider, distribution=distribution.strip())
+        )
+    return declarations
 
 
 def _parse_wheel_pyprojects(name: str, raw: dict) -> List[str]:
@@ -1550,7 +1605,7 @@ def _parse_project_document(
     _reject_unknown(
         project_raw,
         {"id", "description", "template_revision", "prefix", "artifacts", "scm_dist", "version",
-         "release", "installer", "variants", "tool_dependencies",
+         "release", "installer", "variants", "tool_dependencies", "vendored",
          "wheel_pyprojects", "auto_install", "remote_rollout"},
         "project",
     )
@@ -1625,6 +1680,7 @@ def _parse_project_document(
         installer = _parse_installer(name, project_raw["installer"])
     variants = _parse_variants(name, project_raw)
     tool_dependencies = _parse_tool_dependencies(name, project_raw)
+    vendored = _parse_vendored(name, project_raw)
     wheel_pyprojects = _parse_wheel_pyprojects(name, project_raw)
     steps = _validate_runner_steps(raw.get("steps"))
     required_steps = {"run-tests", "push"}
@@ -1659,6 +1715,7 @@ def _parse_project_document(
             changelog=changelog,
             variants=variants,
             tool_dependencies=tool_dependencies,
+            vendored=vendored,
             wheel_pyprojects=wheel_pyprojects,
             description=description.strip(),
             project_root=config_path.parent.resolve(),
