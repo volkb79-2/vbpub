@@ -801,6 +801,8 @@ def test_estate_python_callers_import_only_what_cmru_exports():
     mdt = REPO_ROOT / "mdt-cockpit" / "build-push.py"
     if mdt.is_file():  # the consumer that the removed run_step broke
         assert mdt in files
+        if not (REPO_ROOT / ".git").exists():
+            pytest.skip("KI-244: needs a real git checkout; the mutation fixture carries no .git")
         # Assay snapshots may resolve a sibling project path from a shared
         # COW tree. The API contract is about the commit being judged, so read
         # this tracked consumer from that commit rather than the overlay file.
