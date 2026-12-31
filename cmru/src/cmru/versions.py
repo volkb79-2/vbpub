@@ -934,7 +934,7 @@ def _newer_line_note(
         consider(
             candidate.version,
             "visible, not yet eligible",
-            candidate.released_at + timedelta(days=age_window_days),
+            _eligible_from(candidate, age_window_days),
         )
     return best
 
@@ -1236,6 +1236,10 @@ def _result_record(result: TargetResult) -> dict[str, object]:
         "reason": result.reason,
         "expires": result.expires,
         "owner": result.owner,
+        # KI-258: resume-only evidence, so a cached target still carries the
+        # report nudge when an interrupted resolve is continued. Deliberately
+        # NOT part of TargetResult.state() (the committed record).
+        **({"newer_line": result.newer_line.as_report()} if result.newer_line is not None else {}),
         "sources": {
             source_type: {
                 "version": candidate.version,
@@ -1256,6 +1260,23 @@ def _parse_timestamp(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
 
 
+def _newer_line_from_record(record: object) -> NewerLineNote | None:
+    """Rebuild a resume-cached KI-258 note; an absent key means no note."""
+    if record is None:
+        return None
+    if not isinstance(record, dict):
+        raise ValueError("newer_line must be a mapping")
+    eligible_from = record.get("eligible_from")
+    if eligible_from is not None and not isinstance(eligible_from, str):
+        raise ValueError("newer_line.eligible_from must be a timestamp string")
+    return NewerLineNote(
+        version=record["version"],
+        constraint=record["constraint"],
+        status=record["status"],
+        eligible_from=_parse_timestamp(eligible_from) if eligible_from is not None else None,
+    )
+
+
 def _result_from_record(record: Mapping[str, Any]) -> TargetResult:
     resolved_regime = record.get("resolved_regime")
     if resolved_regime is not None and resolved_regime not in {"dev-build", "released"}:
@@ -1274,6 +1295,7 @@ def _result_from_record(record: Mapping[str, Any]) -> TargetResult:
         digest_reason=record.get("digest_reason"),
         internal=internal,
         resolved_regime=resolved_regime,
+        newer_line=_newer_line_from_record(record.get("newer_line")),
         sources={
             source_type: Candidate(
                 version=item["version"], released_at=_parse_timestamp(item["released_at"]),
