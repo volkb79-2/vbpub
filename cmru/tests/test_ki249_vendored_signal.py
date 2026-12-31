@@ -578,6 +578,23 @@ def test_vendored_provider_moves_skips_missing_configuration_and_unknown_provide
     assert _vendored_provider_moves(project, "wp-aio-v0.1.0", {"ciu": _provider(None)}) == []
 
 
+def test_no_prefix_explicit_known_project_entry_falls_back_to_facts(monkeypatch, capsys):
+    """A known_projects stub without a usable prefix still resolves from facts."""
+    bundle_bytes = _bundle_tar(_manifest_for({"ciu": "7.29.0"}))
+    _network(monkeypatch, bundle_bytes=bundle_bytes)
+    project = _project(known_project_facts={"ciu": _provider("ciu-v")})
+    changed = _detect(
+        monkeypatch, project,
+        known={"wp-aio": project, "ciu": SimpleNamespace(prefix=None)},
+    )
+    out = capsys.readouterr().out
+    assert [entry[0] for entry in changed] == ["wp-aio"]
+    assert (
+        "[INFO] Vendored provider moved: wp-aio "
+        "(vendored ciu 7.29.0 -> 7.30.0 since wp-aio-v0.1.0)"
+    ) in out
+
+
 # ---------------------------------------------------------------------------
 # Plan-time probe: the bug fixture and silence cases
 # ---------------------------------------------------------------------------

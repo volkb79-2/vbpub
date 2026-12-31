@@ -788,11 +788,10 @@ def _vendored_provider_moves(
     moves: List[tuple[str, str, str]] = []
     for declaration in declarations:
         provider = known_projects.get(declaration.project)
-        if provider is None:
+        prefix = getattr(provider, "prefix", None) if provider is not None else None
+        if not prefix:
             provider = facts.get(declaration.project)
-        if provider is None:
-            continue
-        prefix = getattr(provider, "prefix", None)
+            prefix = getattr(provider, "prefix", None) if provider is not None else None
         if not prefix:
             continue
         moved = _probe_vendored_provider(
