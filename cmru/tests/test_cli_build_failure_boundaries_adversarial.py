@@ -39,6 +39,7 @@ def _prepare_build(monkeypatch, tmp_path):
         lambda *_, **__: transaction.MainDivergence(),
     )
     monkeypatch.setattr(cli.transaction, "local_head_commit", lambda *_, **__: "c" * 40)
+    monkeypatch.setattr(cli.transaction, "local_head_branch", lambda *_, **__: None)
     monkeypatch.setattr(cli.transaction, "create_workspace", lambda *args, **kwargs: workspace)
     return workspace
 

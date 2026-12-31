@@ -3891,6 +3891,7 @@ def test_parent_build_retains_successful_outputs_then_removes_worktree(tmp_path,
     monkeypatch.setattr(transaction, "release_lock", lambda _root: nullcontext())
     monkeypatch.setattr(transaction, "fetch_origin_main", lambda _root, **_kwargs: "a" * 40)
     monkeypatch.setattr(transaction, "local_head_commit", lambda _root, **_kwargs: "a" * 40)
+    monkeypatch.setattr(transaction, "local_head_branch", lambda _root, **_kwargs: None)
     monkeypatch.setattr(transaction, "local_main_divergence_report", lambda *_, **__: transaction.MainDivergence())
     monkeypatch.setattr(
         transaction, "create_workspace", lambda _root, *, base, purpose, **_kw: workspace,
@@ -3928,6 +3929,7 @@ def test_parent_build_failure_keeps_worktree_and_does_not_retain_outputs(tmp_pat
     monkeypatch.setattr(transaction, "release_lock", lambda _root: nullcontext())
     monkeypatch.setattr(transaction, "fetch_origin_main", lambda _root, **_kwargs: "a" * 40)
     monkeypatch.setattr(transaction, "local_head_commit", lambda _root, **_kwargs: "a" * 40)
+    monkeypatch.setattr(transaction, "local_head_branch", lambda _root, **_kwargs: None)
     monkeypatch.setattr(transaction, "local_main_divergence_report", lambda *_, **__: transaction.MainDivergence())
     monkeypatch.setattr(
         transaction, "create_workspace", lambda _root, *, base, purpose, **_kw: workspace,
