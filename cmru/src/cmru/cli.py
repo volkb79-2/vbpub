@@ -6698,9 +6698,11 @@ def _dispatch(args, runtime):
                             if upstream_ref is None:
                                 log_warn(
                                     f"Build source branch {head_branch!r} has no configured "
-                                    "upstream; the snapshot has no usable upstream. Lanes "
-                                    "that derive a comparison base from @{upstream} need "
-                                    "--base (or build from a branch that tracks its upstream)."
+                                    "upstream that resolves to a commit (none is configured, or "
+                                    "the configured ref does not resolve); the snapshot has no "
+                                    "usable upstream. Lanes that derive a comparison base from "
+                                    "@{upstream} need --base (or build from a branch that tracks "
+                                    "a resolvable upstream)."
                                 )
                         outside = _dirty_tracked_outside_projects(transaction_root, configs, names)
                         if outside:

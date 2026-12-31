@@ -2596,12 +2596,14 @@ builds the committed state past uncommitted edits to the project. For a default 
 snapshot branch inherits the source branch's configured upstream ref (what `@{upstream}` resolves
 to in your checkout, e.g. `origin/main` while your local branch is ahead of it), so a `run-gate
 <lane>` step that derives its comparison base from `@{upstream}` sees the ordinary checkout's
-fork point. A detached HEAD source, a source branch with no configured upstream, and
-`--from-origin-main` (whose snapshot is the fetched `origin/main` itself) have no usable upstream;
-`cmru build` warns in each case and such a step needs an explicit `--base`. The snapshot never
-tracks the source branch itself, because its HEAD is that branch's tip. If your source branch is
-not ahead of its configured upstream, there is no changed-line delta either and the step still
-needs `--base`. It records its outputs with a source identity and SHA-256 inventory. To publish
+fork point. A detached HEAD source, a source branch with no configured upstream, a source branch
+whose configured upstream ref no longer resolves to a commit (for example after the remote branch
+was deleted and `git fetch --prune` removed the remote-tracking ref while the branch config stayed),
+and `--from-origin-main` (whose snapshot is the fetched `origin/main` itself) have no usable
+upstream; `cmru build` warns in each case, leaves the snapshot without an upstream instead of
+aborting, and such a step needs an explicit `--base`. The snapshot never tracks the source branch
+itself, because its HEAD is that branch's tip. If your source branch is not ahead of its configured
+upstream, there is no changed-line delta either and the step still needs `--base`. It records its outputs with a source identity and SHA-256 inventory. To publish
 those exact retained bytes, use the ID printed by `cmru build`:
 
 ```sh

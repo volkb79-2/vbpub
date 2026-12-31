@@ -562,17 +562,47 @@ def local_head_branch(repo_root: Path) -> str | None:
     return _git(repo_root, "branch", "--show-current") or None
 
 
+def _upstream_ref_resolves(repo_root: Path, ref: str) -> bool:
+    """Return whether ``ref`` resolves to a commit in ``repo_root``.
+
+    A non-resolution (``git rev-parse --verify --quiet`` exits 1) returns
+    ``False``; any other Git failure raises instead of masquerading as a
+    missing upstream.
+    """
+    result = run_local_git(
+        repo_root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}",
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode == 0:
+        return True
+    if result.returncode == 1:
+        return False
+    raise RuntimeError(
+        f"git rev-parse --verify --quiet {ref}^{{commit}} failed "
+        f"({result.returncode}): "
+        f"{result.stderr.strip() or result.stdout.strip()}"
+    )
+
+
 def local_branch_upstream_ref(repo_root: Path, branch: str) -> str | None:
-    """Return ``branch``'s configured upstream ref, or ``None`` when it has none.
+    """Return ``branch``'s configured upstream ref if it resolves, or ``None``.
 
     The result is the full remote-tracking or local ref stored in the branch's
     upstream configuration (for example ``refs/remotes/origin/main``), not the
     branch itself; a build snapshot that tracks it reproduces the ordinary
-    checkout's fork point.
+    checkout's fork point.  A configured ref that no longer resolves to a
+    commit (for example a pruned remote-tracking ref) is treated as no usable
+    upstream, so the caller warns and leaves the snapshot untracked instead of
+    failing the build.  A Git failure while querying raises.
     """
-    return _git(
+    configured = _git(
         repo_root, "for-each-ref", "--format=%(upstream)", f"refs/heads/{branch}",
-    ) or None
+    )
+    if not configured or not _upstream_ref_resolves(repo_root, configured):
+        return None
+    return configured
 
 
 def ahead_paths(

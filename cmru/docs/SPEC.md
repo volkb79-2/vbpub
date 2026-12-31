@@ -2845,12 +2845,15 @@ inherit the source branch's configured upstream ref before any project step runs
 is ahead of it), so `git merge-base HEAD @{upstream}` in the snapshot reproduces the ordinary
 checkout's fork point. The snapshot MUST NOT track the source branch itself: its HEAD is that
 branch's tip, so `merge-base` would equal HEAD and an assay changed-line lane would refuse with
-`NO_MEASUREMENT / BASE_IS_HEAD`. When the source has no usable upstream — a detached HEAD or a
-source branch with no configured upstream — or the build is `--from-origin-main` (whose snapshot is
-the fetched `origin/main` itself), CMRU MUST leave the snapshot without an upstream and warn that
-lanes deriving a comparison base from `@{upstream}` or a delta to `origin/main` need an explicit
-`--base`. A source branch that is not ahead of its configured upstream likewise has no changed-line
-delta (`merge-base` equals the snapshot HEAD), so such a lane still needs an explicit `--base`.
+`NO_MEASUREMENT / BASE_IS_HEAD`. When the source has no usable upstream — a detached HEAD, a
+source branch with no configured upstream, or a source branch whose configured upstream ref does
+not resolve to a commit (for example a remote-tracking ref pruned after its remote branch was
+deleted, whose branch config remains) — or the build is `--from-origin-main` (whose snapshot is the
+fetched `origin/main` itself), CMRU MUST leave the snapshot without an upstream and warn that lanes
+deriving a comparison base from `@{upstream}` or a delta to `origin/main` need an explicit `--base`.
+A configured upstream ref that does not resolve MUST NOT abort the build. A source branch that is
+not ahead of its configured upstream likewise has no changed-line delta (`merge-base` equals the
+snapshot HEAD), so such a lane still needs an explicit `--base`.
 Uncommitted changes under a selected project's path
 MUST be refused (naming `--allow-uncommitted`); `--allow-uncommitted` MUST build the committed
 state without them. On child success it MUST copy that project's logs to
