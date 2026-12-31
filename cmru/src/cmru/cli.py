@@ -6654,7 +6654,17 @@ def _dispatch(args, runtime):
                         )
                     if from_origin_main:
                         base = transaction.fetch_origin_main(transaction_root, git_auth=git_auth)
-                        upstream_ref = "origin/main"
+                        # The snapshot IS the fetched origin/main commit, so tracking
+                        # origin/main would make merge-base HEAD @{upstream} == HEAD and
+                        # assay refuses BASE_IS_HEAD. Leave the snapshot without an
+                        # upstream and say what a base-delegating lane needs instead.
+                        upstream_ref = None
+                        log_warn(
+                            "--from-origin-main builds the fetched origin/main snapshot itself; "
+                            "the snapshot has no upstream tracking ref because origin/main is the "
+                            "snapshot's own HEAD. Lanes that derive a comparison base from "
+                            "@{upstream} or a delta to origin/main need an explicit --base."
+                        )
                         # KI-238: advisory only; this branch builds the fetched
                         # origin/main snapshot, while the comparison remains advisory.
                         _report_main_divergence(
@@ -6671,14 +6681,27 @@ def _dispatch(args, runtime):
                         # source_mode) and `publish --build-output` refuses it unless the
                         # commit is contained in a freshly fetched origin/main (H1).
                         base = transaction.local_head_commit(transaction_root)
-                        upstream_ref = transaction.local_head_branch(transaction_root)
-                        if upstream_ref is None:
+                        head_branch = transaction.local_head_branch(transaction_root)
+                        upstream_ref = None
+                        if head_branch is None:
                             log_warn(
                                 "Build source is a detached HEAD; the snapshot has no source "
-                                "branch to track as its upstream. Lanes that require a comparison "
-                                "base need --base, or build from a branch or with "
-                                "--from-origin-main."
+                                "branch to inherit an upstream from, so it has no usable "
+                                "upstream. Lanes that derive a comparison base from "
+                                "@{upstream} need --base (or build from a branch that tracks "
+                                "its upstream)."
                             )
+                        else:
+                            upstream_ref = transaction.local_branch_upstream_ref(
+                                transaction_root, head_branch,
+                            )
+                            if upstream_ref is None:
+                                log_warn(
+                                    f"Build source branch {head_branch!r} has no configured "
+                                    "upstream; the snapshot has no usable upstream. Lanes "
+                                    "that derive a comparison base from @{upstream} need "
+                                    "--base (or build from a branch that tracks its upstream)."
+                                )
                         outside = _dirty_tracked_outside_projects(transaction_root, configs, names)
                         if outside:
                             shown = ", ".join(outside[:10]) + (

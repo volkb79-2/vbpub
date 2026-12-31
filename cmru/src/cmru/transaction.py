@@ -554,11 +554,25 @@ def local_head_commit(repo_root: Path) -> str:
 
 
 def local_head_branch(repo_root: Path) -> str | None:
-    """Return the checked-out local branch name, or ``None`` when HEAD is detached."""
-    branch = _git(repo_root, "branch", "--show-current", check=False)
-    if branch:
-        return branch
-    return None
+    """Return the checked-out local branch name, or ``None`` when HEAD is detached.
+
+    A Git failure is not a detached HEAD: :func:`_git` raises with the command's
+    status and stderr instead of collapsing it into ``None``.
+    """
+    return _git(repo_root, "branch", "--show-current") or None
+
+
+def local_branch_upstream_ref(repo_root: Path, branch: str) -> str | None:
+    """Return ``branch``'s configured upstream ref, or ``None`` when it has none.
+
+    The result is the full remote-tracking or local ref stored in the branch's
+    upstream configuration (for example ``refs/remotes/origin/main``), not the
+    branch itself; a build snapshot that tracks it reproduces the ordinary
+    checkout's fork point.
+    """
+    return _git(
+        repo_root, "for-each-ref", "--format=%(upstream)", f"refs/heads/{branch}",
+    ) or None
 
 
 def ahead_paths(
@@ -787,9 +801,9 @@ def create_workspace(
     and must never be mistaken for a failed, resumable release attempt.
     ``scope`` is the target value when the run is scoped, else ``None`` (recorded
     as ``all``) -- see :func:`_new_transaction_branch`. When ``upstream_ref`` is
-    given, the snapshot branch is set to track that source ref (for example a
-    local branch for a HEAD build or ``origin/main`` for a fetched-origin build)
-    before the workspace is returned for project steps.
+    given, the snapshot branch is set to track that source ref (the source
+    branch's configured upstream ref for a HEAD build) before the workspace is
+    returned for project steps.
 
     Discovery, resume, and cleanup recognise a transaction branch through
     :func:`_is_release_branch` / :func:`_is_build_branch`, which accept BOTH the
