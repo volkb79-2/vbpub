@@ -190,6 +190,49 @@ def test_local_head_branch_raises_on_git_failure(tmp_path):
         transaction.local_head_branch(tmp_path)
 
 
+def test_build_dangling_configured_upstream_warns_and_has_no_upstream(
+    monkeypatch, tmp_path, capsys,
+):
+    root = _repo(tmp_path)
+    _add_origin_and_track_main(root, tmp_path)
+    # As after a remote branch deletion plus `git fetch --prune`: the branch
+    # config still names the upstream ref, but the ref no longer exists.
+    _git(root, "update-ref", "-d", "refs/remotes/origin/main")
+    configured = _git(
+        root, "for-each-ref", "--format=%(upstream)", "refs/heads/main",
+    ).stdout.strip()
+    assert configured == "refs/remotes/origin/main"
+    seen: dict = {}
+    _install_build_cli(monkeypatch, root, seen)
+
+    assert cli.main(["build", "demo", "--config", str(root / "cmru.toml")]) == 0
+
+    assert seen["upstream_rc"] != 0
+    assert seen["merge_base_rc"] != 0
+    output = capsys.readouterr().out
+    assert "has no configured upstream that resolves to a commit" in output
+    assert "no usable upstream" in output
+    assert "--base" in output
+
+
+def test_local_branch_upstream_ref_raises_on_rev_parse_failure(
+    monkeypatch, tmp_path,
+):
+    root = _repo(tmp_path)
+    _git(root, "remote", "add", "origin", str(tmp_path / "origin.git"))
+    _git(root, "config", "branch.main.remote", "origin")
+    _git(root, "config", "branch.main.merge", "refs/heads/gone")
+    monkeypatch.setattr(
+        transaction, "run_local_git",
+        lambda *_args, **_kwargs: subprocess.CompletedProcess(
+            ["git"], 128, stdout="", stderr="fatal: simulated git failure",
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="rev-parse --verify --quiet"):
+        transaction.local_branch_upstream_ref(root, "main")
+
+
 def test_create_workspace_rolls_back_when_setting_upstream_fails(tmp_path):
     root = _repo(tmp_path)
     base = _git(root, "rev-parse", "HEAD").stdout.strip()
