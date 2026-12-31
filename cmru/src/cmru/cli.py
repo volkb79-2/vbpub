@@ -7751,6 +7751,9 @@ def _project_config_for_release_snapshot(
         (project_rel / Path(path)).as_posix() if project_rel.parts else path
         for path in extra_paths
     ]
+    # [github] is a central orchestration fact, never inside a project document;
+    # carry it from the loaded project record so the vendored probe can reach it.
+    loaded = configs.get("cmru")
     return ProjectConfig(
         name="cmru", env=parsed.env, steps={}, template_revision=parsed.template_revision,
         prefix=parsed.prefix, scm_dist=parsed.scm_dist, cwd=cwd, version=version,
@@ -7761,8 +7764,8 @@ def _project_config_for_release_snapshot(
         build_step=parsed.build_step, record_step=parsed.record_step,
         runtime_kind=parsed.runtime_kind, tool_dependencies=tuple(parsed.tool_dependencies),
         vendored=tuple(parsed.vendored),
-        github_owner=_github.owner if _github is not None else "",
-        github_repo=_github.repo if _github is not None else "",
+        github_owner=getattr(loaded, "github_owner", ""),
+        github_repo=getattr(loaded, "github_repo", ""),
         asset_suffix=parsed.installer.asset_suffix if parsed.installer is not None else "",
         manifest_name=(
             parsed.installer.manifest_name if parsed.installer is not None else ""

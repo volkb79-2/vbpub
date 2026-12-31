@@ -392,7 +392,6 @@ class ToolDependency:
 
 
 @dataclass(frozen=True)
-@dataclass(frozen=True)
 class VendoredProvider:
     """A first-party provider whose wheel is vendored UNPINNED at build time (KI-249).
 

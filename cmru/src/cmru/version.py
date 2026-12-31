@@ -21,10 +21,14 @@ Dev builds (untagged state, S12.6):
 """
 from __future__ import annotations
 
+import io
+import json
 import re
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
+from urllib.parse import quote
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from cmru.config_names import PROJECT_CONFIG_FILENAME
@@ -641,6 +645,160 @@ def _unchanged_reason(repo_root: Path, name: str, last_tag: str, paths: List[str
     )
 
 
+def _normalise_wheel_distribution(value: str) -> str:
+    return re.sub(r"[-_.]+", "-", value).lower()
+
+
+def _wheel_distribution_and_version(filename: str) -> Optional[tuple[str, str]]:
+    if not filename.endswith(".whl"):
+        return None
+    parts = filename[:-4].split("-")
+    if len(parts) < 2 or not parts[0] or not parts[1]:
+        return None
+    return parts[0], parts[1]
+
+
+def _recorded_vendored_version(manifest: Any, declaration: Any) -> Optional[str]:
+    if not isinstance(manifest, dict):
+        return None
+    if "vendored" in manifest:
+        vendored = manifest.get("vendored")
+        if not isinstance(vendored, dict):
+            return None
+        recorded = vendored.get(declaration.project)
+        if not isinstance(recorded, str) or not recorded.strip():
+            return None
+        return recorded.strip()
+    files = manifest.get("files")
+    if not isinstance(files, dict):
+        return None
+    wanted = _normalise_wheel_distribution(declaration.distribution)
+    versions: set[str] = set()
+    for path in files:
+        if not isinstance(path, str):
+            continue
+        parsed = _wheel_distribution_and_version(path.rsplit("/", 1)[-1])
+        if parsed is None:
+            continue
+        distribution, version = parsed
+        if _normalise_wheel_distribution(distribution) == wanted:
+            versions.add(version)
+    if len(versions) != 1:
+        return None
+    return next(iter(versions))
+
+
+def _manifest_from_bundle(data: bytes, manifest_name: str) -> Optional[dict]:
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:xz") as archive:
+        for member in archive.getmembers():
+            if not member.isfile():
+                continue
+            parts = [part for part in member.name.split("/") if part not in ("", ".")]
+            if len(parts) != 2 or parts[1] != manifest_name:
+                continue
+            payload = json.loads(archive.extractfile(member).read().decode("utf-8"))
+            return payload if isinstance(payload, dict) else None
+    return None
+
+
+def _select_bundle_asset(release: Any, tag: str, suffix: str) -> Optional[str]:
+    if not isinstance(release, dict):
+        return None
+    assets = release.get("assets")
+    if not isinstance(assets, list):
+        return None
+    matching: List[tuple[str, str]] = []
+    for asset in assets:
+        if not isinstance(asset, dict):
+            continue
+        name = asset.get("name")
+        url = asset.get("browser_download_url")
+        if (
+            isinstance(name, str)
+            and isinstance(url, str)
+            and name.startswith(tag)
+            and name.endswith(suffix)
+        ):
+            matching.append((name, url))
+    if not matching:
+        return None
+    return min(matching)[1]
+
+
+def _probe_vendored_provider(
+    *, owner: str, repo: str, tag: str, asset_suffix: str, manifest_name: str,
+    provider_prefix: str, declaration: Any,
+) -> Optional[tuple[str, str]]:
+    """Advisory KI-249 probe: (recorded, newest) when the provider moved, else None.
+
+    Every failure (network, missing release/asset/manifest, malformed data) folds into
+    None so a release plan never fails and an offline preview never crashes."""
+    from cmru import tool_deps
+    from cmru.release import _semver_key
+
+    try:
+        resolved = tool_deps.resolve_latest_release(
+            owner, repo, provider_prefix, timeout=tool_deps.DEFAULT_TIMEOUT,
+        )
+        if not resolved:
+            return None
+        newest = resolved.get("version")
+        if not isinstance(newest, str) or not newest:
+            return None
+        release = tool_deps._github_get_json(
+            f"/repos/{owner}/{repo}/releases/tags/{quote(tag, safe='')}",
+            timeout=tool_deps.DEFAULT_TIMEOUT,
+            on_404="absent",
+        )
+        asset_url = _select_bundle_asset(release, tag, asset_suffix)
+        if asset_url is None:
+            return None
+        bundle_bytes = tool_deps._download_asset(
+            asset_url, timeout=tool_deps.DEFAULT_TIMEOUT,
+        )
+        manifest = _manifest_from_bundle(bundle_bytes, manifest_name)
+        if manifest is None:
+            return None
+        recorded = _recorded_vendored_version(manifest, declaration)
+        if recorded is None:
+            return None
+        if _semver_key(recorded) < _semver_key(newest):
+            return recorded, newest
+        return None
+    except Exception:
+        return None
+
+
+def _vendored_provider_moves(
+    project: Any, last_tag: str, known_projects: Mapping[str, Any],
+) -> List[tuple[str, str, str]]:
+    declarations = getattr(project, "vendored", None) or ()
+    if not declarations:
+        return []
+    owner = getattr(project, "github_owner", "")
+    repo = getattr(project, "github_repo", "")
+    asset_suffix = getattr(project, "asset_suffix", "")
+    manifest_name = getattr(project, "manifest_name", "")
+    if not owner or not repo or not asset_suffix or not manifest_name:
+        return []
+    moves: List[tuple[str, str, str]] = []
+    for declaration in declarations:
+        provider = known_projects.get(declaration.project)
+        if provider is None:
+            continue
+        prefix = getattr(provider, "prefix", None)
+        if not prefix:
+            continue
+        moved = _probe_vendored_provider(
+            owner=owner, repo=repo, tag=last_tag, asset_suffix=asset_suffix,
+            manifest_name=manifest_name, provider_prefix=prefix, declaration=declaration,
+        )
+        if moved is not None:
+            recorded, newest = moved
+            moves.append((declaration.project, recorded, newest))
+    return moves
+
+
 def detect_changed_projects(
     repo_root: Path,
     projects: Dict[str, Any],
@@ -735,15 +893,25 @@ def detect_changed_projects(
                 ],
             )
             if not messages:
-                if check_tag_at_head:
-                    if relationship == "equal":
-                        print(
-                            f"[INFO] Unchanged, skipping: {name} (already released as "
-                            f"{last_tag} at the snapshot commit; nothing new since)"
-                        )
-                    else:  # "behind" -- the ordinary, by-far-most-common skip reason
-                        print(_unchanged_reason(repo_root, name, last_tag, paths))
-                continue  # no changes
+                vendored_moves = _vendored_provider_moves(
+                    proj, last_tag,
+                    known_projects if known_projects is not None else projects,
+                )
+                if not vendored_moves:
+                    if check_tag_at_head:
+                        if relationship == "equal":
+                            print(
+                                f"[INFO] Unchanged, skipping: {name} (already released as "
+                                f"{last_tag} at the snapshot commit; nothing new since)"
+                            )
+                        else:  # "behind" -- the ordinary, by-far-most-common skip reason
+                            print(_unchanged_reason(repo_root, name, last_tag, paths))
+                    continue  # no changes
+                for provider, recorded, newest in vendored_moves:
+                    print(
+                        f"[INFO] Vendored provider moved: {name} "
+                        f"(vendored {provider} {recorded} -> {newest} since {last_tag})"
+                    )
         else:
             messages = []  # first release — always eligible
 

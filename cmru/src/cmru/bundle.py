@@ -1371,9 +1371,12 @@ def run_bundle(
     run_stage(config, variant, run, environment)
     _validate_final_bundle_tree(config)
     if config.manifest_name is not None:
-        write_bundle_manifest(
-            config, project=manifest_project, tag=manifest_tag, vendored=vendored,
-        )
+        if vendored:
+            write_bundle_manifest(
+                config, project=manifest_project, tag=manifest_tag, vendored=vendored,
+            )
+        else:
+            write_bundle_manifest(config, project=manifest_project, tag=manifest_tag)
         _verify_manifest_inventory(config)
     archive = create_archive(
         config,
