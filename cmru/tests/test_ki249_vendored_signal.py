@@ -12,7 +12,7 @@ import json
 import tarfile
 import urllib.error
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
@@ -881,6 +881,7 @@ def test_cli_load_config_carries_vendored_probe_fields(
     assert project.github_repo == ("demo" if forge else "")
     assert project.asset_suffix == (".tar.xz" if installer else "")
     assert project.manifest_name == ("manifest.json" if installer else "")
+    assert isinstance(project.known_project_facts, MappingProxyType)
 
 
 @pytest.mark.parametrize("installer, loaded", [(True, True), (False, False)])
