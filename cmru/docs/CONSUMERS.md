@@ -746,7 +746,8 @@ release's bundle manifest); the build side additionally needs `[manifest].name` 
 config. A targeted `cmru release <consumer>` uses the full orchestration project facts, so the
 provider does not have to be in the selected release scope. The probe also runs during read-only
 `cmru status` / `cmru changelog` previews and can issue up to three sequential GitHub requests per
-declared provider (release list, release-by-tag, asset download), each with a 10-second timeout;
+declared provider (release list, release-by-tag, asset download) plus one request per additional
+100 releases listed, each with a 10-second timeout;
 an unreachable network can therefore add tens of seconds per provider to a preview, always
 advisory.
 

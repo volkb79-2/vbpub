@@ -12,7 +12,7 @@ import json
 import tarfile
 import urllib.error
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
@@ -578,6 +578,23 @@ def test_vendored_provider_moves_skips_missing_configuration_and_unknown_provide
     assert _vendored_provider_moves(project, "wp-aio-v0.1.0", {"ciu": _provider(None)}) == []
 
 
+def test_no_prefix_explicit_known_project_entry_falls_back_to_facts(monkeypatch, capsys):
+    """A known_projects stub without a usable prefix still resolves from facts."""
+    bundle_bytes = _bundle_tar(_manifest_for({"ciu": "7.29.0"}))
+    _network(monkeypatch, bundle_bytes=bundle_bytes)
+    project = _project(known_project_facts={"ciu": _provider("ciu-v")})
+    changed = _detect(
+        monkeypatch, project,
+        known={"wp-aio": project, "ciu": SimpleNamespace(prefix=None)},
+    )
+    out = capsys.readouterr().out
+    assert [entry[0] for entry in changed] == ["wp-aio"]
+    assert (
+        "[INFO] Vendored provider moved: wp-aio "
+        "(vendored ciu 7.29.0 -> 7.30.0 since wp-aio-v0.1.0)"
+    ) in out
+
+
 # ---------------------------------------------------------------------------
 # Plan-time probe: the bug fixture and silence cases
 # ---------------------------------------------------------------------------
@@ -864,6 +881,7 @@ def test_cli_load_config_carries_vendored_probe_fields(
     assert project.github_repo == ("demo" if forge else "")
     assert project.asset_suffix == (".tar.xz" if installer else "")
     assert project.manifest_name == ("manifest.json" if installer else "")
+    assert isinstance(project.known_project_facts, MappingProxyType)
 
 
 @pytest.mark.parametrize("installer, loaded", [(True, True), (False, False)])
@@ -886,6 +904,37 @@ def test_release_snapshot_config_carries_vendored_probe_fields(tmp_path, monkeyp
     assert project.github_repo == ("demo" if loaded else "")
     assert project.asset_suffix == (".tar.xz" if installer else "")
     assert project.manifest_name == ("manifest.json" if installer else "")
+
+
+def test_snapshot_preflight_config_resolves_provider_outside_known_projects(
+    tmp_path, monkeypatch, capsys,
+):
+    """The release-gate snapshot carries full-estate facts for out-of-family providers."""
+    text = _project_doc(installer=True, vendored=True)
+    monkeypatch.setattr(
+        cli, "_cmru_snapshot_config_text",
+        lambda *_a, **_k: (Path("alpha/cmru.toml"), text),
+    )
+    provider = _provider("ciu-v")
+    loaded_consumer = SimpleNamespace(
+        name="cmru", github_owner="o", github_repo="r",
+        known_project_facts={"ciu": provider},
+    )
+    snapshot = cli._project_config_for_release_snapshot(
+        tmp_path, "d" * 40, tmp_path / "cmru.orchestration.toml",
+        {"cmru": loaded_consumer},
+    )
+    bundle_bytes = _bundle_tar(_manifest_for({"ciu": "7.29.0"}))
+    calls = _network(monkeypatch, bundle_bytes=bundle_bytes)
+    changed = _detect(monkeypatch, snapshot, known={"wp-aio": snapshot})
+    out = capsys.readouterr().out
+    assert [entry[0] for entry in changed] == ["wp-aio"]
+    assert (
+        "[INFO] Vendored provider moved: wp-aio "
+        "(vendored ciu 7.29.0 -> 7.30.0 since wp-aio-v0.1.0)"
+    ) in out
+    assert any("/releases?" in url for url, _timeout in calls)
+    assert snapshot.known_project_facts["ciu"] is provider
 
 
 # ---------------------------------------------------------------------------
