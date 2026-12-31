@@ -23,8 +23,9 @@ from tests import _repo_root_scan as repo_root_scan
 
 GIT_HELPER_CALLS = {"copy_project_fixture", "tracked_paths"}
 SUBPROCESS_CALLS = {"run", "check_output", "check_call", "Popen", "call"}
-PREDICATE_ATTRS = {"exists", "is_dir", "is_file"}
-EXIT_CALLS = {"skip", "fail"}
+PATH_PREDICATE_ATTRS = {"exists", "is_dir", "is_file"}
+OS_PATH_PREDICATE_ATTRS = {"exists", "isdir", "isfile", "is_dir", "is_file"}
+PYTEST_EXIT_ATTRS = {"skip", "fail", "exit"}
 
 
 @dataclass(frozen=True)
@@ -36,8 +37,27 @@ class RootGitUse:
     guarded: bool
 
 
+def _component(node: ast.AST) -> str:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return repo_root_scan.UNKNOWN
+
+
 def _resolve(expr: ast.AST, aliases: dict[str, tuple[str, ...]], file_parts: tuple[str, ...]):
-    return repo_root_scan._Resolver(file_parts).resolve(expr, aliases)
+    resolved = repo_root_scan._Resolver(file_parts).resolve(expr, aliases)
+    if resolved is not None:
+        return resolved
+    if (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Name)
+        and expr.func.id in {"Path", "PurePath", "PurePosixPath"}
+        and len(expr.args) >= 2
+    ):
+        base = _resolve(expr.args[0], aliases, file_parts)
+        if base is None:
+            return None
+        return (*base, *(_component(arg) for arg in expr.args[1:]))
+    return None
 
 
 def _owned_statements(statements):
@@ -92,7 +112,7 @@ def _is_skipif_call(node: ast.AST) -> bool:
 def _is_git_skipif_node(
     node: ast.AST, aliases, file_parts, skipif_names: set[str],
 ) -> bool:
-    """True when ``node`` is a skipif marker whose condition tests ``.git``."""
+    """True when ``node`` is a skipif marker whose condition holds when ``.git`` is absent."""
     if isinstance(node, ast.Name) and node.id in skipif_names:
         return True
     skipif_calls = [sub for sub in ast.walk(node) if _is_skipif_call(sub)]
@@ -109,10 +129,23 @@ def _git_predicate(node: ast.AST, aliases, file_parts) -> bool:
     """True when ``node`` is an existence/dir/file test applied to ``.git`` itself."""
     if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
         return False
-    if node.func.attr not in PREDICATE_ATTRS:
-        return False
-    parts = _resolve(node.func.value, aliases, file_parts)
-    return bool(parts) and parts[-1] == ".git"
+    func = node.func
+    if func.attr in PATH_PREDICATE_ATTRS:
+        parts = _resolve(func.value, aliases, file_parts)
+        if parts:
+            return parts[-1] == ".git"
+    if func.attr in OS_PATH_PREDICATE_ATTRS:
+        owner = func.value
+        if (
+            isinstance(owner, ast.Attribute)
+            and owner.attr == "path"
+            and isinstance(owner.value, ast.Name)
+            and owner.value.id == "os"
+            and node.args
+        ):
+            parts = _resolve(node.args[0], aliases, file_parts)
+            return bool(parts) and parts[-1] == ".git"
+    return False
 
 
 def _guard_polarity(node: ast.AST, aliases, file_parts):
@@ -146,20 +179,30 @@ def _guard_polarity(node: ast.AST, aliases, file_parts):
 
 
 def _git_guard_test(node: ast.AST, aliases, file_parts) -> bool:
-    """True when a condition tests whether the repository root's ``.git`` exists."""
-    return _guard_polarity(node, aliases, file_parts) is not None
+    """True when a skipif condition holds when the repository root's ``.git`` is absent."""
+    return _guard_polarity(node, aliases, file_parts) is False
 
 
-def _block_exits(body: list[ast.stmt]) -> bool:
+def _is_exit_call(call: ast.Call, imports) -> bool:
+    """True when ``call`` is a recognized unconditional pytest/sys exit."""
+    func = call.func
+    if isinstance(func, ast.Name):
+        return func.id in imports["exit_functions"]
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        if func.value.id in imports["pytest_modules"]:
+            return func.attr in PYTEST_EXIT_ATTRS
+        if func.value.id in imports["sys_modules"]:
+            return func.attr == "exit"
+    return False
+
+
+def _block_exits(body: list[ast.stmt], imports) -> bool:
     """True when the block carries an unconditional exit statement."""
     for statement in body:
         if isinstance(statement, (ast.Return, ast.Raise)):
             return True
         if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
-            func = statement.value.func
-            if isinstance(func, ast.Attribute) and func.attr in EXIT_CALLS:
-                return True
-            if isinstance(func, ast.Name) and func.id in EXIT_CALLS:
+            if _is_exit_call(statement.value, imports):
                 return True
     return False
 
@@ -224,6 +267,9 @@ def _collect_imports(statements):
         "subprocess_functions": {},
         "os_modules": {"os"},
         "chdir_functions": set(),
+        "pytest_modules": {"pytest"},
+        "sys_modules": {"sys"},
+        "exit_functions": set(),
     }
     for statement in _owned_statements(statements):
         if isinstance(statement, ast.Import):
@@ -233,6 +279,10 @@ def _collect_imports(statements):
                     context["subprocess_modules"].add(local)
                 elif alias.name == "os":
                     context["os_modules"].add(local)
+                elif alias.name == "pytest":
+                    context["pytest_modules"].add(local)
+                elif alias.name == "sys":
+                    context["sys_modules"].add(local)
         elif isinstance(statement, ast.ImportFrom):
             if statement.module == "subprocess":
                 for alias in statement.names:
@@ -242,6 +292,14 @@ def _collect_imports(statements):
                 for alias in statement.names:
                     if alias.name == "chdir":
                         context["chdir_functions"].add(alias.asname or alias.name)
+            elif statement.module == "pytest":
+                for alias in statement.names:
+                    if alias.name in PYTEST_EXIT_ATTRS:
+                        context["exit_functions"].add(alias.asname or alias.name)
+            elif statement.module == "sys":
+                for alias in statement.names:
+                    if alias.name == "exit":
+                        context["exit_functions"].add(alias.asname or alias.name)
     return context
 
 
@@ -483,6 +541,16 @@ def _enclosing_blocks(call: ast.Call, function, parents) -> list[list[ast.stmt]]
     return blocks
 
 
+def _ancestor_statements(node: ast.AST, parents) -> set[ast.stmt]:
+    ancestors: set[ast.stmt] = set()
+    current = node
+    while current in parents:
+        current = parents[current]
+        if isinstance(current, ast.stmt):
+            ancestors.add(current)
+    return ancestors
+
+
 def _is_guarded(
     call: ast.Call,
     function,
@@ -492,6 +560,7 @@ def _is_guarded(
     skipif_names: set[str],
     aliases,
     file_parts,
+    imports,
 ) -> bool:
     if module_marker:
         return True
@@ -509,16 +578,17 @@ def _is_guarded(
             if polarity is False and branch == "orelse":
                 return True
         node = parent
+    ancestors = _ancestor_statements(call, parents)
     for block in _enclosing_blocks(call, function, parents):
         for statement in block:
             if not isinstance(statement, ast.If):
                 continue
-            if statement.lineno >= call.lineno:
+            if statement.lineno >= call.lineno or statement in ancestors:
                 continue
-            if (
-                _guard_polarity(statement.test, aliases, file_parts) is False
-                and _block_exits(statement.body)
-            ):
+            polarity = _guard_polarity(statement.test, aliases, file_parts)
+            if polarity is False and _block_exits(statement.body, imports):
+                return True
+            if polarity is True and _block_exits(statement.orelse, imports):
                 return True
     return False
 
@@ -559,6 +629,13 @@ def _scan_source(module: str, source: str) -> list[RootGitUse]:
         imports["chdir_functions"] = (
             imports["chdir_functions"] | module_imports["chdir_functions"]
         )
+        imports["pytest_modules"] = (
+            imports["pytest_modules"] | module_imports["pytest_modules"]
+        )
+        imports["sys_modules"] = imports["sys_modules"] | module_imports["sys_modules"]
+        imports["exit_functions"] = (
+            imports["exit_functions"] | module_imports["exit_functions"]
+        )
         chdir_lines = sorted(
             call.lineno for call in _calls_owned_by(function, parents)
             if _is_os_chdir(call, imports)
@@ -595,6 +672,7 @@ def _scan_source(module: str, source: str) -> list[RootGitUse]:
                 skipif_names=skipif_names,
                 aliases=aliases,
                 file_parts=file_parts,
+                imports=imports,
             )
             real_calls.append((call, guarded))
         if not real_calls:
@@ -682,6 +760,77 @@ def test_runtime_git_guard_makes_a_parents_two_git_test_pass(guard):
 
 
 @pytest.mark.parametrize("body", [
+    # os.path existence and directory predicates on the resolved .git path.
+    "import os\n"
+    "def test_it():\n"
+    "    repo_root = Path(__file__).resolve().parents[2]\n"
+    '    if not os.path.exists(repo_root / ".git"):\n'
+    '        pytest.skip("no .git")\n'
+    '    subprocess.run(["git", "ls-files"], cwd=repo_root, check=True)\n',
+    "import os\n"
+    "def test_it():\n"
+    "    repo_root = Path(__file__).resolve().parents[2]\n"
+    '    if not os.path.isdir(repo_root / ".git"):\n'
+    '        pytest.skip("no .git")\n'
+    '    subprocess.run(["git", "ls-files"], cwd=repo_root, check=True)\n',
+    "import os\n"
+    "def test_it():\n"
+    "    repo_root = Path(__file__).resolve().parents[2]\n"
+    '    if not os.path.isfile(repo_root / ".git"):\n'
+    '        pytest.skip("no .git")\n'
+    '    subprocess.run(["git", "ls-files"], cwd=repo_root, check=True)\n',
+    # Multi-argument Path(root, ".git") resolution.
+    "def test_it():\n"
+    "    repo_root = Path(__file__).resolve().parents[2]\n"
+    '    if not Path(repo_root, ".git").exists():\n'
+    '        pytest.skip("no .git")\n'
+    '    subprocess.run(["git", "ls-files"], cwd=repo_root, check=True)\n',
+    # Presence guard whose else branch exits before the later Git call.
+    "def test_it():\n"
+    "    repo_root = Path(__file__).resolve().parents[2]\n"
+    '    if (repo_root / ".git").exists():\n'
+    "        pass\n"
+    "    else:\n"
+    "        return\n"
+    '    subprocess.run(["git", "ls-files"], cwd=repo_root, check=True)\n',
+])
+def test_legitimate_git_guards_are_accepted(body):
+    uses = _scan_source("cmru/tests/test_synth.py", _synthetic(body))
+    assert [(use.function, use.guarded) for use in uses] == [("test_it", True)]
+
+
+@pytest.mark.parametrize("body", [
+    # Recognized unconditional exits: sys.exit, pytest.exit and imported aliases.
+    "import sys\n"
+    "def test_it():\n"
+    "    repo_root = Path(__file__).resolve().parents[2]\n"
+    '    if not (repo_root / ".git").exists():\n'
+    "        sys.exit(1)\n"
+    '    subprocess.run(["git", "ls-files"], cwd=repo_root, check=True)\n',
+    "def test_it():\n"
+    "    repo_root = Path(__file__).resolve().parents[2]\n"
+    '    if not (repo_root / ".git").exists():\n'
+    '        pytest.exit("no .git")\n'
+    '    subprocess.run(["git", "ls-files"], cwd=repo_root, check=True)\n',
+    "from pytest import skip as skip_test\n"
+    "def test_it():\n"
+    "    repo_root = Path(__file__).resolve().parents[2]\n"
+    '    if not (repo_root / ".git").exists():\n'
+    '        skip_test("no .git")\n'
+    '    subprocess.run(["git", "ls-files"], cwd=repo_root, check=True)\n',
+    "import pytest as pt\n"
+    "def test_it():\n"
+    "    repo_root = Path(__file__).resolve().parents[2]\n"
+    '    if not (repo_root / ".git").exists():\n'
+    '        pt.skip("no .git")\n'
+    '    subprocess.run(["git", "ls-files"], cwd=repo_root, check=True)\n',
+])
+def test_recognized_exit_forms_guard_the_git_call(body):
+    uses = _scan_source("cmru/tests/test_synth.py", _synthetic(body))
+    assert [(use.function, use.guarded) for use in uses] == [("test_it", True)]
+
+
+@pytest.mark.parametrize("body", [
     # Early positive-existence `return` does not guard the later call.
     "def test_it():\n"
     "    repo_root = Path(__file__).resolve().parents[2]\n"
@@ -714,6 +863,30 @@ def test_runtime_git_guard_makes_a_parents_two_git_test_pass(guard):
     '    if not (repo_root / ".git").exists():\n'
     "        if repo_root.name:\n"
     '            pytest.skip("no .git")\n'
+    '    subprocess.run(["git", "ls-files"], cwd=repo_root, check=True)\n',
+    # The call and the skip share the absent branch: the skip runs after the call.
+    "def test_it():\n"
+    "    repo_root = Path(__file__).resolve().parents[2]\n"
+    '    if not (repo_root / ".git").exists():\n'
+    '        subprocess.run(["git", "ls-files"], cwd=repo_root, check=True)\n'
+    '        pytest.skip("no .git")\n',
+    # A raise after the call in the absent branch does not precede the call either.
+    "def test_it():\n"
+    "    repo_root = Path(__file__).resolve().parents[2]\n"
+    '    if not (repo_root / ".git").exists():\n'
+    '        subprocess.run(["git", "ls-files"], cwd=repo_root, check=True)\n'
+    '        raise RuntimeError("no .git")\n',
+    # An arbitrary `.skip` attribute does not exit the guard branch.
+    "def test_it():\n"
+    "    repo_root = Path(__file__).resolve().parents[2]\n"
+    '    if not (repo_root / ".git").exists():\n'
+    '        logger.skip("continuing")\n'
+    '    subprocess.run(["git", "ls-files"], cwd=repo_root, check=True)\n',
+    # An arbitrary `.fail` attribute does not exit the guard branch either.
+    "def test_it():\n"
+    "    repo_root = Path(__file__).resolve().parents[2]\n"
+    '    if not (repo_root / ".git").exists():\n'
+    '        logger.fail("continuing")\n'
     '    subprocess.run(["git", "ls-files"], cwd=repo_root, check=True)\n',
 ])
 def test_guards_must_dominate_on_the_git_absent_or_present_path(body):
@@ -784,6 +957,29 @@ def test_guards_must_dominate_on_the_git_absent_or_present_path(body):
         "REPO_ROOT = Path(__file__).resolve().parents[2]\n"
         "not_windows = pytest.mark.skipif(False, reason=\"never\")\n"
         "@not_windows\n"
+        "def test_it():\n"
+        '    subprocess.run(["git", "ls-files"], cwd=REPO_ROOT, check=True)\n',
+        False,
+    ),
+    # Presence-polarity skipif markers skip in a real checkout, not in the no-.git fixture.
+    (
+        "REPO_ROOT = Path(__file__).resolve().parents[2]\n"
+        '@pytest.mark.skipif((REPO_ROOT / ".git").exists(), reason="has git")\n'
+        "def test_it():\n"
+        '    subprocess.run(["git", "ls-files"], cwd=REPO_ROOT, check=True)\n',
+        False,
+    ),
+    (
+        "REPO_ROOT = Path(__file__).resolve().parents[2]\n"
+        'pytestmark = pytest.mark.skipif((REPO_ROOT / ".git").exists(), reason="has git")\n'
+        "def test_it():\n"
+        '    subprocess.run(["git", "ls-files"], cwd=REPO_ROOT, check=True)\n',
+        False,
+    ),
+    (
+        "REPO_ROOT = Path(__file__).resolve().parents[2]\n"
+        'has_git = pytest.mark.skipif((REPO_ROOT / ".git").exists(), reason="has git")\n'
+        "@has_git\n"
         "def test_it():\n"
         '    subprocess.run(["git", "ls-files"], cwd=REPO_ROOT, check=True)\n',
         False,

@@ -111,8 +111,9 @@ change: `full-tests` runs in a real checkout, while the campaign control does
 not. `cmru/tests/test_r2_preflight_canary.py` guards the same boundary on every
 test run — a test function that resolves the repository root and calls Git must
 carry a runtime `.git` guard (`pytest.skip` under
-`if not (repo_root / ".git").exists()`) or a `pytest.mark.skipif` / module
-`pytestmark` marker whose condition tests `.git`.
+`if not (repo_root / ".git").exists()`, or the equivalent exit / `os.path`
+existence check / presence-guard `else` exit) or a `pytest.mark.skipif` / module
+`pytestmark` marker whose condition is true when `.git` is absent.
 
 ### Split, collect, resume, and merge the T3 R2 lane
 
