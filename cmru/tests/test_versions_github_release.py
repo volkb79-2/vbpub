@@ -549,3 +549,154 @@ def test_drift_target_selection_checks_the_union_and_leaves_others_unchecked(
     assert "MATCH demo/github-release.one" in output
     assert "DRIFT demo/github-release.two" in output
     assert "github-release.three" not in output
+
+
+def test_version_template_refuses_a_placeholder_other_than_version():
+    target = {
+        "mode": "single", "constraint": ">=0.8.0,<0.9.0",
+        "github-release": {
+            **SOURCE, "asset": "cli_extended-{version}-{arch}.whl",
+        },
+    }
+    with pytest.raises(ValueError, match="supports only the"):
+        parse_versions_section({"targets": {"wheel": target}}, "root")
+
+
+def test_github_release_source_validates_internal_and_label():
+    target = {
+        "mode": "single", "constraint": ">=0.8.0,<0.9.0",
+        "github-release": {**SOURCE, "internal": "true"},
+    }
+    with pytest.raises(ValueError, match="internal must be a boolean"):
+        parse_versions_section({"targets": {"wheel": target}}, "root")
+
+    target = {
+        "mode": "single", "constraint": ">=0.8.0,<0.9.0",
+        "github-release": {**SOURCE, "label": ".bad label"},
+    }
+    with pytest.raises(ValueError, match="label must be an image label name"):
+        parse_versions_section({"targets": {"wheel": target}}, "root")
+
+
+def test_partial_github_release_source_omits_repository_and_templates():
+    parsed = parse_versions_section(
+        {"targets": {"wheel": {"github-release": {"label": LABEL}}}},
+        "root", allow_partial=True,
+    )
+    table = parsed["targets"]["wheel"]["github-release"]
+    assert table["label"] == LABEL
+    assert "repository" not in table
+    assert "release_tag" not in table
+    assert "asset" not in table
+    # An invalid repository that IS given is still refused in partial mode.
+    with pytest.raises(ValueError, match="OWNER/REPOSITORY GitHub name"):
+        parse_versions_section(
+            {"targets": {"wheel": {"github-release": {"repository": "not-a-repo"}}}},
+            "root", allow_partial=True,
+        )
+
+
+def test_github_releases_refuses_a_non_array_listing_and_skips_non_dict_entries(monkeypatch):
+    monkeypatch.setattr(registry, "_json", lambda _url, _headers=None: ({}, {}))
+    with pytest.raises(registry.RegistryError, match="is not a JSON array"):
+        list(registry._github_releases("a/b", {}))
+
+    def fake_page(_url, _headers=None):
+        return ["junk", {"tag_name": "kept"}], {}
+
+    monkeypatch.setattr(registry, "_json", fake_page)
+    assert list(registry._github_releases("a/b", {})) == [{"tag_name": "kept"}]
+
+
+def test_github_releases_refuses_a_listing_still_full_at_the_page_cap(monkeypatch):
+    monkeypatch.setattr(registry, "MAX_RELEASE_PAGES", 1)
+
+    def full_page(_url, _headers=None):
+        return [{"tag_name": f"release-{index}"} for index in range(100)], {}
+
+    monkeypatch.setattr(registry, "_json", full_page)
+    with pytest.raises(registry.RegistryError, match="still returns releases after 100"):
+        list(registry._github_releases("a/b", {}))
+
+
+def test_github_asset_and_asset_url_refuse_missing_shapes(monkeypatch):
+    with pytest.raises(registry.RegistryError, match="has no asset list"):
+        registry._github_asset({}, ASSET, "where")
+    with pytest.raises(registry.RegistryError, match="has no asset list"):
+        registry._github_asset({"assets": "not-a-list"}, ASSET, "where")
+
+    release = _release()
+    release["assets"][0]["browser_download_url"] = None
+    request, _calls = _transport([release])
+    monkeypatch.setattr(registry, "_request", request)
+    with pytest.raises(registry.RegistryError, match="asset has no download URL"):
+        registry.github_release_candidates(SOURCE, ">=0.8.0,<0.9.0")
+
+
+def test_github_sidecar_digest_refuses_non_text_empty_and_bad_digest():
+    with pytest.raises(registry.RegistryError, match="is not text"):
+        registry._github_sidecar_digest(b"\xff\xfe", ASSET, "where")
+    for body in (b"", b"  \n\n"):
+        with pytest.raises(registry.RegistryError, match="asset is empty"):
+            registry._github_sidecar_digest(body, ASSET, "where")
+    for body in (f"XYZ  {ASSET}\n".encode(), f"{'g' * 64}\n".encode()):
+        with pytest.raises(registry.RegistryError, match="not a sha256 digest"):
+            registry._github_sidecar_digest(body, ASSET, "where")
+
+
+def test_github_verified_wheel_refuses_an_asset_that_is_not_uploaded(monkeypatch):
+    release = _release()
+    release["assets"][0]["state"] = "uploading"
+    request, _calls = _transport([release])
+    monkeypatch.setattr(registry, "_request", request)
+    with pytest.raises(registry.RegistryError, match="is not uploaded"):
+        registry.github_release_candidates(SOURCE, ">=0.8.0,<0.9.0")
+
+
+def test_candidates_dispatches_the_github_release_source(monkeypatch):
+    request, _calls = _transport([_release()])
+    monkeypatch.setattr(registry, "_request", request)
+    result = registry.candidates(
+        "github-release", SOURCE, ">=0.8.0,<0.9.0", cutoff=None,
+    )
+    assert result["0.8.1"].sha256 == SHA256
+
+
+def test_image_labels_refuses_a_docker_binary_that_cannot_be_run(monkeypatch):
+    def raiser(_argv, **_kwargs):
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(versions, "run_process", raiser)
+    with pytest.raises(versions.VersionsPrerequisiteError, match="cannot run `docker image inspect"):
+        versions._image_labels("fake:local")
+
+
+def test_image_labels_treats_null_as_empty_and_refuses_a_non_table(monkeypatch):
+    _fake_docker(monkeypatch, stdout="null")
+    assert versions._image_labels("img:local") == {}
+    _fake_docker(monkeypatch, stdout="[]")
+    with pytest.raises(versions.VersionsPrerequisiteError, match="non-table label set"):
+        versions._image_labels("img:local")
+
+
+def test_drift_skips_non_table_and_non_github_release_declarations(monkeypatch, capsys):
+    declaration = {
+        "github-release": {"label": "org.vbpub.wheel"},
+        "resolved": {
+            "version": "0.8.1",
+            "sources": {"github-release": {"sha256": "a" * 64}},
+        },
+    }
+    forge = SimpleNamespace(projects={"demo": SimpleNamespace(versions={"targets": {
+        "bad": "x",
+        "oci.wheel": {
+            "mode": "single", "constraint": ">=1.0.0,<2.0.0",
+            "oci": {"image": "docker.io/library/x", "tag": "{version}"},
+        },
+        "github-release.wheel": declaration,
+    }})})
+    monkeypatch.setattr(versions, "_image_labels", lambda _image: {"org.vbpub.wheel": "a" * 64})
+    assert versions._versions_drift(forge, ["demo"], "img:tag") is None
+    output = capsys.readouterr().out
+    assert "MATCH demo/github-release.wheel" in output
+    assert "SKIPPED" not in output
