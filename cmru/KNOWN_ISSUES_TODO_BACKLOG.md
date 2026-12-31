@@ -14,7 +14,7 @@
 
 | ID | Status | Fix commit |
 | --- | --- | --- |
-| KI-249 | **IMPLEMENTED (NOT YET MERGED) in `cmru-ki249-20261231`**: `[[project.vendored]]` declaration (`972747783`), build-time bundle-manifest `vendored` record, plan-time probe with the `[INFO] Vendored provider moved:` line (`a1b1538a9`); witnesses in `cmru/tests/test_ki249_vendored_signal.py` (54 tests) and docs updated. Not merged; the controller integrates. | `972747783`, `a1b1538a9` |
+| KI-249 | **MERGED (2026-12-31, merge `75e40c61c` of gated head `7a79d0b26`)**: `[[project.vendored]]` declaration (`972747783`), build-time bundle-manifest `vendored` record, plan-time probe with the `[INFO] Vendored provider moved:` line (`a1b1538a9`); series commits `972747783`, `a1b1538a9`, `f13a91374`, `246ed84b2`, `7a79d0b26`; witnesses in `cmru/tests/test_ki249_vendored_signal.py` (57 tests) and docs updated; full-suite gate PASS 7065 passed / 6 skipped at `7a79d0b26`; narrow re-review PASS WITH NITS, follow-up round 2026-12-31 folded the nits. | `972747783`, `a1b1538a9`, `f13a91374`, `246ed84b2`, `7a79d0b26` |
 | KI-256 | **FIXED IN THIS BRANCH** (filed 2026-12-22 by the cmru250 successor; reached the
 controller, which chose KI-256's option A): `label` is now OPTIONAL on a `github-release`
 source, so a venv-only wheel is declarable and `cmru versions drift`'s no-label SKIPPED
@@ -5822,8 +5822,10 @@ to read, never a reason to re-run the campaign.
 
 ## KI-249 - a release is SKIPPED when only a VENDORED dependency moved, so a published fix cannot reach the bundle
 
-**Status:** IMPLEMENTED (NOT YET MERGED) on branch `cmru-ki249-20261231` (2026-12-31);
-originated 2026-12-18 from an operator observation, mechanism confirmed at source and not
+**Status:** MERGED (2026-12-31, merge `75e40c61c` of gated head `7a79d0b26`; series commits
+`972747783`, `a1b1538a9`, `f13a91374`, `246ed84b2`, `7a79d0b26`); full-suite gate PASS 7065
+passed / 6 skipped at `7a79d0b26`; narrow re-review PASS WITH NITS; follow-up nits folded in
+2026-12-31. Originated 2026-12-18 from an operator observation, mechanism confirmed at source and not
 merely reported. Reported by the `wp-aio` controller; filed here so the owner is unambiguous.
 
 **What was implemented (close-when 1-4 met).** `[[project.vendored]]` (`project`,
@@ -5860,6 +5862,17 @@ real child `load_config` with `CMRU_TRANSACTION_PROJECTS=wp-aio` and the release
 `detect_changed_projects` call; it fails at `246ed84b2` and passes with the fix. This round also
 fixed the SPEC table row, corrected this record's manifest-map typo, and documented the silent
 prerequisites and advisory preview latency.
+
+**Follow-up round 2026-12-31 (narrow re-review PASS WITH NITS).** Folded the review's non-blocking
+nits: the release-gate snapshot config now carries full-estate `known_project_facts` from the
+loaded configs, so parent preflight resolves a vendored provider outside the snapshot's Git
+family (witness `test_snapshot_preflight_config_resolves_provider_outside_known_projects`);
+`_vendored_provider_moves` now falls back to those facts when an explicit `known_projects` entry
+lacks a usable prefix (witness `test_no_prefix_explicit_known_project_entry_falls_back_to_facts`);
+and the shared `known_project_facts` mapping is immutable (`MappingProxyType`). The
+preview-latency bound was corrected to "up to three sequential GitHub requests per provider plus
+one request per additional 100 releases listed" in SPEC, CONSUMERS and CHANGES, and the SPEC table
+wording now says "the declaring project". Nothing from the review remains deliberately unfixed.
 
 **Operator's words (verbatim):** *"cmru should have derived a newer ciu version being available and
 used it — even though code in wp-aio did not change. We vendor ciu and it got a new version!"*
