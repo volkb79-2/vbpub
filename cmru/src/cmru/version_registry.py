@@ -171,6 +171,13 @@ class Candidate:
     age_source: str
     tag: str | None = None
     digest: str | None = None
+    # A GitHub Release wheel (KI-250) carries its own identity, because a wheel
+    # is not addressed by a registry digest: `asset` is the file name inside the
+    # release, `url` its download address, and `sha256` the plain lowercase hex
+    # digest this process computed over the bytes it downloaded.
+    asset: str | None = None
+    url: str | None = None
+    sha256: str | None = None
 
 
 def _iso_datetime(value: object, where: str) -> datetime:
@@ -1152,10 +1159,198 @@ def oci_rolling_candidate(source: Mapping[str, str]) -> Candidate:
     return Candidate(version=tag, released_at=stamp, age_source=age_source, tag=tag, digest=digest)
 
 
+# --- GitHub Release wheels ------------------------------------------------
+# A wheel this estate builds is published to a versioned GitHub Release, never to
+# an index (cli-extended is unclaimed on PyPI: a dependency-confusion hole, CX-D2).
+# The release IS the registry: its tag names the version, its wheel asset names
+# the file, and the ``.sha256`` sidecar uploaded beside the wheel states the
+# digest. The release's ``latest.json`` pointer is deliberately NOT a source: a
+# pointer served over the same channel as the bytes it names can only vouch for
+# itself, which is exactly what the tester-unified Dockerfile rejects.
+GITHUB_RELEASES_URL = "https://api.github.com/repos/{repository}/releases"
+GITHUB_RELEASES_PER_PAGE = 100
+# GitHub pages a release listing, so a bounded number of pages is read; a listing
+# still full at the cap is REFUSED rather than silently truncated, because a
+# truncated listing would report an older release as the newest compatible one.
+MAX_RELEASE_PAGES = 20
+#: A release wheel's digest lives in a sidecar asset named ``<wheel>.sha256``.
+GITHUB_SIDECAR_SUFFIX = ".sha256"
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+
+
+def _github_headers(source: Mapping[str, str]) -> dict[str, str]:
+    """GitHub API and asset headers, with the source's token when one is declared."""
+    return {"Accept": "application/vnd.github+json", **_auth_headers(source)}
+
+
+def _github_releases(repository: str, source: Mapping[str, str]) -> Iterator[dict]:
+    """Every release of a public/authorized repository, newest-created first."""
+    quoted = urllib.parse.quote(repository, safe="/")
+    headers = _github_headers(source)
+    read = 0
+    for page in range(1, MAX_RELEASE_PAGES + 1):
+        url = (
+            f"{GITHUB_RELEASES_URL.format(repository=quoted)}"
+            f"?per_page={GITHUB_RELEASES_PER_PAGE}&page={page}"
+        )
+        payload, _headers = _json(url, headers)
+        if not isinstance(payload, list):
+            raise RegistryError(f"GitHub releases listing for {repository} is not a JSON array")
+        for entry in payload:
+            if isinstance(entry, dict):
+                yield entry
+        read += len(payload)
+        if len(payload) < GITHUB_RELEASES_PER_PAGE:
+            return
+    raise RegistryError(
+        f"GitHub repository {repository} still returns releases after {read}: narrow the source's "
+        "release_tag, or raise MAX_RELEASE_PAGES, so a truncated listing cannot pass for a complete one"
+    )
+
+
+def _github_asset(release: Mapping[str, object], name: str, where: str) -> dict:
+    assets = release.get("assets")
+    if not isinstance(assets, list):
+        raise RegistryError(f"{where} has no asset list")
+    for asset in assets:
+        if isinstance(asset, dict) and asset.get("name") == name:
+            return asset
+    raise RegistryError(f"{where} publishes no asset named {name!r}")
+
+
+def _github_asset_url(asset: Mapping[str, object], repository: str, where: str) -> str:
+    """The release download URL, checked to be this repository's own release asset."""
+    url = asset.get("browser_download_url")
+    if not isinstance(url, str):
+        raise RegistryError(f"{where} asset has no download URL")
+    prefix = f"https://github.com/{repository}/releases/download/"
+    if not url.startswith(prefix):
+        raise RegistryError(f"{where} asset URL {url!r} is not under {prefix}")
+    return url
+
+
+def _github_sidecar_digest(payload: bytes, asset_name: str, where: str) -> str:
+    """The wheel digest stated by its sidecar, in sha256sum's ``<hex>  <name>`` form."""
+    try:
+        text = payload.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise RegistryError(f"{where}: the {asset_name}{GITHUB_SIDECAR_SUFFIX} asset is not text") from exc
+    lines = [line for line in text.splitlines() if line.strip()]
+    if not lines:
+        raise RegistryError(f"{where}: the {asset_name}{GITHUB_SIDECAR_SUFFIX} asset is empty")
+    fields = lines[0].split()
+    digest = fields[0].lower()
+    if not _SHA256_HEX.fullmatch(digest):
+        raise RegistryError(
+            f"{where}: the {asset_name}{GITHUB_SIDECAR_SUFFIX} asset states {fields[0]!r}, "
+            "not a sha256 digest (64 lowercase hex digits)"
+        )
+    if len(fields) > 1 and fields[1].removeprefix("*") != asset_name:
+        raise RegistryError(
+            f"{where}: the sidecar names {fields[1]!r}, but the release publishes {asset_name!r}"
+        )
+    return digest
+
+
+def _github_verified_wheel(
+    release: Mapping[str, object], version: str, source: Mapping[str, str], where: str,
+) -> tuple[str, str, str]:
+    """``(asset name, url, sha256)``: the release's wheel, hashed and matched to its sidecar.
+
+    The recorded digest is the digest of bytes this process downloaded, so a
+    sidecar that merely names another file is refused instead of being trusted
+    on the strength of the channel that served it.
+    """
+    name = str(source["asset"]).replace("{version}", version)
+    asset = _github_asset(release, name, where)
+    if asset.get("state") not in (None, "uploaded"):
+        raise RegistryError(f"{where} asset {name!r} is not uploaded ({asset.get('state')!r})")
+    url = _github_asset_url(asset, str(source["repository"]), where)
+    sidecar = _github_asset(release, name + GITHUB_SIDECAR_SUFFIX, where)
+    sidecar_url = _github_asset_url(sidecar, str(source["repository"]), where)
+    declared = _github_sidecar_digest(
+        _request(sidecar_url, _github_headers(source))[0], name, where,
+    )
+    payload, _headers = _request(url, _github_headers(source))
+    computed = hashlib.sha256(payload).hexdigest()
+    stated_size = asset.get("size")
+    if isinstance(stated_size, int) and not isinstance(stated_size, bool) and stated_size != len(payload):
+        raise RegistryError(
+            f"{where} asset {name!r} declares {stated_size} bytes but returned {len(payload)}"
+        )
+    if computed != declared:
+        raise RegistryError(
+            f"{where} asset {name!r} does not match its own sidecar: "
+            f"sidecar {declared}, downloaded bytes {computed}"
+        )
+    # GitHub publishes its own asset ``digest`` for newer uploads. Two statements
+    # about the same bytes must agree; a disagreement is a refusal, never a choice
+    # of whichever field is convenient.
+    recorded = asset.get("digest")
+    if isinstance(recorded, str) and recorded.removeprefix("sha256:") != declared:
+        raise RegistryError(
+            f"{where} asset {name!r} is described as {recorded}, but its sidecar and bytes "
+            f"agree on sha256:{declared}"
+        )
+    return name, url, declared
+
+
+def github_release_candidates(
+    source: Mapping[str, str], constraint: str, cutoff: datetime | None = None,
+) -> dict[str, Candidate]:
+    """Wheel candidates from a repository's versioned GitHub Releases.
+
+    A release's ``published_at`` is its age evidence. Drafts carry none, so they
+    are skipped; a published release is judged by the same window arithmetic as
+    every other source. ``cutoff`` stops the asset verification after the newest
+    eligible version, so one resolve downloads one wheel.
+    """
+    repository = source["repository"]
+    # The same page-time ``{version}`` template filter the OCI source uses.
+    _pattern, match = _oci_tag_matcher(str(source["release_tag"]), constraint)
+    matched: list[tuple[str, dict]] = []
+    for release in _github_releases(repository, source):
+        if release.get("draft") is True:
+            continue
+        tag = release.get("tag_name")
+        version = match(tag) if isinstance(tag, str) else None
+        if version is not None:
+            matched.append((version, release))
+    if not matched:
+        raise RegistryError(
+            f"GitHub repository {repository} has no release whose tag matches "
+            f"{source['release_tag']!r} and constraint {constraint!r}"
+        )
+    ordered = sorted(matched, key=lambda item: _semver_key(item[0]), reverse=True)
+    result: dict[str, Candidate] = {}
+    for _key, group in groupby(ordered, key=lambda item: _semver_key(item[0])):
+        keys: set[str] = set()
+        for version, release in group:
+            tag = str(release["tag_name"])
+            where = f"GitHub release {repository}@{tag}"
+            stamp = _iso_datetime(release.get("published_at"), where)
+            asset, url, digest = _github_verified_wheel(release, version, source, where)
+            candidate = Candidate(
+                version=version, released_at=stamp, age_source="github-release-published-at",
+                tag=tag, asset=asset, url=url, sha256=digest,
+            )
+            key = normalized_version(version)
+            previous = result.get(key)
+            if previous is None or candidate.released_at > previous.released_at:
+                result[key] = candidate
+            keys.add(key)
+        # Same stop rule as the OCI scan: the caller wants the newest eligible
+        # version, so a newer group that is entirely too young must fall through.
+        if cutoff is not None and any(result[key].released_at <= cutoff for key in keys):
+            break
+    return result
+
+
 def candidates(
     source_type: str, source: Mapping[str, str], constraint: str, cutoff: datetime | None = None,
 ) -> dict[str, Candidate]:
-    """``cutoff`` lets an OCI scan stop at the newest age-eligible version; other sources ignore it."""
+    """``cutoff`` lets an OCI or release scan stop at the newest age-eligible version;
+    the other sources ignore it."""
     if source_type == "pypi":
         return pypi_candidates(source, constraint)
     if source_type == "npm":
@@ -1164,6 +1359,8 @@ def candidates(
         return go_candidates(source, constraint)
     if source_type == "oci":
         return oci_candidates(source, constraint, cutoff)
+    if source_type == "github-release":
+        return github_release_candidates(source, constraint, cutoff)
     raise RegistryError(f"unsupported version source type {source_type!r}")
 
 

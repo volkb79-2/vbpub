@@ -174,6 +174,9 @@ class TargetResult:
                     "age_source": candidate.age_source,
                     **({"tag": candidate.tag} if candidate.tag else {}),
                     **({"digest": candidate.digest} if candidate.digest else {}),
+                    **({"asset": candidate.asset} if candidate.asset else {}),
+                    **({"url": candidate.url} if candidate.url else {}),
+                    **({"sha256": candidate.sha256} if candidate.sha256 else {}),
                 }
                 for source_type, candidate in sorted(self.sources.items())
             },
@@ -623,8 +626,17 @@ def _target_sources(target: Mapping[str, object]) -> dict[str, Mapping[str, str]
     return {
         source_type: value
         for source_type, value in target.items()
-        if source_type in {"npm", "pypi", "go", "oci"} and isinstance(value, dict)
+        if source_type in {"npm", "pypi", "go", "oci", "github-release"}
+        and isinstance(value, dict)
     }
+
+
+def _declares_internal(sources: Mapping[str, object]) -> bool:
+    """Whether any source table of this target declares the zero age window (KI-229/KI-250)."""
+    return any(
+        isinstance(sources.get(kind), dict) and sources[kind].get("internal", False)
+        for kind in ("oci", "github-release")
+    )
 
 
 def _target_age_window(target: Mapping[str, object], default: int) -> int:
@@ -637,8 +649,7 @@ def _target_age_window(target: Mapping[str, object], default: int) -> int:
     """
     value = target.get("age_window_days")
     if value is None:
-        oci = target.get("oci")
-        if isinstance(oci, dict) and oci.get("internal", False):
+        if _declares_internal(_target_sources(target)):
             return 0
         return default
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
@@ -867,7 +878,7 @@ def _resolve_target(
     no_minimum_age = age_window_days == 0
     cutoff = resolved_at if no_minimum_age else resolved_at - timedelta(days=age_window_days)
     oci_source = source_tables.get("oci")
-    internal = bool(oci_source.get("internal", False)) if isinstance(oci_source, dict) else False
+    internal = _declares_internal(source_tables)
     # Recorded ONLY for a DECLARED OPT-OUT. Recording the digest is the default and is
     # implied by an `.oci` table that does not say `digest = false`; emitting
     # `record_digest: true` for every semver OCI target would churn every committed record
@@ -992,11 +1003,13 @@ def _resolve_target(
         pools: dict[str, dict[str, Candidate]] = {}
         declined: list[DeclinedCandidate] = []
         for source_type, source in source_tables.items():
-            # A single-source OCI target needs only the newest age-eligible tag,
-            # so let the scan stop there instead of fetching every tag's
-            # manifests (Docker Hub meters each manifest GET).
+            # A single-source OCI or release target needs only the newest
+            # age-eligible version, so let the scan stop there instead of fetching
+            # every tag's manifests (Docker Hub meters each manifest GET) or every
+            # release's wheel
             scan_args = (
-                (cutoff,) if source_type == "oci" and len(source_tables) == 1 and target.get("mode") == "single"
+                (cutoff,) if source_type in {"oci", "github-release"}
+                and len(source_tables) == 1 and target.get("mode") == "single"
                 else ()
             )
             records = candidates(source_type, source, constraint, *scan_args)
@@ -1138,6 +1151,9 @@ def _result_record(result: TargetResult) -> dict[str, object]:
                 "age_source": candidate.age_source,
                 "tag": candidate.tag,
                 "digest": candidate.digest,
+                **({"asset": candidate.asset} if candidate.asset else {}),
+                **({"url": candidate.url} if candidate.url else {}),
+                **({"sha256": candidate.sha256} if candidate.sha256 else {}),
             }
             for source_type, candidate in result.sources.items()
         },
@@ -1170,6 +1186,7 @@ def _result_from_record(record: Mapping[str, Any]) -> TargetResult:
             source_type: Candidate(
                 version=item["version"], released_at=_parse_timestamp(item["released_at"]),
                 age_source=item["age_source"], tag=item["tag"], digest=item["digest"],
+                asset=item.get("asset"), url=item.get("url"), sha256=item.get("sha256"),
             )
             for source_type, item in record["sources"].items()
         },
@@ -1921,6 +1938,9 @@ def _template_artifacts(
                     "age_source": item.age_source,
                     "tag": item.tag,
                     "digest": item.digest,
+                    **({"asset": item.asset} if item.asset else {}),
+                    **({"url": item.url} if item.url else {}),
+                    **({"sha256": item.sha256} if item.sha256 else {}),
                 }
                 for source_type, item in sorted(result.sources.items())
             },
@@ -3562,6 +3582,118 @@ def _run_resolve(
     return [f"Resolved version targets at {_timestamp(resolved_at)}.", _render_report(records)]
 
 
+def _project_local_versions(forge: ForgeConfig, name: str) -> dict[str, object]:
+    """A project's OWN declared targets, which is where its `resolved` records live.
+
+    A root target's record lives in the orchestration file; this verb checks a
+    project's own pin against that project's own record, so it reads the leaf.
+    """
+    raw = forge.projects[name].versions.get("targets", {})
+    return raw if isinstance(raw, dict) else {}
+
+
+def _image_labels(image: str) -> dict[str, str]:
+    """One ``docker image inspect``, as a label mapping.
+
+    A missing image, a missing daemon and a `docker` binary that is not there are
+    all PREREQUISITE failures (exit 3) with docker's own words: an image that
+    could not be read is never reported as a clean "no label", which would turn
+    "I could not look" into "nothing is wrong".
+    """
+    try:
+        completed = run_process(
+            ["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", image],
+            text=True, capture=True, check=False,
+        )
+    except OSError as exc:
+        raise VersionsPrerequisiteError(
+            f"cannot run `docker image inspect {image}`: {exc}"
+        ) from exc
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout).strip()
+        raise VersionsPrerequisiteError(
+            f"`docker image inspect {image}` failed: {detail[-2000:]}"
+        )
+    try:
+        payload = json.loads(completed.stdout or "{}")
+    except ValueError as exc:
+        raise VersionsPrerequisiteError(
+            f"docker returned unparseable labels for {image}: {exc}"
+        ) from exc
+    if payload is None:
+        payload = {}
+    if not isinstance(payload, dict):
+        raise VersionsPrerequisiteError(f"docker returned a non-table label set for {image}")
+    return {str(key): str(value) for key, value in payload.items()}
+
+
+def _versions_drift(
+    forge: ForgeConfig, projects: list[str], image: str, target_ids: set[str] | None = None,
+) -> int | None:
+    """Compare a built image's label against the committed resolved record (KI-250).
+
+    The label is what the image actually installed; the record is what cmru resolved.
+    Equal values print MATCH. A difference is reported with BOTH values and exits 4
+    (REFUSED): this is the check whose absence let a stale tester-unified image carry
+    0.8.0 while the Dockerfile and the deployed label disagreed for ten days.
+    """
+    checks: list[tuple[str, str, str, str, str]] = []
+    skipped: list[str] = []
+    for name in projects:
+        for target_id, declaration in sorted(_project_local_versions(forge, name).items()):
+            if not isinstance(declaration, dict):
+                continue
+            source_table = declaration.get("github-release")
+            if not isinstance(source_table, dict):
+                continue
+            label = source_table.get("label")
+            if not isinstance(label, str) or not label:
+                skipped.append(
+                    f"SKIPPED {name}/{target_id}: its github-release table declares no `label`, "
+                    "so there is no image label to compare"
+                )
+                continue
+            record = _read_recorded(declaration)
+            source = (record.get("sources") or {}).get("github-release") if isinstance(record, dict) else None
+            if not isinstance(source, dict) or not isinstance(source.get("sha256"), str):
+                skipped.append(
+                    f"SKIPPED {name}/{target_id}: no committed resolved record with a sha256, so "
+                    "nothing was resolved to compare against (`cmru versions resolve` writes it)"
+                )
+                continue
+            checks.append((
+                name, target_id, label, source["sha256"], str(record.get("version")),
+            ))
+    for line in skipped:
+        print(line)
+    if not checks:
+        raise VersionsError(
+            "no selected target declares a resolved wheel pin and an image label: nothing was "
+            "verified, and an empty check must not read as a clean one"
+        )
+    labels = _image_labels(image)
+    failures = 0
+    for name, target_id, label, expected, version in checks:
+        observed = labels.get(label)
+        if observed == expected:
+            print(f"MATCH {name}/{target_id}: {image} records {label} = {expected} ({version})")
+            continue
+        failures += 1
+        print(
+            f"DRIFT {name}/{target_id}: {image} records {label} = {observed or '<no label>'}, "
+            f"but the committed record resolved {expected} ({version})",
+            flush=True,
+        )
+    if failures:
+        raise VersionsRefusedError(
+            f"{failures} of {len(checks)} resolved pin(s) do not match {image}; the image is not the "
+            "one the committed record describes. Rebuild it from the record, or -- when the IMAGE is "
+            "right and the record is stale -- refresh the record with `cmru versions resolve` and "
+            "rebuild, then check again"
+        )
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     return versions_cli().run(argv=argv)
 
@@ -3616,6 +3748,43 @@ def versions_cli():
             include_progress=False,
             handler=_run_versions,
         ))
+    # KI-250: the honest drift detector is a LABEL-vs-RECORD comparison, not a
+    # resolver default. It is its own verb because it reads a built image, not a
+    # registry, and it must FAIL (exit 4) instead of warning: silence is what let
+    # a stale tester-unified image sit for ten days beside a correct Dockerfile.
+    registry.register(VerbSpec(
+        "drift",
+        description=(
+            "Compare a built image's recorded wheel label with the committed resolved pin "
+            "(read-only; exit 4 on a mismatch)."
+        ),
+        group=VerbGroup.EXPLORATION.value,
+        mutating=False,
+        dry_run=False,
+        include_confirmation=False,
+        arguments=(target_argument(),),
+        options=(
+            OptionSpec(
+                ("--config",),
+                f"path to {PROJECT_CONFIG_FILENAME} or {ORCHESTRATION_CONFIG_FILENAME}",
+                metavar="FILE", parser_kwargs={"default": None},
+            ),
+            OptionSpec(
+                ("--image",),
+                "IMAGE reference to inspect once with `docker image inspect`",
+                metavar="REF", parser_kwargs={"required": True},
+            ),
+            OptionSpec(
+                ("--target",),
+                "TARGET ID to check (not a project; projects are selected positionally); "
+                "repeat to select the union",
+                metavar="ID", parser_kwargs={"action": "append", "default": None, "dest": "target_ids"},
+            ),
+        ),
+        include_json=False,
+        include_progress=False,
+        handler=_run_versions,
+    ))
     return registry.build()
 
 
@@ -3676,6 +3845,11 @@ def _dispatch_versions(args) -> int | None:
     context = resolve_invocation_context(context_path)
     forge = load_forge_config(context.config_path)
     projects = _selected_projects(forge, context, args.target)
+    if action == "drift":
+        selected = _selected_version_target_ids(
+            forge, projects, getattr(args, "target_ids", None),
+        )
+        return _versions_drift(forge, projects, args.image, selected)
     if action == "adopt":
         for line in _versions_adopt(forge, projects, dry_run=args.dry_run):
             print(line)
