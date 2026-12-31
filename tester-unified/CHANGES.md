@@ -4,6 +4,30 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
+<!-- cmru: release history -->
+
+## [0.2.0] - 2026-12-31
+<!-- cmru: generated -->
+<!-- cmru: source-end=cb17bb7e94f05716bfc5a076ac8a9a1ef53d10be -->
+
+### Added
+- feat(tester-unified): a plain rebuild takes the resolved record, not the Dockerfile text (KI-250) (e4af076a4)
+
+### Fixed
+- fix(tester-unified): the run-gate lane-config scan names the file it cannot parse (KI-251 defect 1) (d7982c58e)
+- fix(tester-unified): .dockerignore excludes the checkout's ciu.env, logs/ and evidence/ (KI-252) (833f944be)
+- fix(tester-unified): pin cli-extended 0.8.1 so lanes carry CLI-EXT-51 (70902135a)
+
+### Documentation
+- docs(cmru,tester-unified): the wheel pin is resolved, recorded and checked (KI-250) (d4f6eb5f3)
+- docs(tester-unified,cmru): the `**/evidence` count, measured as the delta the rule adds (b3aa35dff)
+- docs(tester-unified): the build-context rule, in the README and why in the DESIGN-GUIDE (a2f789b90)
+
+### Testing
+- test(tester-unified): the pin witnesses build their project dir, and the script contract is the emitted pin (KI-250) (f62d23166)
+- test(cmru,tester-unified): witnesses for the wheel source, the record-driven pin and drift (KI-250) (65e4ed48c)
+
+<!-- cmru: pending release notes begin -->
 ### Changed
 - feat(tester-unified): the cli-extended pin is the committed `resolved` record of
   `[versions.targets."github-release.cli-extended"]` (KI-250), not the Dockerfile's `ARG` text.
@@ -22,8 +46,7 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   literal. That assertion was RED on `origin/main` from 2026-12-13 until run-gate's own selftest
   repair pinned the current texts (vbpub@16ec4b4cc). The refusal behaviour is unchanged; only the
   wording a test pinned moved.
-
-<!-- cmru: release history -->
+<!-- cmru: pending release notes end -->
 
 ## [0.1.0] - 2026-12-14
 <!-- cmru: generated -->
