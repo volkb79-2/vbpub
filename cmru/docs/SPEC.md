@@ -4142,7 +4142,9 @@ the `cmru` lane with the mandatory resume/progress arguments. Its verdict is
 `.assay/verdict-cmru.json` and its progress stream is
 `.assay/progress-cmru.jsonl`, both outside the judged tree. The separate R2
 mutation lane records `.assay/mutation-cmru.json` and appends
-`.assay/progress-mutation-cmru.jsonl`; the JSON record contains mutation outcomes and the JSONL
+`.assay/progress-mutation-cmru.jsonl`; with `--shard K/N` the r2 lane instead
+records `.assay/mutation-cmru-shardKofN.json` and appends
+`.assay/progress-mutation-cmru-shardKofN.jsonl`. The JSON record contains mutation outcomes and the JSONL
 file is an append-only progress stream. Its first-failure limit stops a bad mutant from running
 the rest of the suite. Mutation outcomes MAY be reused on resume only when the test suite and
 copied fixture closure exactly match the recorded run; any test or fixture change requires a
@@ -4160,10 +4162,12 @@ gap evidence, and candidate idle bounds together with `candidate_manifest`,
 `candidate_indices`, `scope`, and `shard` alongside
 `candidate_isolation = "process-tree/1"` and per-run process-tree evidence.
 With zero-based `--shard K/N`, candidates are assigned round-robin over the
-ordered candidate list and the full manifest is repeated in every shard file;
-unassigned result slots are `null`, and evidence is marked
-`scope: shard`, `status: partial`; `shard_complete` and `shard_outcome` are set
-only after every assigned candidate finishes. A shard's Run-Gate PASS is
+ordered candidate list, each shard writes its own
+`.assay/mutation-cmru-shardKofN.json` (and appends
+`.assay/progress-mutation-cmru-shardKofN.jsonl`), and the full manifest is
+repeated in every shard file; unassigned result slots are `null`, and evidence
+is marked `scope: shard`, `status: partial`; `shard_complete` and
+`shard_outcome` are set only after every assigned candidate finishes. A shard's Run-Gate PASS is
 partial and MUST NOT be read as a whole-campaign verdict; the merged evidence
 file is the only whole-change R2 record. `--merge-shards N` accepts exactly one complete
 file for every index, requires identical HEAD, base, manifest and campaign
@@ -4204,7 +4208,7 @@ and lane log before refusing the campaign. The `gate` lane combines Assay's
 whole-target coverage judgment with the tag-based R2 campaign.
 
 The remote-gate artifact bundle's `.assay` filename allowlist includes the
-progress JSONL but not `mutation-cmru.json`. Remote T3 shard runs that need
+progress JSONL but not `mutation-cmru.json` (or `mutation-cmru-shardKofN.json`). Remote T3 shard runs that need
 resume or merge evidence MUST use `remote-gate --collect-store cmru/.assay`;
 the collected store is seeded back with `--seed-store` when resuming on another
 host. See the R2 runbook in `docs/CONTRIBUTING.md`.

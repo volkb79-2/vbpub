@@ -341,20 +341,24 @@ argv = [
   '''
 set -euo pipefail
 cd {worktree}/cmru
-if ! /opt/tester-venv/bin/python - "$@" <<'PY'
+SHARD_PATHS=$(/opt/tester-venv/bin/python - "$@" <<'PY'
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path.cwd() / "tools"))
-from mutation_campaign import validate_r2_lane_args
+from mutation_campaign import shard_evidence_paths, validate_r2_lane_args
 try:
-    validate_r2_lane_args(sys.argv[1:])
+    shard = validate_r2_lane_args(sys.argv[1:])
 except ValueError as exc:
     print(f"r2: {exc}", file=sys.stderr)
     sys.exit(2)
+evidence, progress = shard_evidence_paths(shard)
+print(evidence)
+print(progress)
 PY
-then
-    exit 2
-fi
+) || exit 2
+readarray -t SHARD_PATHS_ARRAY <<< "$SHARD_PATHS"
+SHARD_EVIDENCE="${SHARD_PATHS_ARRAY[0]}"
+SHARD_PROGRESS="${SHARD_PATHS_ARRAY[1]}"
 BASE="{base}"
 /opt/tester-venv/bin/python tools/check_assay_source.py --assay-source ../assay
 /opt/tester-venv/bin/python -m pip install --quiet --disable-pip-version-check --no-input --no-deps --no-build-isolation --editable ../assay
@@ -370,8 +374,8 @@ mkdir -p .assay
 exec /opt/tester-venv/bin/python tools/mutation_campaign.py \
     --assay-source {worktree}/assay --repo-root {worktree} --project-root . \
     --base "$BASE" --max-mutants 10000 \
-    --evidence .assay/mutation-cmru.json \
-    --progress .assay/progress-mutation-cmru.jsonl \
+    --evidence "$SHARD_EVIDENCE" \
+    --progress "$SHARD_PROGRESS" \
     --require-candidates --resume "$@" -- \
     env PYTHONPATH=src:../libraries/worktree/src PYTHONDONTWRITEBYTECODE=1 \
     /opt/tester-venv/bin/python -m pytest tests -q --maxfail=1
@@ -379,7 +383,30 @@ exec /opt/tester-venv/bin/python tools/mutation_campaign.py \
   "--",
 ]
 stall_timeout = "15m"
-artifacts = [".assay/mutation-cmru.json"]
+# Each shard names its own evidence and progress files (see
+# mutation_campaign.shard_evidence_paths); the whole-campaign names remain for
+# a lane run without --shard. Run-Gate has no artifact globbing, so every
+# supported shard path is listed explicitly.
+artifacts = [
+  ".assay/mutation-cmru.json",
+  ".assay/mutation-cmru-shard0of8.json",
+  ".assay/mutation-cmru-shard1of8.json",
+  ".assay/mutation-cmru-shard2of8.json",
+  ".assay/mutation-cmru-shard3of8.json",
+  ".assay/mutation-cmru-shard4of8.json",
+  ".assay/mutation-cmru-shard5of8.json",
+  ".assay/mutation-cmru-shard6of8.json",
+  ".assay/mutation-cmru-shard7of8.json",
+  ".assay/progress-mutation-cmru.jsonl",
+  ".assay/progress-mutation-cmru-shard0of8.jsonl",
+  ".assay/progress-mutation-cmru-shard1of8.jsonl",
+  ".assay/progress-mutation-cmru-shard2of8.jsonl",
+  ".assay/progress-mutation-cmru-shard3of8.jsonl",
+  ".assay/progress-mutation-cmru-shard4of8.jsonl",
+  ".assay/progress-mutation-cmru-shard5of8.jsonl",
+  ".assay/progress-mutation-cmru-shard6of8.jsonl",
+  ".assay/progress-mutation-cmru-shard7of8.jsonl",
+]
 exit_map = { "2" = "ERROR" }
 
 [lanes.r2.resources]

@@ -1422,17 +1422,105 @@ def test_shard_spec_uses_assay_zero_based_syntax_and_ordered_round_robin():
         mutation_campaign._parse_shard_spec("1 of 3")
 
 
-def test_r2_lane_guard_runs_before_expensive_steps_and_forwards_only_a_shard():
+def _r2_lane_command() -> tuple[dict, str]:
     config = tomllib.loads((REPO_ROOT / "cmru" / "run-gate.toml").read_text(encoding="utf-8"))
     lane = config["lanes"]["r2"]
-    command = "\n".join(lane["argv"])
+    return lane, "\n".join(lane["argv"])
+
+
+def _r2_lane_shard_paths(shard_arg: str) -> tuple[str, str]:
+    _lane, command = _r2_lane_command()
+    match = re.search(r"<<'PY'\n(.*?)\nPY\n", command, re.DOTALL)
+    assert match is not None, "r2 lane prelude python block is missing"
+    result = subprocess.run(
+        [sys.executable, "-c", match.group(1), "--shard", shard_arg],
+        cwd=REPO_ROOT / "cmru",
+        capture_output=True, text=True, check=True,
+    )
+    lines = result.stdout.splitlines()
+    assert len(lines) == 2, result.stdout
+    return lines[0], lines[1]
+
+
+def test_shard_evidence_paths_name_each_shard_and_keep_whole_campaign_names():
+    assert mutation_campaign.shard_evidence_paths((2, 8)) == (
+        ".assay/mutation-cmru-shard2of8.json",
+        ".assay/progress-mutation-cmru-shard2of8.jsonl",
+    )
+    assert mutation_campaign.shard_evidence_paths(None) == (
+        ".assay/mutation-cmru.json",
+        ".assay/progress-mutation-cmru.jsonl",
+    )
+
+
+def test_r2_lane_guard_runs_before_expensive_steps_and_forwards_only_a_shard():
+    lane, command = _r2_lane_command()
 
     assert lane["accepts_args"] is True
     assert "validate_r2_lane_args(sys.argv[1:])" in command
+    assert "shard = validate_r2_lane_args" in command
+    assert "shard_evidence_paths(shard)" in command
     assert command.index("validate_r2_lane_args") < command.index("check_assay_source.py")
     assert command.index("validate_r2_lane_args") < command.index("pip install")
     assert command.index("validate_r2_lane_args") < command.index("local_baseline_facts.py")
+    assert '--evidence "$SHARD_EVIDENCE"' in command
+    assert '--progress "$SHARD_PROGRESS"' in command
+    assert "--evidence .assay/mutation-cmru.json" not in command
+    assert "--progress .assay/progress-mutation-cmru.jsonl" not in command
     assert '--resume "$@" --' in command
+
+
+def test_r2_lane_prelude_derives_whole_and_shard_paths_from_the_real_helper():
+    assert _r2_lane_shard_paths("2/8") == (
+        ".assay/mutation-cmru-shard2of8.json",
+        ".assay/progress-mutation-cmru-shard2of8.jsonl",
+    )
+    assert _r2_lane_shard_paths("0/3") == (
+        ".assay/mutation-cmru-shard0of3.json",
+        ".assay/progress-mutation-cmru-shard0of3.jsonl",
+    )
+
+
+def test_r2_lane_declares_whole_and_every_shard_artifact_without_globbing():
+    lane, _command = _r2_lane_command()
+    artifacts = lane["artifacts"]
+    assert ".assay/mutation-cmru.json" in artifacts
+    assert ".assay/progress-mutation-cmru.jsonl" in artifacts
+    assert not any("*" in entry for entry in artifacts)
+    for index in range(8):
+        assert f".assay/mutation-cmru-shard{index}of8.json" in artifacts
+        assert f".assay/progress-mutation-cmru-shard{index}of8.jsonl" in artifacts
+
+
+def test_two_local_shards_in_one_checkout_keep_distinct_complete_evidence(tmp_path):
+    project = tmp_path / "cmru-worktree"
+    paths = []
+    for index in range(2):
+        evidence_relative, progress_relative = _r2_lane_shard_paths(f"{index}/2")
+        assert progress_relative == f".assay/progress-mutation-cmru-shard{index}of2.jsonl"
+        evidence_path = project / evidence_relative
+        evidence_path.parent.mkdir(parents=True, exist_ok=True)
+        mutation_campaign._write_evidence(
+            evidence_path,
+            _shard_evidence_document(index, 2),
+        )
+        paths.append(evidence_path)
+
+    assert paths[0] != paths[1]
+    assert all(path.is_file() for path in paths)
+    for index, path in enumerate(paths):
+        document = json.loads(path.read_text(encoding="utf-8"))
+        assert document["scope"] == "shard"
+        assert document["shard"] == {"index": index, "count": 2}
+        assert document["shard_outcome"] == "passed"
+
+    merged = mutation_campaign.merge_shard_evidence(
+        shard_count=2,
+        evidence_paths=paths,
+        output_path=project / ".assay" / "mutation-cmru-merged.json",
+    )
+    assert merged["scope"] == "whole"
+    assert merged["status"] == "passed"
 
 
 def test_r2_lane_argument_guard_accepts_only_empty_or_one_shard_selector():

@@ -1480,8 +1480,9 @@ allowance under the 780-second effective silence bound. Polling and process
 cleanup add at most 40 seconds, below the R2 lane's 900-second
 `stall_timeout`. A child that keeps printing is unbounded by elapsed time. A
 failed candidate stops after its first failing test (`--maxfail=1`). Mutation outcomes are in
-`.assay/mutation-cmru.json`; the append-only
-`.assay/progress-mutation-cmru.jsonl` stream reports progress. Resume reuses killed outcomes only
+`.assay/mutation-cmru.json` for a whole-campaign run; an r2 shard writes its own
+`.assay/mutation-cmru-shardKofN.json` and `.assay/progress-mutation-cmru-shardKofN.jsonl`
+(the append-only progress stream reports progress, not resumable results). Resume reuses killed outcomes only
 when the tests, copied fixture closure, Assay source and silence policy exactly
 match the campaign. A reused kill keeps the silence window of the run that judged
 it (it must be one the policy derives); every other recorded outcome must carry
@@ -1528,7 +1529,9 @@ run-gate --base cmru-v6.1.0 r2
 The lane builds token-free baseline facts from local tags and verifies the
 selected base is reachable from HEAD. Resume by rerunning the same command with
 the same base; its progress and evidence are in
-`.assay/progress-mutation-cmru.jsonl` and `.assay/mutation-cmru.json`.
+`.assay/progress-mutation-cmru.jsonl` and `.assay/mutation-cmru.json` without
+`--shard`, or in `.assay/progress-mutation-cmru-shardKofN.jsonl` and
+`.assay/mutation-cmru-shardKofN.json` for `--shard K/N`.
 When T3 invokes the lane through `remote-gate`, Run-Gate receives the base's
 full commit ID; the lane accepts it only if a bundled published tag points to
 that exact commit.

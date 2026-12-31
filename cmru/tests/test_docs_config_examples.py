@@ -447,8 +447,9 @@ def test_assay_and_release_gate_split_rigor_without_empty_release_mutation():
         'tools/mutation_campaign.py',
         '--base "$BASE"',
         '--resume',
-        '--progress .assay/progress-mutation-cmru.jsonl',
-        '--evidence .assay/mutation-cmru.json',
+        'shard_evidence_paths(shard)',
+        '--progress "$SHARD_PROGRESS"',
+        '--evidence "$SHARD_EVIDENCE"',
     ):
         assert required in r2_command
     assert gate["lanes"]["mutation"]["required_env"] == [

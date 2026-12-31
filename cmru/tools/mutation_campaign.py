@@ -541,6 +541,18 @@ def validate_r2_lane_args(argv: Sequence[str]) -> tuple[int, int] | None:
         raise ValueError(f"invalid r2 lane shard selector: {exc}") from exc
 
 
+def shard_evidence_paths(shard: tuple[int, int] | None) -> tuple[str, str]:
+    """Return the r2 lane's (evidence, progress) paths for one shard or whole campaign."""
+    if shard is None:
+        return ".assay/mutation-cmru.json", ".assay/progress-mutation-cmru.jsonl"
+    index, count = shard
+    suffix = f"shard{index}of{count}"
+    return (
+        f".assay/mutation-cmru-{suffix}.json",
+        f".assay/progress-mutation-cmru-{suffix}.jsonl",
+    )
+
+
 def _candidate_manifest(jobs: Sequence[Any]) -> list[dict[str, Any]]:
     """Return the full, ordered identity manifest used by every shard."""
     return [

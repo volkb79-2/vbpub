@@ -68,10 +68,11 @@ and makes the shard and any merge fail. Both `mutation` and `r2` run the
 campaign setup test with `PYTHONUNBUFFERED=1`. The standalone T3 `r2` lane has
 no total wall budget; the aggregate `[lanes.mutation]` lane retains its
 separate 7-hour budget. The tool's silence bound applies to both lanes. The
-runner updates
-`.assay/mutation-cmru.json` and appends per-candidate events to
-`.assay/progress-mutation-cmru.jsonl`; another run resumes from completed killed
-results and retries survivors or interrupted candidates. **Read the evidence
+runner updates `.assay/mutation-cmru.json` and appends per-candidate events to
+`.assay/progress-mutation-cmru.jsonl`; when invoked with `--shard K/N` the same
+files are named `.assay/mutation-cmru-shardKofN.json` and
+`.assay/progress-mutation-cmru-shardKofN.jsonl`. Another run resumes from
+completed killed results and retries survivors or interrupted candidates. **Read the evidence
 file rather than reasoning about a survivor:** it records each mutation's path,
 operator, exact `Op->Op` description, outcome, and termination reason.
 
@@ -87,15 +88,20 @@ separators before its source checks, Assay installation, or setup tests:
 run-gate --base cmru-v6.1.0 r2 -- --shard 0/3
 ```
 
-Each shard's `mutation-cmru.json` has `scope: shard`, `status: partial`, the
-full candidate manifest, and results only for its assigned indexes. A shard's
-Run-Gate PASS is partial; the merged evidence file is the only whole-change R2
-record. Use the same base and candidate commit for all three shards.
+Each shard writes its own `mutation-cmru-shardKofN.json` and
+`progress-mutation-cmru-shardKofN.jsonl`; the evidence has `scope: shard`,
+`status: partial`, the full candidate manifest, and results only for its
+assigned indexes. A shard's Run-Gate PASS is partial; the merged evidence file
+is the only whole-change R2 record. Two local shards in one checkout therefore
+keep distinct evidence, and a run without `--shard` keeps the whole-campaign
+`mutation-cmru.json` / `progress-mutation-cmru.jsonl` names. Use the same base
+and candidate commit for all shards.
 The evidence JSON is unsigned and does not establish who produced it.
 
 For remote hosts, collect the ignored `.assay` store explicitly. `remote-gate`
 archives the run's own checkout before removing it; the generic artifact bundle
-includes `progress-mutation-cmru.jsonl` but omits `mutation-cmru.json`.
+includes the progress JSONL but omits `mutation-cmru.json` (and its
+`mutation-cmru-shardKofN.json` shard spelling).
 
 ```bash
 BASE=$(git rev-parse --verify 'cmru-v6.1.0^{commit}')
@@ -134,9 +140,9 @@ After collecting all three complete files, merge them from the repository root:
 ```bash
 mkdir -p cmru/.assay
 python3 cmru/tools/mutation_campaign.py --merge-shards 3 \
-  --shard-evidence <store-root>/0/cmru/.assay/mutation-cmru.json \
-  --shard-evidence <store-root>/1/cmru/.assay/mutation-cmru.json \
-  --shard-evidence <store-root>/2/cmru/.assay/mutation-cmru.json \
+  --shard-evidence <store-root>/0/cmru/.assay/mutation-cmru-shard0of3.json \
+  --shard-evidence <store-root>/1/cmru/.assay/mutation-cmru-shard1of3.json \
+  --shard-evidence <store-root>/2/cmru/.assay/mutation-cmru-shard2of3.json \
   --merge-output cmru/.assay/mutation-cmru-merged.json
 ```
 

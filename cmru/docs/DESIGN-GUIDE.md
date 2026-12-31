@@ -1074,8 +1074,10 @@ allowance under the 780-second effective silence bound. Polling and process
 cleanup add at most 40 seconds, below R2's 900-second `stall_timeout`. A child
 that continues printing is unbounded by elapsed time. Each failed candidate
 stops at its first failing test (`--maxfail=1`). Mutation outcomes live in
-`.assay/mutation-cmru.json`; the append-only
-`.assay/progress-mutation-cmru.jsonl` stream reports progress. Evidence schema
+`.assay/mutation-cmru.json` (or `.assay/mutation-cmru-shardKofN.json` when the
+r2 lane receives `--shard K/N`); the append-only progress stream is
+`.assay/progress-mutation-cmru.jsonl` (or
+`.assay/progress-mutation-cmru-shardKofN.jsonl` for a shard). Evidence schema
 8 records the silence policy and measured bounds. Resume requires the exact
 test, copied-fixture and silence-policy fingerprints. A kill does not depend on
 the window, so a reused kill keeps the window it was judged under while the new
