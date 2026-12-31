@@ -2555,9 +2555,13 @@ caret/tilde ranges), a newer stable version outside the constraint is an INFO-le
 stderr rather than a refusal: the note names that version and the declared constraint, leaves the
 selected version and exit status unchanged, and reuses the listing pass already performed without
 fetching a manifest for the outside version. An in-constraint newer version declined by the age
-cutoff is reported as "visible, not yet eligible". `--quiet` mutes the console note;
-`preview --json` carries it per target as `newer_line` (`version`, `constraint`, `status`, and
-`eligible_from` when age-ineligible), and it is not written into the committed `resolved` record.
+cutoff is reported as "visible, not yet eligible". A target reports at most one note, for the
+newest such stable version: when the listing offers both an age-ineligible in-constraint version
+and an out-of-constraint newer stable version, the newer of the two wins and the other is not
+named. `--quiet` mutes the console note; `preview --json` carries it as the per-target
+`newer_line` field when present (`version`, `constraint`, `status`, and `eligible_from` when
+age-ineligible), omits the key for a target with no note, and it is not written into the
+committed `resolved` record.
 A constraint with no lower+upper line shape (`*`, exact `==`, a `<=`-only ceiling) emits no note.
 These actions are not run implicitly by build, release, gates, or scheduling. A release resolves
 versions only when `release --resolve-versions` is explicitly requested.

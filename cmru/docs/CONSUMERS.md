@@ -927,9 +927,13 @@ lower+upper range (such as `>=8.5.0,<9.0.0-0`) and the registry listing shows a 
 version outside it, `cmru versions preview` and `cmru versions resolve` print an INFO line on
 stderr naming that version and the declared constraint; the resolved version and exit status do
 not change. A newer in-constraint version still inside the age window is reported as
-`visible, not yet eligible` with its `eligible from` date. `--quiet` suppresses the console line,
-while `preview --json` still carries the per-target `newer_line` object (`version`, `constraint`,
-`status`, and `eligible_from` when age-ineligible); committed `resolved` records do not store it.
+`visible, not yet eligible` with its `eligible from` date. A target reports at most one note, for
+the newest such stable version: when the listing offers both an age-ineligible in-constraint
+version and an out-of-constraint newer stable version, the newer of the two wins and the other is
+not named. `--quiet` suppresses the console line, while `preview --json` still carries the
+per-target `newer_line` object when present (`version`, `constraint`, `status`, and
+`eligible_from` when age-ineligible), omits the key for a target with no note, and committed
+`resolved` records do not store it.
 Constraints without a lower+upper range (`*`, exact `==`, a `<=`-only ceiling) emit no note.
 
 **A record has an age of its own.** A consumer that checks a pin against the record's `resolved_at`
