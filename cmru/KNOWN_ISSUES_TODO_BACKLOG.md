@@ -14,6 +14,7 @@
 
 | ID | Status | Fix commit |
 | --- | --- | --- |
+| KI-249 | **IMPLEMENTED (NOT YET MERGED) in `cmru-ki249-20261231`**: `[[project.vendored]]` declaration (`972747783`), build-time bundle-manifest `vendored` record, plan-time probe with the `[INFO] Vendored provider moved:` line (`a1b1538a9`); witnesses in `cmru/tests/test_ki249_vendored_signal.py` (54 tests) and docs updated. Not merged; the controller integrates. | `972747783`, `a1b1538a9` |
 | KI-256 | **FIXED IN THIS BRANCH** (filed 2026-12-22 by the cmru250 successor; reached the
 controller, which chose KI-256's option A): `label` is now OPTIONAL on a `github-release`
 source, so a venv-only wheel is declarable and `cmru versions drift`'s no-label SKIPPED
@@ -5771,8 +5772,30 @@ to read, never a reason to re-run the campaign.
 
 ## KI-249 - a release is SKIPPED when only a VENDORED dependency moved, so a published fix cannot reach the bundle
 
-**Status:** OPEN (2026-12-18), from an operator observation, mechanism confirmed at source and not
+**Status:** IMPLEMENTED (NOT YET MERGED) on branch `cmru-ki249-20261231` (2026-12-31);
+originated 2026-12-18 from an operator observation, mechanism confirmed at source and not
 merely reported. Reported by the `wp-aio` controller; filed here so the owner is unambiguous.
+
+**What was implemented (close-when 1-4 met).** `[[project.vendored]]` (`project`,
+`distribution`) is parsed strictly in `config.py` (`972747783`). `handler bundle-build` passes
+the declarations through `bundle.run_bundle` / `write_bundle_manifest`; after copy/vendor/stage,
+`_bundled_vendored_versions` reads the staged `*.whl` filenames (normalised `-`/`_`/case),
+refuses a missing or ambiguous wheel, and writes the opt-in top-level `{"vu": ...}` `vendored`
+map into the bundle manifest only when declared (`manifest.py`). `version.detect_changed_projects`
+probes only projects with no commits under their own paths since their last tag and with
+vendored declarations: it resolves each provider's newest non-draft/non-prerelease release via
+`tool_deps.resolve_latest_release` (timeout through `tool_deps.urlopen`), fetches the previous
+project release's bundle manifest from GitHub by tag (lexicographically smallest
+`<tag>*<installer.asset_suffix>` asset, parsed from its `installer.manifest_name` member), reads
+`manifest["vendored"][provider]` or falls back to the older manifest's `files` map wheel filename,
+and on `recorded < newest` (semver via `release._semver_key`) INCLUDES the project and prints
+`[INFO] Vendored provider moved: <name> (vendored <provider> <old> -> <new> since <last_tag>)`
+instead of the unchanged skip line. Equal/newer recorded versions print nothing and keep the
+unchanged behaviour; every probe failure is advisory (returns None, fallback to unchanged).
+Witnesses in `cmru/tests/test_ki249_vendored_signal.py` cover the 7.29.0 -> 7.30.0 fixture with
+`wp-aio/` untouched, silence on match/newer, undeclared behaviour, all `_parse_vendored` errors,
+build-time record and manifest read-back, and every probe failure branch; the targeted and
+full-suite coverage runs leave no new missing lines/branches in the changed files.
 
 **Operator's words (verbatim):** *"cmru should have derived a newer ciu version being available and
 used it — even though code in wp-aio did not change. We vendor ciu and it got a new version!"*
