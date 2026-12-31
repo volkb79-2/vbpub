@@ -7474,3 +7474,66 @@ registry = "https://pypi.org"
     assert "target root:pypi.gamma: 1 registry request(s) so far; freshly resolved" in resumed.err
     assert len(network_calls) == 2
     assert not resume_path.exists()
+
+
+def test_version_exceeds_upper_bound_rejects_non_stable_and_unparsable_and_handles_inclusive_upper():
+    """KI-258 coverage: non-stable or unparsable spellings are never above a bound,
+    and the inclusive `<=` ceiling compares strictly."""
+    assert registry.version_exceeds_upper_bound("9.0.0-rc1", ">=8.5.0,<9.0.0-0") is False
+    assert registry.version_exceeds_upper_bound("not-a-version", ">=8.5.0,<9.0.0-0") is False
+    assert registry.version_exceeds_upper_bound("9.1.0", ">=8.5.0,<=9.0.0") is True
+    assert registry.version_exceeds_upper_bound("9.0.0", ">=8.5.0,<=9.0.0") is False
+
+
+def test_newer_line_note_rejects_an_unparsable_selected_version_and_a_redundant_observed_newest():
+    """KI-258 coverage: an unparsable selected version yields no note, and a stable
+    observed newest that is not newer than the selected version is ignored."""
+    constraint = ">=8.5.0,<9.0.0-0"
+    assert versions._newer_line_note(constraint, "not-a-version", "9.0.0", (), 14) is None
+    assert versions._newer_line_note(constraint, "9.5.0", "9.0.0", (), 14) is None
+
+
+def test_newer_line_note_keeps_the_best_version_and_skips_ineligible_declined_candidates():
+    """KI-258 coverage: a declined candidate below the recorded best is ignored, and
+    declined candidates that are unparsable, prerelease or not newer than selected
+    are skipped by the declined loop's filter."""
+    constraint = ">=8.5.0,<9.0.0-0"
+    now = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
+    cutoff = now - timedelta(days=14)
+
+    def declined(version: str) -> versions.DeclinedCandidate:
+        return versions.DeclinedCandidate(
+            owner="root",
+            target_id="oci.php-fpm",
+            source_type="oci",
+            candidate=registry.Candidate(
+                version, now - timedelta(days=1), "oci-registry-last-modified",
+            ),
+            age_cutoff=cutoff,
+        )
+
+    # observed 9.1.0 records best_key; declined 9.0.5 passes the >-selected filter
+    # but is <= best_key, so consider() keeps 9.1.0.
+    best = versions._newer_line_note(
+        constraint, "8.5.12", "9.1.0", (declined("9.0.5"),), 14,
+    )
+    assert best is not None
+    assert best.version == "9.1.0"
+    assert best.status == "outside the declared constraint"
+
+    skipped = (declined("not-a-version"), declined("8.6.0-rc1"), declined("8.5.10"))
+    assert versions._newer_line_note(constraint, "8.5.12", None, skipped, 14) is None
+
+
+def test_newer_line_from_record_rejects_malformed_shapes():
+    """KI-258 coverage: a resume-cached newer_line must be a mapping and its
+    eligible_from must be a timestamp string."""
+    with pytest.raises(ValueError, match="newer_line must be a mapping"):
+        versions._newer_line_from_record("not-a-mapping")
+    with pytest.raises(ValueError, match=r"newer_line\.eligible_from must be a timestamp string"):
+        versions._newer_line_from_record({
+            "version": "1.0.0",
+            "constraint": ">=1.0.0,<2.0.0",
+            "status": "outside the declared constraint",
+            "eligible_from": 123,
+        })
