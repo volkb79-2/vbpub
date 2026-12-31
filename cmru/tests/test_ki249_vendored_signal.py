@@ -924,7 +924,6 @@ def test_snapshot_preflight_config_resolves_provider_outside_known_projects(
         tmp_path, "d" * 40, tmp_path / "cmru.orchestration.toml",
         {"cmru": loaded_consumer},
     )
-    assert snapshot.known_project_facts["ciu"] is provider
     bundle_bytes = _bundle_tar(_manifest_for({"ciu": "7.29.0"}))
     calls = _network(monkeypatch, bundle_bytes=bundle_bytes)
     changed = _detect(monkeypatch, snapshot, known={"wp-aio": snapshot})
@@ -935,6 +934,7 @@ def test_snapshot_preflight_config_resolves_provider_outside_known_projects(
         "(vendored ciu 7.29.0 -> 7.30.0 since wp-aio-v0.1.0)"
     ) in out
     assert any("/releases?" in url for url, _timeout in calls)
+    assert snapshot.known_project_facts["ciu"] is provider
 
 
 # ---------------------------------------------------------------------------
