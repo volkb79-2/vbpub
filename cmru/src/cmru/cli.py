@@ -827,6 +827,7 @@ def load_config(
     projects: dict[str, ProjectConfig] = {}
     for name in selected_project_names:
         parsed = forge.projects[name]
+        installer = getattr(parsed, "installer", None)
         source_project_config_path = orchestration.project_configs[name]
         try:
             configured_project_root = source_project_config_path.parent.resolve()
@@ -903,12 +904,12 @@ def load_config(
                 if forge.github is not None else ""
             ),
             tool_dependencies=tuple(parsed.tool_dependencies),
-            vendored=tuple(parsed.vendored),
+            vendored=tuple(getattr(parsed, "vendored", ())),
             github_owner=forge.github.owner if forge.github is not None else "",
             github_repo=forge.github.repo if forge.github is not None else "",
-            asset_suffix=parsed.installer.asset_suffix if parsed.installer is not None else "",
+            asset_suffix=installer.asset_suffix if installer is not None else "",
             manifest_name=(
-                parsed.installer.manifest_name if parsed.installer is not None else ""
+                installer.manifest_name if installer is not None else ""
             ),
             auto_install=getattr(parsed, "auto_install", {}),
             remote_rollout=getattr(parsed, "remote_rollout", {}),
@@ -7740,6 +7741,7 @@ def _project_config_for_release_snapshot(
         )
     document = tomllib.loads(content)
     project_raw = document["project"]
+    installer = getattr(parsed, "installer", None)
     version = _parse_version_spec(project_raw.get("version"), "cmru")
     artifacts, git_tag, commit_generated = _parse_release_policy(
         project_raw, "cmru", version,
@@ -7763,12 +7765,12 @@ def _project_config_for_release_snapshot(
         artifact_dirs=tuple(parsed.artifact_dirs), evidence_paths=tuple(parsed.evidence_paths),
         build_step=parsed.build_step, record_step=parsed.record_step,
         runtime_kind=parsed.runtime_kind, tool_dependencies=tuple(parsed.tool_dependencies),
-        vendored=tuple(parsed.vendored),
+        vendored=tuple(getattr(parsed, "vendored", ())),
         github_owner=getattr(loaded, "github_owner", ""),
         github_repo=getattr(loaded, "github_repo", ""),
-        asset_suffix=parsed.installer.asset_suffix if parsed.installer is not None else "",
+        asset_suffix=installer.asset_suffix if installer is not None else "",
         manifest_name=(
-            parsed.installer.manifest_name if parsed.installer is not None else ""
+            installer.manifest_name if installer is not None else ""
         ),
         auto_install=getattr(parsed, "auto_install", {}),
         remote_rollout=getattr(parsed, "remote_rollout", {}),
