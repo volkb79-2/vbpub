@@ -7911,7 +7911,16 @@ def _release_launcher(
             target_override=",".join(release_scope), original_target=vargs.target,
             forward_from=vargs,
         )
-        with transaction.release_lock(transaction_root):
+        # KI-254: a read-only dry run must not take the exclusive release lock.
+        # There is no separate planning path to hoist above the transaction -- the
+        # launch, workspace lifecycle and child run are one interleaved block -- so
+        # the lock is acquired only by the mutating path.
+        release_lock_scope = (
+            contextlib.nullcontext()
+            if vargs.dry_run
+            else transaction.release_lock(transaction_root)
+        )
+        with release_lock_scope:
             if feature_requested and not vargs.resume:
                 try:
                     feature_source_branch, feature_source_commit = _preflight_feature_worktree_source(
