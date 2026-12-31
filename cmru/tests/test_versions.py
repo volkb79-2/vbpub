@@ -6914,3 +6914,267 @@ def test_main_divergence_report_prioritizes_the_comparison_error(monkeypatch):
     assert "Could not compare Local main with origin/main (boom)" in warnings[-1]
     assert "is 1 commit(s) ahead of origin/main" not in warnings[-1]
     assert len(warnings) == 2
+
+
+def _ki258_oci_estate(tmp_path: Path, constraint: str) -> Path:
+    root_versions = f'''[versions]
+age_window_days = 14
+
+[versions.targets."oci.php-fpm"]
+mode = "single"
+constraint = "{constraint}"
+
+[versions.targets."oci.php-fpm".oci]
+image = "docker.io/library/php"
+tag = "{{version}}-fpm-alpine"
+'''
+    root_config, _project_root = _estate(tmp_path, root_versions=root_versions)
+    return root_config
+
+
+def _ki258_oci_listing(monkeypatch, stamps: Mapping[str, datetime]):
+    """Fake OCI tags/list + manifests, returning the tags manifest-read fetched."""
+    fetched: list[str] = []
+    monkeypatch.setattr(
+        registry._OCIClient, "iter_pages",
+        lambda _self: [[f"{version}-fpm-alpine" for version in stamps]],
+    )
+
+    def evidence(_self, tag: str):
+        fetched.append(tag)
+        stamp = stamps[tag.removesuffix("-fpm-alpine")]
+        return stamp, "oci-registry-last-modified", "sha256:" + "a" * 64
+
+    monkeypatch.setattr(registry._OCIClient, "tag_evidence", evidence)
+    return fetched
+
+
+@pytest.mark.parametrize(
+    ("constraint", "newer"),
+    [
+        (">=8.5.0,<9.0.0-0", "9.0.0"),   # higher major
+        (">=8.5.0,<8.6.0-0", "8.6.0"),   # higher minor past the declared ceiling
+    ],
+)
+def test_newer_line_note_outside_constraint_is_an_info_nudge_not_a_refusal(
+    constraint, newer, tmp_path, monkeypatch, capsys,
+):
+    """KI-258 acceptance 1: constrained >=8.5,<9 resolves 8.5.x unchanged and names
+    the newer stable line outside the constraint, without fetching its manifest."""
+    now = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.chdir(tmp_path)
+    root_config = _ki258_oci_estate(tmp_path, constraint)
+    stamps = {
+        "8.5.12": now - timedelta(days=40),
+        newer: now - timedelta(days=40),
+    }
+    fetched = _ki258_oci_listing(monkeypatch, stamps)
+
+    result = versions._resolve_target(
+        "oci.php-fpm", {
+            "mode": "single", "constraint": constraint,
+            "oci": {"image": "docker.io/library/php", "tag": "{version}-fpm-alpine"},
+        },
+        age_window_days=14, resolved_at=now, owner="root",
+    )
+    assert result.version == "8.5.12"
+    assert result.newer_line is not None
+    assert result.newer_line.version == newer
+    assert result.newer_line.constraint == constraint
+    assert result.newer_line.status == "outside the declared constraint"
+    # The nudge adds no manifest GET for a version outside the constraint.
+    assert f"{newer}-fpm-alpine" not in fetched
+    # Report-only: the committed record writer does not carry it.
+    assert "newer_line" not in result.state()
+
+    fetched.clear()
+    assert versions.main(["preview", "all", "--config", str(root_config)]) == 0
+    preview = capsys.readouterr()
+    assert "CMRU versions: info:" in preview.err
+    assert newer in preview.err and constraint in preview.err
+    assert f"{newer}-fpm-alpine" not in fetched
+
+    assert versions.main(["preview", "all", "--config", str(root_config), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    record = next(item for item in report["targets"] if item["target"] == "oci.php-fpm")
+    assert record["constraint"] == constraint
+    assert record["newer_line"] == {
+        "version": newer,
+        "constraint": constraint,
+        "status": "outside the declared constraint",
+    }
+
+    assert versions.main(["resolve", "all", "--config", str(root_config)]) == 0
+    resolved = tomllib.loads(root_config.read_text(encoding="utf-8"))
+    committed = resolved["versions"]["targets"]["oci.php-fpm"]["resolved"]
+    assert committed["version"] == "8.5.12"
+    assert "newer_line" not in committed
+    resolve_output = capsys.readouterr()
+    assert f"CMRU versions: info: root:oci.php-fpm sees newer stable version {newer}" in resolve_output.err
+
+
+def test_newer_line_note_reports_an_age_ineligible_version_as_visible_not_yet_eligible(
+    tmp_path, monkeypatch, capsys,
+):
+    """KI-258 acceptance 2: an in-constraint 8.6.x inside the 14-day window is named
+    as visible but not yet eligible, while 8.5.12 stays resolved."""
+    now = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.chdir(tmp_path)
+    constraint = ">=8.5.0,<9.0.0-0"
+    root_config = _ki258_oci_estate(tmp_path, constraint)
+    stamps = {
+        "8.5.12": now - timedelta(days=40),
+        "8.6.0": now - timedelta(days=2),
+        "8.6.1": now - timedelta(days=1),
+    }
+    _ki258_oci_listing(monkeypatch, stamps)
+    eligible_from = versions._timestamp(stamps["8.6.1"] + timedelta(days=14))
+
+    result = versions._resolve_target(
+        "oci.php-fpm", {
+            "mode": "single", "constraint": constraint,
+            "oci": {"image": "docker.io/library/php", "tag": "{version}-fpm-alpine"},
+        },
+        age_window_days=14, resolved_at=now, owner="root",
+    )
+    assert result.version == "8.5.12"
+    assert result.newer_line is not None
+    assert result.newer_line.version == "8.6.1"
+    assert result.newer_line.status == "visible, not yet eligible"
+    assert result.newer_line.eligible_from == stamps["8.6.1"] + timedelta(days=14)
+
+    assert versions.main(["preview", "all", "--config", str(root_config)]) == 0
+    note = capsys.readouterr().err
+    assert "CMRU versions: info:" in note
+    assert "8.6.1" in note and constraint in note
+    assert "visible, not yet eligible" in note
+    assert eligible_from in note
+
+    assert versions.main(["preview", "all", "--config", str(root_config), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    record = next(item for item in report["targets"] if item["target"] == "oci.php-fpm")
+    assert record["newer_line"] == {
+        "version": "8.6.1",
+        "constraint": constraint,
+        "status": "visible, not yet eligible",
+        "eligible_from": eligible_from,
+    }
+
+
+def test_newer_line_note_absent_on_newest_line_and_non_line_constraints(tmp_path, monkeypatch, capsys):
+    """KI-258 acceptance 3: newest line, `*`, exact `==` and `<=`-only emit no note
+    and no exit code changes."""
+    now = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+
+    # Already on the newest in-constraint line: no newer version > selected.
+    newest_dir = tmp_path / "newest"
+    newest_dir.mkdir()
+    monkeypatch.chdir(newest_dir)
+    newest_config = _ki258_oci_estate(newest_dir, ">=8.5.0,<9.0.0-0")
+    _ki258_oci_listing(monkeypatch, {
+        "8.5.12": now - timedelta(days=40),
+        "8.6.1": now - timedelta(days=40),
+    })
+    newest = versions._resolve_target(
+        "oci.php-fpm", {
+            "mode": "single", "constraint": ">=8.5.0,<9.0.0-0",
+            "oci": {"image": "docker.io/library/php", "tag": "{version}-fpm-alpine"},
+        },
+        age_window_days=14, resolved_at=now, owner="root",
+    )
+    assert newest.version == "8.6.1"
+    assert newest.newer_line is None
+    assert versions.main(["preview", "all", "--config", str(newest_config)]) == 0
+    assert "CMRU versions: info:" not in capsys.readouterr().err
+
+    # Constraints without a line shape never produce a nudge, even though a
+    # higher stable version is observed in the raw listing.
+    for constraint in ("*", "==8.5.12", "<=8.5.12", ">=8.5.0"):
+        assert versions._newer_line_note(constraint, "8.5.12", "9.0.0", (), 14) is None
+
+    for label, constraint in (("exact", "==8.5.12"), ("ceiling", "<=8.5.12")):
+        subdir = tmp_path / label
+        subdir.mkdir()
+        monkeypatch.chdir(subdir)
+        config = _ki258_oci_estate(subdir, constraint)
+        _ki258_oci_listing(monkeypatch, {
+            "8.5.12": now - timedelta(days=40),
+            "9.0.0": now - timedelta(days=40),
+        })
+        result = versions._resolve_target(
+            "oci.php-fpm", {
+                "mode": "single", "constraint": constraint,
+                "oci": {"image": "docker.io/library/php", "tag": "{version}-fpm-alpine"},
+            },
+            age_window_days=14, resolved_at=now, owner="root",
+        )
+        assert result.version == "8.5.12"
+        assert result.newer_line is None
+        assert versions.main(["preview", "all", "--config", str(config)]) == 0
+        assert "CMRU versions: info:" not in capsys.readouterr().err
+
+
+def test_quiet_suppresses_the_newer_line_console_note_but_the_json_report_keeps_it(
+    tmp_path, monkeypatch, capsys,
+):
+    """KI-258 acceptance 4: `--quiet` follows the library's console log level
+    (WARN) and mutes the INFO note; the JSON report is the command's primary
+    result and keeps the nudge data."""
+    now = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.chdir(tmp_path)
+    constraint = ">=8.5.0,<9.0.0-0"
+    root_config = _ki258_oci_estate(tmp_path, constraint)
+    _ki258_oci_listing(monkeypatch, {
+        "8.5.12": now - timedelta(days=40),
+        "9.0.0": now - timedelta(days=40),
+    })
+
+    assert versions.main([
+        "preview", "all", "--config", str(root_config), "--json", "--quiet",
+    ]) == 0
+    quiet_json = capsys.readouterr()
+    assert "CMRU versions: info:" not in quiet_json.err
+    report = json.loads(quiet_json.out)
+    record = next(item for item in report["targets"] if item["target"] == "oci.php-fpm")
+    assert record["newer_line"]["version"] == "9.0.0"
+    assert record["newer_line"]["constraint"] == constraint
+
+    assert versions.main(["preview", "all", "--config", str(root_config), "--quiet"]) == 0
+    quiet_text = capsys.readouterr()
+    assert "CMRU versions: info:" not in quiet_text.err
+    assert "TARGET" in quiet_text.out
+
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config), "--dry-run", "--quiet",
+    ]) == 0
+    quiet_resolve = capsys.readouterr()
+    assert "CMRU versions: info:" not in quiet_resolve.err
+    assert "Dry run: no files written." in quiet_resolve.out

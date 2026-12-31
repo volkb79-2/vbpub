@@ -922,6 +922,16 @@ number it never obtained; a registry rate limit is a different answer — the li
 the run was refused by the registry, so it reports exit 5 and tells you to rerun after the window
 instead of claiming the listing was unreadable.
 
+**A newer upstream line is a nudge, not a refusal.** If an OCI target's constraint is a
+lower+upper range (such as `>=8.5.0,<9.0.0-0`) and the registry listing shows a newer stable
+version outside it, `cmru versions preview` and `cmru versions resolve` print an INFO line on
+stderr naming that version and the declared constraint; the resolved version and exit status do
+not change. A newer in-constraint version still inside the age window is reported as
+`visible, not yet eligible` with its `eligible from` date. `--quiet` suppresses the console line,
+while `preview --json` still carries the per-target `newer_line` object (`version`, `constraint`,
+`status`, and `eligible_from` when age-ineligible); committed `resolved` records do not store it.
+Constraints without a lower+upper range (`*`, exact `==`, a `<=`-only ceiling) emit no note.
+
 **A record has an age of its own.** A consumer that checks a pin against the record's `resolved_at`
 compares two historical values, so the check passes forever once it passed once. `cmru versions
 preview` therefore judges the record too: one whose `resolved_at` is older than **28 days** (twice

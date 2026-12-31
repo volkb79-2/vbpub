@@ -54,10 +54,12 @@ from cmru.version_registry import (
     RegistryRateLimitedError,
     candidates,
     candidate_for,
+    constraint_is_line_range,
     normalized_version,
     oci_matching_tag_count,
     oci_rolling_candidate,
     validate_constraint,
+    version_exceeds_upper_bound,
     version_satisfies,
 )
 
@@ -131,6 +133,32 @@ class DeclinedCandidate:
 
 
 @dataclass(frozen=True)
+class NewerLineNote:
+    """KI-258: a newer stable upstream line the declared constraint does not pick.
+
+    A report nudge, not a committed record fact: it stays out of
+    :meth:`TargetResult.state` and is derived from the registry listing each
+    preview/resolve scans.
+    """
+
+    version: str
+    constraint: str
+    status: str
+    eligible_from: datetime | None = None
+
+    def as_report(self) -> dict[str, object]:
+        return {
+            "version": self.version,
+            "constraint": self.constraint,
+            "status": self.status,
+            **(
+                {"eligible_from": _timestamp(self.eligible_from)}
+                if self.eligible_from is not None else {}
+            ),
+        }
+
+
+@dataclass(frozen=True)
 class TargetResult:
     target_id: str
     version: str
@@ -150,6 +178,9 @@ class TargetResult:
     digest_reason: str | None = None
     internal: bool = False
     resolved_regime: str | None = None
+    # KI-258: report-only nudge about a newer stable upstream line; deliberately
+    # NOT part of `state()` (the committed record).
+    newer_line: NewerLineNote | None = None
 
     def state(self) -> dict[str, object]:
         return {
@@ -856,6 +887,58 @@ def _too_young_error(
     )
 
 
+def _newer_line_note(
+    constraint: str,
+    selected_version: str,
+    observed_newest: str | None,
+    declined: tuple[DeclinedCandidate, ...],
+    age_window_days: int,
+) -> NewerLineNote | None:
+    """KI-258: the newest stable line the constraint/age window left on the table.
+
+    Only a lower+upper range gets a nudge. Two cases are reported from evidence
+    the scan already holds: a stable version above the constraint's upper bound
+    (seen in the same page pass, no manifest read), and a newer in-constraint
+    version declined by the age cutoff (already fetched for eligibility). The
+    newest such version wins.
+    """
+    if not constraint_is_line_range(constraint):
+        return None
+    from cmru.version_registry import _semver_key
+
+    selected_key = _semver_key(selected_version)
+    if selected_key is None:
+        return None
+    best_key: tuple | None = None
+    best: NewerLineNote | None = None
+
+    def consider(version: str, status: str, eligible_from: datetime | None = None) -> None:
+        nonlocal best_key, best
+        key = _semver_key(version)
+        if key is None or key[3] != 1 or key <= selected_key:
+            return
+        if best_key is not None and key <= best_key:
+            return
+        best_key = key
+        best = NewerLineNote(version, constraint, status, eligible_from)
+
+    if observed_newest is not None and version_exceeds_upper_bound(observed_newest, constraint):
+        consider(observed_newest, "outside the declared constraint")
+    for declined_candidate in declined:
+        if declined_candidate.source_type != "oci":
+            continue
+        candidate = declined_candidate.candidate
+        key = _semver_key(candidate.version)
+        if key is None or key[3] != 1 or key <= selected_key:
+            continue
+        consider(
+            candidate.version,
+            "visible, not yet eligible",
+            candidate.released_at + timedelta(days=age_window_days),
+        )
+    return best
+
+
 def _resolve_target(
     target_id: str,
     target: Mapping[str, object],
@@ -1002,6 +1085,7 @@ def _resolve_target(
 
         pools: dict[str, dict[str, Candidate]] = {}
         declined: list[DeclinedCandidate] = []
+        observed_newest: str | None = None
         for source_type, source in source_tables.items():
             # A single-source OCI or release target needs only the newest
             # age-eligible version, so let the scan stop there instead of fetching
@@ -1012,10 +1096,14 @@ def _resolve_target(
                 and len(source_tables) == 1 and target.get("mode") == "single"
                 else ()
             )
-            records = candidates(source_type, source, constraint, *scan_args)
+            raw_records = candidates(source_type, source, constraint, *scan_args)
+            if source_type == "oci":
+                observed = getattr(raw_records, "observed_newest_stable", None)
+                if isinstance(observed, str):
+                    observed_newest = observed
             records = {
                 key: apply_digest_policy(source_type, candidate)
-                for key, candidate in records.items()
+                for key, candidate in raw_records.items()
             }
             compatible = {
                 key: candidate for key, candidate in records.items()
@@ -1106,6 +1194,9 @@ def _resolve_target(
                 raise VersionsError(
                     f"aligned target {target_id!r} matched inconsistent source spellings for {selected_key!r}"
                 )
+        newer_line = _newer_line_note(
+            constraint, version, observed_newest, tuple(declined), age_window_days,
+        )
         return TargetResult(
             target_id=target_id, version=version, resolved_at=resolved_at,
             age_cutoff=cutoff, sources=selected, override=False, reason=None,
@@ -1114,6 +1205,7 @@ def _resolve_target(
             record_digest=record_digest, digest_reason=digest_reason,
             internal=internal,
             resolved_regime=resolved_regime,
+            newer_line=newer_line,
         )
     except RegistryRequestBudgetExceeded:
         raise
@@ -1654,6 +1746,7 @@ def _report_record(
         "recorded_version": recorded_version if isinstance(recorded_version, str) else None,
         "mode": declaration.get("mode"),
         "constraint": declaration.get("constraint"),
+        **({"newer_line": result.newer_line.as_report()} if result.newer_line is not None else {}),
         "override": result.override,
         "reason": result.reason,
         "expires": result.expires,
@@ -1702,6 +1795,37 @@ def _emit_age_evidence_warnings(
                     warnings.add(warning)
     for warning in sorted(warnings):
         print(warning, file=sys.stderr)
+
+
+def _emit_newer_line_notes(
+    root_results: Mapping[str, TargetResult],
+    project_results: Mapping[str, Mapping[str, TargetResult]],
+    *,
+    quiet: bool = False,
+) -> None:
+    """KI-258: INFO-level nudges for newer stable lines, beside the warnings."""
+    if quiet:
+        return
+    notes: set[str] = set()
+    all_results = [("root", root_results), *sorted(project_results.items())]
+    for owner, results in all_results:
+        for target_id, result in results.items():
+            note = result.newer_line
+            if note is None:
+                continue
+            if note.eligible_from is not None:
+                notes.add(
+                    f"CMRU versions: info: {owner}:{target_id} sees newer stable version "
+                    f"{note.version} within constraint {note.constraint!r}: "
+                    f"{note.status} (eligible from {_timestamp(note.eligible_from)})"
+                )
+            else:
+                notes.add(
+                    f"CMRU versions: info: {owner}:{target_id} sees newer stable version "
+                    f"{note.version} outside declared constraint {note.constraint!r}"
+                )
+    for note in sorted(notes):
+        print(note, file=sys.stderr)
 
 
 def _age_evidence_warning(owner: str, target_id: str, candidate: Candidate) -> str | None:
@@ -3410,6 +3534,7 @@ def _run_resolve(
     dry_run: bool,
     target_ids: set[str] | None = None,
     resolved_regime: str = "released",
+    quiet: bool = False,
 ) -> list[str]:
     resolved_at = datetime.now(timezone.utc).replace(microsecond=0)
     resume = _ResumeStore(_resume_path(context.config_path), resolved_at, persist=not dry_run)
@@ -3435,6 +3560,7 @@ def _run_resolve(
             f"{resume_note}; rerun the same command to continue",
         ) from exc
     _emit_age_evidence_warnings(root_results, project_results)
+    _emit_newer_line_notes(root_results, project_results, quiet=quiet)
     if dry_run:
         records = _recorded_versions(forge, root_results, project_results, declarations)
         return ["Dry run: no files written.", _render_report(records)]
@@ -3856,6 +3982,7 @@ def _dispatch_versions(args) -> int | None:
         for line in _versions_adopt(forge, projects, dry_run=args.dry_run):
             print(line)
         return None
+    quiet = bool(getattr(args, "quiet", False))
     if action == "preview":
         now = datetime.now(timezone.utc).replace(microsecond=0)
         try:
@@ -3873,6 +4000,7 @@ def _dispatch_versions(args) -> int | None:
                     print(_render_declined_report(declined))
             raise
         _emit_age_evidence_warnings(root_results, project_results)
+        _emit_newer_line_notes(root_results, project_results, quiet=quiet)
         records = _recorded_versions(
             forge, root_results, project_results, declarations,
             now=now,
@@ -3912,6 +4040,7 @@ def _dispatch_versions(args) -> int | None:
     for line in _run_resolve(
         forge, context, projects, dry_run=args.dry_run, target_ids=target_ids,
         resolved_regime="dev-build" if args.dev_build else "released",
+        quiet=quiet,
     ):
         print(line)
     return None
