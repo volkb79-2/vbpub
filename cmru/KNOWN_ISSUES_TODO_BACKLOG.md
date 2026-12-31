@@ -6365,7 +6365,16 @@ its SKIPPED-line half and the SPEC row records the label as required.
 
 ## KI-257 - an r2 SHARD cannot name its own evidence or state path, so two shards in one checkout (and every remote shard) overwrite it
 
-**Status:** OPEN. Measured 2026-12-22 by the cmru controller on a real 2+3+3 R2 campaign for
+**Status:** **FIXED at `91b0f66fa`** (2026-12-31, `cmru250-gate`). The r2 lane prelude derives each shard's own
+paths through `mutation_campaign.shard_evidence_paths` and declares the whole-campaign and K=0..7 of 8
+evidence/progress paths in `artifacts`. Witnesses in `cmru/tools/test_mutation_campaign.py`:
+`test_shard_evidence_paths_name_each_shard_and_keep_whole_campaign_names`,
+`test_r2_lane_guard_runs_before_expensive_steps_and_forwards_only_a_shard`,
+`test_r2_lane_prelude_derives_whole_and_shard_paths_from_the_real_helper`,
+`test_r2_lane_declares_whole_and_every_shard_artifact_without_globbing`,
+`test_two_local_shards_in_one_checkout_keep_distinct_complete_evidence`. Remote collection still
+requires `--collect-store cmru/.assay` on every shard: `scripts/netcup/runner/remote-gate.py`'s
+generic artifact filter is outside this change. Original record: measured 2026-12-22 by the cmru controller on a real 2+3+3 R2 campaign for
 `1d0003a89`. **The campaign was cancelled after 16 minutes because of it** — the shards run correctly
 and report PASS, but their evidence cannot be recombined, so the hours spent buy nothing.
 
