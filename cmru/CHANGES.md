@@ -32,7 +32,7 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
      the `fix(cmru): ...` commit subject. -->
 
 <!-- cmru: pending release notes begin -->
-- KI-248 remote-rollout declaration for `cmru`: `cmru/cmru.toml` now declares `[project.remote_rollout]` with `after_release = ["dc-rollout:/home/vscode/controller/bin/hook-install-artifact.sh"]` (`after_build = []`; untagged builds stay local via `auto_install`), completing KI-248 step 2 alongside the 2026-12-31 first verified `after_release` into `/opt/mdt/venv`.
+- KI-248 remote-rollout declaration for `cmru`: `cmru/cmru.toml` now declares `[project.remote_rollout]` with `after_release = ["dc-rollout:/home/vscode/controller/bin/hook-install-artifact.sh"]` (`after_build = []` for both tables; untagged builds are not auto-deployed and stay on the explicit per-host internal path, KI-242), completing KI-248 step 2 alongside the 2026-12-31 first verified `after_release` into `/opt/mdt/venv`. The declaration only enables remote rollout; the first remote rollout is not yet exercised (`remote: null` in the 8.4.0 evidence; the next cmru release will fan out).
 <!-- cmru: pending release notes end -->
 
 <!-- cmru: release history -->

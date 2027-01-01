@@ -50,9 +50,10 @@ after_release = ["venv:/opt/mdt/venv"]
 
 # Remote rollout (KI-248 step 2; the reference hook is installed at this path on the
 # host and fans out through scripts/controller/hx.sh to the cockpits listed in the
-# hook's private toml, v1001 + r1002). after_build stays empty: untagged builds deploy
-# locally only (auto_install). A missing hook DEGRADES the post-transaction rollout and
-# never fails the release (rollout.py contract).
+# hook's private toml, v1001 + r1002). after_build stays empty: untagged builds are not
+# auto-deployed (dev builds use the explicit per-host internal path, KI-242). A
+# missing hook DEGRADES the post-transaction rollout and never fails the release
+# (rollout.py contract).
 [project.remote_rollout]
 after_build = []
 after_release = ["dc-rollout:/home/vscode/controller/bin/hook-install-artifact.sh"]
