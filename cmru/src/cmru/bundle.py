@@ -1375,9 +1375,13 @@ def _same_variant_archive_pattern(config: BundleConfig, variant_name: str) -> re
 def _remove_stale_variant_archives(config: BundleConfig, variant_name: str) -> None:
     """Remove regular files in dist_dir that are this variant's archives of any version.
 
-    Sibling variants and unrelated entries survive. The caller has already validated
-    dist_dir containment with require_canonical=True immediately before this runs.
+    Sibling variants and unrelated entries survive. Containment is revalidated here with
+    require_canonical=True immediately before any removal.
     """
+    _validate_staging_paths(
+        config.dist_dir, config.bundle_dir, config.client_dir, require_canonical=True,
+        project_root=config.project_root,
+    )
     if not config.dist_dir.is_dir():
         return
     pattern = _same_variant_archive_pattern(config, variant_name)

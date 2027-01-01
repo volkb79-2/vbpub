@@ -106,6 +106,26 @@ def test_variant_cleanup_escapes_template_literals_and_keeps_non_regular_entries
     assert (stale_dir / "inside.txt").read_text(encoding="utf-8") == "directory\n"
     assert stale_link.is_symlink() and target.read_bytes() == b"target"
 
+    # A dotted variant name must be escaped too: the regex dot in ``py3.11``
+    # must not match the ``x`` in the lookalike sibling ``py3x11``.
+    dotted_root = tmp_path / "dotted"
+    dotted_root.mkdir()
+    dotted_config = _write(dotted_root)
+    dotted_dist = dotted_root / "dist"
+    dotted_dist.mkdir()
+    stale_dotted = dotted_dist / "demo-v1.0.0-py3.11.tar.xz"
+    stale_dotted.write_bytes(b"stale dotted-variant archive")
+    lookalike = dotted_dist / "demo-v1.0.0-py3x11.tar.xz"
+    lookalike.write_bytes(b"lookalike sibling archive")
+    dotted_archive = bundle.run_bundle(
+        dotted_config,
+        variant=VariantConfig(name="py3.11", build_arg="3.11", label=None),
+    )
+
+    assert dotted_archive.name == "demo-v1.2.3-py3.11.tar.xz"
+    assert not stale_dotted.exists(), "same-family archive of a dotted variant survived"
+    assert lookalike.read_bytes() == b"lookalike sibling archive"
+
 
 # --- item 6: SOURCE_DATE_EPOCH validated before any cleanup ----------------
 @pytest.mark.parametrize("value", [None, ""])

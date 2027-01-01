@@ -2029,9 +2029,13 @@ An ordinary untracked `dist` remains buildable, including when the project is a 
 
 KI-165 contracts on variant builds, vendoring, and archive metadata. A variant rebuild removes
 not only that variant's current archive but every regular file in `dist_dir` matching that
-variant's archive family for any version, using the rendered template with its literal parts
-escaped, so stale versions never pile up while sibling variants, directories, symlinks, and
-unrelated files survive. `SOURCE_DATE_EPOCH` is validated in preflight (from `os.environ`, read by
+variant's archive family for any version: the template is parsed, literal parts and the
+variant name are escaped, and `{version}` is a wildcard, so stale versions never pile up
+while sibling variants, directories, symlinks, and unrelated files survive.
+Sibling-variant survival is guaranteed only when rendered archive names are unambiguous:
+no sibling variant name is a prefix or suffix of another variant name in the same field
+position, and no version contains the literal separators or parts of a sibling variant
+name. `SOURCE_DATE_EPOCH` is validated in preflight (from `os.environ`, read by
 both writers) before any staging tree or `dist_dir` is removed whenever the build will actually
 read it (`[archive].format = "xztar"` or a `[manifest]` table is configured); a missing value is
 `RuntimeError` (exit 3), a non-integer value is `ValueError` (exit 2), and the previous output
@@ -2045,7 +2049,8 @@ The following are documented limits/contracts rather than configurable options:
   separate bundles/projects.
 - **`[vendor]` runs a fixed `pip download --only-binary=:all: ...` argv** with no extra-pip-flags
   hook (`--index-url`, `--no-deps`, `--prefer-binary` are not configurable); `[wheel].find_links`
-  is the only local-wheelhouse/`--no-index` control.
+  is the only `bundle.toml` control for the local-wheelhouse/`--no-index` behavior (pip can
+  still be influenced by `PIP_*` environment/config or a `[stage]` command).
 - **Archive layout is fixed at `<bundle_dir>/`** (no flat-archive option), and the normalized
   metadata writer (mtime/uid/gid/mode/sorted order) is `xztar` only; other formats (including the
   default `gztar`) use the standard archive writer over a filtered temporary copy with the same
