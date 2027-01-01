@@ -3381,8 +3381,10 @@ entry is exit 1). `cmru handler bundle-build` writes those entries for every dec
 distribution over the final staged bundle tree — matching each declared glob relative to the
 bundle root (`{sha256, wheel, size}`), distributing them by the declared `distribution`
 spelling and refusing zero or multiple matches — as documented in S9.5. The generic
-`bundle-manifest` handler takes no deploy config, so it writes only the `files` map; a project
-that needs per-distribution entries builds through `bundle-build`.
+`bundle-manifest` handler takes no deploy config, so it writes only the base fields
+(`schema_version`, `project`, `tag`, `created`) plus the `files` map, with no per-distribution
+or `vendored` entries; a project that needs per-distribution entries builds through
+`bundle-build`.
 The verified wheels are copied to `<release>/wheelhouse/` and a
 `requirements.lock` of `<dist>==<version> --hash=sha256:<hex>` lines is written, with
 `cli-extended` first and the rest in declared order. The release's own venv
@@ -3745,7 +3747,8 @@ as a build error naming the distribution and what was matched. Every wheel is al
 part of the installer's `files` membership check. The entries are emitted only when at least
 one wheel is declared, so projects without `installer.wheels` keep byte-identical manifests
 (the same opt-in rule as `vendored`). The generic `bundle-manifest` handler has no deploy
-config and does not write these entries (S6.16).
+config and writes only the base fields (`schema_version`, `project`, `tag`, `created`) plus
+`files`, with no per-distribution or `vendored` entries (S6.16).
 
 ---
 

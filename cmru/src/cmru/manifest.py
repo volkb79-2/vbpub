@@ -24,6 +24,13 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 from cmru.release import sha256_file
 
 
+# Top-level keys the schema defines; a distribution with one of these names would
+# overwrite the manifest's own field instead of adding a distribution entry.
+RESERVED_MANIFEST_KEYS = frozenset({
+    "schema_version", "project", "tag", "created", "files", "vendored",
+})
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -152,8 +159,8 @@ def build_bundle_manifest(
     vendored: Optional[Mapping[str, str]] = None,
     installer_wheels: Optional[Mapping[str, Mapping[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """The schema-1 manifest for a plain bundle (no wheels): what a project whose release
-    is a tarball of files (tls-edge) needs for the hardened ``get.py``.
+    """The schema-1 generic bundle manifest: what a project whose release is a tarball
+    of files (tls-edge) needs for the hardened ``get.py``.
 
     ``{"schema_version": 1, "project", "tag", "created", "files"}`` -- ``files`` covers
     every regular file in ``bundle_root`` (see ``bundle_files``), which is exactly what
@@ -168,6 +175,16 @@ def build_bundle_manifest(
     hardened installer verifies: ``{"<distribution>": {"sha256", "wheel", "size"}}``
     (S6.16). It is added only when non-empty so a project that declares no
     ``[[project.installer.wheels]]`` keeps its exact original bytes."""
+    if installer_wheels:
+        reserved = sorted(
+            distribution for distribution in installer_wheels
+            if distribution in RESERVED_MANIFEST_KEYS
+        )
+        if reserved:
+            raise ValueError(
+                "installer wheel distribution uses reserved bundle manifest key(s): "
+                + ", ".join(repr(key) for key in reserved)
+            )
     manifest: Dict[str, Any] = {
         "schema_version": 1,
         "project": project,

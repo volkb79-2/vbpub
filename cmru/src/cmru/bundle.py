@@ -1201,13 +1201,26 @@ def _bundled_wheel_entries(bundle_root: Path, installer_wheels) -> dict[str, dic
     extracted bundle root). The installer requires exactly one wheel per declared glob,
     so zero or multiple matches, or a non-regular match, is refused here rather than
     producing a bundle the installer cannot install."""
+    from cmru.manifest import RESERVED_MANIFEST_KEYS
     from cmru.release import sha256_file
 
     entries: dict[str, dict] = {}
     for declaration in installer_wheels:
+        if declaration.distribution in RESERVED_MANIFEST_KEYS:
+            raise ValueError(
+                f"declared installer wheel distribution {declaration.distribution!r} is a "
+                "reserved bundle manifest key"
+            )
+        if declaration.distribution in entries:
+            raise ValueError(
+                f"duplicate declared installer wheel distribution "
+                f"{declaration.distribution!r}"
+            )
         matches = sorted(bundle_root.glob(declaration.path))
         if len(matches) != 1:
-            found = ", ".join(match.name for match in matches) or "none"
+            found = ", ".join(
+                match.relative_to(bundle_root).as_posix() for match in matches
+            ) or "none"
             raise ValueError(
                 f"bundle has {len(matches)} wheel(s) for declared installer distribution "
                 f"{declaration.distribution!r} (glob {declaration.path!r}; found: {found})"

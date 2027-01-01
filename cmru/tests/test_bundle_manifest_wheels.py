@@ -306,3 +306,99 @@ commands = [{ label = "push", argv = ["true"], cwd = "." }]
         "wheel": "jinja2-3.1.2-py3-none-any.whl",
         "size": len(wheel_bytes),
     }
+
+
+@pytest.mark.parametrize(
+    "reserved",
+    ["files", "vendored", "project", "schema_version", "tag", "created"],
+)
+def test_reserved_distribution_name_refused(tmp_path, reserved):
+    config_path = _make_tree(tmp_path, {"jinja2-3.1.2-py3-none-any.whl": b"bytes"})
+    config = bundle.parse_config(config_path)
+
+    with pytest.raises(ValueError) as raised:
+        build_bundle_manifest(
+            project="demo", tag="demo-v1.2.3", bundle_root=config.bundle_dir,
+            installer_wheels={
+                reserved: {
+                    "sha256": "0" * 64,
+                    "wheel": "jinja2-3.1.2-py3-none-any.whl",
+                    "size": 5,
+                },
+            },
+        )
+    message = str(raised.value)
+    assert reserved in message
+    assert "reserved" in message
+
+    declarations = (
+        InstallerWheel(path="wheels/jinja2-*.whl", distribution=reserved),
+    )
+    with pytest.raises(ValueError) as raised:
+        bundle._bundled_wheel_entries(config.bundle_dir, declarations)
+    message = str(raised.value)
+    assert reserved in message
+    assert "reserved" in message
+
+    with pytest.raises(ValueError) as raised:
+        bundle.write_bundle_manifest(
+            config, project="demo", tag="demo-v1.2.3",
+            installer_wheels=declarations,
+        )
+    message = str(raised.value)
+    assert reserved in message
+    assert "reserved" in message
+    assert not (config.bundle_dir / "manifest.json").exists()
+
+
+def test_duplicate_declared_distribution_refused(tmp_path):
+    config_path = _make_tree(tmp_path, {
+        "jinja2-a-1.0-py3-none-any.whl": b"first",
+        "jinja2-b-1.0-py3-none-any.whl": b"second",
+    })
+    config = bundle.parse_config(config_path)
+    declarations = (
+        InstallerWheel(
+            path="wheels/jinja2-a-*.whl", distribution="Jinja2",
+        ),
+        InstallerWheel(
+            path="wheels/jinja2-b-*.whl", distribution="Jinja2",
+        ),
+    )
+
+    with pytest.raises(ValueError) as raised:
+        bundle.write_bundle_manifest(
+            config, project="demo", tag="demo-v1.2.3",
+            installer_wheels=declarations,
+        )
+
+    message = str(raised.value)
+    assert "Jinja2" in message
+    assert "duplicate" in message
+    assert not (config.bundle_dir / "manifest.json").exists()
+
+
+def test_multiple_matches_report_bundle_relative_paths(tmp_path):
+    config_path = _make_tree(tmp_path, {})
+    config = bundle.parse_config(config_path)
+    (config.bundle_dir / "wheels" / "a").mkdir(parents=True)
+    (config.bundle_dir / "wheels" / "b").mkdir(parents=True)
+    for sub in ("a", "b"):
+        (config.bundle_dir / "wheels" / sub / "jinja2-3.1.2-py3-none-any.whl").write_bytes(
+            sub.encode("utf-8"),
+        )
+    declarations = (
+        InstallerWheel(path="wheels/*/jinja2-*.whl", distribution="Jinja2"),
+    )
+
+    with pytest.raises(ValueError) as raised:
+        bundle.write_bundle_manifest(
+            config, project="demo", tag="demo-v1.2.3",
+            installer_wheels=declarations,
+        )
+
+    message = str(raised.value)
+    assert "Jinja2" in message
+    assert "2 wheel(s)" in message
+    assert "wheels/a/jinja2-3.1.2-py3-none-any.whl" in message
+    assert "wheels/b/jinja2-3.1.2-py3-none-any.whl" in message
