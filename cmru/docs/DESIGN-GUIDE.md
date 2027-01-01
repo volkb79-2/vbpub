@@ -2027,6 +2027,35 @@ inside it. The actual worktree and common Git administrative directories are der
 `git rev-parse`, rather than protected by a hand-written list of names such as `src` or `.git`.
 An ordinary untracked `dist` remains buildable, including when the project is a Git repository.
 
+KI-165 contracts on variant builds, vendoring, and archive metadata. A variant rebuild removes
+not only that variant's current archive but every regular file in `dist_dir` matching that
+variant's archive family for any version: the template is parsed, literal parts and the
+variant name are escaped, and `{version}` is a wildcard, so stale versions never pile up
+while sibling variants, directories, symlinks, and unrelated files survive.
+Sibling-variant survival is guaranteed only when rendered archive names are unambiguous:
+no sibling variant name is a prefix or suffix of another variant name in the same field
+position, and no version contains the literal separators or parts of a sibling variant
+name. `SOURCE_DATE_EPOCH` is validated in preflight (from `os.environ`, read by
+both writers) before any staging tree or `dist_dir` is removed whenever the build will actually
+read it (`[archive].format = "xztar"` or a `[manifest]` table is configured); a missing value is
+`RuntimeError` (exit 3), a non-integer value is `ValueError` (exit 2), and the previous output
+survives either refusal. Other formats without a manifest (such as the default `gztar`) do not
+read the variable and are not refused.
+
+The following are documented limits/contracts rather than configurable options:
+
+- **One `[exec].prefix` applies to all variants** of a `bundle.toml`; variants that need different
+  runner prefixes or containers are not expressible in one `bundle.toml` and must be split into
+  separate bundles/projects.
+- **`[vendor]` runs a fixed `pip download --only-binary=:all: ...` argv** with no extra-pip-flags
+  hook (`--index-url`, `--no-deps`, `--prefer-binary` are not configurable); `[wheel].find_links`
+  is the only `bundle.toml` control for the local-wheelhouse/`--no-index` behavior (pip can
+  still be influenced by `PIP_*` environment/config or a `[stage]` command).
+- **Archive layout is fixed at `<bundle_dir>/`** (no flat-archive option), and the normalized
+  metadata writer (mtime/uid/gid/mode/sorted order) is `xztar` only; other formats (including the
+  default `gztar`) use the standard archive writer over a filtered temporary copy with the same
+  membership predicate and carry no deterministic-metadata guarantee.
+
 ## The bundle asset name is one contract, and producers conform to it (KI-89 / PWMCP-07)
 
 `get.py` downloads `<tag><asset_suffix>` (SPEC S6.3 step 3, CONSUMERS "Publish a bundle").

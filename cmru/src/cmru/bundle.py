@@ -1315,6 +1315,11 @@ def _preflight_bundle_steps(
     environ: Mapping[str, str],
 ) -> None:
     """Refuse invalid step inputs before a build can remove an existing archive."""
+    if config.archive_format == "xztar" or config.manifest_name is not None:
+        # Both writers read os.environ directly (write_deterministic_tar and the
+        # manifest's created field); validate before any previous output is removed.
+        _read_source_date_epoch()
+
     prefix: list[str] = []
     if config.vendor is not None or config.stage is not None:
         prefix = _resolved_prefix(config.exec_prefix, environ)
@@ -1347,6 +1352,49 @@ def _preflight_bundle_steps(
         problem = bundle_tag_problem(manifest_tag)
         if problem:
             raise ValueError(problem)
+
+
+def _same_variant_archive_pattern(config: BundleConfig, variant_name: str) -> re.Pattern[str]:
+    """Regex for archive names of this variant with any version value.
+
+    Literal template parts (and the variant name) are escaped, so glob/regex
+    metacharacters in the template match only themselves.
+    """
+    parts: list[str] = []
+    for literal, field_name, _format_spec, _conversion in Formatter().parse(
+        config.archive_template
+    ):
+        parts.append(re.escape(literal))
+        if field_name == "version":
+            parts.append(".*")
+        elif field_name == "variant":
+            parts.append(re.escape(variant_name))
+    return re.compile("".join(parts) + r"\Z")
+
+
+def _remove_stale_variant_archives(config: BundleConfig, variant_name: str) -> None:
+    """Remove regular files in dist_dir that are this variant's archives of any version.
+
+    Sibling variants and unrelated entries survive. Containment is revalidated here with
+    require_canonical=True immediately before any removal.
+    """
+    _validate_staging_paths(
+        config.dist_dir, config.bundle_dir, config.client_dir, require_canonical=True,
+        project_root=config.project_root,
+    )
+    if not config.dist_dir.is_dir():
+        return
+    pattern = _same_variant_archive_pattern(config, variant_name)
+    for entry in sorted(config.dist_dir.iterdir(), key=lambda path: path.name):
+        if not pattern.match(entry.name):
+            continue
+        try:
+            mode = entry.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(mode):
+            continue
+        entry.unlink(missing_ok=True)
 
 
 def _remove_staging_tree(config: BundleConfig, target: Path) -> None:
@@ -1415,6 +1463,7 @@ def run_bundle(
         for stale in (config.bundle_dir, config.client_dir):
             _remove_staging_tree(config, stale)
         own_archive.unlink(missing_ok=True)
+        _remove_stale_variant_archives(config, variant.name)
     config.bundle_dir.mkdir(parents=True, exist_ok=True)
 
     warned_paths: set[str] = set()
