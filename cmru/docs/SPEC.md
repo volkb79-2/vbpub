@@ -3377,7 +3377,15 @@ single rendered file:
 **S6.16** Wheels, offline installs, hash lock. When `[[project.installer.wheels]]` is set, each
 wheel glob must match exactly one file in the bundle and have a manifest entry
 `manifest[<distribution>] = {sha256, wheel?, size?}` that it matches (a missing or mismatching
-entry is exit 1). The verified wheels are copied to `<release>/wheelhouse/` and a
+entry is exit 1). `cmru handler bundle-build` writes those entries for every declared
+distribution over the final staged bundle tree — matching each declared glob relative to the
+bundle root (`{sha256, wheel, size}`), distributing them by the declared `distribution`
+spelling and refusing zero or multiple matches — as documented in S9.5. The generic
+`bundle-manifest` handler takes no deploy config, so it writes only the base fields
+(`schema_version`, `project`, `tag`, `created`) plus the `files` map, with no per-distribution
+or `vendored` entries; a project that needs per-distribution entries builds through
+`bundle-build`.
+The verified wheels are copied to `<release>/wheelhouse/` and a
 `requirements.lock` of `<dist>==<version> --hash=sha256:<hex>` lines is written, with
 `cli-extended` first and the rest in declared order. The release's own venv
 (`python3 -m venv`, so the `python3-venv` package is a prerequisite, exit 3) is populated with
@@ -3611,7 +3619,7 @@ covered by the existing subtree mount.
 | `[stage].argv` | array of strings | Optional (KI-126). One command run after vendor, before the manifest. Tokens: `{bundle_dir}`, `{variant}`, `{python_version}` only; any other field, format spec or conversion is refused. Runs with `bundle_dir` as its working directory, or with `project_root` when `[exec].prefix` is set. A non-zero exit fails the build and no archive is written. |
 | `[exec].prefix` | array of strings | Optional (KI-126). A runner prefix (for example `["docker","exec","-w","{root}","{container}"]`) put in front of the vendor and stage commands ONLY; copy, manifest and archive stay on the controller. Tokens: `{root}`, `{container}`. With a prefix, paths passed to the commands are relative to `project_root` (the runner must see the same tree there) and a path outside it is refused. |
 | `[exec].env` | table | Required for every token the prefix uses: maps `root` / `container` to the NAME of the environment variable holding the value; an unset variable is an error. No container name or host path is stored in the file. |
-| `[manifest].name` | string | Optional table (KI-126); name defaults to `manifest.json`, single filename not excluded from the archive. When present, the installer manifest is written LAST (after vendor and stage) so it covers every archive-eligible file in the tree; it needs the project name and release tag (`bundle-build` supplies the canonical tag). A suffix-excluded file left by stage without an exact `[archive].keep` entry fails closed; excluded name and cache paths are omitted from both archive and manifest. When the declaring project declares `[[project.vendored]]`, bundle-build also writes the opt-in `vendored` map into that manifest (S2.6b, S9.5). |
+| `[manifest].name` | string | Optional table (KI-126); name defaults to `manifest.json`, single filename not excluded from the archive. When present, the installer manifest is written LAST (after vendor and stage) so it covers every archive-eligible file in the tree; it needs the project name and release tag (`bundle-build` supplies the canonical tag). A suffix-excluded file left by stage without an exact `[archive].keep` entry fails closed; excluded name and cache paths are omitted from both archive and manifest. When the declaring project declares `[[project.vendored]]`, bundle-build also writes the opt-in `vendored` map into that manifest (S2.6b, S9.5); when it declares `[[project.installer.wheels]]`, bundle-build writes the per-distribution `{sha256, wheel, size}` entries (S6.16, S9.5). |
 
 For example, a project with no client wheel can start with:
 
@@ -3727,6 +3735,20 @@ A bundle manifest MAY carry a top-level `"vendored": {"<provider-project>": "<ve
 only when the project declares at least one `[[project.vendored]]` provider and is absent from
 manifests of projects that declare none. The map participates in canonical serialization
 (key-sorted) and is not part of the installer's `files` membership check.
+
+A bundle manifest built by `cmru handler bundle-build` from a project that declares
+`[[project.installer.wheels]]` carries one top-level entry per declared distribution,
+`manifest[<distribution>] = {"sha256": "<hex>", "wheel": "<wheel file name>", "size": <int>}`
+(KI-208; the installer contract in S6.16). The key is the declared `distribution` spelling
+exactly; the wheel is the unique match of the declared `path` glob in the final staged bundle
+tree (the installer's own `tree.glob(glob_path)` rule), and zero or multiple matches is refused
+as a build error naming the distribution and what was matched. Every wheel is also listed in
+`files` as a regular bundle member; the per-distribution entries are additional and are not
+part of the installer's `files` membership check. The entries are emitted only when at least
+one wheel is declared, so projects without `installer.wheels` keep byte-identical manifests
+(the same opt-in rule as `vendored`). The generic `bundle-manifest` handler has no deploy
+config and writes only the base fields (`schema_version`, `project`, `tag`, `created`) plus
+`files`, with no per-distribution or `vendored` entries (S6.16).
 
 ---
 

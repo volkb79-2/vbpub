@@ -1078,6 +1078,8 @@ def cmd_bundle_build(args: argparse.Namespace) -> None:
     else:
         selected = [None]
 
+    installer = getattr(project, "installer", None)
+    installer_wheels = tuple(installer.wheels) if installer is not None else ()
     try:
         parsed = bundle.parse_config(bundle_config)
         version = os.environ.get(parsed.archive_version_env, "")
@@ -1091,6 +1093,7 @@ def cmd_bundle_build(args: argparse.Namespace) -> None:
                 bundle_config, variant=variant, manifest_project=args.name, manifest_tag=tag,
                 version_fallback=version_fallback,
                 vendored=getattr(project, "vendored", ()),
+                installer_wheels=installer_wheels,
             )
             for variant in selected
         ]
