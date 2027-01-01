@@ -150,6 +150,7 @@ def build_bundle_manifest(
     exclude: Iterable[str] = ("manifest.json", "manifest.json.minisig"),
     exclude_path: Optional[Callable[[str], bool]] = None,
     vendored: Optional[Mapping[str, str]] = None,
+    installer_wheels: Optional[Mapping[str, Mapping[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """The schema-1 manifest for a plain bundle (no wheels): what a project whose release
     is a tarball of files (tls-edge) needs for the hardened ``get.py``.
@@ -161,7 +162,12 @@ def build_bundle_manifest(
 
     ``vendored`` (KI-249) records the provider versions this bundle actually vendored,
     ``{"<provider-project>": "<version>"}``. It is added only when non-empty so a
-    project that declares no ``[[project.vendored]]`` keeps the exact original bytes."""
+    project that declares no ``[[project.vendored]]`` keeps the exact original bytes.
+
+    ``installer_wheels`` (KI-208) records the Seam-3 per-distribution wheel entries the
+    hardened installer verifies: ``{"<distribution>": {"sha256", "wheel", "size"}}``
+    (S6.16). It is added only when non-empty so a project that declares no
+    ``[[project.installer.wheels]]`` keeps its exact original bytes."""
     manifest: Dict[str, Any] = {
         "schema_version": 1,
         "project": project,
@@ -171,6 +177,11 @@ def build_bundle_manifest(
     }
     if vendored:
         manifest["vendored"] = dict(sorted(vendored.items()))
+    if installer_wheels:
+        manifest.update(
+            (distribution, dict(entry))
+            for distribution, entry in sorted(installer_wheels.items())
+        )
     return manifest
 
 

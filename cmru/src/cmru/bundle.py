@@ -1193,8 +1193,42 @@ def _bundled_vendored_versions(bundle_root: Path, vendored) -> dict[str, str]:
     return recorded
 
 
+def _bundled_wheel_entries(bundle_root: Path, installer_wheels) -> dict[str, dict]:
+    """Distribution -> {sha256, wheel, size} for declared installer wheels (KI-208).
+
+    Matches each ``[[project.installer.wheels]]`` glob against the FINAL bundle tree the
+    same way the hardened installer does (``tree.glob(glob_pat)`` relative to the
+    extracted bundle root). The installer requires exactly one wheel per declared glob,
+    so zero or multiple matches, or a non-regular match, is refused here rather than
+    producing a bundle the installer cannot install."""
+    from cmru.release import sha256_file
+
+    entries: dict[str, dict] = {}
+    for declaration in installer_wheels:
+        matches = sorted(bundle_root.glob(declaration.path))
+        if len(matches) != 1:
+            found = ", ".join(match.name for match in matches) or "none"
+            raise ValueError(
+                f"bundle has {len(matches)} wheel(s) for declared installer distribution "
+                f"{declaration.distribution!r} (glob {declaration.path!r}; found: {found})"
+            )
+        wheel = matches[0]
+        if wheel.is_symlink() or not wheel.is_file():
+            raise ValueError(
+                f"wheel match for declared installer distribution "
+                f"{declaration.distribution!r} (glob {declaration.path!r}) is not a "
+                f"regular file: {wheel.name!r}"
+            )
+        entries[declaration.distribution] = {
+            "sha256": sha256_file(wheel),
+            "wheel": wheel.name,
+            "size": wheel.stat().st_size,
+        }
+    return entries
+
+
 def write_bundle_manifest(
-    config: BundleConfig, *, project: str, tag: str, vendored=(),
+    config: BundleConfig, *, project: str, tag: str, vendored=(), installer_wheels=(),
 ) -> Path:
     """Write the installer manifest over the FINAL bundle tree (after vendor and stage)."""
     from cmru.manifest import bundle_tag_problem, build_bundle_manifest, write_manifest
@@ -1207,6 +1241,10 @@ def write_bundle_manifest(
     vendored_versions = (
         _bundled_vendored_versions(config.bundle_dir, vendored) if vendored else None
     )
+    wheel_entries = (
+        _bundled_wheel_entries(config.bundle_dir, installer_wheels)
+        if installer_wheels else None
+    )
     manifest = build_bundle_manifest(
         project=project, tag=tag, bundle_root=config.bundle_dir,
         exclude=(config.manifest_name, config.manifest_name + ".minisig"),
@@ -1214,6 +1252,7 @@ def write_bundle_manifest(
             rel, config.archive_keep, config.extra_secret_names,
         ),
         vendored=vendored_versions,
+        installer_wheels=wheel_entries,
     )
     return write_manifest(manifest, config.bundle_dir / config.manifest_name)
 
@@ -1320,6 +1359,7 @@ def run_bundle(
     manifest_tag: Optional[str] = None,
     version_fallback: Optional[str] = None,
     vendored=(),
+    installer_wheels=(),
     runner: Optional[Runner] = None,
     environ: Optional[Mapping[str, str]] = None,
 ) -> Path:
@@ -1371,9 +1411,10 @@ def run_bundle(
     run_stage(config, variant, run, environment)
     _validate_final_bundle_tree(config)
     if config.manifest_name is not None:
-        if vendored:
+        if vendored or installer_wheels:
             write_bundle_manifest(
                 config, project=manifest_project, tag=manifest_tag, vendored=vendored,
+                installer_wheels=installer_wheels,
             )
         else:
             write_bundle_manifest(config, project=manifest_project, tag=manifest_tag)

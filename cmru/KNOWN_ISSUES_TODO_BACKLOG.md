@@ -47,7 +47,7 @@ absence) or that branch is deleted; `cmru/src` + schema, owes an R2 | — |
 | KI-211 | FIXED IN THIS BRANCH (filed 2026-11-25, cmru lane r2 `rgw-r2-20261125T202359-r1002`: the baseline checker refused a merge HEAD because Assay's effective base was the first parent, not the selected release tag; with no sound reason for the refusal, cmru's two R2 tools now pass `delegated=True` to Assay's base resolution because the lane supplies the comparison base itself, so a merge HEAD is judged against the selected tag) | branch |
 | KI-210 | FIXED IN THIS BRANCH (filed 2026-11-25, cmru lane r2: the publish-refusal contract test reached api.github.com because only `get_release_by_tag` was stubbed, not the transport; the gate host has no network) | branch |
 | KI-209 | FIXED IN THIS BRANCH (filed 2026-11-25, cmru lane r2 `rgw-r2-20261125T202614-r1002`: the mutation fixture carried `libraries/worktree` only, so the copied suite's conftest could not locate `libraries/test-policy/src` and the known-good control exited 4 before a mutant was judged) | branch |
-| KI-208 | OPEN (filed 2026-11-24, edge P-edge-08 review M1/S1: `bundle-build` writes no Seam-3 per-distribution manifest entries) | — |
+| KI-208 | FIXED IN THIS BRANCH (bundle-build writes Seam-3 per-distribution manifest entries for declared `[[project.installer.wheels]]`; pending merge + gate + review) | this branch |
 | KI-207 | OPEN (filed 2026-11-24, KI-141 parts 6+7 review: three stale "first release" / "asynchronous R2" comments) | — |
 | KI-206 | BY DESIGN (filed 2026-11-24, the `release-gate` lane needs GitHub auth: local or release transaction only, never a remote-gate lane) | — |
 | KI-205 | OPEN (filed 2026-11-24, P-core-06 review follow-ups: watchdog escaped PIDs unprinted, SystemExit(143) swallowed by refusal handlers, test gaps, stale 0.3.0 prose) | — |
@@ -4627,7 +4627,7 @@ The lanes under items 2 and 3 must stay byte-identical, because the whole-source
 
 ## KI-208 - `cmru handler bundle-build` writes no Seam-3 per-distribution manifest entries
 
-**Status:** OPEN (filed 2026-11-24); severity: medium. Source: the edge controller's P-edge-08 review r1, M1 and S1 (`.controller-state/edge/reports/P-edge-08-review-r1.md`). Related: KI-196 (the installer wheel set baked into `get.py`).
+**Status:** FIXED IN THIS BRANCH (filed 2026-11-24; pending merge + gate + review); severity: medium. Source: the edge controller's P-edge-08 review r1, M1 and S1 (`.controller-state/edge/reports/P-edge-08-review-r1.md`). Related: KI-196 (the installer wheel set baked into `get.py`).
 
 - **Gap.** `cmru handler bundle-build` (7.4.0 and 7.5.0) writes only the generic manifest. It writes no Seam-3 per-distribution `manifest[distribution]` entries for the declared `[[project.installer.wheels]]`. Only tls-edge's deleted `write-bundle-manifest.py` wrote them.
 - **Consequence.** A tls-edge 3.2.0 `get.py` update against a bundle built by `bundle-build` fails closed: `manifest.json has no entry for distribution 'cli-extended'`.
