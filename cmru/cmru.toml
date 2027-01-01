@@ -43,11 +43,19 @@ evidence_paths = [".assay"]
 # rollout._install_local path. `after_build` is DELIBERATELY EMPTY: a dev cmru
 # build landing in the shared cockpit venv would drift the tooling a gate is
 # reading under it; dev builds stay on the explicit per-host internal path
-# (KI-242). The remote dc-rollout hook is added once the hook files are
-# deployed to /home/vscode/controller/bin/.
+# (KI-242).
 [project.auto_install]
 after_build = []
 after_release = ["venv:/opt/mdt/venv"]
+
+# Remote rollout (KI-248 step 2; the reference hook is installed at this path on the
+# host and fans out through scripts/controller/hx.sh to the cockpits listed in the
+# hook's private toml, v1001 + r1002). after_build stays empty: untagged builds deploy
+# locally only (auto_install). A missing hook DEGRADES the post-transaction rollout and
+# never fails the release (rollout.py contract).
+[project.remote_rollout]
+after_build = []
+after_release = ["dc-rollout:/home/vscode/controller/bin/hook-install-artifact.sh"]
 
 [steps.run-tests]
 quiet = true
