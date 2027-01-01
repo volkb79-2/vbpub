@@ -172,6 +172,7 @@ def test_bundle_run_bundle_cleans_stale_dist_and_requires_copy_sources(tmp_path,
     config_path = root / "bundle.toml"
     config_path.write_text("project_root='.'\n[archive]\nname_template='x-{version}.tar.xz'\nversion_env='V'\nformat='xztar'\n[copy]\nfiles=['missing']\ndirs=[]\n", encoding="utf-8")
     monkeypatch.setenv("V", "1")
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1")
     with pytest.raises(FileNotFoundError):
         bundle.run_bundle(config_path)
     assert not (root / "dist" / "old.whl").exists()
